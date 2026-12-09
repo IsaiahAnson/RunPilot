@@ -369,7 +369,7 @@ class GradeTests(unittest.TestCase):
         self.assertEqual([r["status"] for r in rs["rows"]["patch-on"]], ["PASS", "PASS", "LOOK"])
         self.assertEqual(rs["verdicts"], {"patch-off": "PASS", "patch-on": "PASS"})
         self.assertEqual((rs["comparable"], rs["diffs"]), (True, []))
-        self.assertEqual(set(rs["rows"]["patch-on"][0]), {"name", "status", "expect", "evidence", "data"})
+        self.assertEqual(set(rs["rows"]["patch-on"][0]), {"name", "status", "expect", "evidence", "data", "kind"})
 
     def test_a_failing_row_fails_the_variant(self):
         self.on["logs"] = [L("boom", level="error", stack="at Mod.Hook ()")]

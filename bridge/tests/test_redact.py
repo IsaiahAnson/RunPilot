@@ -1,0 +1,202 @@
+"""Redaction (plan Task 26): what the context reads, what text() replaces, and the repo's redact check."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from runpilot import redact
+from tests import fixtures
+
+REPO = Path(__file__).resolve().parents[2]
+USER = "Fakeuser"
+ID3 = "12345"
+ID64 = str(76561197960265728 + 12345)
+TOKEN = "tok-" + "A1b2C3d4" * 5
+LOGINUSERS = '''"users"
+{
+\t"%s"
+\t{
+\t\t"AccountName"\t\t"fakeaccount"
+\t\t"PersonaName"\t\t"%s"
+\t\t"MostRecent"\t\t"1"
+\t}
+\t"76561190000000001"
+\t{
+\t\t"AccountName"\t\t"other"
+\t\t"PersonaName"\t\t"Somebody Else"
+\t}
+}
+'''
+
+
+def make(test, persona="Night Owl", profiles=("Fake Player", "Second Slot")):
+    """A fake world whose home is <tmp>/Users/Fakeuser, with a Steam persona, game profiles and one run token."""
+    tmp = Path(tempfile.mkdtemp(prefix="rp-redact-"))
+    test.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+    home = tmp / "Users" / USER
+    over = dict(USERPROFILE=str(home), APPDATA=str(home / "AppData" / "Roaming"),
+                LOCALAPPDATA=str(home / "AppData" / "Local"), TEMP=str(home / "AppData" / "Local" / "Temp"))
+    env = fixtures.world_env(tmp, USERNAME=USER, **over)
+    paths = fixtures.make_world(tmp, **over)
+    fixtures.put(paths.loginusers, (LOGINUSERS % (ID64, persona)).encode("utf-8"))
+    folder = paths.remote_dir / "UserProfiles"
+    for old in folder.glob("*.xml"):
+        old.unlink()
+    for i, name in enumerate(profiles + ("RunPilot Test",)):
+        fixtures.put(folder / ("p%d.xml" % i), fixtures.HIS_XML.replace(b"Fake Player", name.encode("utf-8")))
+    fixtures.put(paths.game_dir / "Risk of Rain 2_Data" / "StreamingAssets" / "Language" / "en" / "Items.json",
+                 json.dumps({"strings": {"ITEM_HOOF_NAME": "Paul's Goat Hoof", "X": "Gain a Commando ally."}}).encode())
+    fixtures.put(paths.lab_root / "runs" / "20261209-101500-demo" / "run.json", json.dumps({"token": TOKEN}).encode())
+    return tmp, home, env, paths
+
+
+class ContextTests(unittest.TestCase):
+    def test_context_reads_the_values(self):
+        _, home, env, paths = make(self)
+        ctx = redact.Context.load(paths, env)
+        self.assertEqual((ctx.home, ctx.user, ctx.ids), (str(home), USER, (ID3, ID64)))
+        self.assertEqual(ctx.personas, ("Night Owl",))
+        self.assertEqual(sorted(ctx.profiles), ["Fake Player", "Second Slot"])       # not RunPilot Test
+        self.assertEqual(ctx.tokens, (TOKEN,))
+
+    def test_context_drops_short_and_public_names(self):
+        _, _, env, paths = make(self, persona="mentalize", profiles=("A", "ab", "Zed", "Fiver"))
+        ctx = redact.Context.load(paths, env)
+        self.assertEqual(ctx.personas, ())
+        self.assertEqual(ctx.profiles, ("Fiver",))
+
+    def test_redact_context_drops_game_words(self):
+        _, _, env, paths = make(self, profiles=("commando", "Goat", "Goatherd"))
+        ctx = redact.Context.load(paths, env)
+        self.assertEqual(ctx.profiles, ("Goatherd",))
+
+    def test_a_world_without_steam_files_still_loads(self):
+        _, _, env, paths = make(self)
+        paths.loginusers.unlink()
+        ctx = redact.Context.load(paths, env)
+        self.assertEqual(ctx.personas, ())
+        self.assertEqual(ctx.ids, (ID3, ID64))
+
+
+class TextTests(unittest.TestCase):
+    def setUp(self):
+        _, self.home, env, paths = make(self)
+        self.ctx = redact.Context.load(paths, env)
+
+    def r(self, s):
+        return redact.text(s, self.ctx)
+
+    def test_redaction_removes_personal_ids(self):
+        home = str(self.home)
+        s = ("log at %s\\AppData\\x.log and %s/y and %s; steam [U:1:%s] %s; mail someone@example.com; "
+             "UserProfile Fake Player loaded; hello Night Owl; slot Second Slot"
+             % (home, home.replace("\\", "/").upper(), home.replace("\\", "\\\\"), ID3, ID64))
+        out = self.r(s)
+        for gone in (home, home.replace("\\", "/"), USER, USER.lower(), ID3, ID64, "example.com", "Fake Player",
+                     "Night Owl", "Second Slot"):
+            self.assertNotIn(gone.casefold(), out.casefold(), gone)
+        self.assertIn("%USERPROFILE%\\AppData\\x.log", out)
+        self.assertIn("%USERPROFILE%/y", out)
+        self.assertIn("<profile name>", out)
+        self.assertIn("<steam name>", out)
+
+    def test_redaction_replaces_run_tokens(self):
+        self.assertEqual(self.r("Authorization: Bearer %s." % TOKEN), "Authorization: Bearer <token>.")
+
+    def test_user_name_replaced_only_as_word(self):
+        self.assertEqual(self.r(r"D:\Users\FAKEUSER\x"), r"D:\Users\<user>\x")
+        self.assertEqual(self.r("C--Users-fakeuser-Projects"), "C--Users-<user>-Projects")
+        self.assertEqual(self.r("ask fakeuser about it"), "ask <user> about it")
+        keep = "https://github.com/FakeuserAnson/Repo/issues/3 by FakeuserAnson"
+        self.assertEqual(self.r(keep), keep)
+
+    def test_names_match_whole_words_only(self):
+        self.assertEqual(self.r("Night Owls and a Fake Players' club"), "Night Owls and a Fake Players' club")
+        self.assertEqual(self.r("ids 123456 and 912345 stay"), "ids 123456 and 912345 stay")
+
+    def test_find_names_kinds_not_text(self):
+        home = str(self.home)
+        self.assertEqual(redact.find("x %s\\a fakeuser %s Night Owl Fake Player %s" % (home, ID64, TOKEN), self.ctx),
+                         ["home path", "user name", "steam id", "steam name", "profile name", "run token"])
+        self.assertEqual(redact.find("nothing here", self.ctx), [])
+        self.assertEqual(redact.find("see %s/notes.txt" % home, self.ctx), ["home path"], "one hit, not two, for a home path")
+        self.assertEqual(redact.find("Fake Player", self.ctx, allow={"fake player"}), [])
+
+
+class CheckToolTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp, self.home, self.env, self.paths = make(self)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        (self.repo / "a.txt").write_text("clean\n", encoding="utf-8")
+        self.commit("first")
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "core.autocrlf=false", *args], capture_output=True, text=True, env=env,
+                              check=True).stdout
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def check(self, *args):
+        env = dict(os.environ, **self.env)
+        r = subprocess.run([sys.executable, "-B", "-I", str(REPO / "tools" / "redact_check.py"), *args],
+                           capture_output=True, text=True, env=env, cwd=str(self.repo))
+        return r.returncode, r.stdout + r.stderr
+
+    def test_redact_check_flags_added_lines_only(self):
+        (self.repo / "a.txt").write_text("clean\nline two\nsee %s\\notes.txt\n" % self.home, encoding="utf-8")
+        self.git("add", "-A")
+        code, out = self.check("--staged")
+        self.assertEqual(code, 1, out)
+        self.assertIn("a.txt:3: home path", out)
+        self.assertNotIn(str(self.home), out)
+        self.assertNotIn(USER, out)
+        self.commit("leak")
+        (self.repo / "a.txt").write_text("clean\nline two\n", encoding="utf-8")
+        self.git("add", "-A")
+        code, out = self.check("--staged")
+        self.assertEqual(code, 0, out)
+
+    def test_redact_check_log_sees_removed_leak(self):
+        base = self.git("rev-parse", "HEAD").strip()
+        (self.repo / "b.txt").write_text("token %s\n" % TOKEN, encoding="utf-8")
+        self.commit("leak")
+        leak = self.git("rev-parse", "--short", "HEAD").strip()
+        (self.repo / "b.txt").write_text("token gone\n", encoding="utf-8")
+        self.commit("fix")
+        self.assertEqual(self.check("--diff", base + "...HEAD")[0], 0)
+        code, out = self.check("--log", base + "..HEAD")
+        self.assertEqual(code, 1, out)
+        self.assertIn("b.txt:1: run token", out)
+        self.assertIn(leak[:7], out)
+        self.assertNotIn(TOKEN, out)
+
+    def test_redact_check_skips_allow_file_names(self):
+        (self.repo / "a.txt").write_text("prior art: Fake Player\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.assertEqual(self.check("--staged")[0], 1)
+        fixtures.put(self.paths.lab_root / "redact-allow.txt", b"Fake Player\n")
+        self.assertEqual(self.check("--staged")[0], 0)
+        ctx = redact.Context.load(self.paths, self.env)
+        self.assertEqual(redact.text("by Fake Player", ctx), "by <profile name>")
+
+    def test_redact_check_reads_whole_files(self):
+        body = self.tmp / "pr-body.md"
+        body.write_text("fine\nsteam %s\n" % ID64, encoding="utf-8")
+        code, out = self.check("--file", str(body))
+        self.assertEqual(code, 1, out)
+        self.assertIn("pr-body.md:2: steam id", out)
+        self.assertEqual(self.check()[0], 2, "no mode named: a usage error, not a pass")
+
+
+if __name__ == "__main__":
+    unittest.main()

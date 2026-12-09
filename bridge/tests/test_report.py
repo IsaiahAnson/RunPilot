@@ -1,0 +1,251 @@
+"""Reports (plan Task 26): what the page holds, what it never holds, and the report command."""
+
+import io
+import json
+import re
+import unittest
+from unittest import mock
+
+from runpilot import cli, redact, report, scenario
+from tests import fixtures, test_redact, test_scenario
+
+RUNS = {"mod-off": "20261209-234200-demo", "mod-on": "20261209-234300-demo"}
+JPEG = b"\xff\xd8\xff\xe0" + b"frame-bytes" * 8
+DIFF_OK = {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
+           "registry": {"added": [], "changed": [], "removed": [], "deviceId": "unchanged"}}
+
+
+def make_rs(paths, home, held=False):
+    """A two-variant result set whose records carry every personal value, with run folders on disk."""
+    variants = []
+    for i, (name, run_id) in enumerate(RUNS.items()):
+        run = paths.lab_root / "runs" / run_id
+        fixtures.put(run / "run.json", json.dumps({"token": "tok-%d-" % i + "Zz9" * 12}).encode())
+        fixtures.put(run / "frames" / "234201-start-path.jpg", JPEG)
+        fixtures.put(run / "frames" / "234202-with-hud.jpg", JPEG)
+        fixtures.put(run / "crash" / "crash.dmp", b"MDMP secret memory")
+        fixtures.put(run / "frames" / "inside.dmp", b"MDMP secret memory")
+        fixtures.put(run / "crash" / "outside.jpg", b"OUTSIDE-THE-FRAMES-FOLDER")
+        v = scenario._blank(name, 1, ["main"])
+        v.update(
+            run_id=run_id,
+            manifest={"runId": run_id, "level": "L1", "seed": 4242, "survivor": "TreebotBody",
+                      "loadout": {"special": "TreebotBodyFireFlower2"},
+                      "game": {"version": "1.5.1", "buildId": "26929763"},
+                      "profile": {"name": "demo", "pluginsHash": "abc123"},
+                      "plugins": ["com.Some.AncientScepter@2.1.0", "com.Other.Mod@1.0.0"]},
+            phases={"main": {"status": "done", "why": None}},
+            events=[{"seq": 1, "wall": "2026-12-09T23:42:07-05:00", "kind": "harness.mark", "data": {"name": "respawn-a"}},
+                    {"seq": 2, "wall": "2026-12-09T23:42:09-05:00", "kind": "harness.guard_blocked",
+                     "data": {"what": "lobby", "firstPlugin": "com.Some.Mod"}},
+                    {"seq": 3, "wall": "2026-12-09T23:42:10-05:00", "kind": "harness.guard_blocked",
+                     "data": {"what": "OutputBadFileResults", "files": ["x"]}},
+                    {"seq": 4, "wall": "2026-12-09T23:42:11-05:00", "kind": "chat.message",
+                     "data": {"text": "Night Owl joined"}}],
+            logs=[{"seq": 5, "level": "error", "source": "Unity Log", "plugin": "com.Some.Mod", "sig": "aa11",
+                   "text": "<script>alert(1)</script> at %s\\AppData\\x.log for UserProfile Fake Player" % home,
+                   "stack": "A.B.C ()\nD.E.F ()", "repeat": 3},
+                  {"seq": 6, "level": "error", "source": "Unity Log", "plugin": "com.Some.Mod", "sig": "aa11",
+                   "text": "<script>alert(1)</script> again", "stack": "", "repeat": 1},
+                  {"seq": 7, "level": "info", "source": "x", "plugin": None, "sig": "bb22", "text": "quiet line"}],
+            frames=[{"name": "start-path", "phase": "main", "hud": False, "path": str(run / "frames" / "234201-start-path.jpg")},
+                    {"name": "with-hud", "phase": "main", "hud": True, "path": str(run / "frames" / "234202-with-hud.jpg")},
+                    {"name": "escape", "phase": "main", "hud": False, "path": str(run / "crash" / "crash.dmp")},
+                    {"name": "dump-in-frames", "phase": "main", "hud": False, "path": str(run / "frames" / "inside.dmp")},
+                    {"name": "jpg-elsewhere", "phase": "main", "hud": False, "path": "../crash/outside.jpg"}],
+            toggled_plugins=["com.Some.AncientScepter"],
+            stop={"runId": run_id, "exit": {"reason": "quit-requested", "code": 0}, "diff": DIFF_OK, "focus": []},
+            exit={"reason": "quit-requested", "code": 0})
+        variants.append(v)
+    rows = {name: [
+        {"name": "log: no errors from com.Some.AncientScepter", "kind": "log", "status": "PASS" if name == "mod-on" else "FAIL",
+         "expect": "no matching line", "evidence": ["3 lines, first seq 5", "steam [U:1:12345] mail a@b.example"], "data": {}},
+        {"name": "state: group-a rooted", "kind": "state", "status": "FAIL", "expect": "rooted within 2 s",
+         "evidence": ["no data: no sample named group-a"], "data": {}},
+        {"name": "didn't take your PC", "kind": "his_pc", "status": "PASS", "expect": "no stolen focus",
+         "evidence": ["the watcher saw no stolen focus and no clipped cursor"], "data": {}}] for name in RUNS}
+    rs = {"set_id": "20261209-234200-demo", "scenario": "demo", "issue": "Owner/Repo#3", "regression": ["Owner/Repo#1"],
+          "created": "2026-12-09T23:42:00-05:00", "variants": variants, "rows": rows,
+          "verdicts": {"mod-off": "FAIL", "mod-on": "FAIL"}, "comparable": True, "diffs": [], "held": None,
+          "profile_kind": "minimal", "sideload_md5": ["4574d223c03d97f1751321bdc1763d5e"]}
+    if held:
+        rs["variants"] = variants[:1]
+        variants[0]["stop"] = {"held": True, "steam_changed": ["remote/UserProfiles/x.xml"], "paused": True}
+        rs["held"] = {"variant": "mod-off", "run_id": RUNS["mod-off"], "steam_changed": ["remote/UserProfiles/x.xml"],
+                      "paused": True}
+    return rs
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp, self.home, self.env, self.P = test_redact.make(self)
+        self.ctx = redact.Context.load(self.P, self.env)
+        self.ctx = redact.Context(**dict(self.ctx.__dict__, tokens=()))      # tokens are added by make_rs below
+
+    def build(self, **kw):
+        rs = make_rs(self.P, self.home, **kw)
+        ctx = redact.Context.load(self.P, self.env)
+        md, page = report.write(self.P, rs, ctx)
+        return rs, md.read_text(encoding="utf-8"), page.read_text(encoding="utf-8")
+
+    def test_html_escapes_log_text(self):
+        _, md, page = self.build()
+        self.assertNotIn("<script>alert", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertIn("&times;4", page, "the two records of one signature are one excerpt")
+        self.assertNotIn("quiet line", page)
+
+    def test_redaction_removes_personal_ids(self):
+        _, md, page = self.build()
+        for text in (md, page):
+            low = text.casefold()
+            for gone in (str(self.home), test_redact.USER, test_redact.ID64, "[u:1:12345]", "b.example", "Fake Player",
+                         "Night Owl"):
+                self.assertNotIn(gone.casefold(), low, gone)
+        self.assertIn("%USERPROFILE%", page)
+
+    def test_redaction_replaces_run_tokens(self):
+        rs = make_rs(self.P, self.home)
+        token = json.loads((self.P.lab_root / "runs" / RUNS["mod-on"] / "run.json").read_text())["token"]
+        rs["variants"][0]["logs"].append({"level": "error", "sig": "cc", "text": "Bearer " + token})
+        md, page = report.write(self.P, rs, redact.Context.load(self.P, self.env))
+        self.assertNotIn(token, page.read_text(encoding="utf-8"))
+        self.assertIn("Bearer &lt;token&gt;", page.read_text(encoding="utf-8"))
+
+    def test_report_has_no_network_refs(self):
+        _, _, page = self.build()
+        for bad in ("<link", "<script", "@import", "url(http", "http://", "https://", "src=\"//"):
+            self.assertNotIn(bad, page, bad)
+        self.assertEqual(re.findall(r'src="(?!data:image/jpeg;base64,)', page), [])
+
+    def test_times_are_12_hour(self):
+        _, md, page = self.build()
+        self.assertIn("11:42:07 PM", page)
+        self.assertIn("Dec 9, 2026 at 11:42 PM", page)
+        self.assertNotIn("23:42", page)
+        self.assertNotIn("23:42", md)
+
+    def test_missing_data_row_shows_fail(self):
+        _, md, page = self.build()
+        self.assertRegex(page, r'(?s)state: group-a rooted</th>.*?<span class="chip FAIL">FAIL</span>'
+                               r'<ul><li>no data: no sample named group-a</li>')
+        self.assertIn("FAIL: no data: no sample named group-a", md)
+
+    def test_hud_on_frames_not_embedded(self):
+        _, _, page = self.build()
+        self.assertEqual(page.count("data:image/jpeg;base64,"), 2, "one HUD-off frame per variant")
+        self.assertIn("234202-with-hud.jpg", page)
+        self.assertIn("HUD on, so it is named only", page)
+
+    def test_no_dmp_in_outputs(self):
+        import base64
+        _, md, page = self.build()
+        self.assertNotIn(base64.b64encode(b"MDMP secret memory").decode()[:16], page)
+        self.assertNotIn("MDMP", page)
+        self.assertNotIn(base64.b64encode(b"OUTSIDE-THE-FRAMES-FOLDER").decode()[:16], page)
+        self.assertEqual(page.count('src="data:'), 2)
+        names = [p.name for p in (self.P.lab_root / "results").rglob("*") if p.is_file()]
+        self.assertEqual(sorted(names), ["report.html", "report.md"])
+
+    def test_sections_come_in_order(self):
+        _, _, page = self.build()
+        marks = ['aria-label="Verdict"', 'id="checks"', 'id="timeline"', 'id="logs"', 'id="frames"', 'id="manifest"',
+                 'id="safety"']
+        spots = [page.index(m) for m in marks]
+        self.assertEqual(spots, sorted(spots))
+        self.assertIn("Isolated: minimal lab profile", page)
+        self.assertIn('<meta name="color-scheme" content="light dark">', page)
+
+    def test_report_keeps_its_runs(self):
+        self.build()
+        for run_id in RUNS.values():
+            self.assertTrue((self.P.lab_root / "runs" / run_id / "keep").is_file())
+
+    def test_save_safety_lists_guard_blocked(self):
+        _, md, page = self.build()
+        safety = page[page.index('id="safety"'):]
+        self.assertIn("Your saves and settings didn&#x27;t change", safety)
+        self.assertIn("lobby, first plugin com.Some.Mod (1)", safety)
+        self.assertNotIn("OutputBadFileResults", safety)
+        self.assertIn("Didn&#x27;t take your PC", safety)
+        self.assertIn("blocked lobby from com.Some.Mod (1)", md)
+
+    def test_changed_saves_are_listed(self):
+        rs = make_rs(self.P, self.home)
+        rs["variants"][1]["stop"]["diff"] = dict(DIFF_OK, changed=["locallow/Prefs.xml"])
+        rs["variants"][0]["stop"] = None
+        _, page = report.write(self.P, rs, redact.Context.load(self.P, self.env))
+        text = page.read_text(encoding="utf-8")
+        self.assertIn("Changed: locallow/Prefs.xml", text)
+        self.assertIn("No stop record: the save check didn&#x27;t run", text)
+
+    def test_held_set_verdict(self):
+        rs, md, page = self.build(held=True)
+        word, sentence = report.overall(rs)
+        self.assertTrue(sentence.startswith("Held for your decision"))
+        for want in (RUNS["mod-off"], "remote/UserProfiles/x.xml", "The game is paused"):
+            self.assertIn(want, sentence)
+        self.assertIn("Held for your decision", page)
+        self.assertTrue(md.splitlines()[2].startswith("Held for your decision"))
+
+    def test_verdict_words(self):
+        rs = make_rs(self.P, self.home)
+        self.assertEqual(report.overall(rs)[0], "FAIL")
+        rs["verdicts"] = {"mod-off": "PASS", "mod-on": "PASS"}
+        self.assertEqual(report.overall(rs), ("PASS", "PASS: mod-off PASS, mod-on PASS"))
+        rs["comparable"], rs["diffs"] = False, ["seed 1 vs 2"]
+        self.assertEqual(report.overall(rs)[0], "FAIL")
+        self.assertIn("Not comparable", report.overall(rs)[1])
+        rs["comparable"], rs["verdicts"] = True, {"mod-off": "PASS", "mod-on": "INCONCLUSIVE"}
+        self.assertEqual(report.overall(rs)[0], "INCONCLUSIVE")
+
+    def test_load_refuses_names_outside_results(self):
+        for bad in ("..", "../runs/x", "a/b", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                report.load(self.P, bad)
+        with self.assertRaises(FileNotFoundError):
+            report.load(self.P, "20261209-000000-none")
+
+
+class ReportCommandTests(test_scenario.ScenarioTestCase):
+    def run_cli(self, *argv):
+        out = io.StringIO()
+        with mock.patch.object(cli.config, "load", lambda env=None: self.P):
+            code = cli.main(list(argv), out=out)
+        return code, out.getvalue()
+
+    def test_token_in_no_output(self):
+        token = test_scenario.TOKEN
+        rs = scenario.run(self.P, self.load(test_scenario.ONE_PHASE))
+        self.assertEqual(rs["profile_kind"], "minimal")
+        self.assertEqual(rs["rows"]["mod-on"][-1]["kind"], "log")
+        for v in rs["variants"]:
+            fixtures.put(self.P.lab_root / "runs" / v["run_id"] / "run.json", json.dumps({"token": token}).encode())
+        code, text = self.run_cli("report", rs["set_id"], "--ring", "--title", "Demo round")
+        self.assertEqual(code, 0, text)
+        self.assertIn("added to the OS ring as Demo round", text)
+        folder = self.P.lab_root / "results" / rs["set_id"]
+        made = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+        self.assertEqual(made, ["drafts/TESTING-round.md", "drafts/issue-3.md", "report.html", "report.md", "results.json"])
+        holders = []
+        for root in (self.P.lab_root, self.P.artifacts_dir):
+            for p in root.rglob("*"):
+                if p.is_file() and token in p.read_bytes().decode("utf-8", "replace"):
+                    holders.append(p.name)
+        self.assertEqual(sorted(set(holders)), ["run.json"])
+        for v in rs["variants"]:
+            self.assertTrue((self.P.lab_root / "runs" / v["run_id"] / "keep").is_file())
+        ring_pages = sorted(p.name for p in self.P.artifacts_dir.iterdir())
+        self.assertEqual(len(ring_pages), 2)
+        self.assertRegex(ring_pages[0], r"^runpilot-demo-\d{8}-\d{4}\.html$")
+
+    def test_report_of_unknown_set_fails(self):
+        code, text = self.run_cli("report", "20261209-000000-none")
+        self.assertEqual(code, 1)
+        self.assertIn("failed: no result set named", text)
+        code, text = self.run_cli("report", "..")
+        self.assertEqual(code, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

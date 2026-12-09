@@ -431,8 +431,7 @@ def grade(sc, rs):
                        "the setup reaches the condition under test",
                        ["attempt %s" % vr.get("attempt")], {"evidence": p.get("evidence")})
                    for pname, p in (vr.get("phases") or {}).items() if p.get("status") == "inconclusive"]
-            out += [evaluate(c, vr) for c in wanted]
-            rows[name] = [asdict(r) for r in out]
+            rows[name] = [asdict(r) for r in out] + [dict(asdict(evaluate(c, vr)), kind=c["kind"]) for c in wanted]
     rs["rows"] = rows
     rs["verdicts"] = {name: _verdict(r) for name, r in rows.items()}
 

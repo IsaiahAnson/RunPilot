@@ -11,7 +11,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from . import baseline, client, config, jsonio, lab, launcher, procs, profiles, scenario
+from . import baseline, client, config, drafts, jsonio, lab, launcher, procs, profiles, redact, report, ring, scenario
 
 PROG = "rp"
 
@@ -111,6 +111,13 @@ def _parser():
     s.add_argument("action", choices=["check", "run"])
     s.add_argument("file")
     s.add_argument("--variant", action="append", help="run only this variant (repeatable)")
+
+    s = sub.add_parser("report", help="report <set> [--ring] [--keep] [--title T] [--note N]: write the report and drafts")
+    s.add_argument("set")
+    s.add_argument("--ring", action="store_true", help="also put the page on the Agentic OS ring")
+    s.add_argument("--keep", action="store_true", help="a milestone page: no time stamp in the ring file name")
+    s.add_argument("--title")
+    s.add_argument("--note")
     return p
 
 
@@ -450,6 +457,38 @@ def cmd_scenario(ns, out, stdin):
     return 1 if bad or any(v in ("FAIL", "INCONCLUSIVE") for v in rs["verdicts"].values()) else 0
 
 
-COMMANDS = {"lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
+def cmd_report(ns, out, stdin):
+    paths = config.load()
+    try:
+        rs = report.load(paths, ns.set)
+    except (FileNotFoundError, ValueError) as e:
+        out.say("failed: %s" % e)
+        return 1
+    ctx = redact.Context.load(paths)
+    md, page = report.write(paths, rs, ctx)
+    out.say("report: %s" % md)
+    out.say("report: %s" % page)
+    folder = md.parent / "drafts"
+    texts = {"TESTING-round.md": drafts.testing_round(rs, ctx)}
+    for ref in [rs.get("issue")] + list(rs.get("regression") or []):
+        number = str(ref or "").rsplit("#", 1)[-1]
+        if number.isdigit():
+            texts["issue-%s.md" % number] = drafts.issue_comment(rs, number, ctx)
+    for name, text in texts.items():
+        config.assert_writable(paths, folder / name)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8", newline="\n")
+        out.say("draft: %s" % (folder / name))
+    if ns.ring:
+        word, sentence = report.overall(rs)
+        title = ns.title or "RunPilot: %s" % rs.get("scenario")
+        note = ns.note or redact.text(sentence, ctx)[:140]
+        target = ring.export(paths, page, title, note, ring.DEFAULT_SVG, rs.get("scenario"), keep=ns.keep)
+        out.say("ring: %s" % target)
+        out.say("added to the OS ring as %s" % title)
+    return 0
+
+
+COMMANDS = {"report": cmd_report, "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
             "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "events": cmd_events, "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}

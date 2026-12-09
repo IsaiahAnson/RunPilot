@@ -323,7 +323,8 @@ def run(paths, sc, variants=None):
     now = datetime.now().astimezone()
     rs = {"set_id": "%s-%s" % (now.strftime("%Y%m%d-%H%M%S"), sc.name), "scenario": sc.name, "issue": sc.issue,
           "regression": sc.regression, "created": now.isoformat(timespec="seconds"), "variants": [], "rows": {},
-          "comparable": None, "diffs": [], "held": None}
+          "comparable": None, "diffs": [], "held": None, "profile_kind": sc.profile.get("kind"),
+          "sideload_md5": [s["md5"] for s in sc.profile.get("sideload") or []]}
     for name in names:
         v, inconclusive, held = _run_variant(paths, sc, name, 1)
         if inconclusive and held is None and v["error"] is None:
