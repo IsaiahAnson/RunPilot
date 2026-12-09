@@ -24,6 +24,15 @@ namespace RunPilot
         static Func<Inventory, List<ItemIndex>> acquisitionOrder;
         static Func<IList<string>> chatLog;
         static Inventory lastInventory;
+
+        /// <summary>The inventory's pickup order (for state.get's items).</summary>
+        internal static List<ItemIndex> AcquisitionOrder(Inventory inv) { return acquisitionOrder(inv); }
+
+        /// <summary>A permanent item count (for state.get's items).</summary>
+        internal static int ItemCount(Inventory inv, ItemIndex item) { return countPermanent(inv, item); }
+
+        /// <summary>The chat's lines, oldest first, or null.</summary>
+        internal static IList<string> ChatLog() { return chatLog != null ? chatLog() : null; }
         static bool playerDied;
         static double dealt, taken;
         static long hitsDealt, hitsTaken;
@@ -148,6 +157,7 @@ namespace RunPilot
             lastInventory = null;
             lastItems.Clear();
             playerDied = false;
+            SpawnGroups.Clear();
             string seed = run != null ? run.seed.ToString(CultureInfo.InvariantCulture) : null;
             Events.Emit("run.start", w => { w.Name("seed"); w.Value(seed); });
         }
