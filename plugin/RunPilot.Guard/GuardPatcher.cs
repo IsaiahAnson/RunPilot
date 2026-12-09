@@ -65,6 +65,17 @@ namespace RunPilot.Guard
                 AppDomain.CurrentDomain.SetData("RunPilot.Nonce", gate.Session.Nonce);
                 AppDomain.CurrentDomain.SetData("RunPilot.RunDir", dir);
 
+                // 3b. Unity's window comes up in front before the plugin exists; give the foreground back from
+                // here until the plugin's window keeper takes over. Never a reason to end the boot.
+                try
+                {
+                    BootFocusThread.Start(gate.Session.ReturnFocusHwnd);
+                }
+                catch (Exception e)
+                {
+                    Kill.Log.LogWarning("RunPilot guard: boot focus keeper didn't start: " + e.GetType().Name + ": " + e.Message);
+                }
+
                 // 4. The registry block.
                 registrySlots = RegistryBlock.Install();
 

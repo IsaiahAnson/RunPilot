@@ -54,9 +54,17 @@ class Held(Exception):
         self.run_id = run_id
 
 
-def run(paths, profile, say):
+def run(paths, profile, say, only=None):
+    """Runs every item, or with only just the one of that name (boot, fail_dead, exit_paths, his_pc) for a quick
+    live recheck. A partial run says so and never returns 0."""
+    items = ITEMS
+    if only is not None:
+        items = tuple(item for item in ITEMS if item.__name__ == only)
+        if not items:
+            say("no selftest item is named %s; the items are %s" % (only, ", ".join(i.__name__ for i in ITEMS)))
+            return 2
     rows = Rows(say)
-    for item in ITEMS:
+    for item in items:
         try:
             item(paths, profile, rows)
         except Held as e:                             # no further launches: preflight refuses while it's held
@@ -65,6 +73,9 @@ def run(paths, profile, say):
         except Exception as e:                        # one broken item must not hide the others' rows
             rows.add(item.__name__, FAIL, "%s: %s" % (type(e).__name__, e))
     passed, failed, unproven = rows.count(PASS), rows.count(FAIL), rows.count(UNPROVEN)
+    if only is not None:
+        say("RESULT selftest PARTIAL (%s only) pass=%d fail=%d unproven=%d" % (only, passed, failed, unproven))
+        return 1
     say("RESULT selftest pass=%d fail=%d unproven=%d" % (passed, failed, unproven))
     return 0 if failed == 0 and unproven == 0 else 1
 

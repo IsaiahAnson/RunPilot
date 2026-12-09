@@ -13,6 +13,7 @@
     <Compile Include="..\RunPilot.Core\Json.cs" Link="Core\Json.cs" />
     <Compile Include="..\RunPilot.Core\Tokens.cs" Link="Core\Tokens.cs" />
     <Compile Include="..\RunPilot.Core\SessionGate.cs" Link="Core\SessionGate.cs" />
+    <Compile Include="..\RunPilot.Core\BootFocus.cs" Link="Core\BootFocus.cs" />
     <Compile Include="..\RunPilot\GameMembers.cs" Link="GameMembers.cs" />
     <Reference Include="BepInEx">
       <HintPath>$(BepInExCore)\BepInEx.dll</HintPath>

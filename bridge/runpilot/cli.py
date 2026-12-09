@@ -101,6 +101,7 @@ def _parser():
 
     s = sub.add_parser("selftest", help="selftest <profile>: design section 14, items 1-6")
     s.add_argument("profile")
+    s.add_argument("--only", help="run one item (boot, fail_dead, exit_paths, his_pc); a partial run never passes")
 
     s = sub.add_parser("registry", help="registry restore <run> [--yes]: undo a run's registry changes")
     s.add_argument("action", choices=["restore"])
@@ -390,7 +391,7 @@ def cmd_logs(ns, out, stdin):
 def cmd_selftest(ns, out, stdin):
     from . import selftest
     paths = config.load()
-    return selftest.run(paths, ns.profile, out.say)
+    return selftest.run(paths, ns.profile, out.say, only=ns.only)
 
 
 def cmd_registry(ns, out, stdin):

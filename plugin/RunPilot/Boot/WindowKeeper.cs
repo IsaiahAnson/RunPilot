@@ -47,6 +47,7 @@ namespace RunPilot
                     if (searching.Elapsed.TotalSeconds > SearchSeconds)
                     {
                         searching = null;
+                        TakeOverFromGuard();
                         RunPilotState.Log?.LogWarning("RunPilot: window_not_found after " + SearchSeconds + " s");
                     }
                     return;
@@ -64,9 +65,20 @@ namespace RunPilot
                 return;
             }
             searching = null;
+            TakeOverFromGuard();
             RunPilotState.Window.WasForeground = Native.GetForegroundWindow() == hwnd;
             DemoteAndMove();
             NoteClientRect();
+        }
+
+        /// <summary>The guard's boot focus thread has kept the foreground away since the session claim. From here
+        /// Frame does it, and he may click the window to play, so the thread is told to stop.</summary>
+        static void TakeOverFromGuard()
+        {
+            var report = AppDomain.CurrentDomain.GetData("RunPilot.BootFocus") as string;
+            AppDomain.CurrentDomain.SetData("RunPilot.BootFocusStop", "1");
+            if (report != null && report != "0,0")
+                RunPilotState.Log?.LogInfo("RunPilot: boot focus given back,refused = " + report);
         }
 
         /// <summary>The person put the game's window in front himself (his input came within a second before

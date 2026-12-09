@@ -62,6 +62,42 @@ class FocusRowTests(unittest.TestCase):
         self.assertIn("4 samples", detail)
 
 
+class OnlyTests(unittest.TestCase):
+    """rp selftest --only: one item for a quick live recheck. A partial run can never read as the whole proof."""
+
+    def run_with(self, only):
+        said = []
+        ran = []
+        items = tuple(self.item(name, ran) for name in ("boot", "fail_dead", "exit_paths", "his_pc"))
+        with mock.patch.object(selftest, "ITEMS", items):
+            code = selftest.run(None, "smoke", said.append, only=only)
+        return code, ran, said
+
+    @staticmethod
+    def item(name, ran):
+        def run(paths, profile, rows):
+            ran.append(name)
+            rows.add(name, selftest.PASS, "")
+        run.__name__ = name
+        return run
+
+    def test_all_items_by_default(self):
+        code, ran, said = self.run_with(None)
+        self.assertEqual((code, ran), (0, ["boot", "fail_dead", "exit_paths", "his_pc"]))
+        self.assertIn("RESULT selftest pass=4 fail=0 unproven=0", said[-1])
+
+    def test_only_runs_the_named_item_and_never_exits_0(self):
+        code, ran, said = self.run_with("his_pc")
+        self.assertEqual(ran, ["his_pc"])
+        self.assertEqual(code, 1)
+        self.assertIn("PARTIAL (his_pc only)", said[-1])
+
+    def test_an_unknown_item_runs_nothing(self):
+        code, ran, said = self.run_with("nope")
+        self.assertEqual((code, ran), (2, []))
+        self.assertIn("boot, fail_dead, exit_paths, his_pc", said[-1])
+
+
 class EnsureStoppedTests(unittest.TestCase):
     def test_never_passes_yes(self):
         calls = []
