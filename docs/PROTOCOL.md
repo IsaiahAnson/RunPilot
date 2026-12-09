@@ -9,15 +9,15 @@ The bridge writes `runs\<id>\session.json` before launching the game. The game's
 ```json
 {
   "protocol": 1,
-  "runId": "20261208-2315-ancientscepter-on",
+  "runId": "20261208-231502-ancientscepter-on",
   "created": "2026-12-08T23:15:02-05:00",
   "nonce": "<22 chars, base64url of 16 random bytes>",
   "token": "<43 chars, base64url of 32 random bytes>",
   "labRoot": "C:\\Users\\<you>\\RoR2TestLab",
   "bepinexRoot": "C:\\Users\\<you>\\RoR2TestLab\\profiles\\ancientscepter\\BepInEx",
-  "runDir": "C:\\Users\\<you>\\RoR2TestLab\\runs\\20261208-2315-ancientscepter-on",
-  "cloudDir": "C:\\Users\\<you>\\RoR2TestLab\\runs\\20261208-2315-ancientscepter-on\\cloud",
-  "persistDir": "C:\\Users\\<you>\\RoR2TestLab\\runs\\20261208-2315-ancientscepter-on\\persist",
+  "runDir": "C:\\Users\\<you>\\RoR2TestLab\\runs\\20261208-231502-ancientscepter-on",
+  "cloudDir": "C:\\Users\\<you>\\RoR2TestLab\\runs\\20261208-231502-ancientscepter-on\\cloud",
+  "persistDir": "C:\\Users\\<you>\\RoR2TestLab\\runs\\20261208-231502-ancientscepter-on\\persist",
   "testProfileGuid": "<the lab test profile's GUID, from cloud-template\\template.json>",
   "port": 17630,
   "leaseTtlMs": 5000,
@@ -25,6 +25,7 @@ The bridge writes `runs\<id>\session.json` before launching the game. The game's
   "consoleAllow": [],
   "selftest": false,
   "window": { "width": 1280, "height": 720 },
+  "returnFocusHwnd": 657442,
   "expectPlugins": [ { "guid": "com.Mentalize.RunPilot", "version": "0.1.0" } ]
 }
 ```
@@ -36,12 +37,14 @@ The bridge writes `runs\<id>\session.json` before launching the game. The game's
 - the session is unused: the guard creates `runs\<id>\guard.json` with create-new, so a second start with the same session dies.
 
 ```json
-{ "pid": 1234, "processStart": "2026-12-08T23:15:09.410-05:00", "guard": "0.1.0", "runId": "..." }
+{ "pid": 1234, "processStart": "2026-12-08T23:15:09.410-05:00", "guard": "0.1.0", "runId": "...", "finished": true }
 ```
 
-The bridge terminates a game whose `guard.json` doesn't appear within 15 s of its process start.
+Initialize creates `guard.json` without `finished`. After the patched assemblies load, Finish checks that every loaded `RoR2` and `Facepunch.Steamworks` assembly carries the guard's marker type (`RunPilot.Injected.RunPilotGuardMarker`). Only then does it replace the file with the same fields plus `"finished": true` (it writes `guard.json.tmp`, then `File.Replace`). From Initialize on, an `AssemblyLoad` handler ends the process if either assembly loads without the marker: when a patcher throws, or a target loads too early, BepInEx boots the unpatched copy from disk.
 
-**The plugin** then reads the token and the limits, and rewrites `session.json` without the token. `consoleAllow` adds mod console commands a scenario may run beyond the built-in DebugToolkit list; `selftest` (lab self-test runs only) registers the `debug.*` commands. `testProfileGuid` is the GUID the profile pin forces for `user_profile_main`. The plugin signs in only that profile, from `cloudDir\UserProfiles\`.
+The bridge's watcher ends a game whose `guard.json` doesn't name its PID and show `finished: true` in time. The launcher owns that deadline: BepInEx must rewrite the lab profile's `BepInEx\LogOutput.log` within a base deadline of the process start (one launcher constant, tuned in LIVE A), and then `guard.json` must show `finished: true`. While that log shows `Starting HookGenerator` without `Done.`, the wait extends up to 600 s.
+
+**The plugin** then reads the token and the limits, and rewrites `session.json` without the token. `consoleAllow` adds mod console commands a scenario may run beyond the built-in DebugToolkit list; `selftest` (lab self-test runs only) registers the `debug.*` commands. `testProfileGuid` is the GUID the profile pin forces for `user_profile_main`. The plugin signs in only that profile, from `cloudDir\UserProfiles\`. `returnFocusHwnd` is the window the bridge saw in the foreground just before it launched the game (0 or absent = none). When the plugin demotes the game window, it gives the foreground back to that window if it is still a valid, visible, uncloaked window. Otherwise it gives it to the next window in z-order that isn't cloaked, a tool or no-activate window, owned or empty, and failing that it leaves focus alone. It never minimizes the game window, which must keep rendering.
 
 Once its server is listening, the plugin writes `runs\<id>\hello.json` (write to `.tmp`, then rename). It has the same shape as `GET /v1/hello` (section 3). Before the bridge sends the token for the first time, it checks that the owner of the `127.0.0.1:<port>` listener is the game PID in hello.
 
@@ -62,7 +65,8 @@ Every lab game ends through LabExit, which writes `runs\<id>\exit.json` (flushed
      - `Content-Type` must start with `application/json`; otherwise 415 `unsupported_media`.
      - `Content-Length` must be present and at most 1,048,576; otherwise 411 or 413 `too_large`.
      - The body must be UTF-8 JSON; otherwise 400 `invalid_request`.
-- Responses carry `Content-Type: application/json; charset=utf-8` (`image/jpeg` for captures), `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. There are no CORS headers.
+  6. While the game is stalled (no frame for 3 s), `/v1/call` and `/v1/capture`, which need the main thread, get 503 `unavailable`. Every other endpoint still answers, so a hang can still be ended through `/v1/quit`. While the game is quitting, every endpoint except hello and health gets 503 `unavailable`.
+- Every response, errors included, carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, with `Content-Type: application/json; charset=utf-8` (`image/jpeg` for captures). There are no CORS headers.
 
 Envelope:
 ```json
@@ -112,10 +116,11 @@ The hello result:
   "protocol": 1, "runId": "...", "pid": 1234, "port": 17630,
   "plugin": { "guid": "com.Mentalize.RunPilot", "version": "0.1.0" },
   "game": { "version": "1.5.1", "unity": "2021.3.45f2", "buildId": "26929763" },
-  "ready": false,
+  "ready": false, "why": "<the first readiness condition not yet met; null once ready>",
   "stage": "boot|title|lobby|run|exiting",
+  "lobbyManager": "steam|eos",
   "guard": { "version": "0.1.0", "registrySlots": 3, "blockedRegistryWrites": 0, "membersChecked": 61,
-             "blocks": [ { "name": "SaveSystem.Save", "kind": "end-unless-armed" } ] },
+             "blocks": [ { "name": "SaveSystem.Save", "kind": "end-unless-armed-save" } ] },
   "armed": true,
   "layers": [ { "name": "cloud_redirect", "state": "ok|failed", "detail": "..." } ],
   "pins": { "user_profile_main": "<testguid>", "volume_master": "0", "audio_focused_only": "1",
@@ -126,10 +131,15 @@ The hello result:
   "testProfile": { "name": "RunPilot Test", "fileSystem": "lab" }
 }
 ```
+- `guard.blocks` lists the guard's applied Cecil rows. Each `kind` is one of `skip`, `skip-false`, `end-always`, `end-if-write`, `end-unless-armed-load` and `end-unless-armed-save`, the wire names of the guard's `BlockKind` values `Skip`, `SkipFalse`, `KillAlways`, `KillIfWrite`, `KillUnlessArmedLoad` and `KillUnlessArmedSave`.
+- `lobbyManager` is the type of `PlatformSystems.lobbyManager`: `steam` for `SteamworksLobbyManager`, or `eos` for `EOSLobbyManager` (crossplay on). It is null until the game creates its lobby manager, which happens after the plugin's Awake.
+
 `ready` turns true only when all of these hold:
 - `armed` is true, so every layer is `ok` (a failed layer ends the game, so a live hello never shows one);
 - the first local user is signed in on the lab file system;
 - the title screen is up with no dialog open.
+
+While `ready` is false, `why` names the first condition not yet met; an open dialog is reported with its text. After a failed Steam init, `why` is `steam init failed`. The game can't become ready then, so the bridge's hello wait fails at once with that reason.
 
 A failure at any point ends the game through LabExit; `exit.json` says why, and `hello.json` keeps the last state written.
 
@@ -140,16 +150,18 @@ A failure at any point ends the game through LabExit; `exit.json` says why, and 
 { "command": "state.get", "args": { "sections": ["player"], "detail": "brief" }, "timeoutMs": 30000, "waitMs": 20000, "leaseId": "L3" }
 ```
 - If the job finishes within `waitMs`, the answer is 200 with `result`. Otherwise it is 202 with `job: {id, state: "running", progress}`, and the caller follows up with `GET /v1/jobs/{id}`.
-- A command that `mutates` needs the current `leaseId`, and so do `POST /v1/jobs/{id}/cancel` and `POST /v1/quit`. A missing or stale one gets 409 `conflict`. The lease belongs to the bridge that launched the game.
+- A command that `mutates` needs the current `leaseId`, and so do `POST /v1/jobs/{id}/cancel` and `POST /v1/quit`. A missing or stale one gets 409 `conflict`. The lease belongs to the one bridge process that holds it (section 9).
 - Every mutating command also needs `RoR2Application.isInSinglePlayer` once a lobby or run exists. Otherwise it gets 412 `precondition_failed`.
 - Job states: `queued`, `running`, `done`, `failed`, `cancelled`, `timeout`. The last 256 finished jobs are kept.
 
 v0.1 commands. Args marked ? are optional. `needs`: run = a run exists, body = the player has a body, title = the title screen is up.
 
+Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` and `state.sample`, must match `^[a-z0-9][a-z0-9-]{0,39}$`. Anything else gets 400 `invalid_request`.
+
 | command | needs | args | result |
 |---|---|---|---|
 | `game.status` | | | scene, stage, run, body, paused, timeScale, input owner, autopilot, `lastProjectile` (the last watched projectile's position) |
-| `console.run` | | `line` | `{lines:[...]}`, the console output it caused. The console filter applies to every source: vanilla commands pass except the deny list, mod commands pass only if allow-listed, and the server network ConVars are denied. A block answers 403 and emits `harness.console_blocked` |
+| `console.run` | | `line` | `{lines:[...]}`, the console output it caused. The console filter applies to every source: a vanilla command or ConVar passes only if it is on the vanilla allow list (one on neither the allow nor the deny list is denied as unclassified), a mod command passes only if allow-listed (DebugToolkit's vetted set plus `consoleAllow`), and every `sv_*` ConVar is denied. Mod ConVars built from RoR2's ConVar classes count as vanilla, because the filter decides by the ConVar type's assembly. So they are denied as unclassified, and `consoleAllow` can't enable them; set mod values with `config.set` instead. A block answers 403 and emits `harness.console_blocked` |
 | `events.watch` | | `projectiles?[prefab names], states?[state type names]` | what is watched; unknown names fail |
 | `harness.mark` | | `name` | `{seq, frame, t}`; emits `harness.mark`, which log and series checks use as an `after:` window start |
 | `run.start` | title | `survivor, seed, stage, pod?(default false), difficulty?(short name such as Easy), loadout?{slot:skill def name}, artifacts?[...], rules?{name:choice}, level?(L0/L1), god?(off/master/buddha)` | the manifest (section 7) |
@@ -157,7 +169,7 @@ v0.1 commands. Args marked ? are optional. `needs`: run = a run exists, body = t
 | `state.sample` | run | `targets(player/enemies/allies/body names/group names), fields[hp, hpFrac, shield, barrier, pos, alive, velocity, buffs, buffs.<BuffDef name>], everyS(min 0.05), forS, as?` | `{series:{"<target>":{"<BodyName>#<netId>":{"<field>":[[t,v],...]}}}}`: one series per entity, with `t` on the event clock so samples line up with `harness.mark`; a member that dies keeps its series plus one `alive=false` point. Also written to trace.jsonl |
 | `input.set` | body | `move?{x,y}\|{world:[x,y,z]}, hold?[btn], release?[btn], tap?[btn], look?{...}, ttlMs?` | the input state |
 | `input.release` | | | `{}` (all buttons up, move 0, look off, owner Human) |
-| `look.at` | body | `target?(enemy/pickup/interactable/body name/"teleporter"/"<group>.center"), point?[x,y,z], yaw?, pitch?, track?(bool)` | the camera's yaw and pitch, and the error to target |
+| `look.at` | body | `target?(enemy/pickup/interactable/body name/"teleporter"/"<group>.center"), point?[x,y,z], yaw?, pitch?, track?(bool)` | the camera's yaw and pitch, and the error to target. While `time.scale` is 0, it answers 412 `precondition_failed` "time is paused" |
 | `act` | body | `steps:[...]` (section 4.1) | per-step results |
 | `items.give` | run | `item, count?, to?(player)` | counts after (effective and permanent) |
 | `items.remove` | run | `item, count?` | counts after |
@@ -173,9 +185,9 @@ v0.1 commands. Args marked ? are optional. `needs`: run = a run exists, body = t
 | `skills.ready` | body | `skill(primary..special), wait_s?` | `{ready, stock, cooldown}`; waits until the skill has a stock |
 | `stage.set` | run | `scene` | event `stage.start` |
 | `time.scale` | run | `value(0..4; 0 pauses)` | `{timeScale}` |
-| `config.get` / `config.set` | | `file\|guid, section, key, value?` | `{value, appliesAt: "now"\|"restart"}` |
-| `capture.save` | | `name, size?, hud?(default false)` | `{path, frame, gameTime, hud}`; the file lands in `runDir\frames\` |
-| `autopilot.start` | body | `goals?[...], until?{stage\|seconds\|event}, seed?, policy?` | job; progress `{goal, stage, kills, items, money}` |
+| `config.get` / `config.set` | | `file\|guid, section, key, value?` | `{value, appliesAt: "now"\|"restart"}`. `file` must resolve (realpath) to a `.cfg` file inside this lab profile's `BepInEx\config\`, and `guid` must be a loaded plugin; anything else gets 400 `invalid_request` |
+| `capture.save` | | `name, size?, hud?(default false)` | `{path, frame, gameTime, hud}`; the file is `runDir\frames\<HHMMSS>-<name>.jpg`, and a path that doesn't resolve inside `runDir\frames\` gets 400 `invalid_request` |
+| `autopilot.start` | body | `goals?[...], until?{stage\|seconds\|event}, seed?` | job; progress `{goal, stage, kills, items, money}` |
 | `autopilot.stop` | | | `{summary}` |
 | `autopilot.status` | | | `{running, goal, since, summary}` |
 | `debug.hang` | | `s(1..120)` | lab self-test only (`selftest` in the session): blocks the main thread for `s` seconds, to prove `/v1/quit` and the orphan exit work during a hang |
@@ -183,7 +195,7 @@ v0.1 commands. Args marked ? are optional. `needs`: run = a run exists, body = t
 
 ### 4.1 `act` steps
 
-One step is one object. A step that waits fails if its deadline passes, and every step releases what it holds when the job ends.
+One step is one object. A step that waits fails if its deadline passes, and every step releases what it holds when the job ends. `within_m` and `timeout_s` sit at step level and are valid only on `move_to` and `interact`. `within_m` defaults to 2, and with no `timeout_s` only the job's deadline applies. Both must be positive when given. An unknown kind or field fails with `invalid_request` and the step's index.
 
 | step | meaning |
 |---|---|
@@ -192,13 +204,14 @@ One step is one object. A step that waits fails if its deadline passes, and ever
 | `{"release": "primary"}` / `{"release": "all"}` | release a button, or all of them |
 | `{"move": {"x": 0, "y": 1}, "for_s": 2}` | camera-relative move; x = right, y = forward |
 | `{"move_to": {"point": [x,y,z]}, "within_m": 2, "timeout_s": 20}` / `{"move_to": {"target": "nearest_pickup"}}` | walk there by the node graph; targets as for `interact` |
-| `{"look": {"target": "enemy"}}` / `{"look": {"target": "groupA.center"}}` / `{"look": {"yaw": 90, "pitch": 10}}` | aim; see `look.at` |
+| `{"look": {"target": "enemy"}}` / `{"look": {"target": "group-a.center"}}` / `{"look": {"yaw": 90, "pitch": 10}}` | aim; see `look.at` |
 | `{"interact": {"target": "nearest_chest"}, "timeout_s": 10}` | walk up to it, check it's the interactable in focus, tap interact. Targets: `nearest_chest`, `nearest_pickup`, `teleporter`, or an interactable's object name |
 | `{"choose": {"index": 0}}` | pick from an open choice (command essence, void potential) |
 | `{"wait": {"s": 1.0}}` / `{"wait": {"frames": 3}}` / `{"wait": {"ticks": 5}}` | wait |
 | `{"wait_for": {"event": "projectile.spawned", "match": {"prefab": "TreebotFlower2"}, "timeout_s": 3}}` | wait for an event (only watched prefabs and states raise one; see `events.watch`) |
+| `{"key_item_cycle": 1}` / `{"key_item_cycle": -1}` | move the key-item axis (action 47) to the next or previous key item for one frame; both of the game's axis reads in that frame see it |
 
-Buttons (the 10 the game reads in `PollInputToButtonBuffers`): `primary, secondary, utility, special, jump, sprint, interact, equipment, ping, key_item`. `key_item` activates the key item; `{"key_item_cycle": 1}` or `-1` moves the key-item axis for one tick. There is no `info` button.
+Buttons (the 10 the game reads in `PollInputToButtonBuffers`): `primary, secondary, utility, special, jump, sprint, interact, equipment, ping, key_item`. `key_item` activates the key item. There is no `info` button.
 
 ## 5. Events
 
@@ -212,18 +225,20 @@ v0.1 kinds:
 - **Combat**: `character.death` (victim, killer, team, damage type), `damage.player` (one hit at least 20% of the player's health), `damage.summary` (every second while the player deals or takes damage).
 - **Items and interactions**: `item.pickup`, `inventory.changed` (diff), `purchase`, `interact`, `equipment.used`.
 - **Buffs**: `buff.added`, `buff.removed` (player only, by catalog name such as `bdEntangle`; other bodies' buffs come from `state.sample`).
-- **Teleporter and boss**: `teleporter.state` (idle/charging/charged/finished, with charge), `boss.start`, `boss.defeated`.
+- **Teleporter and boss**: `teleporter.state {state, charge}` (state: idle/charging/charged/finished), `boss.start`, `boss.defeated`.
 - **Player**: `player.levelup`, `player.respawned`.
 - **Watched only** (see `events.watch`; vanilla has no such events, so they come from postfixes on `ProjectileController.Start` and `EntityStateMachine.SetState`): `projectile.spawned {prefab, position, owner}` and `state.entered {machine, state, entity, position}`.
 - **Chat**: `chat`.
-- **Input and autopilot**: `input.owner` (Human/Claude/Autopilot), `autopilot.goal`, `autopilot.stuck`.
-- **Harness**: `harness.ready`, `harness.mark`, `harness.guard_blocked` (what was blocked, and the stack's first plugin), `harness.console_blocked`, `harness.stall`, `harness.lease_expired`, `harness.exit` (written during LabExit's flush, with the reason).
+- **Input and autopilot**: `input.owner {owner}` (Human/Claude/Autopilot), `autopilot.goal {goal}`, `autopilot.stuck`.
+- **Harness**: `harness.ready` (readiness turned true), `harness.mark`, `harness.guard_blocked {what, firstPlugin?, key?, files?}`, `harness.console_blocked`, `harness.stall` (the watchdog marked a stall), `harness.lease_expired`, `harness.exit` (written during LabExit's flush, with the reason).
+  - `harness.guard_blocked` comes from the plugin layers' skips: a lobby or invite member, with the stack's first plugin, or `OutputBadFileResults`, with the bad files' names in `files`. Each skip of the three `PlayerPrefs` setters emits it too, as `{what, key, firstPlugin}`: `what` is `PlayerPrefs.SetInt`, `PlayerPrefs.SetFloat` or `PlayerPrefs.SetString`, `key` is the key it would have set, and `firstPlugin` is the stack's first plugin, as for a lobby skip. The guard's own Cecil stubs raise no events; they show only in hello's `guard` object.
+  - Focus and cursor observations (`focus_stolen`, `cursor_clipped`) are the bridge watcher's. They go to `watch.jsonl`, not to this stream.
 - **Logs**: `log.new_error` (the first time an error or exception signature appears), `log.error_loop` (20 or more of one signature in 5 s), `log.storm` (500 or more lines in 5 s).
 
 ## 6. Logs
 
 ```json
-{ "seq": 3310, "t": 140.002, "frame": 8390, "level": "error", "source": "Unity Log", "plugin": "com.Moffein.AncientScepter", "sig": "9f2c1a07", "text": "NullReferenceException: Object reference not set to an instance of an object", "stack": "AncientScepter.TreebotFlower2_2.On_TreebotFlower2RootPulse ...", "repeat": 1 }
+{ "seq": 3310, "t": 140.002, "frame": 8390, "level": "error", "source": "Unity Log", "plugin": "com.DestroyedClone.AncientScepter", "sig": "9f2c1a07", "text": "NullReferenceException: Object reference not set to an instance of an object", "stack": "AncientScepter.TreebotFlower2_2.On_TreebotFlower2RootPulse ...", "repeat": 1 }
 ```
 - **A record is the whole entry**: its first line in `text` and its `Stack trace:` block in `stack` (BepInEx adds the block only for exceptions). A mod's method name often appears only in `stack`, so text matchers search `text` and `stack` together.
 - **level**: `fatal|error|warning|message|info|debug`. Unity exceptions map to `error`, with `exception: true`.
@@ -240,7 +255,7 @@ v0.1 kinds:
   "runId": "...", "level": "L1", "seed": 4242, "runSeedRead": 4242,
   "game": { "version": "1.5.1", "buildId": "26929763", "unity": "2021.3.45f2" },
   "profile": { "name": "ancientscepter", "pluginsHash": "sha256 of sorted guid@version lines" },
-  "plugins": [ "com.Moffein.AncientScepter@1.1.38", "..." ],
+  "plugins": [ "com.DestroyedClone.AncientScepter@1.1.38", "..." ],
   "survivor": "TreebotBody", "loadout": { "special": "TreebotBodyFireFlower2" },
   "stage": "golemplains", "difficulty": "Easy", "artifacts": [], "rules": { "...": "..." },
   "director": { "combat": "off", "interactables": "off" }, "god": "master",
@@ -259,7 +274,10 @@ Every `applied` row has to be `ok`, or `run.start` fails with `precondition_fail
 
 ## 9. Leases
 
-- **Session lease**: there is one. The bridge acquires it after hello and renews it every 2 s; its TTL is `leaseTtlMs`.
-  - If the lease lapses, the plugin releases all input, stops the autopilot, sets the input owner to Human and emits `harness.lease_expired`.
-- **Orphan exit**: if no authenticated request arrives for `orphanExitMinutes`, the watchdog thread ends the game through LabExit (reason `orphan`), even if the main thread hangs.
-- **Read-only calls** (hello, health, events, logs, capture, `state.get`, `game.status`, `autopilot.status`) don't need the lease. Everything else does, `/v1/quit` and job cancel included.
+- **Session lease**: there is one, and one bridge process holds it at a time. The holder renews it every 2 s; its TTL is `leaseTtlMs`.
+  - `rp launch` acquires it after hello. `rp call`, `rp stop` and the MCP server each attach to the live run and take the lease for their own lifetime. Attaching (`launcher.attach`) re-opens the game by handle after matching its image path, creation time and command-line run id, checks that the game's PID owns the listener on the port, and then acquires. `rp status`, `rp events` and `rp logs` only read, so they attach without the lease.
+  - A lease ends when its holder exits. A holder that exits cleanly releases it; one that dies stops renewing, and its lease lapses after `leaseTtlMs`. A released or lapsed lease can be acquired again. While another holder's lease is live, acquire gets 409 `conflict`.
+  - A job that drives input (`act`, `autopilot.start`) ends `cancelled` once the lease it was called under is released or lapses. Input set by `input.set` lasts until its `ttlMs` (default 3000 ms). If the lease lapses, the plugin also releases all input at once, stops the autopilot, sets the input owner to Human and emits `harness.lease_expired`.
+  - **Held run**: when `rp stop` finds changed Steam files, it releases input, pauses the game (`time.scale 0`) and leaves it running for Mentalize's decision. It writes `held.json` (with the lease id) into the run folder and exits without releasing the lease. The bridge's watcher then renews that lease every 2 s, so the orphan exit doesn't end the paused game. Acquiring the lease gets 409 while the run is held; requests that need no lease still answer. Only `rp stop <run> --yes` ends a held run: it attaches without taking the lease and quits with the lease id from `held.json`.
+- **Orphan exit**: if no authenticated request other than hello or health arrives for `orphanExitMinutes`, the watchdog thread ends the game through LabExit (reason `orphan`), even if the main thread hangs.
+- **Read-only calls** (hello, health, `GET /v1/commands`, `GET /v1/jobs/{id}`, events, logs, capture, and every command whose `mutates` is false) don't need the lease. Mutating commands, job cancel and `/v1/quit` do (section 4).
