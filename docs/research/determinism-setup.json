@@ -1,0 +1,282 @@
+{
+ "topic": "Deterministic, scripted test setup inside a run. Target: RoR2 1.5.x (Hallowed Concepts era) on Unity 2021.3.45f2 with BepInEx 5, as a singleplayer host. Everything below was checked against the installed RoR2.dll, HGCSharpUtils.dll, UnityEngine.*.dll and BepInEx.dll.",
+ "options": [
+  {
+   "name": "A. Keep Wildborn's console macros (DebugToolkit plus vanilla commands)",
+   "how_it_works": "The plugin types commands with Console.instance.SubmitCmd. Sequence: transition_command 'gamemode ClassicRun; host 0;', fixed sleeps, CallCmdSetBodyPreference, pregame_start_run, a 5 s pod wait. Then DT commands from wildborn_checks.txt: wildborn_god, no_enemies, next_stage golemplains, waits of 12 s and 4 s. Spawns and items come from spawn_ai and create_pickup. DT IL-hooks Console.AwakeCoroutine to remove the Cheat flag from every command. Its 'seed n' writes PreGameController.instance.runSeed and adds On.RoR2.PreGameController.Awake so the seed sticks for the session.",
+   "pros": [
+    "Already works end to end; no new game code.",
+    "DT covers a large surface and is maintained: 3.24.2 fixed the 1.5.1 RunCmd break.",
+    "Mentalize can type the same commands by hand in the console.",
+    "DT's 'seed' persists across lobby restarts through its Awake hook."
+   ],
+   "cons": [
+    "Wildborn never sets the run seed. The autoplay seed only seeds the bot's System.Random, falling back to Environment.TickCount, so the first stage, interactables and map spawns change every launch.",
+    "no_enemies is applied after stage 1 has already populated, so map-start monsters exist. next_stage after a random stage 1 wastes a whole stage load.",
+    "spawn_ai places enemies relative to where the player aims and draws from RoR2Application.rng, which is seeded from DateTime ticks at boot. random_items uses UnityEngine.Random.value.",
+    "Results come back only as log text: no typed pass/fail and no state hash.",
+    "Hard dependency on DT. DT is missing from the Displays Test profile and broke when 1.5.1 changed the RunCmd signature.",
+    "set_artifact and set_difficulty mid-run skip run-start setup. reload_stage only calls ServerChangeScene and does not regenerate stage RNG."
+   ],
+   "evidence": [
+    "verified: Bot.cs start step (transition_command, WaitForSecondsRealtime 2 s and 1 s, CallCmdSetBodyPreference, pregame_start_run, WaitForSeconds 5 s) and autoplay seeding (System.Random, Environment.TickCount fallback): %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\mod\\WildbornBot\\Bot.cs",
+    "verified: setup lines in %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_checks.txt",
+    "verified: DT source Code/DT-Commands/CurrentRun.cs: seed hook; no_enemies = CombatDirector.cvDirectorCombatDisable.SetBool plus a monsterCredit hook; next_stage = Run.instance.AdvanceStage; set_artifact = RunArtifactManager.instance.SetArtifactEnabled; reload_stage = ServerChangeScene",
+    "verified: DT Spawners.cs: spawn_ai builds a DirectorSpawnRequest with PlacementMode.Direct in front of the sender and RoR2Application.rng",
+    "verified: local DT 3.24.2 CHANGELOG.md, profile Default ('Fixed the hook for RoR2.Console.RunCmd that was broken with 1.5.1'; no_enemies fix for Halcyon Shrines and Prime Meridian)",
+    "verified: RoR2.dll RoR2Application.rng = new Xoroshiro128Plus((ulong)DateTime.UtcNow.Ticks)",
+    "verified: the DebugToolkit plugin folder exists in Default, ItemConcepts Test and Revived Test, and not in Displays Test",
+    "inferred: a reload_stage roll differs from the first load because Run.GenerateStageRNG is not called"
+   ]
+  },
+  {
+   "name": "B. In-process Scenario API in the RunPilot plugin (recommended core)",
+   "how_it_works": "scenario.apply(spec) on the token HTTP API. The JSON spec holds: seed, survivor, rule choices, scene, stageClearCount, stopwatch, level, items, equipment, money, god or buddha, pose, spawns and determinism level. Phases run in order, each gated on a game event with a timeout instead of a sleep.\n(1) Title to lobby: transition_command 'gamemode ClassicRun; host 0;'. host 0 sets NetworkServer.dontListen=true, so the game is singleplayer and nobody can join. Gate on PreGameController.instance, the local NetworkUser (onPostNetworkUserStart) and RoR2Application.isInSinglePlayer.\n(2) Lobby, server side:\n- PreGameController.instance.runSeed=S\n- RoR2Application.rng.ResetSeed(f(S))\n- UnityEngine.Random.InitState(g(S))\n- Console.instance.FindConVar('run_scene_override').SetString(scene)\n- FindConVar('stage1_pod').SetString('0')\n- CombatDirector.cvDirectorCombatDisable.SetBool(isolated)\n- user.CallCmdSetBodyPreference(BodyCatalog.FindBodyIndex('CommandoBody')), then wait until bodyIndexPreference reads back the same\n- rules via votes (option C)\n- PreGameController.instance.StartLaunch()\n(3) Gate on Run.onRunStartGlobal and assert Run.instance.seed==S.\n(4) Gate on Stage.onServerStageBegin plus CharacterBody.onBodyStartGlobal for the player body with currentVehicle==null.\n(5) Normalize:\n- Run.SetForcePauseRunStopwatch(true) and SetRunStopwatch(t)\n- TeamManager.instance.SetTeamLevel(TeamIndex.Player,n)\n- Inventory.CleanInventory(), then GiveItemPermanent and SetEquipmentIndex\n- master.money=m\n- god or buddha\n- TeleportHelper.TeleportBody(body,pos)\n- HealFraction(1), SkillLocator.ResetSkills(), clear buffs\n(6) Spawns at absolute coordinates (option D).\n(7) Return {ready, manifest, stateHash}.\nMulti-stage tests call Run.instance.AdvanceStage(SceneCatalog.FindSceneDef(name)), which draws the next stage RNG from the seeded generator.",
+   "pros": [
+    "Every step is one direct call with a checkable postcondition. Results are typed (MCP structuredContent and isError) rather than log lines.",
+    "No DebugToolkit needed. Cheat convars are set through BaseConVar.SetString and BoolConVar.SetBool, which do not go through Console.RunCmd's cheat check.",
+    "The first scene, the pod and the director are fixed before the Run object exists. Stage 1 is the test stage: no wasted load and no 5 s pod.",
+    "Event gates replace the 2, 1, 5, 12 and 4 s sleeps, which are both slow and fragile on a 190-mod profile.",
+    "One master seed drives runSeed, RoR2Application.rng, UnityEngine.Random and the autopilot, and the report logs it.",
+    "Mostly public members verified in this build, so it survives patches better than IL hooks."
+   ],
+   "cons": [
+    "More plugin code to write and maintain than reusing DT.",
+    "Some useful members are private: CharacterMaster.godMode, UpdateBodyGodMode, RunArtifactManager.SetArtifactEnabled, PreGameController.StartRun. These need reflection or a publicized reference assembly, or the public alternatives listed in key_members.",
+    "Removes setup variance only. Combat stays nondeterministic (UnityEngine.Random, PhysX, AI timing); see options D and E.",
+    "Run-shaping mods in Default (StartInBazaar, StartBonusMod, LobbyVotesSave) can override parts of the setup. They must be detected and reported."
+   ],
+   "evidence": [
+    "verified: RoR2.dll PreGameController.runSeed (public ulong, set in Awake from GenerateSeedForNewRun), public void StartLaunch(), private void StartRun() -> NetworkSession.instance.BeginRun(GameModeConVar.instance.runPrefabComponent, readOnlyRuleBook, runSeed)",
+    "verified: RoR2.dll Run.Start builds runRNG from seed and picks the first scene from run_scene_override when set, else startingSceneGroup or startingScenes. Also verified: the Run.seed setter and Run.onRunStartGlobal.",
+    "verified: RoR2.dll NetworkManagerSystemSteam sets NetworkServer.dontListen = !desiredHost.hostingParameters.listen; RoR2Application.isInSinglePlayer = server active && dontListen && not local multiplayer",
+    "verified: RoR2.dll Console.FindConVar(string); BaseConVar.SetString/AttemptSetString; BoolConVar.SetBool(bool); StringConVar.SetString. Console.RunCmd is where Cheat flags are enforced. Inferred: direct setters work with cheats off.",
+    "verified: RoR2.dll Stage.usePod requires Run.spawnWithPod and stage1_pod. Stage.Start order: server RespawnAllNPCs and BeginServer; client waits for the local NetworkUser and calls RespawnLocalPlayers; then onStageStartGlobal.",
+    "verified: RoR2.dll CharacterMaster.OnBodyStart calls UpdateBodyGodMode(), so master-level god mode survives respawns; HealthComponent.godMode is public but per body",
+    "verified: RoR2.dll Run.AdvanceStage(SceneDef) increments stageClearCount for Stage and UntimedStage scenes, then calls GenerateStageRNG() and ServerChangeScene",
+    "verified: https://modelcontextprotocol.io/specification/2025-06-18/server/tools (outputSchema, structuredContent, isError)",
+    "inferred: the 'title Singleplayer = transition_command host 0' wiring (string found in the title scene bundle)"
+   ]
+  },
+  {
+   "name": "C. Rule-book control: lobby votes, ApplyChoice, or bypassing the lobby",
+   "how_it_works": "Three ways to set difficulty, artifacts, expansions and misc rules.\nC1 (recommended): look up each choice name with RuleCatalog.FindChoiceDef(name), for example Difficulty.Hard, Artifacts.Command.On or Misc.StageOrder.Normal. Call PreGameRuleVoteController.FindForUser(user).SetVote(choice.ruleDef.globalIndex, choice.localIndex). Poll PreGameController.instance.readOnlyRuleBook until every rule reads back, then start.\nC2: PreGameController.instance.ApplyChoice(choice.globalIndex) for each choice, then StartLaunch in the same frame.\nC3: NetworkSession.instance.BeginRun(runPrefab, ruleBookBuiltInCode, seed), skipping PreGameController.",
+   "pros": [
+    "C1 uses the game's own mechanism, so UpdateGameVotes keeps the choices rather than reverting them. The read-back gives a verifiable postcondition.",
+    "C1 and C2 set rules before Run.Start, so artifact and expansion run-start logic runs normally, unlike DT's mid-run set_artifact.",
+    "Choice names are stable strings that survive catalog reindexing: Difficulty.Easy|Normal|Hard|Eclipse1..8, Artifacts.<name>.On/Off, Items.<name>, Expansions.<name>.",
+    "The rules_list_choices and rules_dump commands give a runtime list the MCP schema can expose."
+   ],
+   "cons": [
+    "UpdateGameVotes resets every rule to the vote winner, or to its default if nobody voted, whenever votes update. C2 alone is a race.",
+    "LobbyVotesSave (in Default) restores saved votes when the lobby opens, which may land after ours.",
+    "Locked choices are masked: unlockedChoiceMask = !requiredUnlockable || AnyUserHasUnlockable. Results depend on the Steam profile's unlocks.",
+    "C3 skips lobby-time logic that mods hook, for no clear gain. Not recommended."
+   ],
+   "evidence": [
+    "verified: RoR2.dll RuleCatalog.FindChoiceDef(string), FindRuleDef(string); RuleChoiceDef fields globalIndex, localIndex, globalName, ruleDef; RuleDef.globalIndex",
+    "verified: RoR2.dll PreGameRuleVoteController.FindForUser(NetworkUser), SetVote(int ruleIndex, int choiceValue), private static UpdateGameVotes()",
+    "verified: RoR2.dll PreGameController.ApplyChoice(int ruleChoiceIndex) returns bool [Server]; readOnlyRuleBook => networkRuleBookComponent.ruleBook; unlockedChoiceMask uses AnyUserHasUnlockable",
+    "verified: RoR2.dll NetworkSession.BeginRun(Run, RuleBook, ulong)",
+    "verified: https://github.com/KingEnderBrine/-RoR2-LobbyVotesSave README (keeps lobby votes across restarts)",
+    "inferred: SetVote's choiceValue is RuleChoiceDef.localIndex"
+   ]
+  },
+  {
+   "name": "D. Isolated arena: layered spawn suppression and scripted spawns",
+   "how_it_works": "Four layers of suppression, then scripted spawns.\nL1: CombatDirector.cvDirectorCombatDisable.SetBool(true) before the stage loads. CombatDirector.FixedUpdate then skips credits and Simulate, and SceneDirector.PopulateScene zeroes monsterCredit.\nL2: on SceneDirector.onPrePopulateSceneServer, set onPopulateCreditMultiplier=0 (and adjust interactableCredit) when the test wants an empty map.\nL3: a spawn gate, a Harmony prefix on DirectorCore.TrySpawnObject that refuses Monster-team requests RunPilot did not tag.\nL4: a sweeper on CharacterBody.onBodyStartGlobal that removes any untagged Monster body and logs an 'unexpected spawn' event. This catches ScriptedCombatEncounter, shrines and events.\nSpawns use new MasterSummon{masterPrefab=MasterCatalog.FindMasterPrefab('LemurianMaster'), position, rotation, teamIndexOverride=Monster, ignoreTeamMemberLimit=true, useAmbientLevel=true}.Perform() at absolute coordinates. That uses no RNG. Disable BaseAI to make a spawn braindead. When spawn-card logic is needed, use DirectorCore.instance.TrySpawnObject(new DirectorSpawnRequest(card, DirectPlacementRule, new Xoroshiro128Plus(Sspawn))). Items go straight into the inventory; droplets only when the pickup flow itself is under test.",
+   "pros": [
+    "Removes the largest run-to-run variance, director spawns. Enemy count, type and position become exact.",
+    "The unexpected-spawn log turns hidden spawn sources into test signal instead of flakes.",
+    "MasterSummon uses no RNG, and DirectorSpawnRequest takes our own seeded generator.",
+    "Works without DT, and the gate also covers modded spawners that go through DirectorCore."
+   ],
+   "cons": [
+    "The convar alone misses ScriptedCombatEncounter (no reference to the convar; it seeds from stageRng), Halcyon shrines, the Prime Meridian event and modded spawners. DT had to patch the shrine and Meridian cases.",
+    "With the combat director off, the teleporter boss never spawns. Since monstersCleared = !bossGroup.enabled, the event can finish bossless. Boss-drop tests must spawn the boss explicitly.",
+    "Killing strays after they start can fire on-kill effects. Prefer blocking at the gate.",
+    "Droplets bounce on physics, and the Command artifact turns them into command cubes."
+   ],
+   "evidence": [
+    "verified: RoR2.dll CombatDirector.cvDirectorCombatDisable (BoolConVar director_combat_disable, SenderMustBeServer|Cheat); FixedUpdate skips credits and Simulate when it is on; Awake rng = new Xoroshiro128Plus(Run.instance.stageRng.nextUint)",
+    "verified: RoR2.dll SceneDirector events onPrePopulateSceneServer and onPostPopulateSceneServer; onPopulateCreditMultiplier {get;set;}=1f; interactableCredit {get;set;}; PopulateScene zeroes monsterCredit when the convar is on and skips map spawns when hasSafeStart",
+    "verified: RoR2.dll CampDirector has 1 reference to cvDirectorCombatDisable; ScriptedCombatEncounter has 0 references and uses randomizeSeed ? Run.instance.stageRng.nextUlong : seed",
+    "verified: RoR2.dll TeleporterInteraction enables bossDirector and adds credit on charge; monstersCleared = !bossGroup.enabled; charging finishes when charge>=1 && monstersCleared",
+    "verified: RoR2.dll MasterSummon fields and Perform() returns CharacterMaster; DirectorSpawnRequest(SpawnCard, DirectorPlacementRule, Xoroshiro128Plus); DirectorCore.TrySpawnObject(DirectorSpawnRequest); MasterCatalog.FindMasterPrefab(string)",
+    "verified: DT CHANGELOG (no_enemies Halcyon and Meridian fix); DT Spawners.cs braindead destroys the BaseAI components",
+    "inferred: a bossless teleporter completion when the director is disabled (bossGroup enable path not read)"
+   ]
+  },
+  {
+   "name": "E. Lockstep time and roll control (determinism level L2, opt-in)",
+   "how_it_works": "Time: set Time.captureDeltaTime equal to the game's Time.fixedDeltaTime, so each rendered frame advances game time by exactly one fixed step whatever the real time. Cap speed with Application.targetFrameRate or QualitySettings.vSyncCount. Use timeScale only to freeze (0).\nRolls: a Harmony prefix on all four Util.CheckRoll and CheckRoll0To1 overloads, with modes passthrough, always, never and seeded (our own Xoroshiro128Plus from the test seed). Also save and restore UnityEngine.Random.state, or InitState, at test start.\nPhysics.autoSimulation=false with manual Physics.Simulate is an alternative, but it is unnecessary once captureDeltaTime fixes the step count.",
+   "pros": [
+    "Removes frame-time jitter: FixedUpdate count and every game-time timer become a function of frame count only.",
+    "Can run faster than real time for soak tests.",
+    "Forced rolls make proc and crit items testable with exact expected counts. Seeded mode keeps realistic odds and stays repeatable.",
+    "A Random.state snapshot gives every test the same starting state for the global RNG."
+   ],
+   "cons": [
+    "Game speed follows render speed. With vsync on his 165 and 240 Hz screens that is about 2.75x to 4x real time. Audio and real-time waits (WaitForSecondsRealtime, unscaledTime) drift from game time.",
+    "UnityEngine.Random is global; Unity internals and other mods also draw from it, so sequences shift when anything else consumes a value.",
+    "Patching CheckRoll changes balance, so the report must state the roll mode.",
+    "Still not bit-exact. PhysX Enhanced Determinism needs identical insertion order, and async loads and UNET loopback timing still vary."
+   ],
+   "evidence": [
+    "verified: https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Time-captureDeltaTime.html (game time advances by a fixed interval per frame regardless of real time; unscaled time unaffected)",
+    "verified: UnityEngine.CoreModule.dll Time.captureDeltaTime, captureFramerate, fixedDeltaTime, maximumDeltaTime, timeScale; Random.state and Random.InitState(int); Application.targetFrameRate; QualitySettings.vSyncCount",
+    "verified: UnityEngine.PhysicsModule.dll Physics.autoSimulation, Physics.Simulate(float)",
+    "verified: RoR2.dll Util.CheckRoll(float percentChance, float luck=0f, CharacterMaster effectOriginMaster=null), CheckRoll(float, CharacterMaster), and two CheckRoll0To1 overloads. CheckRoll draws UnityEngine.Random.Range(0,100).",
+    "verified: https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Random.html and Random.InitState.html (one global static generator; InitState for repeatability)",
+    "verified: https://docs.unity3d.com/2021.3/Documentation/Manual/class-PhysicsManager.html (Enhanced Determinism needs the same insertion order)",
+    "verified (community, 2019): https://steamcommunity.com/app/632360/discussions/0/1812044473317846712 (crits and procs roll from Unity RNG, not the world seed; chests repeat for a seed)",
+    "inferred: the actual RoR2 speed-up and audio behaviour under captureDeltaTime"
+   ]
+  },
+  {
+   "name": "F. Fixtures: declarative scenario specs vs ProperSave snapshots",
+   "how_it_works": "F1 (recommended): fixtures are option-B JSON specs kept in the repo. They are rebuilt from scratch in a few frames: seed, scene, Run.instance.stageClearCount (or run_set_stages_cleared), items, level, money and stopwatch. Checkpoints inside a test can snapshot game RNGs with the Xoroshiro128Plus copy constructor.\nF2 (later, for bug-report repro): ProperSave 3.1.4, which is in Default, already serializes the five run-level RNGs as Xoroshiro state0/state1: runRNG, nextStageRng, stageRngGenerator, loopRngGenerator and rerollStageRng. It also saves the rule book, run artifacts, player inventories, minions and team data. Loading such a save rebuilds a mid-run state.",
+   "pros": [
+    "F1 can be read in the HTML report, diffed, swept over parameters, does not depend on other mods, and writes no save files.",
+    "F2 can reproduce a real player's state, including RNG generator state, which a spec cannot capture from a bug report.",
+    "The copy constructor allows RNG checkpoints without reflection."
+   ],
+   "cons": [
+    "F1 cannot rebuild everything: minion state, shrine and portal flags, map state.",
+    "F2 depends on ProperSave's continue flow and file format. It writes and deletes save files, and saves only at stage start. Its programmatic load path is unverified."
+   ],
+   "evidence": [
+    "verified: https://github.com/KingEnderBrine/-RoR2-ProperSave ProperSave/SaveData/RunRngData.cs and ProperSave/Data/RngData.cs (state0/state1 for five run RNGs); file tree has InventoryData, RuleBookData, RunArtifactsData, TeamData, MinionData",
+    "verified: HGCSharpUtils.dll Xoroshiro128Plus(Xoroshiro128Plus other) copy constructor, ResetSeed(ulong), private state0/state1",
+    "verified: RoR2.dll Run.stageClearCount (public int) and the run_set_stages_cleared (Cheat) command",
+    "inferred: ProperSave's load API and its save-file side effects"
+   ]
+  },
+  {
+   "name": "G. Resetting between tests",
+   "how_it_works": "G1, in-place reset in one server call, for L1 tests:\n- TrueKill every non-player master\n- CleanInventory\n- set money and level\n- HealFraction(1), ResetSkills\n- clear buffs: SetBuffCount to 0, ClearTimedBuffs\n- TeleportBody to the pose\n- re-seed Random and the roll RNG\n- verify with a state hash\nG2, a fresh stage roll: Run.instance.AdvanceStage on the same SceneDef.\nG3, exact L0 repeat: run_end to the lobby (Run.OnDestroy -> HandlePostRunDestination), or QuickRestart-style destroy Run.instance.gameObject and wait for PreGameController.instance. Then re-apply the spec and start.\nG4: restart the process for suites that need a cold, clean state.",
+   "pros": [
+    "G1 takes about one frame, so a suite of dozens of item checks stays inside one run. Wildborn's per-section stop / kill_all / revive recipe already proves the idea.",
+    "G3 is the only way to repeat the same seeded stage roll, because stage RNG is drawn from the run-level generator.",
+    "Matching the reset depth to the determinism level keeps suites fast."
+   ],
+   "cons": [
+    "G1 can leak buffs, DoTs, deployables, temporary items, cooldowns and minions; the state hash must cover them.",
+    "G3 costs a full scene load (long on Default). Run.OnDestroy also saves user profiles, so that save must stay blocked.",
+    "G2 does not reproduce the first roll."
+   ],
+   "evidence": [
+    "verified: RoR2.dll Run.OnDestroy -> HandlePostRunDestination() -> ServerChangeScene('lobby'), and it calls PlatformSystems.saveSystem.SaveLoggedInUserProfiles(); the run_end command",
+    "verified: https://github.com/Maceris/quick-restart/blob/master/BoothUtil.cs (destroys Run.instance.gameObject, waits for PreGameController.instance, invokes StartRun)",
+    "verified: RoR2.dll Inventory.CleanInventory(); HealthComponent.HealFraction(float, ProcChainMask); SkillLocator.ResetSkills(); CharacterBody.SetBuffCount(BuffIndex,int), ClearTimedBuffs(BuffIndex|BuffDef); TeleportHelper.TeleportBody(CharacterBody, Vector3); CharacterMaster.TrueKill()",
+    "verified: section reset in %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_bot.py: ['stop','cmd kill_all','try revive','cmd wildborn_hurt 1','wait 0.5']"
+   ]
+  }
+ ],
+ "recommendation": "Build option B as RunPilot's scenario.apply and scenario.reset, with C1 votes for rules, D isolation, and G1 and G3 resets. Ship E (lockstep time plus roll control) as an opt-in L2 flag. Use F1 JSON specs as fixtures, and add ProperSave import later only to reproduce bug reports.\n\nDeterminism levels (recorded in every report):\n- L0, seeded: one master seed S feeds PreGameController.runSeed, RoR2Application.rng.ResetSeed, UnityEngine.Random.InitState and the autopilot RNG. Survivor, rules and first scene are fixed (run_scene_override, stage1_pod 0). Same stage roll only on the same content set (same mods, versions, unlocks, DLC); combat varies.\n- L1, isolated arena (default for item and mod tests): L0 plus:\n  - the director off before the stage populates, with the spawn gate and the unexpected-spawn sweeper\n  - optionally zero interactable credit\n  - difficulty pinned: SetForcePauseRunStopwatch(true) and SetRunStopwatch(t)\n  - fixed level, pose, inventory and money\n  - master-level god mode (it survives respawn), or a buddha hook (NonLethal) when on-hurt items must fire\n  - enemies only via MasterSummon at absolute coordinates, braindead for damage-number tests\n  Stats and on-equip behaviour become exact; combat comes close.\n- L2, lockstep: L1 plus captureDeltaTime = fixedDeltaTime, a frame cap, a per-test Random.state reset and a CheckRoll mode. Best achievable, still not bit-exact.\n\nPhase order. Every gate has a timeout and returns a typed MCP error (isError):\n1. title, then transition_command 'gamemode ClassicRun; host 0;'\n2. gate on PreGameController.instance, the local NetworkUser and isInSinglePlayer\n3. seeds and convars\n4. CallCmdSetBodyPreference, with read-back\n5. SetVote for each choice, with read-back from readOnlyRuleBook\n6. StartLaunch\n7. gate on Run.onRunStartGlobal and assert Run.instance.seed\n8. gate on Stage.onServerStageBegin plus the player's CharacterBody.onBodyStartGlobal with currentVehicle==null\n9. normalize, then spawn\n10. return {ready, manifest, stateHash}\n\nRefuse any scenario mutation when RoR2Application.isInSinglePlayer is false, so the harness never cheats in a friend's lobby.\n\nKeeping tests robust:\n- Assert only what the level guarantees.\n- Read expected values from the game at runtime instead of hard-coding them.\n- Use before/after deltas and tolerance bands.\n- Write 'eventually' predicates in game time (Run.FixedTimeStamp) with timeouts.\n- Test proc items with forced rolls, or with N trials and binomial bounds.\n- Retry a failed test once on a fresh G3 run and mark it flaky if the retry passes.\n- On failure, capture a screenshot, the log tail and a state dump.\n- If the manifests differ (plugin hash, build, unlocks), report the result as not comparable, never as failed.\n\nWildborn, keep:\n- the CLI flag gate (plugin inert without it)\n- all five save and achievement Harmony skips, plus the before/after save hashes and config backup/restore\n- pid ownership\n- input injection (PollButtonInput prefix, Update postfix, isUIFocused)\n- batch ids and 'try' steps\n- the host-0 transition_command start\n- CallCmdSetBodyPreference (never UserProfile.SetSurvivorPreference or loadout_set_skill_variant, which write the profile)\n\nWildborn, change:\n- fixed sleeps become event gates\n- add the master seed; today only autoplay is seeded, else Environment.TickCount\n- 'next_stage golemplains' after a random stage 1 becomes run_scene_override plus stage1_pod 0; pin golemplains vs golemplains2 explicitly\n- no_enemies after run start becomes the convar set before populate, plus the gate and sweeper\n- spawn_ai and create_pickup become MasterSummon at coordinates and GiveItemPermanent\n- DT becomes optional; detect it and fall back to SubmitCmd only for extras\n- the per-section reset becomes a server-side reset() with a state-hash check\n- log scraping becomes structured results\n- file IPC becomes the token HTTP API\n\nManifest in every report:\n- RoR2Application.GetBuildId(), Application.unityVersion, profile name\n- Chainloader.PluginInfos (GUID and version list plus a hash), and any interfering plugins found\n- all four seeds\n- scene cachedName, stageClearCount, rule choice globalNames, stopwatch\n- determinism level, time mode, roll mode\n- unexpected spawns\n\nRun L1 and higher suites in a test profile cloned from Default without StartInBazaar, StartBonusMod, LobbyVotesSave, ProperSave, AutoBuyShop and AutoSprint. When testing in Default itself, flag the run as contaminated.",
+ "key_members": [
+  "RoR2.Console.instance; void SubmitCmd(NetworkUser sender, string cmd, bool recordSubmit=false); BaseConVar FindConVar(string name) (verified)",
+  "RoR2.ConVar.BaseConVar: abstract void SetString(string), void AttemptSetString(string), string GetString(); BoolConVar.SetBool(bool) and bool value; StringConVar.SetString(string) (verified)",
+  "Commands: pregame_start_run, pregame_set_rule_choice, rules_list_choices, rules_dump, run_end, run_print_seed, run_set_stages_cleared (Cheat), run_prevent_gameover (Cheat), transition_command (verified). 'gamemode ClassicRun; host 0;' as the title Singleplayer wiring is inferred.",
+  "NetworkManagerSystemSteam host path: NetworkServer.dontListen = !desiredHost.hostingParameters.listen; static bool RoR2Application.isInSinglePlayer (verified)",
+  "RoR2.PreGameController: static instance; public ulong runSeed; public bool ApplyChoice(int ruleChoiceIndex) [Server]; public void StartLaunch(); private void StartRun(); public RuleBook readOnlyRuleBook; static readonly SeedConVar overrideRunSeed ('override_run_seed', Cheat, used once in ResolveChoiceMask) (verified)",
+  "PreGameController.GameModeConVar 'gamemode' (default ClassicRun) -> GameModeCatalog.FindGameModePrefabComponent(string) returns Run (verified)",
+  "RoR2.NetworkSession.instance.BeginRun(Run runPrefabComponent, RuleBook ruleBook, ulong seed) (verified)",
+  "RoR2.NetworkUser: static event NetworkUserGenericDelegate onPostNetworkUserStart; BodyIndex bodyIndexPreference (SyncVar); void CallCmdSetBodyPreference(BodyIndex) (verified)",
+  "BodyCatalog.FindBodyIndex(string) and FindBodyIndexCaseInsensitive(string); SurvivorCatalog.FindSurvivorDef(string) and GetBodyIndexFromSurvivorIndex(SurvivorIndex) (verified)",
+  "RoR2.RuleCatalog.FindChoiceDef(string) returns RuleChoiceDef{globalIndex, localIndex, globalName, ruleDef}; FindRuleDef(string) returns RuleDef{globalIndex}. Choice names: Difficulty.Easy|Normal|Hard|Eclipse1..8, Artifacts.<name>.On/Off, Items.<name>, Equipment.<name>, Expansions.<name>, Misc.StageOrder.Normal/Random, Misc.StartingMoney, Misc.KeepMoneyBetweenStages (verified)",
+  "RoR2.PreGameRuleVoteController.FindForUser(NetworkUser); void SetVote(int ruleIndex, int choiceValue); private static void UpdateGameVotes() (verified)",
+  "RoR2.RoR2Application: public static readonly Xoroshiro128Plus rng (seeded from DateTime.UtcNow.Ticks); public static string GetBuildId() (verified)",
+  "Xoroshiro128Plus (HGCSharpUtils.dll, global namespace): ctor(ulong), ctor(Xoroshiro128Plus other), void ResetSeed(ulong), nextUlong, nextUint, nextNormalizedFloat, RangeFloat, RangeInt, NextElementUniform; private state0/state1 (verified)",
+  "RoR2.Run: ulong seed {get;set} (logs 'Run Seed:'); protected virtual void Start(); virtual ulong GenerateSeedForNewRun() returns RoR2Application.rng.nextUlong; private GenerateStageRNG() (verified)",
+  "Run RNG fields: runRNG, nextStageRng, stageRngGenerator, rerollStageRng, loopRngGenerator, then per stage stageRng, bossRewardRng, treasureRng, spawnRng, randomSurvivorOnRespawnRng (verified)",
+  "Run: public int stageClearCount; public SceneDef nextStageScene; virtual void AdvanceStage(SceneDef); void PickNextStageScene(WeightedSelection<SceneDef>); static event Action<Run> onRunStartGlobal; float fixedTime and time; Run.FixedTimeStamp.now (verified)",
+  "Run stopwatch: float GetRunStopwatch(); GetEffectiveRunStopwatch() => OverrideDifficultyArgs.timeOverride ?? GetRunStopwatch(); [Server] void SetRunStopwatch(float); void SetForcePauseRunStopwatch(bool); ShouldUpdateRunStopwatch() true only in Stage and TimedIntermission scenes (verified)",
+  "StringConVar run_scene_override (Cheat; read only in Run.Start); BoolConVar stage1_pod (Cheat, default 1; checked by Stage.usePod with Run.spawnWithPod = stageClearCount==0) (verified)",
+  "RoR2.SceneCatalog: allStageSceneDefs, FindSceneDef(string), GetSceneDefFromSceneName(string), GetSceneDefForCurrentScene(), mostRecentSceneDef. Indices come from an ordinal sort of cachedName, so store names, never indices (verified).",
+  "SceneDef fields: cachedName, baseSceneName, sceneType, stageOrder, hasSafeStart, validForRandomSelection, preventStageAdvanceCounter, destinationsGroup (verified)",
+  "Scene cachedNames from the Addressables catalog (strings verified; sceneType per scene not verified).\n- base: golemplains, golemplains2, blackbeach, blackbeach2, wispgraveyard, foggyswamp, goolake, frozenwall, dampcavesimple, rootjungle, shipgraveyard, skymeadow, moon2, bazaar, arena, goldshores, limbo, mysteryspace, artifactworld\n- DLC1: snowyforest, ancientloft, sulfurpools, voidstage, voidraid, it* (Simulacrum), infinitetowerworld\n- DLC2: village, villagenight, lakes, lakesnight, habitat, habitatfall, lemuriantemple, helminthroost, meridian, artifactworld01-03\n- DLC3: computationalexchange, conduitcanyon, ironalluvium, ironalluvium2, nest, repurposedcrater, solusweb, solutionalhaunt\n- DLC4 / 1.5: fungal, mire, sanctum, ultima, champrush, artreview, sad1, soul1, surv2",
+  "RoR2.SceneExitController: bool useRunNextStageScene; void Begin(); static bool isRunning; static events onBeginExit and onFinishExit. It ends in Stage.instance.BeginAdvanceStage(SceneDef), which waits 0.75 s (verified).",
+  "RoR2.Stage: static instance; static event Action<Stage> onServerStageBegin and onStageStartGlobal; GetPlayerSpawnTransform(); RespawnCharacter(CharacterMaster) (verified)",
+  "RoR2.CombatDirector: static BoolConVar cvDirectorCombatDisable; monsterCredit; instancesList; SpendAllCreditsOnMapSpawns; StartManualMonsterWave; rng seeded from Run.instance.stageRng.nextUint in Awake (verified)",
+  "RoR2.SceneDirector: static events onPrePopulateSceneServer, onPrePopulateMonstersSceneServer, onPostPopulateSceneServer, onGenerateInteractableCardSelection, onPreGeneratePlayerSpawnPointsServer; float onPopulateCreditMultiplier {get;set;}; int interactableCredit {get;set;} (verified)",
+  "RoR2.ScriptedCombatEncounter: ulong seed; bool randomizeSeed; bool spawnOnStart; void BeginEncounter(); hasSpawnedServer. It ignores director_combat_disable (verified).",
+  "RoR2.TeleporterInteraction: bossDirector, bossGroup, isCharged, chargeFraction; private monstersCleared = !bossGroup.enabled (verified)",
+  "RoR2.MasterSummon{masterPrefab, position, rotation, teamIndexOverride, ignoreTeamMemberLimit, useAmbientLevel, preSpawnSetupCallback, loadout, inventoryToCopy}.Perform() returns CharacterMaster and uses no RNG (verified)",
+  "MasterCatalog.FindMasterPrefab(string) and GetMasterPrefab(MasterIndex); DirectorSpawnRequest(SpawnCard, DirectorPlacementRule, Xoroshiro128Plus){teamIndexOverride, ignoreTeamMemberLimit, summonerBodyObject, onSpawnedServer}; DirectorCore.instance.TrySpawnObject(DirectorSpawnRequest) returns GameObject (verified)",
+  "TeleportHelper.TeleportBody(CharacterBody, Vector3 targetFootPosition[, bool forceOutOfVehicle]) and TeleportBody(TeleportBodyArgs) (verified)",
+  "RoR2.HealthComponent: bool godMode {get;set;} (TakeDamageProcess returns early, so no damage events fire); float Heal(float, ProcChainMask, bool nonRegen=true); float HealFraction(float, ProcChainMask). NonLethal damage keeps health at 1 or more (verified).",
+  "RoR2.CharacterMaster: private bool godMode, re-applied by private UpdateBodyGodMode() in OnBodyStart; uint money {get;set}; GiveMoney(uint, bool bypassStatManager); GiveExperience(ulong); Respawn(Vector3, Quaternion, bool wasRevivedMidStage=false); SetLoadoutServer(Loadout); TrueKill(); static readOnlyInstancesList (verified)",
+  "TeamManager.instance: SetTeamLevel(TeamIndex, uint), GetTeamLevel(TeamIndex), GiveTeamExperience(TeamIndex, ulong), GiveTeamMoney(TeamIndex, uint[, bool]) (verified)",
+  "RoR2.Inventory [Server]: GiveItemPermanent(ItemIndex|ItemDef, int); GiveItemTemp(ItemIndex, float); RemoveItemPermanent; RemoveItemTemp; GiveItemString(string, int) -> GiveItemPermanent(ItemCatalog.FindItemIndex); GiveEquipmentString; SetEquipmentIndex; CleanInventory(); ResetItemPermanent; GetItemCountEffective and GetItemCountPermanent. GiveItem(ItemIndex,int) and RemoveItem are [Obsolete] wrappers (verified).",
+  "ItemCatalog.FindItemIndex(string); PickupCatalog.FindPickupIndex(string|ItemIndex|ItemTier|EquipmentIndex|ArtifactIndex); ArtifactCatalog.FindArtifactDef(string) and FindArtifactIndex(string) (verified)",
+  "PickupDropletController.CreatePickupDroplet(GenericPickupController.CreatePickupInfo, Vector3 position, Vector3 velocity) is the current overload; also (UniquePickup, Vector3, Vector3, bool isDuplicated[, bool isRecycled]); the PickupIndex overload is [Obsolete] (verified)",
+  "RunArtifactManager.instance: public void SetArtifactEnabledServer(ArtifactDef, bool) [Server]; IsArtifactEnabled(ArtifactDef|ArtifactIndex). SetArtifactEnabled is private; DT reaches it through a publicized assembly (verified).",
+  "RoR2.CharacterBody: static event Action<CharacterBody> onBodyStartGlobal; isPlayerControlled; master; footPosition; currentVehicle; SetBuffCount(BuffIndex,int); RemoveBuff(BuffIndex); ClearTimedBuffs(BuffIndex|BuffDef). Also SkillLocator.ResetSkills() and ApplyAmmoPack() (verified).",
+  "Util.CheckRoll(float percentChance, float luck=0f, CharacterMaster effectOriginMaster=null); CheckRoll(float, CharacterMaster); CheckRoll0To1 x2; all use UnityEngine.Random (verified)",
+  "Convars timescale and timestep (Cheat) set Time.timeScale and Time.fixedDeltaTime (EngineConVars). PauseStopController sets timeScale 0 on pause and restores _oldTimeScale on unpause (verified).",
+  "OverrideDifficultyArgs (MonoBehaviour): timeOverrideValue and stageClearCountOverrideValue, copied to the statics timeOverride and stageClearCountOverride in OnEnable (verified)",
+  "UnityEngine: Time.captureDeltaTime, captureFramerate, fixedDeltaTime, maximumDeltaTime, timeScale; Random.InitState(int) and Random.state; Application.targetFrameRate, runInBackground, unityVersion; QualitySettings.vSyncCount; Physics.autoSimulation and Physics.Simulate(float) (verified in the 2021.3 module DLLs)",
+  "BepInEx.Bootstrap.Chainloader.PluginInfos (Dictionary<string, PluginInfo>) and DependencyErrors, for the manifest and interfering-mod detection (verified, BepInEx.dll)",
+  "DebugToolkit 3.24.2 commands (verified from source):\n- seed: runSeed plus an Awake hook\n- no_enemies: convar plus a monsterCredit hook\n- no_interactables: onPopulateCreditMultiplier=0\n- god: master godMode\n- buddha: NonLethal hook\n- time_scale: Time.timeScale plus an RPC\n- stop_timer: SetForcePauseRunStopwatch\n- fixed_time: SetRunStopwatch\n- next_stage: AdvanceStage\n- reload_stage: ServerChangeScene\n- set_artifact, set_difficulty: mid-run\n- spawn_ai: RoR2Application.rng\n- random_items: UnityEngine.Random\n- create_pickup: CreatePickupInfo, velocity aim*30\n- prevent_profile_writing: blocks only SaveSystem.Save"
+ ],
+ "risks": [
+  "Patch drift: game updates change the members the harness patches or reflects (DT's RunCmd hook broke at 1.5.1). On startup, self-test every Harmony target and reflected member and report failures in the manifest.",
+  "Save and unlock leaks: Run.OnDestroy calls SaveLoggedInUserProfiles; UserProfile.SetSurvivorPreference and loadout_set_skill_variant write the profile; god-mode runs can earn achievements and stats. Keep Wildborn's five save and achievement skips and its before/after save hashes.",
+  "Run-shaping mods in Default can silently change the setup:\n- StartInBazaar: Bazaar first, withholds money\n- StartBonusMod: items and gold at start\n- LobbyVotesSave: restores votes\n- ProperSave: autosave and continue\n- AutoBuyShop, AutoSprint\nDetect them with Chainloader.PluginInfos and test in a cloned profile.",
+  "Content-set dependence: the same seed with different mods, versions, unlocks or DLC gives different catalogs, drop tables (unlockedChoiceMask) and stage rolls, and scene indices shift. Store names, never indices, and compare only runs with equal manifests.",
+  "Gaps in director suppression: ScriptedCombatEncounter, Halcyon shrines, the Prime Meridian event and modded spawners still spawn enemies, and the teleporter boss goes missing. Needs the spawn gate, the sweeper and explicit boss spawns.",
+  "UnityEngine.Random is global and shared with Unity and every mod, so seeding only holds until something else draws. Procs, crits, BaseAI timers and the NPC respawn node pick stay noisy without roll control.",
+  "timeScale interference: on unpause, PauseStopController restores _oldTimeScale over a test's value. At timeScale 0, FixedUpdate and WaitForSeconds stop, so harness waits must use real time while frozen.",
+  "captureDeltaTime ties game speed to render speed (with vsync at 165 or 240 Hz, about 2.75x to 4x). Audio and real-time timers drift, and UNET loopback behaviour is unverified.",
+  "Rule races: UpdateGameVotes reverts direct ApplyChoice calls, and LobbyVotesSave may re-apply old votes after ours. Always read rules back before starting.",
+  "Mid-run artifact or difficulty changes skip run-start hooks. Command converts droplets, and Sacrifice and Swarms change spawns and drops.",
+  "Long loads with about 190 mods: gates need timeouts of minutes plus progress reporting, and a hung load must fail the test, not hang the bridge.",
+  "Cheat convars set from code bypass the cheats gate. That is fine offline, but the harness must refuse mutations when isInSinglePlayer is false.",
+  "Private-member access (CharacterMaster.godMode, SetArtifactEnabled, StartRun) is the most fragile part. Prefer the public alternatives: HealthComponent.godMode re-applied per body, SetArtifactEnabledServer, StartLaunch.",
+  "An in-place reset (G1) can leak buffs, DoTs, deployables, temporary items, cooldowns and minions. The state hash must include them.",
+  "Physics and AI flakes persist even at L2. Never assert exact trajectories; use retries and mark flaky tests."
+ ],
+ "open_questions": [
+  "With the same seed, scene and content set, are interactable positions, types and chest contents identical across two cold launches of Default? Compare a hash taken at SceneDirector.onPostPopulateSceneServer.",
+  "With about 190 mods, is the CombatDirector/SceneDirector Awake and Start order stable, so that stageRng draws repeat?",
+  "Does StartInBazaar override run_scene_override? Does StartBonusMod grant its items before or after Stage.onServerStageBegin, so that normalize removes them?",
+  "Does LobbyVotesSave re-apply saved votes after our SetVote calls, and how long does readOnlyRuleBook take to reflect a vote?",
+  "With stage1_pod 0 and run_scene_override, does the player body start before or after onServerStageBegin, and is currentVehicle null right away?",
+  "Does captureDeltaTime run cleanly on the UNET local host (no timeouts or desync)? What real speed results at his refresh rates, and what happens to audio?",
+  "Which 1.5 scenes (fungal, mire, sanctum, ultima, champrush, artreview, sad1, soul1, surv2) are standard stages? Read sceneType, stageOrder and validForRandomSelection from SceneCatalog.allStageSceneDefs in game.",
+  "Do SetForcePauseRunStopwatch(true) and SetRunStopwatch keep difficulty pinned across a stage change, or is an OverrideDifficultyArgs component needed, and does that component survive scene loads?",
+  "Does SetArtifactEnabledServer mid-run fully apply Command, Swarms and Sacrifice, or must artifacts be set as pre-run rules?",
+  "Can a ProperSave save be loaded from code as a fixture, and which files does loading write or delete?",
+  "In an idle arena, does UnityEngine.Random.InitState at test start make the CheckRoll sequence repeat without roll control?",
+  "How long do cold-start timings take on Default (process start to title, lobby to stage ready)? Needed to size the gate timeouts.",
+  "Does setting CharacterMaster.godMode by reflection reach the current body at once, or only at the next body start?",
+  "Does GiveItemPermanent work for items that are locked on the Steam profile? From the code it should."
+ ],
+ "sources": [
+  "RoR2.dll (installed build, Risk of Rain 2_Data/Managed). Types: Run, PreGameController, NetworkSession, RoR2Application, Console, ConVar.BaseConVar/BoolConVar/StringConVar, CombatDirector, SceneDirector, CampDirector, ScriptedCombatEncounter, SceneCatalog, SceneDef, SceneExitController, Stage, TeleporterInteraction, NetworkManagerSystemSteam, NetworkUser, PlayerCharacterMasterController, SurvivorCatalog, BodyCatalog, RuleCatalog, RuleDef, RuleChoiceDef, PreGameRuleVoteController, GameModeCatalog, HealthComponent, CharacterMaster, CharacterBody, SkillLocator, TeamManager, Inventory, ItemCatalog, PickupCatalog, ArtifactCatalog, RunArtifactManager, PickupDropletController, MasterSummon, MasterCatalog, DirectorCore, TeleportHelper, EngineConVars, PauseStopController, Util, BaseAI, UserProfile",
+  "HGCSharpUtils.dll: Xoroshiro128Plus",
+  "UnityEngine.CoreModule.dll (Time, Random, Application, QualitySettings) and UnityEngine.PhysicsModule.dll (Physics); Unity 2021.3.45f2 per globalgamemanagers and UnityPlayer.dll",
+  "BepInEx.dll (profile Default): BepInEx.Bootstrap.Chainloader",
+  "https://github.com/harbingerofme/DebugToolkit (Code/DT-Commands/CurrentRun.cs, Spawners.cs, Items.cs, PlayerCommands.cs, Profile.cs, Money.cs, Code/Hooks.cs; commits 093f362 and c4cfa46)",
+  "Local DebugToolkit 3.24.2 README.md and CHANGELOG.md: %APPDATA%\\Thunderstore Mod Manager\\DataFolder\\RiskOfRain2\\profiles\\Default\\BepInEx\\plugins\\IHarbHD-DebugToolkit",
+  "https://github.com/KingEnderBrine/-RoR2-ProperSave (ProperSave/SaveData/RunRngData.cs, ProperSave/Data/RngData.cs, repo tree)",
+  "https://github.com/Maceris/quick-restart/blob/master/BoothUtil.cs",
+  "https://github.com/KingEnderBrine/-RoR2-LobbyVotesSave",
+  "https://github.com/Deflaktor/ServerSideModsCollection (StartBonusMod manifest)",
+  "Local READMEs and manifests in profile Default: MagnusMagnuson-StartInBazaar 0.2.2, KingEnderBrine-LobbyVotesSave 1.3.0, Def-StartBonusMod 3.2.0, KingEnderBrine-ProperSave 3.1.4",
+  "https://thunderstore.io/c/riskofrain2/p/Rainflayer/Rainflayer/ (prior art: game state over local TCP 7777, InputBank/CameraRig hooks; no setup or seed features)",
+  "https://steamcommunity.com/app/632360/discussions/0/1812044473317846712 (community 2019: chests repeat per seed; procs and crits use Unity RNG)",
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Time-captureDeltaTime.html",
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Time-timeScale.html",
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Random.html",
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Random.InitState.html",
+  "https://docs.unity3d.com/2021.3/Documentation/Manual/class-PhysicsManager.html",
+  "https://modelcontextprotocol.io/specification/2025-06-18/server/tools",
+  "https://mp1st.com/title-updates-and-patches/risk-of-rain-2-hallowed-concepts-update-released-via-patch-1-21-1-005-001",
+  "https://support.2k.com/hc/en-us/articles/46614659423891-Risk-of-Rain-2-Alloyed-Collective-and-Patch-Notes-November-18-2025 (search result only)",
+  "https://risk-of-thunder.github.io/R2Wiki/Mod-Creation/Developer-Reference/Scene-Names/ (outdated: no DLC3 or DLC4 scenes)",
+  "Wildborn: %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\mod\\WildbornBot\\Bot.cs, %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_bot.py, %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_mcp.py, %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_checks.txt",
+  "Scratch decompiles: %USERPROFILE%\\AppData\\Local\\Temp\\claude\\s\\567869960821\\scratchpad\\research\\deterministic-setup\\"
+ ]
+}

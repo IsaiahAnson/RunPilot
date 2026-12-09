@@ -1,0 +1,277 @@
+{
+ "topic": "RunPilot: exposing an in-game Risk of Rain 2 test-and-play plugin (RoR2 1.5.x, Unity 2021.3 Mono, BepInEx 5) to Claude Code as an MCP server. Covers the process split, SDK choice, tool set, long autopilot runs, assertions and reports, the output budget, and what to reuse from Wildborn.",
+ "options": [
+  {
+   "name": "A. Out-of-process Python bridge (mcp 2.3 MCPServer over stdio) plus an in-game loopback HTTP control API [RECOMMENDED]",
+   "how_it_works": "The BepInEx plugin runs System.Net.HttpListener on 127.0.0.1 at a free port. It writes <profile>/BepInEx/runpilot/session.json with {port, token, pid, build, profile}. Each request needs the bearer token; mutating calls also need a controller lease. Game work is queued and run on the main thread from RoR2Application.onUpdate. Each Claude session starts its own Python MCPServer, with its own venv, over stdio. The bridge launches the game through steam.exe -applaunch, finds session.json, forwards tool calls as JSON-RPC, writes the files (trace, frames, report HTML) and returns compact text.",
+   "pros": [
+    "The bridge and its tools stay up while the game is closed or crashed, so game_launch and game_status always work (inferred).",
+    "Steam starts the game, so it is outside the bridge's process tree. On Windows, Claude Code kills the server's process tree 300 ms after closing stdin, and that kill cannot reach the game (verified).",
+    "Uses the stack his RoR2 and MCP tools already use (wildborn_mcp.py, reason_bg_mcp.py), so there is no new toolchain (verified local files).",
+    "The Python SDK v2 answers server/discover over stdio and still serves legacy initialize clients. Plain def tools run in threads, so status, stop and observe still answer during a long call. Progress and cancellation are built in (verified).",
+    "The plugin API is plain HTTP+JSON, so curl or pytest can drive it without MCP (inferred).",
+    "The plugin acts as the server and the bridge finds it through session.json. That fits here, where every Claude session spawns its own bridge and they share one game (inferred)."
+   ],
+   "cons": [
+    "The Python SDK has no MCP Tasks extension yet, so long runs use explicit handles and long-polling (verified).",
+    "The installed mcp is 1.26.0. v2 removed FastMCP, and importing it raises ModuleNotFoundError, so upgrading the shared install would break reason_bg_mcp.py. The bridge needs its own venv (verified).",
+    "There are two processes plus a token and lease protocol to maintain (inferred)."
+   ],
+   "evidence": [
+    "verified: https://modelcontextprotocol.io/specification/2026-07-28/server/discover says servers MUST implement server/discover, and DiscoverResult carries instructions",
+    "verified: python-sdk docs/protocol-versions.md says 'MCPServer answers server/discover on every transport', stdio included; docs/run/legacy-clients.md says handshake-era clients are still served",
+    "verified: python-sdk docs/servers/tools.md says a plain def tool runs in a thread and never blocks the server, and lists the read_only_hint, idempotent_hint, destructive_hint and open_world_hint annotations",
+    "verified: python-sdk docs/handlers/progress.md (await ctx.report_progress) and docs/handlers/cancellation.md (the handler is cancelled; sync tools call anyio.from_thread.check_cancelled())",
+    "verified: python-sdk src/mcp/server/fastmcp.py reads 'Removed in mcp 2: FastMCP is now MCPServer'; local Python 3.14.3 has mcp 1.26.0, which %USERPROFILE%/.claude/skills/reason/mcp/reason_bg_mcp.py uses",
+    "verified: https://code.claude.com/docs/en/mcp says that on Windows (v2.1.296+) Claude Code closes stdin, then ends the server's process tree 300 ms later",
+    "verified: %USERPROFILE%/Projects/wildborn-worktrees/readme/tools/wildborn_bot.py launches with steam.exe -applaunch 632360 --doorstop-enabled true --doorstop-target-assembly <BepInEx>/core/BepInEx.Preloader.dll",
+    "verified: the game's Managed/System.dll has System.Net.HttpListener with Prefixes, Start(), GetContextAsync() and BeginGetContext()",
+    "verified: balatrobot docs/api.md (in-game JSON-RPC over HTTP on 127.0.0.1:12346, full state on every call) and Rainflayer docs/PROTOCOL.md (NDJSON over TCP on 127.0.0.1:7777, main-thread queue) both split an in-game API from an external brain"
+   ]
+  },
+  {
+   "name": "B. Out-of-process C# bridge (.NET 10, ModelContextProtocol 2.4.1 + Extensions.Tasks)",
+   "how_it_works": "Same plugin API as A. The bridge is a .NET console app with [McpServerTool] methods and .WithTasks(new InMemoryMcpTaskStore()). An autopilot run can be returned as an MCP task, which Claude Code polls with tasks/get. The bridge and plugin share request and response types.",
+   "pros": [
+    "Native MCP Tasks: Claude Code 2.1.304+ polls them and sends tasks/cancel when the user stops the task (verified).",
+    "The plugin and bridge use one language and share types (inferred).",
+    "The 2.x SDK is aligned with spec 2026-07-28 (verified)."
+   ],
+   "cons": [
+    "Only the .NET 6.0.428 SDK is installed; this needs the .NET 8 or 10 SDK (verified locally).",
+    "A task shows the model nothing until it finishes (only its statusMessage appears in /tasks), so mid-run events still need a status tool (inferred from the Claude Code docs).",
+    "A server may answer with a task only when the request carries the tasks extension; otherwise the call fails with 'Unsupported result type task' (verified)."
+   ],
+   "evidence": [
+    "verified: https://github.com/modelcontextprotocol/csharp-sdk/releases shows v2.4.1 (2026-12-04), 2.0.0 aligned with 2026-07-28, ModelContextProtocol.Extensions.Tasks with .WithTasks(new InMemoryMcpTaskStore()), and McpTasksOptions.ExecutionModeSelector (Never|Optional|Required)",
+    "verified: https://code.claude.com/docs/en/mcp says Tasks need Claude Code 2.1.304+ on the 2026-07-28 runtime; tasks/get polling is clamped to 250-30000 ms (default 2000); tasks/cancel is sent on stop but not on exit",
+    "verified locally: the only installed .NET SDK is 6.0.428"
+   ]
+  },
+  {
+   "name": "C. Out-of-process TypeScript bridge (@modelcontextprotocol/server 2.5)",
+   "how_it_works": "A Node bridge using the same plugin API. TS SDK 2.5 serves tasks/get and tasks/cancel on 2026-07-28.",
+   "pros": [
+    "Supports Tasks (verified).",
+    "Claude Code's own v2 MCP runtime is built on TS SDK 2.0 (verified).",
+    "The Claude Code channel examples are written in TS (verified)."
+   ],
+   "cons": [
+    "This would be a new stack for this project; all his RoR2 tooling is Python (verified local).",
+    "On Windows, npx is a .cmd file and needs a cmd /c wrapper; calling node.exe directly avoids that (inferred from community guides)."
+   ],
+   "evidence": [
+    "verified: https://github.com/modelcontextprotocol/typescript-sdk/releases shows v2.5.0 (2026-12-08) with split packages server, client, core and server-legacy; tasks/get and tasks/cancel on 2026-07-28 (#2599); it adds a text block when a result has only structuredContent",
+    "verified: https://code.claude.com/docs/en/mcp says the v2 runtime uses TS SDK 2.0 (MCP_SDK_GENERATION)",
+    "inferred: https://dev.to/ratamaha/claude-code-mcp-server-setup-on-windows-4clo says npx needs cmd /c on native Windows"
+   ]
+  },
+  {
+   "name": "D. MCP server hosted inside the game (the plugin speaks Streamable HTTP MCP itself)",
+   "how_it_works": "The plugin embeds an MCP SDK, or hand-written JSON-RPC, and Claude Code connects with -t http to 127.0.0.1.",
+   "pros": [
+    "One process with no bridge and the lowest latency (inferred)."
+   ],
+   "cons": [
+    "The tools disappear whenever the game is closed, crashes or restarts, and nothing is left to launch it (inferred).",
+    "Bringing System.Text.Json and Microsoft.Extensions.* into a Mono process shared with about 190 mods risks version conflicts (inferred).",
+    "Discover, version negotiation, progress and cancellation would all have to be rebuilt within Unity's main-thread limits (inferred).",
+    "The HTTP idle timeout is 5 min, against 30 min for stdio (verified)."
+   ],
+   "evidence": [
+    "verified: https://code.claude.com/docs/en/mcp gives CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT as 30 min for stdio and 5 min for HTTP",
+    "verified: https://github.com/IvanMurzak/Unity-MCP: even in runtime mode (UNITY_MCP_RUNTIME), the MCP server runs outside the game and the plugin connects out to it with retries",
+    "inferred: assembly conflicts from SDK dependencies inside the shared modded Mono domain"
+   ]
+  },
+  {
+   "name": "E. Keep wildborn_mcp.py's style (raw stdlib JSON-RPC) and extend it",
+   "how_it_works": "Add the new tools to the existing hand-written stdio loop.",
+   "pros": [
+    "It already works and is registered, with no dependencies (verified)."
+   ],
+   "cons": [
+    "It is single-threaded: a 300 s act blocks cancel, look and stop until the act returns (verified code).",
+    "It echoes the client's protocolVersion and has no server/discover, so it works only through the client's legacy fallback (verified).",
+    "It has no progress, annotations or instructions (verified).",
+    "Every spec change would be hand work (inferred)."
+   ],
+   "evidence": [
+    "verified: %USERPROFILE%/Projects/wildborn-worktrees/readme/tools/wildborn_mcp.py: one read loop; initialize returns params.get('protocolVersion','2025-06-18'); other methods get -32601; tools are start, act, look, autoplay, stop and grade; act timeout=300 and screenshot=true by default; ffmpeg scales frames to a 960-wide JPEG",
+    "verified: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio says dual-era clients probe server/discover and fall back to initialize on a non-modern error",
+    "verified: https://code.claude.com/docs/en/mcp says calls running over 2 min are moved to the background; later calls to a blocked server still wait behind them"
+   ]
+  },
+  {
+   "name": "F. Long runs: explicit run handle plus long-polling (autopilot_start, run_status(wait_s<=90), run_stop) [RECOMMENDED]",
+   "how_it_works": "autopilot_start returns a run_id in under 1 s. run_status(run_id, since, wait_s) long-polls the plugin and returns early on milestones (alert, death, stage change, done). It sends notifications/progress about every 5 s and returns only the events after the cursor, plus counters and the next cursor. run_stop is idempotent and returns the final verdict and file paths. An expired or unknown handle returns an isError STALE_HANDLE result.",
+   "pros": [
+    "Works with every SDK, runtime and client. The model sees events during the run and can react, for example by stopping or observing (inferred).",
+    "Each call stays under the 2-min auto-background threshold, and progress notifications count as activity for the idle timeout (verified).",
+    "Follows the spec's stateful-tools guidance: server-minted handles, a lifetime stated in the creating tool's description, and a tool error for an expired handle (verified)."
+   ],
+   "cons": [
+    "Each poll costs one model turn, roughly 300-600 tokens (inferred).",
+    "The model has to keep polling, so the server instructions and each result carry a 'next:' hint (inferred)."
+   ],
+   "evidence": [
+    "verified: https://modelcontextprotocol.io/specification/2026-07-28/changelog covers stateful tools (explicit handles, expiry returns a tool error) and moves Tasks into the io.modelcontextprotocol/tasks extension",
+    "verified: https://code.claude.com/docs/en/mcp covers auto-backgrounding after 2 min (CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS), progress counting toward the idle timeout, and a per-server wall-clock timeout that progress does not extend",
+    "verified: https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/progress says progress must increase, should be rate-limited and must stop after completion",
+    "verified: https://github.com/ramenvr/autopilot (autopilot/mcp.py) answers calls over 40 s with 'still going', a wait tool returns the result, and run ids are passed to every tool"
+   ]
+  },
+  {
+   "name": "G. Long runs through the MCP Tasks extension",
+   "how_it_works": "tools/call answers {resultType:'task', taskId, status, statusMessage, ttlMs, pollIntervalMs}. Claude Code then polls tasks/get, shows statusMessage in /tasks and delivers the result as a task notification.",
+   "pros": [
+    "Polling costs no model turns (verified).",
+    "Cancel-on-stop is built in (verified)."
+   ],
+   "cons": [
+    "The Python SDK lacks it (verified).",
+    "The model sees nothing until the run is done (inferred).",
+    "Claude Code does not send tasks/cancel when it exits, so the plugin needs its own lease expiry (verified)."
+   ],
+   "evidence": [
+    "verified: https://code.claude.com/docs/en/mcp says to keep task results for at least 1 h and to use pollIntervalMs of 10000-30000 for long jobs",
+    "verified: modelcontextprotocol/python-sdk issue #2806 and ROADMAP.md list the Tasks extension as not implemented"
+   ]
+  },
+  {
+   "name": "H. Push run events with Claude Code channels (notifications/claude/channel)",
+   "how_it_works": "The bridge declares capabilities.experimental['claude/channel'] and pushes <channel> events (run done, crash, alert) into the running session.",
+   "pros": [
+    "True push: Claude can react to a crash without polling (verified)."
+   ],
+   "cons": [
+    "Channels are a research preview, and a custom channel needs --dangerously-load-development-channels server:runpilot in every session; the flag is ignored with -p (verified).",
+    "A server that negotiates 2026-07-28 is not registered as a channel. Working around that needs MCP_PROTOCOL_NEGOTIATION=legacy, which applies to every server (verified).",
+    "There is no delivery acknowledgement, and events are dropped silently when the channel is not registered (verified)."
+   ],
+   "evidence": [
+    "verified: https://code.claude.com/docs/en/channels-reference: notification content and meta, no ack, the development flag",
+    "verified: https://code.claude.com/docs/en/mcp: 'a channel server that negotiates MCP protocol revision 2026-07-28 can't deliver channel messages'",
+    "verified: https://code.claude.com/docs/en/channels: research preview"
+   ]
+  },
+  {
+   "name": "I. Control granularity: about 14 coarse tools, a lockstep step DSL and an in-game reflex autopilot, rather than many fine tools",
+   "how_it_works": "Fine control (tap, hold, press, release, move, aim, look, plus a new goto, until, wait, try and cmd) lives in act's step DSL. act runs lockstep by default, with Time.timeScale at 0 between calls, so thinking time costs no game time. Real-time play goes to an in-game autopilot that has reflexes (dodge or flee at low HP, unstuck, target the nearest enemy); the model steers it with goals. Step sequences that work can be saved as macros, a Voyager-style skill library.",
+   "pros": [
+    "Lockstep avoids the inference-latency failure VideoGameBench measured (verified).",
+    "Rainflayer (a 50 Hz C# tactical layer under a 0.25 Hz LLM) and Mindcraft's interrupting modes show the same reflex/brain split (verified).",
+    "Small tool definitions and results cut tokens with no loss of success in the Unity-MCP vendor benchmark (verified README, vendor claim).",
+    "Wildborn's DSL already drives this game (verified)."
+   ],
+   "cons": [
+    "The DSL must fit a server instructions cheat sheet of at most 4,096 characters; the full reference goes in a resource or skill (verified limit).",
+    "Lockstep only applies in singleplayer, and its effect on the stopwatch and physics is unknown (open question).",
+    "Fine tools are easier for the model to discover than a DSL (inferred)."
+   ],
+   "evidence": [
+    "verified: https://arxiv.org/abs/2505.18134 and https://github.com/alexzhang13/videogamebench: Lite mode pauses while the model thinks; the best models complete 0.48% of the full benchmark and 1.6% of Lite",
+    "verified: https://github.com/justindwang/rainflayer (docs/ARCHITECTURE.md): NodeGraph pathing, an InputBank override and a stuck counter; FIND_AND_INTERACT, GOTO and BUY_SHOP_ITEM report success, interrupted or failed",
+    "verified: https://github.com/mindcraft-bots/mindcraft: src/agent/modes.js has self_preservation, unstuck and self_defense modes that interrupt actions; actions.js has 41 '!' commands, including !stop",
+    "verified: https://github.com/IvanMurzak/Unity-MCP benchmark: 5.3x fewer prompt tokens and results 9.5x smaller, with 59/60 tasks solved either way",
+    "verified: https://github.com/davidhershey/ClaudePlaysPokemonStarter (press_buttons and navigate_to, a screenshot plus RAM text after each action) and https://rentry.co/gpp-about-20250612 (text state, a text minimap, a pathfinder sub-agent, a summary about every 100 actions)",
+    "verified: https://arxiv.org/abs/2305.16291 (Voyager: a skill library of executable code, iterative prompting from environment feedback, errors and self-verification)",
+    "verified: RoR2.dll PauseStopController.Pause(bool shouldPause) sets Time.timeScale=0f and later restores _oldTimeScale; RoR2Application.isInSinglePlayer",
+    "verified: %USERPROFILE%/Projects/wildborn-worktrees/readme/tools/wildborn_checks.txt and mod/WildbornBot/Bot.cs (DSL with until, try and autoplay)"
+   ]
+  }
+ ],
+ "recommendation": "Build A + F + I now. Keep G (Tasks through a C# bridge) and H (channels) as later upgrades.\n\n1) Plugin 'RunPilot': fork Bot.cs and keep it inert unless the game is launched with --runpilot.\n- Keep Bot.cs's save, run-report, morgue, archive-convar and achievement blocks, the input patches, LogKeeper and the alert screenshots.\n- Replace the in.txt/out.json polling with an HttpListener on 127.0.0.1 at a free port. Require a random bearer token, reject any request with an Origin header or a non-loopback Host, and hold a 60 s controller lease. Publish all of it in <profile>/BepInEx/runpilot/session.json and delete that file on quit.\n- Queue all game work and run it from RoR2Application.onUpdate.\n- Keep an event ring buffer with integer cursors. Write runs/<run_id>/trace.jsonl (samples at 2-5 Hz plus events) and JPEG frames: CaptureScreenshotAsTexture after WaitForEndOfFrame, then EncodeToJPG at q70 and 960x540.\n- Deterministic setup: call PreGameController.overrideRunSeed.SetString(seed), then pregame_start_run. Give items with Inventory.GiveItem and god mode with HealthComponent.godMode. Store named fixtures as JSON.\n- Move the Wildborn verbs (ride, foot, beast) into an optional verb pack.\n\n2) Bridge runpilot_mcp.py, in its own venv with mcp>=2.3,<3. Leave the shared 1.26 install alone for reason_bg_mcp.py.\n- Use MCPServer with instructions of at most 4,096 characters: the state machine, a DSL cheat sheet and the start-poll-stop flow.\n- Set structured_output=False on every tool and annotate each one.\n- Cap every call at 90 s and send ctx.report_progress about every 5 s. On cancellation, call the plugin's stop. Logs go only to stderr and a file.\n- Launch with steam.exe -applaunch 632360 plus the doorstop args, into a dedicated 'RunPilot Test' profile. Never use Default or ItemConcepts Test without his yes. Keep own_game, the save hashing and the config restore from wildborn_bot.py.\n\n3) Register with: claude mcp add -s local runpilot -- <venv>/Scripts/python.exe -B -I <path>/runpilot_mcp.py. Call the exe directly, with no cmd /c.\n- Allow mcp__runpilot__ read tools.\n- Give game_launch _meta 'anthropic/requiresUserInteraction': true, so it asks every time, even in bypass mode.\n- Use ask rules for console and game_quit.\n\n4) Tools (14, all coarse). Fine control stays in act's lockstep DSL, and saved macros form a skill library.\n- game_status() [read-only]\n- game_launch(profile, wait_s)\n- game_quit(check_saves=true)\n- run_setup(survivor, seed, difficulty, stage, items, equipment, artifacts, god, enemies, fixture)\n- observe(detail, near, screenshot none|small|medium|full, crop) [read-only]\n- act(steps, lockstep=true, budget_s, screenshot none|end|alert)\n- autopilot_start(goal, seconds, seed, stop_on)\n- run_status(run_id, since, wait_s<=90) [read-only]\n- run_stop(run_id) [idempotent]\n- logs(since, level, grep, source, limit) [read-only]\n- assert(checks, run_id|now) [read-only]\n- frames(run_id, at, n<=4, size) [read-only]\n- report(run_id)\n- console(cmd)\n\nEvery result starts with a one-line state and valid_next. Errors are isError results with the codes INVALID_STATE, BUSY, STALE_HANDLE, NOT_RUNNING, BAD_STEP, TIMEOUT and CRASHED.\n\n5) Long runs:\n- autopilot_start returns a run_id in under 1 s. The run lives until run_stop, game exit or 24 h.\n- run_status returns early on milestones, with only the new events, counters and the next cursor.\n- run_stop returns the final verdict and the file paths.\n\n6) Assertions and reports:\n- Checks files are the tests: '== section' blocks with reset steps, as in wildborn_checks.txt.\n- assert grades expressions in the bridge, over live state or a run's trace, so a run can be re-graded later. Each row is PASS, FAIL, LOOK or NO DATA, with the trace line and game time as evidence.\n- LOOK rows attach frames for a subagent to review with neutral questions.\n- report writes one self-contained HTML page: verdict table, timeline, deduplicated log excerpts, thumbnails, seed, build id, mod-list hash and 12-hour times. The skill adds it to the OS ring.\n\n7) Output budget:\n- At most 2 KB of text per call, as deltas and cursors.\n- Logs deduplicated as xN, and lists capped.\n- No inline image unless asked: small 640x360 is about 300 tokens, medium 960x540 about 700.\n- Anything bulky goes to a file, and the result gives the path.\n\n8) Ship a runpilot skill that holds the flow, the DSL and the gotchas.\n\nWildborn verdict:\n- Keep its DSL, checks file, turn log, save blocks, Steam launch and safety checks.\n- Change its blocking loop, echoed protocolVersion, file IPC, 300 s act, default screenshots, ffmpeg dependency, indented JSON and hard-coded profile.",
+ "key_members": [
+  "verified (ilspycmd, RoR2.dll): RoR2.Console.instance (static Console); Console.SubmitCmd(NetworkUser sender, string cmd, bool recordSubmit = false) and SubmitCmd(CmdSender sender, string cmd, bool recordSubmit = false)",
+  "verified: RoR2.Console.onLogReceived (public static event LogReceivedDelegate(Log log)); Console.logs (public static List<Log>); struct Console.Log {message, stackTrace, logType}",
+  "verified: RoR2.RoR2Application.onUpdate / onFixedUpdate / onLateUpdate (public static event Action), the main-thread pump for the request queue",
+  "verified: RoR2.RoR2Application.isInSinglePlayer (static bool); RoR2Application.GetBuildId() : string; RoR2Application.instance",
+  "verified: RoR2.Run.instance; Run.seed (ulong get/set; the setter calls OnSeedSet, which logs 'Run Seed:'); Run.GetRunStopwatch() : float; Run.SetRunStopwatch(float t); Run.isRunStopwatchPaused; Run.stageClearCount (int); Run.Start() seeds runRNG, nextStageRng and stageRngGenerator from seed on the server; virtual Run.GenerateSeedForNewRun() : ulong",
+  "verified: RoR2.PreGameController.overrideRunSeed (public static readonly SeedConVar 'override_run_seed', ConVarFlags.Cheat, consumed once and then reset to '-1'); ConCommands pregame_start_run and pregame_set_rule_choice; the Run ConCommand run_end",
+  "verified: RoR2.Inventory.GiveItem(ItemIndex itemIndex, int countToAdd = 1), GiveItem(ItemDef itemDef, int count = 1), RemoveItem(ItemIndex, int count = 1), GetItemCount(ItemIndex|ItemDef) : int, SetEquipmentIndex(EquipmentIndex)",
+  "verified: RoR2.HealthComponent.godMode {get; set;}, alive (health > 0), combinedHealthFraction : float",
+  "verified: RoR2.PauseStopController.instance and Pause(bool shouldPause), which sets Time.timeScale=0f and restores _oldTimeScale; RoR2.PauseManager.isPaused (public static bool); PauseManager.onPauseStartGlobal / onPauseEndGlobal (public static Action)",
+  "verified: UnityEngine.ScreenCapture.CaptureScreenshotAsTexture() : Texture2D and CaptureScreenshotIntoRenderTexture(RenderTexture). Calling them after WaitForEndOfFrame is inferred.",
+  "verified: UnityEngine.ImageConversion.EncodeToJPG(this Texture2D tex, int quality) : byte[] (replaces the ffmpeg step)",
+  "verified (the game's System.dll): System.Net.HttpListener with Prefixes.Add(string), Start(), GetContextAsync() and BeginGetContext(AsyncCallback, object)",
+  "verified: Managed has UnityEngine.JSONSerializeModule (JsonUtility) and no Newtonsoft.Json. Avoiding bundling Newtonsoft is inferred.",
+  "read in Bot.cs, not re-decompiled: Harmony targets PlayerCharacterMasterController.PollButtonInput (prefix), PlayerCharacterMasterController.Update (postfix), LocalUser.isUIFocused getter (forced false), and skips on SaveSystem.Save, RunReport.Save, MorgueManager.OnClientGameOverGlobal, Console.SaveArchiveConVars and AchievementSystemSteam.AddAchievement",
+  "inferred: ItemCatalog.FindItemIndex(string) for looking up items by name (not checked)",
+  "verified (python-sdk src and docs): from mcp.server.mcpserver import MCPServer; MCPServer(name, instructions: str | None = None, ...); .run(transport='stdio'); @mcp.tool(name, title, description, annotations=ToolAnnotations(read_only_hint, idempotent_hint, destructive_hint, open_world_hint), meta: dict, structured_output=False)",
+  "verified (python-sdk docs): await ctx.report_progress(progress, total, message); anyio.from_thread.check_cancelled() inside sync tools; the Image(data=..., format='jpeg') helper becomes ImageContent (import path not checked); returning a bare list of content blocks skips structured output",
+  "verified (MCP 2026-07-28): tool result content [{type:'text'}, {type:'image', data:<base64>, mimeType:'image/jpeg'}]; isError:true for tool errors; notifications/progress {progressToken, progress, total?, message?}; notifications/cancelled {requestId, reason}; tool names match [A-Za-z0-9_.-]{1,128}",
+  "verified (C# SDK releases): ModelContextProtocol 2.4.1 [McpServerTool]; ModelContextProtocol.Extensions.Tasks .WithTasks(new InMemoryMcpTaskStore()); McpTasksOptions.ExecutionModeSelector",
+  "verified (Claude Code 2.1.312 docs): claude mcp add -s local|project|user -t stdio <name> -- <cmd> [args]; .mcp.json expands ${VAR} and ${VAR:-default} in command, args, env, url and headers; permission rules take the form mcp__runpilot__<tool>",
+  "verified (Claude Code docs): tool _meta 'anthropic/requiresUserInteraction' (asks on every call, even in bypass mode), 'anthropic/maxResultSizeChars' (up to 500,000), 'anthropic/alwaysLoad'; env MAX_MCP_OUTPUT_TOKENS (default 25,000), CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS (120 s), CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT (30 min for stdio), MCP_PROTOCOL_NEGOTIATION, CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH (4,096 upfront)"
+ ],
+ "risks": [
+  "Claude Code #79944 (open): when a result has both structuredContent and text, the model sees only structuredContent. The Python SDK v2 gives -> str tools both by default, so a missing structured_output=False makes the model read escaped {'result': ...} JSON (verified).",
+  "#86032 and #90150 (open): isError results drop structuredContent, and outputSchema never reaches the model, so all model-facing detail has to be in text (verified).",
+  "#105703 (open): a stdio result of about 8 MiB or more kills the server. Never inline full-resolution PNGs or traces (verified).",
+  "Images stay in context and count against MAX_MCP_OUTPUT_TOKENS (25,000 per result). Fifty inline 960x540 frames cost about 35k tokens (verified docs; total computed from ceil(w/28) x ceil(h/28)).",
+  "Calls over 2 min are moved to the background, and later calls go to the same server. A blocking bridge, as in Wildborn, then stalls stop and observe, so the bridge and the plugin must serve concurrent requests (verified).",
+  "Every Claude session starts its own bridge, so two sessions could drive one game without the lease (verified from the reason_bg_mcp.py note; conflict inferred).",
+  "Any local process, and browser pages through DNS rebinding or cross-site POSTs, can reach the loopback API. Require the token and reject requests with an Origin header or a non-loopback Host (guidance verified in the channels reference; applicability inferred).",
+  "Save, achievement and profile damage: keep the Bot.cs blocks and the before/after save hash plus config restore (verified Bot.cs and wildborn_bot.py).",
+  "mcp 2.x renames FastMCP to MCPServer, so upgrading the shared interpreter breaks reason_bg_mcp.py. Pin mcp>=2.3,<3 in a venv (verified).",
+  "Mono's HttpListener differs from the http.sys version in .NET Framework. If it misbehaves, fall back to TcpListener with minimal HTTP parsing (inferred).",
+  "Determinism is partial: the seed fixes the stage, treasure and spawn RNG streams, but not physics, AI timing or frame pacing. Assertions need tolerances (members verified; limits inferred).",
+  "Real-time latency: model turns take seconds, and without lockstep or the autopilot, combat tests flake (verified by VideoGameBench).",
+  "On Windows the server's process tree is killed 300 ms after stdin closes. Never spawn the game from the bridge, and flush traces continuously (verified).",
+  "If the bridge crashes when probed, Claude Code can skip the modern probe for 7 days, and a server that takes more than 3 s to start may lose its protocol row. Keep imports lazy (verified docs).",
+  "He may be playing, or other Wildborn sessions may be using the ItemConcepts Test profile. Mitigate with the own_game pid check, a dedicated profile and requiresUserInteraction on game_launch (own_game verified in wildborn_bot.py; the profile conflict comes from the RunPilot work-state notes)."
+ ],
+ "open_questions": [
+  "Does HttpListener on the game's Mono bind http://127.0.0.1:<port>/ without a urlacl, and does it serve concurrent requests with about 190 mods loaded?",
+  "What do CaptureScreenshotAsTexture plus EncodeToJPG cost per 1280x720 frame (ms and GC spikes)? Can autopilot capture at 1 fps without hitches?",
+  "With Time.timeScale at 0, or PauseStopController.Pause(true), between act calls, do physics, AI, DoTs and the run stopwatch freeze cleanly? Do injected inputs (the PollButtonInput prefix) resume without dropped presses?",
+  "What is the main-thread queue latency through RoR2Application.onUpdate under load (target under 50 ms per request)?",
+  "If overrideRunSeed is set from code before pregame_start_run, do two runs with this mod list get the same first stage, interactables and items?",
+  "Does Wildborn's background input (LocalUser.isUIFocused forced false, audio_focused_only 1) still work when the game window sits behind Claude's?",
+  "Live with Claude Code 2.1.312 and the game running: does it negotiate 2026-07-28 with the Python MCPServer over stdio (check the /mcp protocol row)? Does it show run_status progress and deliver backgrounded results promptly?",
+  "Which time_scale above 1 (a balatrobot-style fast mode) is safe for long autopilot runs without physics or teleporter bugs?"
+ ],
+ "sources": [
+  "https://modelcontextprotocol.io/specification/versioning",
+  "https://modelcontextprotocol.io/specification/2026-07-28/changelog",
+  "https://modelcontextprotocol.io/specification/2026-07-28/server/discover",
+  "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
+  "https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio",
+  "https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/progress",
+  "https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/cancellation",
+  "https://code.claude.com/docs/en/mcp",
+  "https://code.claude.com/docs/en/permissions",
+  "https://code.claude.com/docs/en/channels",
+  "https://code.claude.com/docs/en/channels-reference",
+  "https://github.com/anthropics/claude-code/issues/79944",
+  "https://github.com/anthropics/claude-code/issues/86032",
+  "https://github.com/anthropics/claude-code/issues/90150",
+  "https://github.com/anthropics/claude-code/issues/105703",
+  "https://platform.claude.com/docs/en/build-with-claude/vision",
+  "https://github.com/modelcontextprotocol/python-sdk (releases v2.3.0; docs/protocol-versions.md, docs/run/legacy-clients.md, docs/servers/tools.md, docs/servers/media.md, docs/servers/structured-output.md, docs/handlers/progress.md, docs/handlers/cancellation.md; src/mcp/server/fastmcp.py, src/mcp/server/mcpserver/server.py; issue #2806)",
+  "https://github.com/modelcontextprotocol/typescript-sdk/releases",
+  "https://github.com/modelcontextprotocol/csharp-sdk/releases",
+  "https://github.com/coder/balatrobot",
+  "https://github.com/coder/balatrollm",
+  "https://github.com/ForgottenArbiter/CommunicationMod",
+  "https://github.com/yuniko-software/minecraft-mcp-server",
+  "https://github.com/mindcraft-bots/mindcraft",
+  "https://arxiv.org/abs/2305.16291",
+  "https://github.com/IvanMurzak/Unity-MCP",
+  "https://github.com/CoderGamester/mcp-unity",
+  "https://github.com/CoplayDev/unity-mcp",
+  "https://github.com/ramenvr/autopilot",
+  "https://github.com/davidhershey/ClaudePlaysPokemonStarter",
+  "https://rentry.co/gpp-about-20250612",
+  "https://github.com/alexzhang13/videogamebench",
+  "https://arxiv.org/abs/2505.18134",
+  "https://github.com/JackHopkins/factorio-learning-environment",
+  "https://thunderstore.io/c/riskofrain2/p/Rainflayer/Rainflayer/",
+  "https://github.com/justindwang/rainflayer",
+  "https://dev.to/ratamaha/claude-code-mcp-server-setup-on-windows-4clo",
+  "local: %USERPROFILE%/Projects/wildborn-worktrees/readme/tools/wildborn_mcp.py, wildborn_bot.py, wildborn_checks.txt and mod/WildbornBot/Bot.cs",
+  "local: %USERPROFILE%/.claude/skills/reason/mcp/reason_bg_mcp.py",
+  "local: C:/Program Files (x86)/Steam/steamapps/common/Risk of Rain 2/Risk of Rain 2_Data/Managed (RoR2.dll, System.dll and UnityEngine modules, decompiled one type at a time with ilspycmd 8.2; copies in %USERPROFILE%/AppData/Local/Temp/claude/s/567869960821/scratchpad/research/mcp-server/)"
+ ]
+}

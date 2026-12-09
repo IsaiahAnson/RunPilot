@@ -1,0 +1,15 @@
+Read-only red-team of the RunPilot design (design-draft.md). Nothing was launched or written outside %USERPROFILE%\AppData\Local\Temp\claude\s\567869960821\scratchpad\review\redteam-safety\, which holds the RoR2, BepInEx, Facepunch, Mono, Rebindables and WildbornBot decompiles and the scan scripts.
+
+The guarded path holds up. The danger is (a) any boot where RunPilot is not armed, because the gates leave the plugin inert and BepInEx keeps booting after a plugin fails to load, and (b) the graceful Application.Quit used on every exit path, which runs the config, save and PlayerPrefs writers. Fix both by making lab profiles fail dead (a preloader guard plus an armed flag) and by exiting through TerminateProcess.
+
+Verified OK:
+- `host 0` sets dontListen (NetworkManagerSystemSteam.cs:68). No Steam game server starts (ServerManagerBase.cs:138-150), P2P is rejected (:470), and no lobby is created, so isInSinglePlayer holds (RoR2Application.cs:172-182).
+- The chainloader finishes before Facepunch init and LoadUserProfiles (LogOutput.log:131/4012/4459/11051), so the onLoaded redirect lands in time.
+- The Zio backstop covers every Zio write: Copy/Move/Replace throw and CreateDirectory is a no-op.
+- The Achievement.Trigger guard also covers Achievements.Trigger. RoR2 has no Steam stats; the only leaderboard is WeeklyRun.
+- RunReport.Save has no callers, and Morgue prunes only at game over. SaveData and SaveHistory are unused.
+- Mono's HttpListener binds only 127.0.0.1 for an IP-literal prefix (EndPointManager.GetEPListener:59-77). '*', '+' and hostnames that fail to resolve fall back to IPAddress.Any, so keep the literal prefix and its startup assert, and make the TcpListener fallback bind Loopback.
+- WildbornBot is gated by --wildborn-bot (WildbornBot.cs:389), so mirrors of ItemConcepts Test don't add a second control channel.
+- This UnityPlayer.dll supports -silent-crashes.
+
+Not verified: the MSIX private hive (User.dat was access-denied).
