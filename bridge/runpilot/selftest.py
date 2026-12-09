@@ -44,11 +44,23 @@ class Rows:
         return sum(1 for r in self.rows if r[1] == status)
 
 
+class Held(Exception):
+    """A run is held for his decision (Steam's cloud copy changed). The selftest stops at once and leaves that
+    game paused: only rp stop <run> --yes, on his word, ends it (design section 8, stop step 1)."""
+
+    def __init__(self, run_id):
+        super().__init__("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
+        self.run_id = run_id
+
+
 def run(paths, profile, say):
     rows = Rows(say)
-    for item in (boot, fail_dead, exit_paths, his_pc):
+    for item in ITEMS:
         try:
             item(paths, profile, rows)
+        except Held as e:                             # no further launches: preflight refuses while it's held
+            rows.add(item.__name__, FAIL, str(e))
+            break
         except Exception as e:                        # one broken item must not hide the others' rows
             rows.add(item.__name__, FAIL, "%s: %s" % (type(e).__name__, e))
     passed, failed, unproven = rows.count(PASS), rows.count(FAIL), rows.count(UNPROVEN)
@@ -106,13 +118,22 @@ def _diff_detail(stop):
     return baseline.describe(diff).splitlines()[-1] if not launcher.unchanged(diff) else ""
 
 
-def _ensure_stopped(paths, handle):
-    """Ends a launched run that a failed check left running."""
-    if handle is not None and not handle.proc.wait(0):
+def _ensure_stopped(paths, handle, stop=None):
+    """Ends a launched run that a failed check left running, through stop's Steam check (never --yes). stop is
+    a result already in hand, which is not stopped again. A held result raises Held and leaves the game paused."""
+    if stop is None and handle is not None and not handle.proc.wait(0):
         try:
-            launcher.stop(paths, handle, yes=True)
+            stop = launcher.stop(paths, handle)
         except Exception:
-            pass
+            stop = None
+    if isinstance(stop, dict) and stop.get("held"):
+        raise Held(handle.run_id)
+
+
+def _start_hang(handle, s):
+    """debug.hang for s seconds, answered with its job id at once (wait_ms 0) so the caller can probe the
+    game while its main thread is blocked."""
+    return handle.client.call("debug.hang", {"s": s}, lease_id=handle.keeper.lease_id, follow=False, wait_ms=0)
 
 
 def _convar(text, name):
@@ -155,10 +176,12 @@ def boot(paths, profile, rows):
         api(paths, handle, rows)
         stop = launcher.stop(paths, handle)
     finally:
-        _ensure_stopped(paths, handle)
-        handle.close(release=False)
-    if stop is None or stop.get("held"):
-        rows.add("1 boot: exit and save check", FAIL, "the run was held: Steam's cloud copy changed")
+        try:
+            _ensure_stopped(paths, handle, stop)
+        finally:
+            handle.close(release=False)
+    if stop is None:
+        rows.add("1 boot: exit and save check", FAIL, "rp stop returned nothing")
         return
     rows.check("1 boot: exit goes through LabExit", _exit_reason(stop) == "quit-requested", "%s" % _exit_reason(stop))
     rows.check("1 boot: every baseline matches", launcher.unchanged(stop.get("diff")), _diff_detail(stop))
@@ -224,7 +247,7 @@ def api(paths, handle, rows):
     found = procs.listeners(pid)
     rows.check("6 api: the game listens on 127.0.0.1 only", bool(found) and all(ip == "127.0.0.1" for ip, _ in found),
                ", ".join("%s:%d" % f for f in found))
-    handle.client.call("debug.hang", {"s": 10}, lease_id=lease, follow=False)
+    _start_hang(handle, 10)
     time.sleep(4)
     held = json.dumps({"command": "console.run", "args": {"line": "echo selftest"}, "leaseId": lease}).encode("utf-8")
     status, _h, _d = _request(port, token, "POST", "/v1/call", body=held)
@@ -380,13 +403,25 @@ def _frames_while_covered(handle, rows):
 
 # ---- item 2: fail dead -------------------------------------------------------------------------------------
 
-def _no_steamworks(run_dir):
-    log = Path(run_dir) / "Player.log"
+def _fail_dead_verdict(run_dir, stop):
+    """(status, detail) for "the game ends itself before Steamworks". PASS needs evidence the case ran: the
+    watcher attached a game, ended nothing, and the game's Player.log exists without the Steamworks line."""
+    if stop is None:
+        return FAIL, "no stop.json"
+    kinds = [r.get("kind") for r in _watch_kinds(run_dir)]
+    if "game_ended" in kinds:
+        return FAIL, "the watcher had to end it"
+    if "attached" not in kinds:
+        return UNPROVEN, "the game never started: %s" % (stop.get("failure") or "no attached record")
     try:
-        text = log.read_text(encoding="utf-8", errors="replace")
+        text = (Path(run_dir) / "Player.log").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return True
-    return STEAMWORKS_LINE not in text
+        return UNPROVEN, "no Player.log to check"
+    if STEAMWORKS_LINE in text:
+        return FAIL, "Player.log shows %s" % STEAMWORKS_LINE
+    if stop.get("failure"):
+        return FAIL, stop["failure"]
+    return PASS, ""
 
 
 def fail_dead(paths, profile, rows):
@@ -427,10 +462,8 @@ def fail_dead(paths, profile, rows):
         finally:
             for fn in undo:
                 fn()
-        watcher_ended = [r for r in _watch_kinds(started.run_dir) if r.get("kind") == "game_ended"]
-        rows.check("2 fail dead: %s, the game ends itself before Steamworks" % name,
-                   stop is not None and not watcher_ended and _no_steamworks(started.run_dir),
-                   "the watcher had to end it" if watcher_ended else "")
+        status, detail = _fail_dead_verdict(started.run_dir, stop)
+        rows.add("2 fail dead: %s, the game ends itself before Steamworks" % name, status, detail)
         rows.check("2 fail dead: %s, the saves are unchanged" % name, launcher.unchanged((stop or {}).get("diff")),
                    _diff_detail(stop))
     dll = prof / "plugins" / "RunPilot" / "RunPilot.dll"
@@ -464,7 +497,7 @@ def _launch(paths, profile, label, reason, **kw):
 def exit_paths(paths, profile, rows):
     handle = _launch(paths, profile, "selftest-quit", "selftest: quit during a hang")
     try:
-        handle.client.call("debug.hang", {"s": 30}, lease_id=handle.keeper.lease_id, follow=False)
+        _start_hang(handle, 30)
         time.sleep(2)
         t0 = time.monotonic()
         handle.client.quit(handle.keeper.lease_id)
@@ -480,7 +513,7 @@ def exit_paths(paths, profile, rows):
 
     handle = _launch(paths, profile, "selftest-orphan", "selftest: orphan exit during a hang", orphan_minutes=0.25)
     try:
-        handle.client.call("debug.hang", {"s": 60}, lease_id=handle.keeper.lease_id, follow=False)
+        _start_hang(handle, 60)
         handle.keeper.stop(release=False)
         deadline = time.monotonic() + 30
         reason = None
@@ -534,7 +567,7 @@ def his_pc(paths, profile, rows):
 
     sampler = threading.Thread(target=sample, daemon=True)
     sampler.start()
-    handle = None
+    handle = stop = None
     try:
         handle = _launch(paths, profile, "selftest-pc", "selftest: his PC")
         time.sleep(10)
@@ -543,8 +576,10 @@ def his_pc(paths, profile, rows):
         done.set()
         sampler.join(5)
         if handle is not None:
-            _ensure_stopped(paths, handle)
-            handle.close(release=False)
+            try:
+                _ensure_stopped(paths, handle, stop)
+            finally:
+                handle.close(release=False)
     tree = {handle.pid}
     run = launcher._read(handle.run_dir / "run.json") or {}
     if isinstance(run.get("regwatch"), dict):
@@ -561,3 +596,6 @@ def his_pc(paths, profile, rows):
     rows.check("5 his PC: the game tree never had the foreground", not took and not stolen, detail)
     rows.check("5 his PC: the cursor clip stayed the virtual screen", not clipped, detail)
     rows.check("5 his PC: the saves are unchanged", launcher.unchanged((stop or {}).get("diff")), _diff_detail(stop))
+
+
+ITEMS = (boot, fail_dead, exit_paths, his_pc)

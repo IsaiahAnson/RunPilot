@@ -434,6 +434,9 @@ class Run:
         self._next_renew = 0.0
         self._renew_client = None
         self.t0 = self.clock.monotonic()
+        self.mmhook_was_empty = None      # at attach: an empty MMHOOK means HookGenerator builds it this boot
+        self.hookgen_seen = False         # LogOutput.log of this boot shows HookGenerator starting
+        self.quiet_error_since = None
 
     # -- helpers --
     def log(self, kind, data=None):
@@ -469,17 +472,46 @@ class Run:
                 if isinstance(launch_failure, dict):
                     raise launcher.LaunchError(str(launch_failure.get("reason") or "the launch failed"))
             getattr(self, "_" + self.phase)()
+            self.quiet_error_since = None
         except launcher.LaunchError as e:
+            if self._holding():                     # only rp stop --yes, on his word, ends a held run
+                self.log("held_error", {"error": str(e)})
+                return
             self._fail(str(e))
         except Exception as e:                      # keep watching: a broken step must not strand the game
             self.log("error", {"phase": self.phase, "error": "%s: %s" % (type(e).__name__, e),
                                "where": traceback.format_exc(limit=3)[-600:]})
+            if self._holding():
+                return
             if self.phase == "collect":
                 self._after_collect()
             elif self.phase == "quiet":
-                self._release()
+                self._quiet_error(e)
             else:
                 self._fail("the watcher hit an error in %s: %s" % (self.phase, type(e).__name__))
+
+    def _holding(self):
+        """True while the run is held for his decision and its game still runs."""
+        return self.phase == "running" and os.path.lexists(self.run_dir / "held.json")
+
+    def _quiet_error(self, e):
+        """One error in the quiet hold is retried on the next tick. An error that lasts QUIET_S releases the
+        lock, but the run is kept and stop.json says the settle check didn't run."""
+        now = self.clock.monotonic()
+        if self.quiet_error_since is None:
+            self.quiet_error_since = now
+        if now - self.quiet_error_since < launcher.QUIET_S:
+            return
+        try:
+            stop = self._read("stop.json") or {}
+            stop["diffAfterSettle"] = {"error": "the settle check didn't run: %s: %s" % (type(e).__name__, e)}
+            path = self.run_dir / "stop.json"
+            config.assert_writable(self.paths, path)
+            jsonio.write_atomic(path, stop)
+            launcher.mark_keep(self.paths, self.run_dir)
+        except Exception as e2:
+            self.log("error", {"phase": "quiet", "error": "%s: %s" % (type(e2).__name__, e2)})
+        self._release()
 
     def _fail(self, reason):
         if self.failure is None:
@@ -492,6 +524,16 @@ class Run:
 
     def _exited(self):
         if self.watcher.game_exited():
+            if self.failure is None:
+                launch_failure = self._read("failed.json")
+                if isinstance(launch_failure, dict):
+                    self.failure = str(launch_failure.get("reason") or "the launch failed")
+                elif self.expect_kind == "ours" and self.phase in ("guard", "hello"):
+                    ended = self._read("exit.json")
+                    why = ended.get("reason") if isinstance(ended, dict) else None
+                    self.failure = "the game exited before hello: %s" % (why or "it left no exit.json")
+                if self.failure is not None:
+                    self.log("failure", {"reason": self.failure})
             self.phase = "ending"
             self._ending()
             return True
@@ -499,13 +541,19 @@ class Run:
 
     # -- phases --
     def _start(self):
+        if os.path.lexists(self.run_dir / "stop.json"):
+            self.log("already_collected", {})      # a finished run is never watched again
+            self.phase, self.done = "done", True
+            return
         if self.lock is None:
             try:
                 self.lock = lab.Lock.adopt(self.paths, self.run_id)
             except lab.LabError:
                 if self.clock.monotonic() - self.t0 < ADOPT_WAIT_S:
                     return
-                self.log("lock_not_held", {})
+                self.log("lock_not_held", {})      # without the lock this watcher ends nothing: it leaves
+                self.phase, self.done = "done", True
+                return
         procs.keep_awake(True)
         self.watcher = Watcher(self.paths, self.run_id, expect=self.expect_kind, clock=self.clock)
         self.watcher.token = self.record.get("token")
@@ -522,6 +570,8 @@ class Run:
                 raise launcher.LaunchError("the game didn't start within %d s" % launcher.FIND_DEADLINE_S)
             return
         game = w.game
+        mmhook = self._bepinex() / "plugins" / "MMHOOK"
+        self.mmhook_was_empty = not (fsutil.plain_dir(mmhook) and any(mmhook.iterdir()))
         self.record.update(pid=game.pid, pidCreated=game.expect.created)
         self._write_run()
         self.log("attached", {"pid": game.pid, "pidCreated": game.expect.created})
@@ -556,6 +606,7 @@ class Run:
         text = _read_text(log) if started else ""
         hookgen = False
         if "Starting HookGenerator" in text:
+            self.hookgen_seen = True
             hookgen = "Done." not in text.split("Starting HookGenerator", 1)[1]
         limit = launcher.HOOKGEN_LIMIT_S if hookgen else launcher.GUARD_DEADLINE_S
         w.kill_after_s = limit
@@ -587,9 +638,11 @@ class Run:
             self.log("hello", {"port": port, "protocol": hello.get("protocol")})
             self.phase = "running"
             return
-        mmhook = self._bepinex() / "plugins" / "MMHOOK"
-        limit = launcher.HELLO_DEADLINE_S if fsutil.plain_dir(mmhook) and any(mmhook.iterdir()) \
-            else launcher.HELLO_NO_MMHOOK_S
+        if not self.hookgen_seen:
+            log = self._bepinex() / "LogOutput.log"
+            self.hookgen_seen = _mtime(log) >= w.game.start - 1.0 and "Starting HookGenerator" in _read_text(log)
+        slow = self.mmhook_was_empty is not False or self.hookgen_seen
+        limit = launcher.HELLO_NO_MMHOOK_S if slow else launcher.HELLO_DEADLINE_S
         if self.clock.time() - w.game.start >= limit:
             raise launcher.LaunchError("the game didn't say hello within %d s" % limit)
 
@@ -606,7 +659,12 @@ class Run:
 
     def _renew(self, held):
         w = self.watcher
-        if w.port is None or procs.listener_pid(w.port) != w.game.pid:
+        try:
+            listener = procs.listener_pid(w.port) if w.port is not None else None
+        except procs.ProcError as e:
+            self.log("renew_skipped", {"why": str(e)})
+            return
+        if listener is None or listener != w.game.pid:
             self.log("renew_skipped", {"why": "the API listener isn't the game's"})
             return
         try:

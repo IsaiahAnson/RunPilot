@@ -246,6 +246,10 @@ def _running(paths, lock, end_stale):
             verdict = _stale_game(paths, e.pid, lock, end_stale)
             if verdict == "other":
                 other = True
+            elif isinstance(verdict, tuple):
+                _ended, run_id, stop = verdict
+                problems.append("run %s's game was stale and was ended; %s Launch again once you've read it"
+                                % (run_id, failure_text("its run is collected", stop, run_id).rstrip(".") + "."))
             elif verdict is not None:
                 problems.append("run %s is live" % verdict)
         elif name == GUI_EXE:
@@ -272,8 +276,15 @@ def _run_for_pid(paths, pid):
     return None, None
 
 
+class _Pid:
+    def __init__(self, pid):
+        self.pid = pid
+
+
 def _stale_game(paths, pid, lock, end_stale):
-    """None when the game is gone or was ended as stale, a run id when it is a live run's, "other" otherwise."""
+    """None when the game is gone, a run id when it is a live run's, "other" otherwise. A stale game is ended
+    through its handle, its children with it, and its run is collected (stop.json, the save check) before any
+    new baseline is taken: ("ended", run id, stop)."""
     run_dir, run = _run_for_pid(paths, pid)
     if run is None:
         return "other"
@@ -299,7 +310,10 @@ def _stale_game(paths, pid, lock, end_stale):
         except procs.ProcError:
             return "other"
         _write(paths, run_dir / "terminated.json", {"by": "preflight", "why": "stale game"})
-        return None
+        handle.wait(GAME_EXIT_WAIT_MS)
+    _end_children(paths, _Pid(pid))
+    stop = collect(paths, run_id, terminated=True, failure="stale game")
+    return ("ended", run_id, stop)
 
 
 def _api_answers(port, pid, token):
@@ -461,7 +475,9 @@ def failure_text(reason, stop, run_id):
 
 class _Ended(Exception):
     def __init__(self, stop):
-        super().__init__("the run ended")
+        ended = (stop or {}).get("exit")
+        why = ended.get("reason") if isinstance(ended, dict) else ended
+        super().__init__("the run ended: %s" % why if why else "the run ended")
         self.stop = stop
 
 
@@ -587,6 +603,26 @@ def _open_game(paths, run_id, run):
     return proc, expect
 
 
+def orphaned_run(paths, run_id):
+    """True for a run nothing will collect: run.json names a game, there is no stop.json, no live watcher holds
+    the lab lock for it, and its game isn't running (or its pid is another program now). rp stop collects it."""
+    try:
+        run_dir = _run_dir(paths, run_id)
+    except LaunchError:
+        return False
+    run = _read(run_dir / "run.json")
+    if not isinstance(run, dict) or not _whole(run.get("pid")) or os.path.lexists(run_dir / "stop.json"):
+        return False
+    if _watcher_alive(paths, run_id):
+        return False
+    try:
+        proc, _expect = _open_game(paths, run_id, run)
+    except LaunchError:
+        return True
+    proc.close()
+    return False
+
+
 def live_run(paths):
     """The run id of the live run: the lock's, else the newest with a game and no stop.json; or None."""
     info = lab.lock_info(paths)
@@ -644,6 +680,15 @@ def _soft_call(handle, command, args, lease_id):
         raise
 
 
+def _pause_call(handle, command, args, lease_id):
+    """_soft_call for the hold: any failure (503 while stalled, a timeout, a lost socket) means not applied,
+    and the run is held all the same."""
+    try:
+        return _soft_call(handle, command, args, lease_id)
+    except (client.RunPilotError, OSError):
+        return False
+
+
 def _watcher_alive(paths, run_id):
     info = lab.lock_info(paths)
     return isinstance(info, dict) and info.get("runId") == run_id and bool(info.get("alive"))
@@ -654,15 +699,24 @@ def stop(paths, handle, yes=False):
     returns {steam_changed, paused, held}. Otherwise quits, waits for stop.json and returns it."""
     run_dir, run_id = handle.run_dir, handle.run_id
     if not yes and handle.keeper is not None and not handle.proc.wait(0):
-        changed = baseline.steam_check(paths, run_dir)
-        if changed:
+        try:
+            changed, check_error = baseline.steam_check(paths, run_dir), None
+        except Exception as e:                            # an unknown result holds, as for the registry check
+            changed, check_error = [], "%s: %s" % (type(e).__name__, e)
+        if changed or check_error:
             lease_id = handle.keeper.lease_id
-            _soft_call(handle, "input.release", {}, lease_id)
-            paused = _soft_call(handle, "time.scale", {"value": 0}, lease_id)
-            _write(paths, run_dir / "held.json", {"leaseId": lease_id, "owner": handle.keeper.owner,
-                                                  "steamChanged": changed, "since": _iso(_clock().time())})
+            _pause_call(handle, "input.release", {}, lease_id)
+            paused = _pause_call(handle, "time.scale", {"value": 0}, lease_id)
+            held = {"leaseId": lease_id, "owner": handle.keeper.owner, "steamChanged": changed,
+                    "since": _iso(_clock().time())}
+            if check_error:
+                held["steamCheckError"] = check_error
+            _write(paths, run_dir / "held.json", held)
             handle.keeper.stop(release=False)
-            return {"steam_changed": changed, "paused": paused, "held": True}
+            result = {"steam_changed": changed, "paused": paused, "held": True}
+            if check_error:
+                result["steam_error"] = check_error
+            return result
     temp = None
     if handle.keeper is not None:
         lease_id = handle.keeper.lease_id

@@ -182,14 +182,15 @@ def hopoo_views(paths):
     process started through WMI sees them, or None when either can't be read. Both are regwatch snapshots;
     nothing is written to the registry."""
     tmp = paths.lab_root / "tmp" / ("doctor-" + uuid.uuid4().hex[:8])
+    runs = tmp / "runs"                                 # regwatch writes only into a folder inside a runs folder
     try:
         for side in ("inside", "outside"):
-            config.assert_writable(paths, tmp / side)
-            (tmp / side).mkdir(parents=True, exist_ok=True)
-        inside_out = tmp / "inside" / "registry.json"
+            config.assert_writable(paths, runs / side)
+            (runs / side).mkdir(parents=True, exist_ok=True)
+        inside_out = runs / "inside" / "registry.json"
         subprocess.run([str(paths.python_exe), "-B", "-I", str(paths.repo_root / "bridge" / "regwatch.py"), "snapshot",
                         str(inside_out)], capture_output=True, timeout=60, cwd=str(tmp))
-        outside = baseline._regwatch(paths, tmp / "outside", ["snapshot", str(tmp / "outside" / "registry.json")],
+        outside = baseline._regwatch(paths, runs / "outside", ["snapshot", str(runs / "outside" / "registry.json")],
                                      "registry.json", None)
         inside = jsonio.read(inside_out)
         if not isinstance(inside, dict) or not isinstance(outside, dict):
@@ -252,11 +253,24 @@ def cmd_launch(ns, out, stdin):
 
 def cmd_stop(ns, out, stdin):
     paths = config.load()
-    handle = launcher.attach(paths, ns.run, lease=not ns.yes)
+    try:
+        handle = launcher.attach(paths, ns.run, lease=not ns.yes)
+    except launcher.LaunchError:
+        run_id = ns.run or launcher.live_run(paths)
+        if run_id is None or not launcher.orphaned_run(paths, run_id):
+            raise
+        out.say("run %s's watcher and game are both gone; collecting it" % run_id)
+        result = launcher.collect(paths, run_id, failure="the watcher and the game were gone")
+        out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
+        return 0 if launcher.unchanged(result.get("diff")) else 1
     out.say("stopping run %s" % handle.run_id)
     result = launcher.stop(paths, handle, yes=ns.yes)
     if result.get("held"):
-        out.say("Steam's cloud copy changed during the run: %s" % ", ".join(result["steam_changed"]))
+        if result.get("steam_error"):
+            out.say("the Steam check failed, so the run is held as if Steam's cloud copy changed: %s"
+                    % result["steam_error"])
+        else:
+            out.say("Steam's cloud copy changed during the run: %s" % ", ".join(result["steam_changed"]))
         out.say("the game is %s and held for your decision; rp stop %s --yes ends it"
                 % ("paused" if result.get("paused") else "not paused (no time.scale yet)", handle.run_id))
         return 3

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import cli, config, launcher
+from runpilot import baseline, cli, config, jsonio, launcher
 from tests.fake_host import HostTestCase, world_env
 
 REPO = Path(__file__).resolve().parents[2]
@@ -42,6 +42,27 @@ class DoctorTests(HostTestCase):
         with mock.patch.dict(os.environ, world_env(self.root)), mock.patch.object(cli, "hopoo_views", lambda paths: views):
             cli.main(["doctor", "smoke"], out=out)
         self.assertIn("stale copy", out.getvalue())
+
+    def test_hopoo_views_paths_pass_regwatch(self):          # review #15: regwatch's own argument check
+        import regwatch
+        checked = []
+
+        def run(argv, **kw):
+            regwatch._parse(argv[4:])
+            checked.append("inside")
+            jsonio.write_atomic(Path(argv[-1]), {"values": {"a": 1}})
+            return subprocess.CompletedProcess(argv, 0)
+
+        def outside(paths, run_dir, args, result, key):
+            regwatch._parse(args)
+            checked.append("outside")
+            return {"values": {"a": 1}}
+
+        with mock.patch.object(subprocess, "run", run), mock.patch.object(baseline, "_regwatch", outside):
+            views = cli.hopoo_views(self.P)
+        self.assertEqual(checked, ["inside", "outside"])
+        self.assertEqual(views, {"inside": {"a": 1}, "outside": {"a": 1}})
+        self.assertEqual([p.name for p in (self.P.lab_root / "tmp").iterdir()], [], "the doctor's folder is removed")
 
 
 class CallTests(unittest.TestCase):
@@ -87,6 +108,60 @@ class CallTests(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(cli.main(["call", "time.scale", "{value: 0}"], out=out), 2)
         self.assertEqual(self.calls, [])
+
+
+class StopTests(unittest.TestCase):
+    def setUp(self):
+        for name, value in (("load", lambda env=None: None),):
+            patcher = mock.patch.object(config, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.handle = mock.Mock(run_id="20261209-101500-smoke")
+
+    def stop_with(self, result=None, attach_error=None, orphaned=False, collected=None):
+        calls = {}
+
+        def attach(paths, run_id=None, lease=True):
+            if attach_error:
+                raise launcher.LaunchError(attach_error)
+            return self.handle
+
+        def collect(paths, run_id, terminated=False, failure=None):
+            calls["collect"] = (run_id, failure)
+            return collected
+
+        out = io.StringIO()
+        with mock.patch.object(launcher, "attach", attach), \
+                mock.patch.object(launcher, "stop", lambda paths, handle, yes=False: result), \
+                mock.patch.object(launcher, "orphaned_run", lambda paths, run_id: orphaned), \
+                mock.patch.object(launcher, "collect", collect):
+            code = cli.main(["stop", "20261209-101500-smoke"], out=out)
+        return code, out.getvalue(), calls
+
+    def test_held_by_a_failed_steam_check_says_so(self):
+        code, text, _ = self.stop_with({"held": True, "paused": False, "steam_changed": [],
+                                        "steam_error": "PermissionError: remotecache.vdf"})
+        self.assertEqual(code, 3)
+        self.assertIn("the Steam check failed", text)
+        self.assertIn("PermissionError: remotecache.vdf", text)
+        self.assertIn("rp stop 20261209-101500-smoke --yes", text)
+
+    def test_stop_collects_a_run_whose_watcher_and_game_are_gone(self):     # review #17
+        clean = {"exit": "gone", "failure": "the watcher and the game were gone",
+                 "diff": {"changed": [], "added": [], "removed": [], "registry": {"ok": True}}}
+        with mock.patch.object(launcher, "unchanged", lambda diff: True), \
+                mock.patch.object(launcher, "failure_text", lambda reason, stop, run_id: reason + ". collected"):
+            code, text, calls = self.stop_with(attach_error="run 20261209-101500-smoke's game isn't running",
+                                               orphaned=True, collected=clean)
+        self.assertEqual(calls["collect"], ("20261209-101500-smoke", "the watcher and the game were gone"))
+        self.assertEqual(code, 0)
+        self.assertIn("collected", text)
+
+    def test_stop_still_fails_when_the_run_is_not_orphaned(self):
+        code, text, calls = self.stop_with(attach_error="run 20261209-101500-smoke's game hasn't said hello")
+        self.assertEqual(code, 1)
+        self.assertNotIn("collect", calls)
+        self.assertIn("hasn't said hello", text)
 
 
 class EntryTests(unittest.TestCase):

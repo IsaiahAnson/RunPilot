@@ -10,6 +10,7 @@ from unittest import mock
 
 from runpilot import baseline, jsonio, lab, launcher, procs, watch
 from tests import fixtures
+from tests.fake_game import GameError
 from tests.fake_host import (BUILD_ID, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline, mark_members_ok,
                              profile_dir, set_launch_options, set_manifest)
 
@@ -219,10 +220,18 @@ class PreflightTests(HostTestCase):
     def test_preflight_ends_stale_owned_game(self):
         run_dir, game = self.earlier_run()
         self.api.stop()                                            # nothing answers on the port
-        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
+        problems = launcher.preflight(self.P, "smoke")
         self.assertEqual(self.fake.terminated, [game.pid])
         self.assertEqual(self.fake.terminate_expects[0].run_id, run_dir.name)
         self.assertEqual(self.api.calls, [])
+        # review #5: the ended run is collected (stop.json, save check) before any new baseline, and this
+        # launch waits for the next preflight
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertEqual((stop["exit"], stop["failure"]), ("terminated", "stale game"))
+        self.assertTrue(self.verify.called)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("run %s's game was stale and was ended" % run_dir.name, problems[0])
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [], "the next preflight is clear")
 
     def test_doctor_never_ends_a_stale_game(self):
         run_dir, game = self.earlier_run()
@@ -297,6 +306,37 @@ class AttachStopTests(HostTestCase):
         result = launcher.stop(self.P, handle)
         self.assertEqual((bool(result["steam_changed"]), result["paused"]), (True, False))
 
+    def test_stop_holds_when_pausing_fails(self):
+        handle = self.launch()
+
+        def stalled(args):
+            raise GameError("unavailable", 503, "the game is stalled: no frame for over 3 s", retryable=True)
+
+        self.api.on_call["input.release"] = stalled
+        self.api.on_call["time.scale"] = stalled
+        self.change_remote()
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((bool(result["steam_changed"]), result["paused"], result["held"]), (True, False, True))
+        self.assertTrue((handle.run_dir / "held.json").exists())
+        self.assertFalse(self.api.quit_requested)
+        self.assertEqual(self.fake.terminated, [])
+
+    def test_stop_holds_when_the_steam_check_fails(self):
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.api.on_call["time.scale"] = lambda args: {"timeScale": args.get("value")}
+
+        def broken(paths, run_dir):
+            raise PermissionError("remotecache.vdf is being rewritten")
+
+        with mock.patch.object(baseline, "steam_check", broken):
+            result = launcher.stop(self.P, handle)
+        self.assertTrue(result["held"])
+        self.assertIn("remotecache.vdf is being rewritten", result["steam_error"])
+        held = jsonio.read(handle.run_dir / "held.json")
+        self.assertIn("remotecache.vdf is being rewritten", held["steamCheckError"])
+        self.assertFalse(self.api.quit_requested)
+
     def test_held_run_ends_on_yes(self):
         handle = self.launch()
         self.api.on_call["input.release"] = lambda args: {}
@@ -329,6 +369,18 @@ class CollectTests(HostTestCase):
         self.assertEqual(result["exit"], "gone")
         self.assertTrue(self.verify.called)
         self.assertEqual(jsonio.read(run_dir / "stop.json")["exit"], "gone")
+
+    def test_ended_names_the_exit(self):                                  # review #9
+        self.assertEqual(str(launcher._Ended({"exit": {"reason": "orphan", "code": 0}})), "the run ended: orphan")
+        self.assertEqual(str(launcher._Ended({"exit": "gone"})), "the run ended: gone")
+        self.assertEqual(str(launcher._Ended({})), "the run ended")
+
+    def test_orphaned_run_is_a_dead_game_with_no_watcher(self):     # review #17
+        run_dir = self.dead_run()
+        self.assertTrue(launcher.orphaned_run(self.P, run_dir.name))
+        jsonio.write_atomic(run_dir / "stop.json", {"exit": "gone"})
+        self.assertFalse(launcher.orphaned_run(self.P, run_dir.name), "a collected run isn't orphaned")
+        self.assertFalse(launcher.orphaned_run(self.P, "20261209-0000-nope"), "no such run")
 
     def test_collect_reads_exit_json(self):
         run_dir = self.dead_run()

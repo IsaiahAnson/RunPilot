@@ -1,0 +1,147 @@
+"""rp selftest's pure parts (Task 15 review fixes): it never ends a held run, its hangs return at once, and a
+fail-dead row needs evidence that the case ran before it reads PASS."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from runpilot import launcher, selftest
+
+
+class FakeProc:
+    def __init__(self, alive=True):
+        self.alive = alive
+
+    def wait(self, ms):
+        return not self.alive
+
+
+class FakeHandle:
+    def __init__(self, alive=True):
+        self.proc = FakeProc(alive)
+        self.run_id = "20261209-1200-selftest-boot"
+
+
+class EnsureStoppedTests(unittest.TestCase):
+    def test_never_passes_yes(self):
+        calls = []
+
+        def stop(paths, handle, **kw):
+            calls.append(kw)
+            return {"exit": "quit-requested"}
+
+        with mock.patch.object(launcher, "stop", stop):
+            selftest._ensure_stopped(None, FakeHandle())
+        self.assertEqual(calls, [{}], "the selftest must let stop run its Steam check")
+
+    def test_a_held_result_raises_held_and_leaves_the_game(self):
+        with mock.patch.object(launcher, "stop", lambda paths, handle, **kw: {"held": True}):
+            with self.assertRaises(selftest.Held) as cm:
+                selftest._ensure_stopped(None, FakeHandle())
+        self.assertIn("rp stop 20261209-1200-selftest-boot --yes", str(cm.exception))
+
+    def test_a_result_already_in_hand_is_not_stopped_again(self):
+        calls = []
+        with mock.patch.object(launcher, "stop", lambda paths, handle, **kw: calls.append(kw)):
+            selftest._ensure_stopped(None, FakeHandle(), stop={"exit": "quit-requested"})
+            with self.assertRaises(selftest.Held):
+                selftest._ensure_stopped(None, FakeHandle(), stop={"held": True})
+        self.assertEqual(calls, [])
+
+    def test_a_dead_game_needs_no_stop(self):
+        calls = []
+        with mock.patch.object(launcher, "stop", lambda paths, handle, **kw: calls.append(kw)):
+            selftest._ensure_stopped(None, FakeHandle(alive=False))
+        self.assertEqual(calls, [])
+
+
+class RunTests(unittest.TestCase):
+    def test_a_held_run_stops_the_selftest(self):
+        ran, lines = [], []
+
+        def held_item(paths, profile, rows):
+            ran.append("held")
+            raise selftest.Held("20261209-1200-selftest-boot")
+
+        def later(paths, profile, rows):
+            ran.append("later")
+
+        with mock.patch.object(selftest, "ITEMS", (held_item, later)):
+            code = selftest.run(None, "smoke", lines.append)
+        self.assertEqual(ran, ["held"])
+        self.assertEqual(code, 1)
+        self.assertTrue(any(selftest.FAIL in l and "--yes" in l for l in lines), lines)
+        self.assertIn("RESULT selftest pass=0 fail=1 unproven=0", lines[-1])
+
+
+class HangTests(unittest.TestCase):
+    def test_hang_returns_at_once(self):
+        calls = []
+
+        class Client:
+            def call(self, command, args=None, **kw):
+                calls.append((command, args, kw))
+                return {"jobId": 7}
+
+        class Keeper:
+            lease_id = "lease-1"
+
+        handle = FakeHandle()
+        handle.client, handle.keeper = Client(), Keeper()
+        selftest._start_hang(handle, 10)
+        self.assertEqual(calls, [("debug.hang", {"s": 10}, {"lease_id": "lease-1", "follow": False, "wait_ms": 0})])
+
+
+class FailDeadVerdictTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run_dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def records(self, *kinds):
+        with open(self.run_dir / "watch.jsonl", "w", encoding="utf-8") as f:
+            for kind in kinds:
+                f.write(json.dumps({"kind": kind, "data": {}}) + "\n")
+
+    def player_log(self, text="Mono path[0]\n"):
+        (self.run_dir / "Player.log").write_text(text, encoding="utf-8")
+
+    def verdict(self, stop):
+        return selftest._fail_dead_verdict(self.run_dir, stop)[0]
+
+    def test_pass_needs_an_attached_game_and_a_clean_log(self):
+        self.records("watching", "attached", "game_exited")
+        self.player_log()
+        self.assertEqual(self.verdict({"exit": "guard:no-runpilot"}), selftest.PASS)
+
+    def test_a_game_that_never_started_is_not_proven(self):
+        self.records("watching", "failure")
+        self.assertEqual(self.verdict({"failure": "the game didn't start within 60 s", "exit": "gone"}),
+                         selftest.UNPROVEN)
+
+    def test_a_missing_player_log_is_not_proven(self):
+        self.records("watching", "attached", "game_exited")
+        self.assertEqual(self.verdict({"exit": "guard:no-runpilot"}), selftest.UNPROVEN)
+
+    def test_steamworks_in_the_log_fails(self):
+        self.records("watching", "attached", "game_exited")
+        self.player_log("Facepunch.Steamworks init\n")
+        self.assertEqual(self.verdict({"exit": "gone"}), selftest.FAIL)
+
+    def test_the_watcher_ending_it_fails(self):
+        self.records("watching", "attached", "game_ended")
+        self.player_log()
+        self.assertEqual(self.verdict({"exit": "gone"}), selftest.FAIL)
+
+    def test_no_stop_json_fails(self):
+        self.records("watching", "attached")
+        self.player_log()
+        self.assertEqual(self.verdict(None), selftest.FAIL)
+
+
+if __name__ == "__main__":
+    unittest.main()

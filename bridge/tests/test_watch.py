@@ -2,8 +2,10 @@
 (design section 8, plan Task 15). Everything runs on the fake host: no real process is started or ended."""
 
 import unittest
+from unittest import mock
 
-from runpilot import lab, launcher, watch
+from runpilot import jsonio, lab, launcher, watch
+from tests import fixtures
 from tests.fake_host import (FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline, profile_dir,
                              set_manifest, unix_time)
 from runpilot import procs as real_procs
@@ -203,6 +205,115 @@ class RunTests(HostTestCase):
                                                    str(handle.run_dir)])
         self.assertTrue((handle.run_dir / "baseline" / "steam-live" / "manifest.json").exists())
         self.assertEqual(self.fake.awake[:1], [True])
+
+
+class ReviewFixTests(HostTestCase):
+    """Task 15 review fixes: holds survive watcher errors, a watcher without the lock ends nothing, the hello
+    limit follows this boot, an exit before hello is a failure, and the quiet hold outlasts one error."""
+
+    def hold(self):
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.api.on_call["time.scale"] = lambda args: {"timeScale": args.get("value")}
+        target = self.P.remote_dir / "UserProfiles" / (fixtures.HIS_GUID + ".xml")
+        target.write_bytes(fixtures.HIS_XML + b"<!-- changed -->")
+        self.assertTrue(launcher.stop(self.P, handle)["held"])
+        return handle
+
+    def test_held_run_survives_watcher_errors(self):            # review #3
+        handle = self.hold()
+        game = self.fake.table[handle.pid]
+        with mock.patch.object(real_procs, "listener_pid", side_effect=real_procs.ProcError("access denied")):
+            self.clock.advance(5)                                 # a renew hits a Win32 error
+        tmm = self.P.tmm_profiles / "Default" / "BepInEx" / "core" / "BepInEx.Preloader.dll"
+        self.add_game(4321, ["--doorstop-enable", "true", "--doorstop-target", str(tmm)])
+        self.clock.advance(2)                                     # his own game starts during the hold
+        self.assertTrue(game.alive)
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue((handle.run_dir / "held.json").exists())
+        self.assertFalse((handle.run_dir / "stop.json").exists())
+        self.assertEqual(lab.lock_info(self.P)["runId"], handle.run_id)
+        renews = len([c for c in self.api.calls if c["path"] == "/v1/lease" and c["body"].get("op") == "renew"])
+        self.clock.advance(5)
+        self.assertGreater(len([c for c in self.api.calls if c["path"] == "/v1/lease"
+                                and c["body"].get("op") == "renew"]), renews, "the hold keeps renewing")
+
+    def test_watch_without_the_lock_ends_nothing(self):           # review #4
+        run_dir = self.new_run()
+        self.add_game(4322, self.ours_args(run_dir))
+        run = watch.Run(str(run_dir), clock=self.clock)
+        for _ in range(int(watch.ADOPT_WAIT_S / 0.25) + 8):
+            run.step()
+            self.clock.advance(0.25)
+        self.assertTrue(run.done)
+        self.assertEqual(self.fake.terminated, [])
+        self.assertIn("lock_not_held", self.kinds(run_dir))
+        self.assertNotIn("watching", self.kinds(run_dir))
+
+    def test_watch_refuses_a_collected_run(self):                # review #4
+        run_dir = self.new_run()
+        jsonio.write_atomic(run_dir / "stop.json", {"exit": "gone"})
+        with lab.Lock(self.P, run_dir.name) as lock:
+            run = watch.Run(str(run_dir), clock=self.clock)
+            run.step()
+            self.assertTrue(run.done)
+        self.assertNotIn("watching", self.kinds(run_dir))
+
+    def test_hello_waits_longer_after_hookgen_ran(self):          # review #8
+        mmhook = profile_dir(self.P, "smoke") / "BepInEx" / "plugins" / "MMHOOK"
+        mmhook.mkdir(parents=True, exist_ok=True)
+        (mmhook / "MMHOOK_RoR2.dll").write_bytes(b"MZ")            # HookGenerator has written it this boot
+        self.script.log_text = "[Info] Starting HookGenerator\r\n"
+        self.script.guard_at, self.script.hello_at = 250, 400
+        handle = self.launch()
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue(self.fake.table[handle.pid].alive)
+
+    def test_exit_before_hello_is_a_failure_with_a_quiet_hold(self):    # review #9
+        self.script.hello_at = None
+
+        def die():
+            proc = self.script.proc
+            if proc is not None and proc.alive and self.clock.time() - self.script.t0 >= 2.5:
+                self.script.exit("guard:LoadUserProfiles: not armed")
+                self.clock.remove(die)
+
+        self.clock.add(die)
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        run_dir = self.run_dirs()[-1]
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertIn("guard:LoadUserProfiles: not armed", stop.get("failure") or "", stop)
+        self.assertIn("guard:LoadUserProfiles: not armed", str(cm.exception))
+        info = lab.lock_info(self.P)
+        self.assertEqual((info["runId"], info["alive"]), (run_dir.name, True), "the quiet hold follows")
+        self.assertIn("settling", self.kinds(run_dir))
+
+    def test_quiet_hold_outlasts_one_error(self):                 # review #10
+        self.script.guard_at = None
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        run_dir = self.run_dirs()[-1]
+        verifies = self.verify.call_count
+        with mock.patch.object(launcher, "state_flags", side_effect=PermissionError("appmanifest is being rewritten")):
+            self.clock.advance(2)
+        self.assertIsNotNone(lab.lock_info(self.P), "one error must not release the hold")
+        self.clock.advance(launcher.QUIET_S + 5)
+        self.assertIsNone(lab.lock_info(self.P))
+        self.assertEqual(self.verify.call_count, verifies + 1, "the settle check still ran")
+        self.assertIn("diffAfterSettle", jsonio.read(run_dir / "stop.json"))
+
+    def test_quiet_hold_gives_up_on_a_lasting_error_but_keeps_the_run(self):   # review #10
+        self.script.guard_at = None
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        run_dir = self.run_dirs()[-1]
+        with mock.patch.object(launcher, "state_flags", side_effect=PermissionError("appmanifest locked")):
+            self.clock.advance(launcher.QUIET_S + 30)
+        self.assertIsNone(lab.lock_info(self.P))
+        settle = jsonio.read(run_dir / "stop.json")["diffAfterSettle"]
+        self.assertIn("the settle check didn't run", settle["error"])
+        self.assertTrue((run_dir / "keep").exists())
 
 
 if __name__ == "__main__":
