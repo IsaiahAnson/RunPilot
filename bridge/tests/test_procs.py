@@ -1,0 +1,261 @@
+import base64
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from runpilot import procs
+
+SLEEP = "import time; time.sleep(30)"
+FILETIME_UNIX_EPOCH = 11644473600
+
+
+class PowerShellTests(unittest.TestCase):
+    def test_encoded_command_roundtrip(self):
+        script = "Write-Output 'a''b'"
+        self.assertEqual(base64.b64decode(procs._encode(script)).decode("utf-16-le"), script)
+
+    def test_ps_quote_doubles_every_single_quote_kind(self):
+        # PowerShell also ends a single-quoted string at the curly quotes U+2018..U+201B
+        self.assertEqual(procs.ps_quote("it's"), "'it''s'")
+        self.assertEqual(procs.ps_quote("a\u2018b\u2019c\u201ad\u201be"),
+                         "'a\u2018\u2018b\u2019\u2019c\u201a\u201ad\u201b\u201be'")
+        self.assertEqual(procs.ps_quote('$x `y "z"'), "'$x `y \"z\"'")
+        for bad in ("a\x00b", None, 5):
+            with self.assertRaises((ValueError, TypeError), msg=repr(bad)):
+                procs.ps_quote(bad)
+
+    def test_run_ps_round_trips_a_literal(self):
+        # a single-quoted literal comes back unchanged: nothing expands, non-ASCII stays intact
+        s = "caf\u00e9 $(1+1) $true `n it's \u2019 \u00fc"
+        self.assertEqual(procs.run_ps("Write-Output " + procs.ps_quote(s)), s)
+
+    def test_run_ps_error_raises(self):
+        with self.assertRaises(procs.ProcError) as cm:
+            procs.run_ps("throw 'nope'")
+        self.assertIn("nope", str(cm.exception))
+        with self.assertRaises(ValueError):
+            procs.run_ps("Write-Output 'a\x00'")
+
+
+class WmiTests(unittest.TestCase):
+    def fake(self, reply):
+        scripts = []
+
+        def run_ps(script, timeout=60):
+            scripts.append(script)
+            return reply
+        return scripts, run_ps
+
+    def test_wmi_create_quotes_structured_args(self):
+        argv = [r"C:\Program Files\Some App\app.exe", "it's here", 'say "hi"', "--flag", "\u2019"]
+        scripts, run_ps = self.fake('{"ReturnValue":0,"ProcessId":4242}')
+        with mock.patch.object(procs, "run_ps", run_ps):
+            self.assertEqual(procs.wmi_create(argv, r"C:\Temp"), 4242)
+        line = subprocess.list2cmdline(argv)
+        self.assertEqual(scripts[0].count(procs.ps_quote(line)), 1)
+        self.assertIn("it''s here", scripts[0])
+        self.assertIn("\u2019\u2019", scripts[0])
+        self.assertIn("CurrentDirectory = 'C:\\Temp'", scripts[0])
+
+    def test_wmi_create_nonzero_raises(self):
+        for reply in ('{"ReturnValue":9,"ProcessId":0}', '{"ReturnValue":2,"ProcessId":4242}',
+                      '{"ReturnValue":0,"ProcessId":0}', "[]", "", "not json"):
+            _, run_ps = self.fake(reply)
+            with mock.patch.object(procs, "run_ps", run_ps):
+                with self.assertRaises(procs.ProcError, msg=reply):
+                    procs.wmi_create(["x.exe"], r"C:\Temp")
+
+    def test_wmi_create_hides_window(self):
+        scripts, run_ps = self.fake('{"ReturnValue":0,"ProcessId":1}')
+        with mock.patch.object(procs, "run_ps", run_ps):
+            procs.wmi_create(["x.exe"], r"C:\Temp")
+            procs.wmi_create(["x.exe"], r"C:\Temp", hidden=False)
+        self.assertIn("ShowWindow = [uint16]0", scripts[0])
+        self.assertIn("ProcessStartupInformation = $si", scripts[0])
+        self.assertNotIn("ShowWindow", scripts[1])
+        self.assertNotIn("ProcessStartupInformation", scripts[1])
+
+    def test_wmi_create_refuses_bad_args(self):
+        cases = (([], r"C:\Temp"), ("x.exe", r"C:\Temp"), ([1], r"C:\Temp"), (["x.exe"], ""),
+                 (["x.exe"], "relative"), (["a\x00b"], r"C:\Temp"))
+        scripts, run_ps = self.fake('{"ReturnValue":0,"ProcessId":1}')
+        with mock.patch.object(procs, "run_ps", run_ps):
+            for argv, cwd in cases:
+                with self.assertRaises((ValueError, TypeError), msg=repr((argv, cwd))):
+                    procs.wmi_create(argv, cwd)
+        self.assertEqual(scripts, [])   # refused before PowerShell runs
+
+    def test_wmi_create_real_child(self):
+        # the real CIM call: a hidden python child, read and ended through its handle
+        marker = "rp-wmi-" + os.urandom(4).hex()
+        pid = procs.wmi_create([sys.executable, "-c", "import time; time.sleep(20)", marker], tempfile.gettempdir())
+        h = procs.open_process(pid)
+        self.assertIsNotNone(h)
+        with h:
+            self.assertIn(marker, h.cmdline())
+            self.assertTrue(h.terminate(h.expect(run_id=marker)))
+            self.assertTrue(h.wait(5000))
+
+
+class RunIdTests(unittest.TestCase):
+    def test_run_id_matches_whole_segments(self):
+        # run ids look like 20261209-060100-<profile>[-<label>], so one can be the start of another
+        line = '"C:\\Steam\\steam.exe" -applaunch 632360 --runpilot "C:\\lab\\runs\\20261209-060100-lab1\\session.json"'
+        self.assertTrue(procs._has_run_id(line, "20261209-060100-lab1"))
+        self.assertFalse(procs._has_run_id(line, "20261209-060100-lab"))
+        self.assertFalse(procs._has_run_id(line, "060100-lab1"))
+        self.assertFalse(procs._has_run_id(line.replace("lab1", "lab1-x"), "20261209-060100-lab1"))
+        self.assertTrue(procs._has_run_id("python.exe -c x rp-1", "rp-1"))
+
+
+class HandleTests(unittest.TestCase):
+    def setUp(self):
+        self.marker = "rp-test-" + os.urandom(4).hex()
+        self.child = subprocess.Popen([sys.executable, "-c", SLEEP, self.marker])
+        self.addCleanup(self.stop_child)
+        self.h = procs.open_process(self.child.pid)
+        self.assertIsNotNone(self.h)
+        self.addCleanup(self.h.close)
+
+    def stop_child(self):
+        if self.child.poll() is None:
+            self.child.kill()
+        self.child.wait(10)
+
+    def test_handle_ops_on_a_real_child(self):
+        h = self.h
+        self.assertEqual(h.pid, self.child.pid)
+        self.assertEqual(os.path.normcase(h.image_path()), os.path.normcase(os.path.realpath(sys.executable)))
+        self.assertTrue(h.image_path().lower().endswith("python.exe"))
+        self.assertIn(self.marker, h.cmdline())
+        self.assertEqual(h.parent_pid(), os.getpid())
+        self.assertIsInstance(h.created(), int)
+        self.assertLess(abs(h.created() / 1e7 - FILETIME_UNIX_EPOCH - time.time()), 120)
+        self.assertFalse(h.wait(0))
+        self.assertIsNone(h.exit_code())
+        e = h.expect(run_id=self.marker, parent_pid=os.getpid())
+        self.assertTrue(h.terminate(e, code=7))
+        self.assertTrue(h.wait(2000))
+        self.assertEqual(h.exit_code(), 7)
+        self.assertFalse(h.terminate(e))      # already gone: nothing to end
+        h.close()
+        h.close()                             # closing twice is harmless
+        with self.assertRaises(procs.ProcError):
+            h.wait(0)
+
+    def test_terminate_refuses_reused_pid(self):
+        e = self.h.expect(run_id=self.marker)
+        others = [
+            procs.Expect(r"C:\Windows\System32\notepad.exe", e.created, run_id=self.marker),
+            procs.Expect(e.image, e.created + 1, run_id=self.marker),
+            procs.Expect(e.image, e.created, run_id="rp-another-run"),
+            procs.Expect(e.image, e.created, run_id=self.marker[:-2]),   # the start of this run's id
+            procs.Expect(e.image, e.created, parent_pid=os.getpid() + 4),
+        ]
+        for other in others:
+            with self.assertRaises(procs.ProcError, msg=repr(other)):
+                self.h.terminate(other)
+            self.assertIsNone(self.child.poll(), repr(other))
+        with self.assertRaises(procs.ProcError):
+            self.h.expect(run_id="rp-another-run")
+        with self.assertRaises(TypeError):
+            self.h.terminate(None)
+        for bad in (dict(image="", created=e.created), dict(image=e.image, created=0),
+                    dict(image=e.image, created=e.created, run_id=""),
+                    dict(image=e.image, created=e.created, parent_pid=0)):
+            with self.assertRaises((ValueError, TypeError), msg=repr(bad)):
+                procs.Expect(**bad)
+        self.assertIsNone(self.child.poll())
+        self.assertTrue(self.h.terminate(e))
+        self.assertTrue(self.h.wait(2000))
+
+    def test_cmdline_falls_back_to_cim(self):
+        scripts = []
+
+        def run_ps(script, timeout=60):
+            scripts.append(script)
+            return '"a b" c'
+        with mock.patch.object(procs, "_nt_cmdline", side_effect=OSError("no class 60")), \
+                mock.patch.object(procs, "run_ps", run_ps):
+            self.assertEqual(self.h.cmdline(), '"a b" c')
+        self.assertEqual(len(scripts), 1)
+        self.assertIn("'ProcessId = %d'" % self.child.pid, scripts[0])
+
+    def test_snapshot_finds_child(self):
+        mine = [p for p in procs.snapshot() if p.pid == self.child.pid]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0].ppid, os.getpid())
+        self.assertEqual(mine[0].exe.lower(), os.path.basename(sys.executable).lower())
+
+    def test_open_process_refuses_and_misses(self):
+        self.assertIsNone(procs.open_process(0x7FFFFFF0))
+        for bad in (0, -4, True, "12", 2 ** 32):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                procs.open_process(bad)
+
+
+class SystemTests(unittest.TestCase):
+    def test_listener_pid_is_own_process(self):
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", 0))
+            s.listen(1)
+            port = s.getsockname()[1]
+            self.assertEqual(procs.listener_pid(port), os.getpid())
+        finally:
+            s.close()
+        self.assertIsNone(procs.listener_pid(port))
+        for bad in (0, 65536, "80", True):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                procs.listener_pid(bad)
+
+    def test_listener_matches_only_loopback(self):
+        rows = [("0.0.0.0", 17630, 11), ("127.0.0.2", 17630, 22), ("127.0.0.1", 17631, 33), ("127.0.0.1", 17630, 44)]
+        self.assertEqual(procs._pick_listener(rows, 17630), 44)
+        self.assertIsNone(procs._pick_listener(rows[:3], 17630))
+
+    def test_running_checks_use_the_snapshot(self):
+        rows = [procs.ProcEntry(10, 4, "steam.exe"), procs.ProcEntry(11, 10, "Risk of Rain 2.exe")]
+        with mock.patch.object(procs, "snapshot", return_value=rows):
+            self.assertTrue(procs.steam_running())
+            self.assertTrue(procs.game_running())
+        with mock.patch.object(procs, "snapshot", return_value=[procs.ProcEntry(12, 4, "STEAM.EXE")]):
+            self.assertTrue(procs.steam_running())
+            self.assertFalse(procs.game_running())
+        with mock.patch.object(procs, "snapshot", return_value=[procs.ProcEntry(13, 4, "steamwebhelper.exe")]):
+            self.assertFalse(procs.steam_running())
+
+    def test_desktop_queries(self):
+        self.assertGreaterEqual(procs.foreground_pid(), 0)
+        vl, vt, vr, vb = procs.virtual_screen()
+        self.assertTrue(vl < vr and vt < vb)
+        cl, ct, cr, cb = procs.clip_rect()
+        self.assertTrue(vl <= cl <= cr <= vr and vt <= ct <= cb <= vb, (procs.clip_rect(), procs.virtual_screen()))
+        self.assertGreaterEqual(procs.idle_ms(), 0)
+
+    def test_only_procs_reaches_powershell_or_kills(self):
+        # the brief's single doors: PowerShell, command lines and process ends go through procs alone
+        bridge = Path(procs.__file__).resolve().parents[1]
+        sources = sorted(set((bridge / "runpilot").rglob("*.py")) | set(bridge.glob("*.py")))
+        everywhere = [r"\bos\.kill\b", r"taskkill", r"stop-process"]
+        outside = [r"['\"]powershell(\.exe)?['\"]", r"list2cmdline", r"terminateprocess", r"win32_process"]
+        found = []
+        for f in sources:
+            text = f.read_text(encoding="utf-8").lower()
+            for pattern in everywhere + ([] if f.name == "procs.py" else outside):
+                if re.search(pattern, text):
+                    found.append((f.name, pattern))
+        self.assertEqual(found, [])
+        own = Path(procs.__file__).read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"\bTerminateProcess\(", own)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
