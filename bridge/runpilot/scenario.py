@@ -4,6 +4,7 @@ it. Nothing here grades."""
 
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +17,8 @@ CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
+BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-screen app to leave the front
+BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
 KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "phases", "steps",
         "checks"}
@@ -257,15 +260,31 @@ def _play(sc, runner, v, attempt):
     return inconclusive
 
 
+def _launch_when_free(paths, sc, variant):
+    """launcher.launch, asked again while the only thing in the way is a full-screen app in front. The check
+    itself is the launcher's and isn't relaxed: the scenario just waits for him to be done."""
+    started = time.monotonic()
+    while True:
+        try:
+            return launcher.launch(paths, sc.profile["name"], label=variant,
+                                   reason="scenario %s variant %s" % (sc.name, variant),
+                                   scenario={"consoleAllow": list(sc.console_allow), "l1": sc.run.get("level") == "L1"})
+        except launcher.LaunchError as e:
+            if launcher.BUSY_PROBLEM not in str(e):
+                raise
+            waited = time.monotonic() - started
+            if waited >= BUSY_WAIT_S:
+                raise launcher.LaunchError("%s (waited %d s for the screen to be free)" % (e, waited)) from None
+            time.sleep(BUSY_POLL_S)
+
+
 def _run_variant(paths, sc, variant, attempt):
     """(VariantResult, inconclusive, held) for one launch of one variant."""
     v = _blank(variant, attempt, sc.phases)
     try:
         v["toggles"] = _ensure_profile(paths, sc, variant)
         v["toggled_plugins"] = _toggled_plugins(paths, sc.profile["name"], v["toggles"])
-        handle = launcher.launch(paths, sc.profile["name"], label=variant,
-                                 reason="scenario %s variant %s" % (sc.name, variant),
-                                 scenario={"consoleAllow": list(sc.console_allow), "l1": sc.run.get("level") == "L1"})
+        handle = _launch_when_free(paths, sc, variant)
     except (launcher.LaunchError, profiles.ProfileError, lab.LabError, baseline.BaselineError,
             client.RunPilotError, procs.ProcError, config.ConfigError, config.UnsafePathError) as e:
         v["error"] = "the launch failed: %s" % e

@@ -188,6 +188,7 @@ def launch_options(paths):
 
 # Apps whose full-screen window reads as busy (state 2) without being a game: the Claude app that drives RunPilot.
 QUIET_FULL_SCREEN = ("claude.exe",)
+BUSY_PROBLEM = "you're in a full-screen game or a presentation"
 
 
 def _busy():
@@ -221,7 +222,7 @@ def preflight(paths, profile, end_stale=True, l1=False):
     if not members_checked(paths, state["buildid"]):
         problems.append("the member check hasn't run for build %s; run rp doctor --members" % state["buildid"])
     if _busy():
-        problems.append("you're in a full-screen game or a presentation")
+        problems.append(BUSY_PROBLEM)
     prof = profile_dir(paths, profile) if profile else None
     if prof is not None and any(_sha(paths.game_dir / n) is None or _sha(paths.game_dir / n) != _sha(prof / n)
                                 for n in DOORSTOP_FILES):

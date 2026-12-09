@@ -557,3 +557,41 @@ class StallTests(ScenarioTestCase):
             rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIn("stalled", rs["variants"][0]["error"])
         self.assertIn("still no frame after 1 s", rs["variants"][0]["error"])
+
+
+class BusyTests(ScenarioTestCase):
+    """A launch refused only because a full-screen app is in front waits for the PC to be free."""
+
+    def refuse(self, times):
+        real, left = self.fake_launch, [times]
+
+        def launch(paths, profile, **kw):
+            if left[0] > 0:
+                left[0] -= 1
+                raise launcher.LaunchError("can't launch: %s" % launcher.BUSY_PROBLEM)
+            return real(paths, profile, **kw)
+        patcher = mock.patch.object(scenario.launcher, "launch", launch)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_launch_waits_for_a_free_pc(self):
+        self.refuse(3)
+        with mock.patch.object(scenario, "BUSY_POLL_S", 0.01):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        self.assertIsNone(rs["variants"][0]["error"])
+        self.assertEqual(len(self.launches), 1)
+
+    def test_launch_gives_up_after_the_wait(self):
+        self.refuse(10 ** 6)
+        with mock.patch.object(scenario, "BUSY_POLL_S", 0.01), mock.patch.object(scenario, "BUSY_WAIT_S", 0.1):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        self.assertIn("full-screen", rs["variants"][0]["error"])
+        self.assertIn("waited", rs["variants"][0]["error"])
+        self.assertEqual(self.launches, [])
+
+    def test_other_launch_failures_do_not_wait(self):
+        self.fail_launch = {"mod-off"}
+        start = time.monotonic()
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        self.assertIn("Steam isn't running", rs["variants"][0]["error"])
+        self.assertLess(time.monotonic() - start, 3)
