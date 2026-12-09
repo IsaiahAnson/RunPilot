@@ -63,8 +63,33 @@ class WatcherTests(HostTestCase):
         self.assertIn("your own game started", str(cm.exception))
         self.assertEqual(self.fake.terminated, [])
 
+    def lab_args(self):
+        """A game on the lab profile without --runpilot: the selftest's first fail-dead case. The guard runs in it."""
+        args = self.ours_args(self.run_dir)
+        at = args.index("--runpilot")
+        return args[:at] + args[at + 2:]
+
+    def test_lab_mode_ends_a_foreign_game_at_once(self):         # M2 review: saves-files-1
+        self.add_game(13, [])                                # Steam dropped every argument: vanilla, no guard
+        w = self.watcher(expect="lab")
+        w.tick()
+        self.assertEqual(self.fake.terminated, [13])
+        self.assertTrue(w.unguarded)
+
+    def test_lab_mode_a_foreign_game_next_to_the_lab_game_is_a_race(self):
+        self.add_game(13, self.lab_args())
+        w = self.watcher(expect="lab")
+        w.tick()
+        self.assertEqual(w.game.pid, 13)
+        self.add_game(14, [])                                # after the lab game: it may be his own, so it isn't ended
+        with self.assertRaises(launcher.LaunchError) as cm:
+            w.tick()
+        self.assertIn("another launcher raced", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [])
+
     def test_lab_mode_waits_out_the_guard_deadline(self):
-        self.add_game(13, [])                                # the selftest's no-runpilot case is foreign here
+        self.assertEqual(watch.classify(game_cmdline(self.P, self.lab_args()), self.run_id, self.P), "lab")
+        self.add_game(13, self.lab_args())
         w = self.watcher(expect="lab")
         w.tick()
         self.assertEqual(self.fake.terminated, [])
@@ -100,11 +125,21 @@ class WatcherTests(HostTestCase):
         self.assertIn("focus_user", self.kinds(self.run_dir))
         self.assertNotIn("harness.focus_stolen", self.kinds(self.run_dir))
 
-    def test_focus_left_alone_when_human_owns_input(self):
+    def test_focus_stolen_is_demoted_whoever_owns_input(self):     # M2 review: Human is the plugin's default owner
         w = self.game_in_front()
         w.owner = "Human"
         w.tick()
+        self.assertEqual(self.fake.demoted, [0x1234])
+        self.assertIn("harness.focus_stolen", self.kinds(self.run_dir))
+
+    def test_focus_he_gave_is_left_alone_when_human_owns_input(self):
+        w = self.game_in_front()
+        w.owner = "Human"
+        self.fake.idle = 300
+        w.tick()
+        w.tick()
         self.assertEqual(self.fake.demoted, [])
+        self.assertIn("focus_user", self.kinds(self.run_dir))
 
     def test_cursor_clip_logged(self):
         w = self.game_in_front(hwnd=0)
@@ -147,12 +182,34 @@ class WatcherTests(HostTestCase):
         self.assertEqual(self.fake.released, [(100, 100, 1380, 820)])
 
     def test_cursor_left_alone_while_he_plays_the_lab_game(self):
-        w = self.game_in_front()                              # the game's window is in front
+        w = self.game_in_front()                              # the game's window is in front,
+        self.fake.idle = 300                                  # because he just clicked it,
+        w.owner = "Human"                                     # and his own mouse and keys drive the game
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.fake.clip = (740, 460, 740, 460)
+        w.tick()
+        self.fake.idle = 60000
+        w.tick()
+        self.assertEqual(self.fake.released, [])
+        self.assertNotIn("harness.cursor_clipped", self.kinds(self.run_dir))
+
+    def test_cursor_freed_when_the_game_took_the_front_itself(self):
+        w = self.game_in_front()                              # in front with no input of his: stolen
         w.owner = "Human"
         self.fake.client[10] = [(100, 100, 1380, 820)]
         self.fake.clip = (740, 460, 740, 460)
         w.tick()
-        self.assertEqual(self.fake.released, [])
+        self.assertEqual(self.fake.released, [(740, 460, 740, 460)])
+        self.assertEqual(self.fake.demoted, [0x1234])
+
+    def test_cursor_freed_when_he_is_in_front_but_claude_owns_input(self):
+        w = self.game_in_front()
+        self.fake.idle = 300                                  # he clicked the window; the owner isn't Human
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.fake.clip = (740, 460, 740, 460)
+        w.tick()
+        self.assertEqual(self.fake.released, [(740, 460, 740, 460)])
+        self.assertEqual(self.fake.demoted, [])
 
     def test_cursor_clip_of_another_app_left_alone(self):
         w = self.game_in_front(hwnd=0)
@@ -176,6 +233,7 @@ class WatcherTests(HostTestCase):
 
     def test_cursor_after_exit_frees_even_when_owner_was_human_in_front(self):
         w = self.game_in_front()
+        self.fake.idle = 300
         w.owner = "Human"
         self.fake.client[10] = [(100, 100, 1380, 820)]
         self.fake.clip = (740, 460, 740, 460)

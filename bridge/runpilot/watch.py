@@ -156,12 +156,13 @@ class Child:
 
 class Watcher:
     """Each tick(): opens and classifies every new Risk of Rain 2.exe, tracks the game's children, demotes a
-    focus the game took while the input owner isn't Human, and logs every observation to watch.jsonl.
+    focus the game took without his input, frees a cursor clip it holds, and logs every observation to
+    watch.jsonl.
 
     - his: raises LaunchError("your own game started") and never touches it;
     - a second ours, or any other RoR2 next to the game: raises LaunchError("another launcher raced");
-    - lab and foreign before the game: ended through their handle (unguarded), unless expect is "lab" (the
-      selftest's fail-dead cases), where they get the guard deadline first;
+    - lab and foreign before the game: ended through their handle (unguarded). With expect "lab" (the
+      selftest's fail-dead cases) a lab-profile game gets the guard deadline first; a foreign one never does;
     - quiet (after a failed run): anything but his is ended."""
 
     def __init__(self, paths, run_id, own_handle=None, expect="ours", clock=None):
@@ -256,9 +257,11 @@ class Watcher:
             return
         if self.game is not None and rec.kind == "ours":
             raise launcher.LaunchError("another launcher raced")
-        if self.expect_kind == "lab":
-            rec.lab_kill = True               # waits out the guard deadline first
+        if self.expect_kind == "lab" and rec.kind == "lab":
+            rec.lab_kill = True               # the guard runs in a lab-profile boot: it waits out the guard deadline
             return
+        # foreign has no Doorstop target: a vanilla game on his real profile with no guard in it. It gets no
+        # deadline in either mode: before the game it is ended at once, next to the game tick() calls it a race.
         if self.game is None:
             self._end(rec, "started without this run's arguments")
             self.unguarded = True
@@ -366,6 +369,9 @@ class Watcher:
         return self.owner == "Human"
 
     def _focus(self):
+        """Gives back a foreground the game took. Whoever owns input, the game keeps the foreground only when
+        he gave it: his own input came within a second before the switch. The plugin's owner is Human by
+        default, so the owner can't be what turns this net off (M2 review)."""
         hwnd = procs.foreground_hwnd()
         newly = hwnd != self._fg
         self._fg = hwnd
@@ -373,8 +379,6 @@ class Watcher:
         owner_pid = procs.window_pid(hwnd) if hwnd else 0
         if not hwnd or owner_pid not in tree:
             self._fg_user = None
-            return
-        if self._human():
             return
         if newly:
             if procs.idle_ms() < USER_INPUT_MS:
@@ -391,7 +395,7 @@ class Watcher:
         """Logs a cursor clip, and frees one that is the lab game's own. Unity locks the cursor for a window
         that never had the foreground, and the clip outlives the process (LIVE A), so he could come back to a
         mouse stuck on one point. Only a clip that matches the game's window is touched, and never while he
-        plays the lab game himself with its window in front."""
+        plays the lab game himself: the owner is Human and he put its window in front (_focus runs first)."""
         tree = {self.game.pid} | set(self.children)
         try:
             rect, full = tuple(procs.clip_rect()), tuple(procs.virtual_screen())
@@ -404,14 +408,13 @@ class Watcher:
         if rect == full:
             self._clip = None
             return
-        human = not after_exit and self._human()
-        if rect != self._clip and not human:
+        front = procs.foreground_hwnd()
+        he_plays = (not after_exit and bool(front) and front == self._fg_user
+                    and procs.window_pid(front) in tree and self._human())
+        if rect != self._clip and not he_plays:
             self.log("harness.cursor_clipped", {"rect": list(rect)})
         self._clip = rect
-        if not any(clip_is_games(rect, client, full) for client in self._windows):
-            return
-        front = procs.foreground_hwnd()
-        if human and front and procs.window_pid(front) in tree:
+        if he_plays or not any(clip_is_games(rect, client, full) for client in self._windows):
             return
         if procs.release_clip():
             self.log("harness.cursor_released", {"rect": list(rect), "afterExit": after_exit})

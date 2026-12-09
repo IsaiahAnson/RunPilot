@@ -5,29 +5,31 @@ using UnityEngine;
 namespace RunPilot
 {
     /// <summary>The cursor layer. The game's two Cursor.lockState writes go through SetLockState: the game may lock
-    /// or confine the cursor only while a human owns input and its window really is the foreground window, so it
-    /// never traps the mouse while Claude or the autopilot plays, or while the game sits in the background.
+    /// or confine the cursor only while the person plays it: a human owns input and he put its window in front
+    /// himself. So it never traps the mouse while Claude or the autopilot plays, while the game sits in the
+    /// background, or when the game took the foreground on its own.
     /// Tick and ReleaseStray free a clip the game holds anyway: Windows keeps a clip after its process ends, so a
     /// leftover would leave his mouse stuck on one point (LIVE A).</summary>
     public static class CursorShim
     {
         public static void SetLockState(CursorLockMode wanted)
         {
-            Cursor.lockState = (CursorLockMode)CursorRules.Mode((int)wanted, RunPilotState.Owner == InputOwner.Human, HasForeground());
+            Cursor.lockState = (CursorLockMode)CursorRules.Mode((int)wanted, RunPilotState.Owner == InputOwner.Human, WindowKeeper.ByUser);
         }
 
-        /// <summary>The game is focused and its window is the foreground window. Application.isFocused alone is
-        /// true for a window that never had the foreground.</summary>
-        public static bool HasForeground()
+        /// <summary>The person plays the lab game: a human owns input and he put the window in front himself.
+        /// Application.isFocused can't answer the second part: it is true for a window that never had the
+        /// foreground. Human is also the owner nobody set, so the owner alone says nothing.</summary>
+        public static bool HePlays()
         {
-            return Application.isFocused && WindowKeeper.OwnsForeground();
+            return RunPilotState.Owner == InputOwner.Human && WindowKeeper.ByUser;
         }
 
         /// <summary>Twice a second from the pump (main thread): while the game may not hold the cursor, a clip
         /// that is its own is freed, and Unity is told to stop asking for one.</summary>
         public static void Tick()
         {
-            if (RunPilotState.Owner == InputOwner.Human && HasForeground()) return;
+            if (HePlays()) return;
             int[] freed = ReleaseStray();
             if (freed == null) return;
             Cursor.lockState = CursorLockMode.None;

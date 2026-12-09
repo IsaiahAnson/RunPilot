@@ -14,10 +14,13 @@ namespace RunPilot
 
         static Stopwatch searching;
         const int ClientRectsKept = 4;
+        const int GiveBackTries = 10;
+        static int giveBacks;
 
         static IntPtr hwnd;
         static uint pid;
         static readonly List<int[]> clientRects = new List<int[]>();
+        static readonly RunPilot.Core.FocusTracker focus = new RunPilot.Core.FocusTracker();
         static readonly Native.EnumWindowsProc findCallback = FindCallback;
         static readonly Native.MonitorEnumProc monitorCallback = MonitorCallback;
         static readonly List<Native.MONITORINFO> monitors = new List<Native.MONITORINFO>();
@@ -50,11 +53,47 @@ namespace RunPilot
                 }
             }
             NoteClientRect();
-            if (searching == null) return;
+            if (searching == null)
+            {
+                // the last give-back didn't take: try again, for 5 s per steal (each failure logs a warning).
+                if (focus.Stolen && giveBacks < GiveBackTries)
+                {
+                    giveBacks++;
+                    DemoteAndMove();
+                }
+                return;
+            }
             searching = null;
             RunPilotState.Window.WasForeground = Native.GetForegroundWindow() == hwnd;
             DemoteAndMove();
             NoteClientRect();
+        }
+
+        /// <summary>The person put the game's window in front himself (his input came within a second before
+        /// the switch). Only then may the game keep the foreground and lock the cursor. Main thread only.</summary>
+        public static bool ByUser => focus.ByUser;
+
+        /// <summary>Every frame from the pump: gives the foreground back when the game took it without his
+        /// input, whoever owns input. Human is the default owner, so the owner can't switch this off.</summary>
+        public static void Frame()
+        {
+            try
+            {
+                if (!focus.Update(OwnsForeground(), IdleMs())) return;
+                giveBacks = 0;
+                if (hwnd != IntPtr.Zero) DemoteAndMove();
+            }
+            catch (Exception)
+            {
+                // a failed look must not cost the frame; the next one looks again.
+            }
+        }
+
+        static long IdleMs()
+        {
+            var info = new Native.LASTINPUTINFO { Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.LASTINPUTINFO)) };
+            if (!Native.GetLastInputInfo(ref info)) return -1;
+            return unchecked(Native.GetTickCount() - info.Time);
         }
 
         /// <summary>True when the foreground window is one of this process's. Unity's Application.isFocused can't
@@ -91,12 +130,10 @@ namespace RunPilot
             }
         }
 
-        /// <summary>From the plugin's OnApplicationFocus: while Claude or the autopilot owns input, a window that
-        /// took the focus gives it back again.</summary>
+        /// <summary>From the plugin's OnApplicationFocus: looks at once instead of on the next frame.</summary>
         public static void OnFocus(bool focused)
         {
-            if (!focused || hwnd == IntPtr.Zero || RunPilotState.Owner == InputOwner.Human) return;
-            DemoteAndMove();
+            if (focused) Frame();
         }
 
         static void DemoteAndMove()

@@ -69,6 +69,15 @@ namespace RunPilot
         [DllImport("user32.dll")]
         public static extern bool ClipCursor(IntPtr rect);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct LASTINPUTINFO { public uint Size; public uint Time; }
+
+        [DllImport("user32.dll")]
+        public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetTickCount();
+
         public const int SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77, SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79;
 
         [DllImport("user32.dll")]

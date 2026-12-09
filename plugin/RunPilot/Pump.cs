@@ -85,6 +85,7 @@ namespace RunPilot
         void Frame()
         {
             long now = Clock.Ms;
+            WindowKeeper.Frame();
             Events.Frame = Events.Frame + 1;
             FrameSnapshot.LastFrameMs = now;
             frames++;
