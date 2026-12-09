@@ -9,6 +9,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RunPilot.Core\RunPilot.Core.csproj" />
+    <!-- The guard compiles Json.cs, Tokens.cs, SessionGate.cs and GameMembers.cs in as public types, so it is
+         referenced under an alias: GuardTests reaches it through guard::, and nothing else sees it twice. -->
+    <ProjectReference Include="..\RunPilot.Guard\RunPilot.Guard.csproj" Aliases="guard" />
     <Compile Include="..\RunPilot\GameMembers.cs" Link="GameMembers.cs" />
     <Reference Include="Mono.Cecil">
       <HintPath>$(CecilDll)</HintPath>

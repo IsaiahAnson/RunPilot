@@ -89,7 +89,7 @@ namespace RunPilot.Core.Tests
 
         static readonly Dictionary<string, AssemblyDefinition> Loaded = new Dictionary<string, AssemblyDefinition>(StringComparer.OrdinalIgnoreCase);
 
-        static string Meta(string key)
+        internal static string Meta(string key)
         {
             return typeof(MembersTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
                 .FirstOrDefault(a => a.Key == key)?.Value;

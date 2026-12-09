@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The fail-dead preloader patcher that only lab profiles carry (BepInEx\patchers\RunPilot\). It links the Core
+       files it needs as source and references nothing from the game, so neither target DLL loads before BepInEx
+       patches it. BepInEx.dll and Mono.Cecil.dll come from BepInEx core at run time (Private=false). -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>RunPilot.Guard</AssemblyName>
+    <RootNamespace>RunPilot.Guard</RootNamespace>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\RunPilot.Core\Json.cs" Link="Core\Json.cs" />
+    <Compile Include="..\RunPilot.Core\Tokens.cs" Link="Core\Tokens.cs" />
+    <Compile Include="..\RunPilot.Core\SessionGate.cs" Link="Core\SessionGate.cs" />
+    <Compile Include="..\RunPilot\GameMembers.cs" Link="GameMembers.cs" />
+    <Reference Include="BepInEx">
+      <HintPath>$(BepInExCore)\BepInEx.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Mono.Cecil">
+      <HintPath>$(BepInExCore)\Mono.Cecil.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

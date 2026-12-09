@@ -1,14 +1,14 @@
 # Runs RunPilot's offline test suites.
-#   core, members  the C# suites in plugin\RunPilot.Core.Tests
+#   core, members, guard  the C# suites in plugin\RunPilot.Core.Tests
 #   bridge         the Python bridge tests (python -B -I -m unittest)
-# Usage: tools/run_tests.ps1 [-Only core|members|bridge[,...]]
+# Usage: tools/run_tests.ps1 [-Only core|members|guard|bridge[,...]]
 # Exits 0 only when every suite it ran passed.
 param([string[]]$Only)
 
 # Native tools report through exit codes; never let their stderr stop the script.
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
-$known = @('core', 'members', 'bridge')
+$known = @('core', 'members', 'guard', 'bridge')
 
 # powershell -File binds "-Only core,members" as the one string "core,members",
 # so every item is split on commas.

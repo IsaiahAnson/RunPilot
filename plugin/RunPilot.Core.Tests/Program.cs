@@ -5,11 +5,11 @@ using System.Reflection;
 
 namespace RunPilot.Core.Tests
 {
-    /// <summary>Runs the suites "core" and "members"; --only picks one, otherwise both run.
+    /// <summary>Runs the suites "core", "members" and "guard"; --only picks one, otherwise all run.
     /// Exits 1 if any row failed.</summary>
     public static class Program
     {
-        static readonly string[] Suites = { "core", "members" };
+        static readonly string[] Suites = { "core", "members", "guard" };
 
         public static int Main(string[] args)
         {
