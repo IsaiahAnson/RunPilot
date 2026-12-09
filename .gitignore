@@ -1,0 +1,18 @@
+# build output
+bin/
+obj/
+*.user
+.vs/
+
+# python
+__pycache__/
+*.pyc
+
+# run data and secrets never go in git
+/data/
+/drafts/
+*.token
+session.json
+hello.json
+run.json
+.env
