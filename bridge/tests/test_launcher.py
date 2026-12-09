@@ -176,6 +176,31 @@ class PreflightTests(HostTestCase):
         self.fake.notification = 3
         self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
 
+    def test_preflight_refuses_presentation(self):
+        self.fake.notification = 4
+        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+
+    def _front(self, exe):
+        proc = self.fake.spawn(exe, self.root / "apps" / exe)
+        self.fake.fg_hwnd = 0x5150
+        self.fake.hwnd_pid[0x5150] = proc.pid
+
+    def test_preflight_refuses_busy_full_screen_app(self):
+        self.fake.notification = 2
+        self._front("SomeGame.exe")
+        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_busy_with_no_foreground(self):
+        self.fake.notification = 2
+        self.fake.fg_hwnd = 0
+        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_allows_full_screen_claude(self):
+        # The Claude app driving RunPilot, maximized to full screen, also reads as busy (state 2).
+        self.fake.notification = 2
+        self._front("Claude.exe")
+        self.assertNotIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+
     def test_preflight_reports_profile_problems(self):
         self.profile_problems = ["file changed: BepInEx/plugins/X.dll"]
         self.assertIn("file changed: BepInEx/plugins/X.dll", launcher.preflight(self.P, "smoke"))

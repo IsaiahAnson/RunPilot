@@ -185,6 +185,26 @@ def launch_options(paths):
 
 # ---- preflight -------------------------------------------------------------------------------------------
 
+# Apps whose full-screen window reads as busy (state 2) without being a game: the Claude app that drives RunPilot.
+QUIET_FULL_SCREEN = ("claude.exe",)
+
+
+def _busy():
+    """True in a full-screen game (3) or presentation mode (4), and when a full-screen app (2) other than the
+    Claude app is in front. A state or window that can't be read counts as not busy, as before."""
+    try:
+        state = procs.notification_state()
+        if state not in procs.BUSY_NOTIFICATION_STATES:
+            return False
+        if state != 2:
+            return True
+        pid = procs.window_pid(procs.foreground_hwnd())
+        exe = next((p.exe for p in procs.snapshot() if pid and p.pid == pid), "")
+        return exe.lower() not in QUIET_FULL_SCREEN
+    except procs.ProcError:
+        return False
+
+
 def preflight(paths, profile, end_stale=True, l1=False):
     """Everything that stops a launch now, one sentence each; empty when ready. With end_stale, a leftover
     game of an earlier run is ended through its handle when the stale-game rule allows it."""
@@ -199,11 +219,7 @@ def preflight(paths, profile, end_stale=True, l1=False):
         problems.append("RoR2 has Steam launch options set")
     if not members_checked(paths, state["buildid"]):
         problems.append("the member check hasn't run for build %s; run rp doctor --members" % state["buildid"])
-    try:
-        busy = procs.notification_state() in procs.BUSY_NOTIFICATION_STATES
-    except procs.ProcError:
-        busy = False
-    if busy:
+    if _busy():
         problems.append("you're in a full-screen game or a presentation")
     prof = profile_dir(paths, profile) if profile else None
     if prof is not None and any(_sha(paths.game_dir / n) is None or _sha(paths.game_dir / n) != _sha(prof / n)
