@@ -27,6 +27,121 @@ namespace RunPilot.Core.Tests
 
             foreach (var m in GameMembers.All)
                 T.Check(RowName(m), Resolve(m) == null, Resolve(m));
+
+            ConsoleChecks();
+
+            // The cursor layer's transpiler replaces exactly one Cursor.lockState write in each method.
+            const string setLock = "System.Void UnityEngine.Cursor::set_lockState(UnityEngine.CursorLockMode)";
+            T.Equal("cursor_site_mpeventsystem", 1, CallCount("RoR2.dll", "RoR2.MPEventSystemManager", "Update", setLock));
+            T.Equal("cursor_site_application", 1, CallCount("RoR2.dll", "RoR2.RoR2Application", "UpdateCursorState", setLock));
+        }
+
+        /// <summary>The console filter's lists against today's RoR2.dll: every vanilla name is classified,
+        /// and every list entry names something that exists.</summary>
+        static void ConsoleChecks()
+        {
+            var names = VanillaConsoleNames();
+            var none = new string[0];
+            var empty = new HashSet<string>();
+            T.Check("console_names_found", names.Count > 250 && names.Any(c => c.Name == "quit" && !c.IsConVar)
+                && names.Any(c => c.Name == "sv_listen" && c.IsConVar) && names.Any(c => c.Name == "volume_master" && c.IsConVar), names.Count + " names");
+            var unclassified = names.Where(c => ConsoleRules.Decide(c.Name, c.IsConVar, "RoR2", none, empty).why == "unclassified")
+                .Select(c => c.Name).Distinct().ToList();
+            T.Check("console_vanilla_classified", unclassified.Count == 0, unclassified.Count + " unclassified: " + string.Join(", ", unclassified.Take(25)));
+
+            var real = new HashSet<string>(names.Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+            var stale = ConsoleRules.VanillaAllow.Concat(ConsoleRules.VanillaDeny)
+                .Where(e => e.EndsWith("*") ? !real.Any(n => n.StartsWith(e.TrimEnd('*'), StringComparison.OrdinalIgnoreCase)) : !real.Contains(e))
+                .ToList();
+            T.Check("console_lists_real", stale.Count == 0, "no such vanilla name: " + string.Join(", ", stale));
+            T.Check("console_host_unlisted", real.Contains("host") && !ConsoleRules.VanillaAllow.Contains("host") && !ConsoleRules.VanillaDeny.Contains("host"));
+            var clash = ConsoleRules.DebugToolkitAllow.Where(real.Contains).ToList();
+            T.Check("console_dtk_not_vanilla", clash.Count == 0, string.Join(", ", clash));
+        }
+
+        /// <summary>Every [ConCommand] name in RoR2.dll, and every ConVar name: the first argument, a string literal,
+        /// of each newobj of a BaseConVar subclass. Throws when a ConVar's name isn't a literal.</summary>
+        public static List<(string Name, bool IsConVar)> VanillaConsoleNames()
+        {
+            var asm = Load("RoR2.dll") ?? throw new InvalidOperationException("no RoR2.dll in " + string.Join(" or ", Folders));
+            var found = new List<(string, bool)>();
+            var isConVar = new Dictionary<string, bool>();
+            foreach (var type in AllTypes(asm.MainModule.Types))
+                foreach (var method in type.Methods)
+                {
+                    foreach (var attr in method.CustomAttributes.Where(a => a.AttributeType.FullName == "RoR2.ConCommandAttribute"))
+                        found.Add(((string)attr.Fields.First(f => f.Name == "commandName").Argument.Value, false));
+                    if (!method.HasBody) continue;
+                    var ins = method.Body.Instructions;
+                    for (int i = 0; i < ins.Count; i++)
+                        if (ins[i].OpCode.Code == Code.Newobj && ins[i].Operand is MethodReference ctor && IsConVar(ctor.DeclaringType, isConVar))
+                            found.Add((FirstArgLiteral(ins, i)
+                                ?? throw new InvalidOperationException("a ConVar's name isn't a string literal in " + type.FullName + "::" + method.Name), true));
+                }
+            return found;
+        }
+
+        static IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> types)
+        {
+            foreach (var t in types)
+            {
+                yield return t;
+                foreach (var n in AllTypes(t.NestedTypes)) yield return n;
+            }
+        }
+
+        static bool IsConVar(TypeReference type, Dictionary<string, bool> cache)
+        {
+            if (cache.TryGetValue(type.FullName, out var known)) return known;
+            bool result = false;
+            TypeDefinition t;
+            try { t = type.Resolve(); } catch (AssemblyResolutionException) { t = null; }
+            for (int depth = 0; t != null && depth < 16; depth++)
+            {
+                if (t.FullName == "RoR2.ConVar.BaseConVar") { result = true; break; }
+                try { t = t.BaseType?.Resolve(); } catch (AssemblyResolutionException) { t = null; }
+            }
+            return cache[type.FullName] = result;
+        }
+
+        /// <summary>The string literal pushed as the constructor's first argument, found by walking the stack back
+        /// from the newobj at index i; null when that argument isn't a plain ldstr or the walk meets a branch.</summary>
+        static string FirstArgLiteral(IList<Instruction> ins, int i)
+        {
+            int need = ((MethodReference)ins[i].Operand).Parameters.Count;
+            for (int j = i - 1; j >= 0; j--)
+            {
+                var x = ins[j];
+                var flow = x.OpCode.FlowControl;
+                if (flow == FlowControl.Branch || flow == FlowControl.Cond_Branch || flow == FlowControl.Return || flow == FlowControl.Throw) return null;
+                need -= Pushes(x);
+                if (need <= 0) return need == 0 && x.OpCode.Code == Code.Ldstr ? (string)x.Operand : null;
+                need += Pops(x);
+            }
+            return null;
+        }
+
+        static int Pushes(Instruction x)
+        {
+            switch (x.OpCode.StackBehaviourPush)
+            {
+                case StackBehaviour.Push0: return 0;
+                case StackBehaviour.Push1_push1: return 2;
+                case StackBehaviour.Varpush: return ((IMethodSignature)x.Operand).ReturnType.FullName == "System.Void" ? 0 : 1;
+                default: return 1;
+            }
+        }
+
+        static int Pops(Instruction x)
+        {
+            var pop = x.OpCode.StackBehaviourPop;
+            if (pop == StackBehaviour.Varpop)
+            {
+                var sig = (IMethodSignature)x.Operand;
+                return sig.Parameters.Count + (sig.HasThis && x.OpCode.Code != Code.Newobj ? 1 : 0);
+            }
+            if (pop == StackBehaviour.Pop0) return 0;
+            return pop.ToString().Split('_').Length;   // Pop1, Popi_pop1, Popref_popi_popi, ...
         }
 
         static string RowName(GameMember m)

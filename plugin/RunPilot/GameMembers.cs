@@ -38,7 +38,15 @@ namespace RunPilot
     /// <summary>Every member RunPilot binds by name, checked against today's DLLs by the members suite.</summary>
     public static class GameMembers
     {
-        public static readonly IReadOnlyList<GameMember> All = new GameMember[]
+        // Rows both the guard and the plugin bind, named so each binds the same row.
+        public static readonly GameMember LoadUserProfiles = new GameMember("method", "RoR2.dll", "RoR2.SaveSystem", "LoadUserProfiles", new string[0],
+            "guard: ends the game unless armed on the lab; cloud_redirect: checks the lab file system first");
+        public static readonly GameMember CloudStorage = new GameMember("field", "RoR2.dll", "RoR2.RoR2Application", "cloudStorage", null,
+            "guard: LoadUserProfiles check reads it; cloud_redirect sets it");
+        public static readonly GameMember UserProfileFileSystem = new GameMember("field", "RoR2.dll", "RoR2.UserProfile", "fileSystem", null,
+            "guard: Save check reads it; arming's sign-in check compares it");
+
+        static readonly GameMember[] GuardRows =
         {
             // The guard's Cecil blocks (CecilBlocks.Table), one row per overload, Params from today's DLLs.
             new GameMember("method", "RoR2.dll", "RoR2.Console", "SaveArchiveConVars", new string[0], "guard: skipped"),
@@ -50,7 +58,7 @@ namespace RunPilot
             new GameMember("method", "RoR2.dll", "RoR2.RunReport", "Save", new[] { "RoR2.RunReport", "System.String" }, "guard: returns false"),
             new GameMember("method", "RoR2.dll", "RoR2.SteamworksRemoteStorageFileSystem", "OpenFileImpl", new[] { "Zio.UPath", "System.IO.FileMode", "System.IO.FileAccess", "System.IO.FileShare" }, "guard: ends the game on a write"),
             new GameMember("method", "RoR2.dll", "RoR2.SteamworksRemoteStorageFileSystem", "DeleteFileImpl", new[] { "Zio.UPath" }, "guard: ends the game"),
-            new GameMember("method", "RoR2.dll", "RoR2.SaveSystem", "LoadUserProfiles", new string[0], "guard: ends the game unless armed on the lab"),
+            LoadUserProfiles,
             new GameMember("method", "RoR2.dll", "RoR2.SaveSystem", "Save", new[] { "RoR2.UserProfile", "System.Boolean" }, "guard: ends the game unless armed on the lab"),
             new GameMember("method", "Facepunch.Steamworks.dll", "Facepunch.Steamworks.Achievement", "Trigger", new[] { "System.Boolean" }, "guard: returns false"),
             new GameMember("method", "Facepunch.Steamworks.dll", "Facepunch.Steamworks.Achievement", "Reset", new string[0], "guard: ends the game"),
@@ -132,8 +140,121 @@ namespace RunPilot
             new GameMember("method", "Facepunch.Steamworks.dll", "SteamNative.SteamGameServerStats", "ClearUserAchievement", new[] { "SteamNative.CSteamID", "System.String" }, "guard: ends the game"),
             new GameMember("method", "Facepunch.Steamworks.dll", "SteamNative.SteamGameServerStats", "StoreUserStats", new[] { "SteamNative.CSteamID", "System.Action`2<SteamNative.GSStatsStored_t,System.Boolean>" }, "guard: ends the game"),
             // The fields the guard's injected IL reads.
-            new GameMember("field", "RoR2.dll", "RoR2.RoR2Application", "cloudStorage", null, "guard: LoadUserProfiles check reads it"),
-            new GameMember("field", "RoR2.dll", "RoR2.UserProfile", "fileSystem", null, "guard: Save check reads it"),
+            CloudStorage,
+            UserProfileFileSystem,
         };
+
+        /// <summary>Every row: the guard's, then the plugin's (PluginRows).</summary>
+        public static readonly IReadOnlyList<GameMember> All = Join(GuardRows, PluginRows.All);
+
+        static GameMember[] Join(GameMember[] a, GameMember[] b)
+        {
+            var all = new GameMember[a.Length + b.Length];
+            a.CopyTo(all, 0);
+            b.CopyTo(all, a.Length);
+            return all;
+        }
+    }
+
+    /// <summary>The members the plugin's arming and layers bind (Task 13b). The plugin binds through these rows,
+    /// so the members suite and the guard's boot check verify exactly what it patches.</summary>
+    public static class PluginRows
+    {
+        const string R = "RoR2.dll", U = "UnityEngine.CoreModule.dll", F = "Facepunch.Steamworks.dll";
+        static readonly string[] None = new string[0];
+        static readonly string[] Str = { "System.String" };
+
+        static GameMember M(string asm, string type, string name, string[] ps, string why) { return new GameMember("method", asm, type, name, ps, why); }
+        static GameMember Fld(string type, string name, string why) { return new GameMember("field", R, type, name, null, why); }
+        static GameMember Prop(string asm, string type, string name, string why) { return new GameMember("property", asm, type, name, null, why); }
+
+        // cloud_redirect
+        public static readonly GameMember SteamClientCtor = M(R, "RoR2.SteamworksClientManager", ".ctor", None, "cloud_redirect: postfix installs the lab cloud file system on every return");
+        public static readonly GameMember SteamClient = Prop(R, "RoR2.SteamworksClientManager", "steamworksClient", "cloud_redirect: null after a failed Steam init");
+        public static readonly GameMember SteamClientInstance = Prop(R, "RoR2.SteamworksClientManager", "instance", "cloud_redirect: the constructor must not have run before RunPilot");
+        public static readonly GameMember SteamBuildId = Prop(F, "Facepunch.Steamworks.Client", "BuildId", "hello: game.buildId");
+
+        // pins
+        public static readonly GameMember PinProfileMain = M(R, "RoR2.LocalUserManager/UserProfileMainConVar", "SetString", Str, "pins: user_profile_main is the test profile");
+        public static readonly GameMember PinWindowMode = M(R, "RoR2.SettingsConVars/WindowModeConVar", "SetString", Str, "pins: window_mode is Window");
+        public static readonly GameMember PinResolution = M(R, "RoR2.SettingsConVars/ResolutionConVar", "SetString", Str, "pins: resolution is the session's size at 60 Hz");
+        public static readonly GameMember PinFpsMax = M(R, "RoR2.SettingsConVars/FpsMaxConVar", "SetString", Str, "pins: fps_max is 60");
+        public static readonly GameMember PinVolume = M(R, "RoR2.AudioManager/VolumeConVar", "SetString", Str, "pins: volume_master is 0");
+        public static readonly GameMember ConVarName = Fld("RoR2.ConVar.BaseConVar", "name", "pins: which VolumeConVar is volume_master");
+        public static readonly GameMember PinAudioFocused = M(R, "RoR2.AudioManager/AudioFocusedOnlyConVar", "SetString", Str, "pins: audio_focused_only is 1");
+        public static readonly GameMember SplashStart = M(R, "RoR2.SplashScreenController", "Start", None, "pins: skip the splash screens");
+        public static readonly GameMember SplashFinish = M(R, "RoR2.SplashScreenController", "Finish", None, "pins: the splash skip calls it");
+        public static readonly GameMember IntroShouldSkip = Prop(R, "RoR2.IntroCutsceneController", "shouldSkip", "pins: skip the intro cutscene");
+
+        // prefs_block
+        public static readonly GameMember PrefsSetInt = M(U, "UnityEngine.PlayerPrefs", "SetInt", new[] { "System.String", "System.Int32" }, "prefs_block: skipped");
+        public static readonly GameMember PrefsSetFloat = M(U, "UnityEngine.PlayerPrefs", "SetFloat", new[] { "System.String", "System.Single" }, "prefs_block: skipped");
+        public static readonly GameMember PrefsSetString = M(U, "UnityEngine.PlayerPrefs", "SetString", new[] { "System.String", "System.String" }, "prefs_block: skipped");
+
+        // bad_file_report
+        public static readonly GameMember BadFileOutput = M(R, "RoR2.SaveSystem", "OutputBadFileResults", None, "bad_file_report: skipped");
+        public static readonly GameMember BadFileResults = Fld("RoR2.SaveSystem", "badFileResults", "bad_file_report: the files it lists");
+        public static readonly GameMember BadFileName = Fld("RoR2.LoadUserProfileOperationResult", "fileName", "bad_file_report: each file's name");
+
+        // persist_redirect
+        public static readonly GameMember PersistentDataPath = M(U, "UnityEngine.Application", "get_persistentDataPath", None, "persist_redirect: answers the run's persist folder");
+
+        // lobby_block: explicit parameter types (JoinLobby has overloads)
+        public static readonly GameMember[] LobbyBlock =
+        {
+            M(R, "RoR2.SteamworksLobbyManager", "JoinLobby", new[] { "RoR2.PlatformID" }, "lobby_block: skipped"),
+            M(R, "RoR2.SteamworksLobbyManager", "JoinLobby", new[] { "RoR2.ConCommandArgs" }, "lobby_block: skipped"),
+            M(R, "RoR2.SteamworksLobbyManager", "CreateLobby", None, "lobby_block: skipped"),
+            M(R, "RoR2.SteamworksLobbyManager", "OnLobbyJoinRequested", new[] { "System.UInt64" }, "lobby_block: skipped"),
+            M(R, "RoR2.SteamworksLobbyManager", "set_pendingSteamworksLobbyId", new[] { "RoR2.PlatformID" }, "lobby_block: skipped"),
+            M(R, "RoR2.EOSLobbyManager", "CreateLobby", None, "lobby_block: skipped"),
+            M(R, "RoR2.EOSLobbyManager", "JoinLobby", new[] { "RoR2.PlatformID" }, "lobby_block: skipped"),
+            M(R, "RoR2.EOSLobbyManager", "JoinLobby", new[] { "Epic.OnlineServices.Lobby.LobbyDetails" }, "lobby_block: skipped"),
+            M(R, "RoR2.EOSLobbyManager", "JoinLobby", new[] { "RoR2.ConCommandArgs" }, "lobby_block: skipped"),
+            M(R, "RoR2.EOSLobbyManager", "OnJoinLobbyAccepted", new[] { "Epic.OnlineServices.Lobby.JoinLobbyAcceptedCallbackInfo&" }, "lobby_block: skipped"),
+            M(R, "RoR2.EOSLobbyManager", "OnLobbyInviteAccepted", new[] { "Epic.OnlineServices.Lobby.LobbyInviteAcceptedCallbackInfo&" }, "lobby_block: skipped"),
+            M(R, "RoR2.EOSLobbyManager", "OnSteamLobbyJoinRequested", new[] { "System.UInt64" }, "lobby_block: skipped"),
+            M(R, "RoR2.SteamworksInviteManager", "OnInvitedToGame", new[] { "Facepunch.Steamworks.SteamFriend", "System.String" }, "lobby_block: skipped"),
+            M(R, "RoR2.SteamworksInviteManager", "OnGameServerChangeRequested", new[] { "System.String", "System.String" }, "lobby_block: skipped"),
+        };
+
+        // console_filter
+        public static readonly GameMember RunCmd = M(R, "RoR2.Console", "RunCmd", new[] { "RoR2.ConsoleInternalCommandArgs" }, "console_filter: prefix decides each command");
+        public static readonly GameMember ConCommandCatalog = Fld("RoR2.Console", "concommandCatalog", "console_filter: finds a command's entry");
+        public static readonly GameMember ConCommandAction = Fld("RoR2.Console/ConCommand", "action", "console_filter: the command's declaring assembly");
+        public static readonly GameMember FindConVar = M(R, "RoR2.Console", "FindConVar", Str, "console_filter: a name with no command entry");
+        public static readonly GameMember ArgsCommandName = Fld("RoR2.ConsoleInternalCommandArgs", "commandName", "console_filter: the command's name");
+        public static readonly GameMember ArgsArgs = Fld("RoR2.ConsoleInternalCommandArgs", "args", "console_filter: the command's arguments");
+
+        // cursor
+        public static readonly GameMember CursorEventSystem = M(R, "RoR2.MPEventSystemManager", "Update", None, "cursor: transpiler replaces its one lockState write");
+        public static readonly GameMember CursorApplication = M(R, "RoR2.RoR2Application", "UpdateCursorState", None, "cursor: transpiler replaces its one lockState write");
+        public static readonly GameMember CursorSetLock = M(U, "UnityEngine.Cursor", "set_lockState", new[] { "UnityEngine.CursorLockMode" }, "cursor: the write the transpiler replaces");
+
+        // arming's sign-in check
+        public static readonly GameMember UserSignIn = new GameMember("event", R, "RoR2.LocalUserManager", "onUserSignIn", null, "arming: the sign-in check");
+        public static readonly GameMember FirstLocalUser = M(R, "RoR2.LocalUserManager", "GetFirstLocalUser", None, "arming: the sign-in check");
+        public static readonly GameMember LocalUserProfile = Prop(R, "RoR2.LocalUser", "userProfile", "arming: the sign-in check");
+        public static readonly GameMember UserProfileName = Fld("RoR2.UserProfile", "name", "hello: testProfile.name");
+
+        public static readonly GameMember[] All = Join(new[]
+        {
+            SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
+            PinProfileMain, PinWindowMode, PinResolution, PinFpsMax, PinVolume, ConVarName, PinAudioFocused, SplashStart, SplashFinish, IntroShouldSkip,
+            PrefsSetInt, PrefsSetFloat, PrefsSetString,
+            BadFileOutput, BadFileResults, BadFileName,
+            PersistentDataPath,
+            RunCmd, ConCommandCatalog, ConCommandAction, FindConVar, ArgsCommandName, ArgsArgs,
+            CursorEventSystem, CursorApplication, CursorSetLock,
+            UserSignIn, FirstLocalUser, LocalUserProfile, UserProfileName,
+        }, LobbyBlock);
+
+        static GameMember[] Join(GameMember[] a, GameMember[] b)
+        {
+            var all = new GameMember[a.Length + b.Length];
+            a.CopyTo(all, 0);
+            b.CopyTo(all, a.Length);
+            return all;
+        }
     }
 }
