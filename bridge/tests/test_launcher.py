@@ -403,6 +403,21 @@ class AttachStopTests(HostTestCase):
         self.assertEqual(result["exit"]["reason"], "quit-requested")
         self.assertIsNone(lab.lock_info(self.P))
 
+    def test_a_hold_says_when_no_watcher_will_keep_it(self):         # M2 review: protocol-seams-2
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.change_remote()
+        with mock.patch.object(launcher, "_watcher_alive", lambda paths, run_id: False):
+            result = launcher.stop(self.P, handle)
+        self.assertTrue(result["held"])
+        self.assertIs(result["unwatched"], True)
+
+    def test_a_watched_hold_isnt_flagged(self):
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.change_remote()
+        self.assertIs(launcher.stop(self.P, handle)["unwatched"], False)
+
     def test_yes_on_a_run_that_isnt_held_quits_when_steam_is_unchanged(self):
         handle = self.launch()
         handle.close()
@@ -506,6 +521,18 @@ class CollectTests(HostTestCase):
         warning = launcher.settle_warning(self.P)
         self.assertIn(run_dir.name, warning)
         self.assertIn("Changed: remote/a", warning)
+
+    # M2 review (protocol-seams-2): only a live watcher removed held.json, so a hold whose watcher died blocked
+    # every later launch.
+    def test_collect_removes_the_hold_of_a_game_that_is_gone(self):
+        run_dir = self.dead_run()
+        jsonio.write_atomic(run_dir / "held.json", {"leaseId": "L1", "owner": "rp", "steamChanged": ["a"],
+                                                    "since": "2026-12-09T10:00:00-05:00"})
+        self.assertIn("is held for your decision", " ".join(launcher.preflight(self.P, "smoke")))
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertFalse((run_dir / "held.json").exists())
+        self.assertEqual(result["heldWhenEnded"], {"steamChanged": ["a"], "since": "2026-12-09T10:00:00-05:00"})
+        self.assertNotIn("is held for your decision", " ".join(launcher.preflight(self.P, "smoke")))
 
     def test_ended_names_the_exit(self):                                  # review #9
         self.assertEqual(str(launcher._Ended({"exit": {"reason": "orphan", "code": 0}})), "the run ended: orphan")

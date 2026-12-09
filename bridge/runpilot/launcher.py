@@ -36,6 +36,7 @@ HELLO_DEADLINE_S = 240
 HELLO_NO_MMHOOK_S = 600        # the first boot of a profile builds MMHOOK
 FIND_DEADLINE_S = 60           # Steam has this long to start the game
 CHILD_GRACE_S = 10             # the game's children get this long after the game exits
+QUIET_MAX_S = 1800             # the settle hold gives up waiting for Steam after this long and checks anyway
 QUIET_S = 300                  # after a failure the lock waits for this long without a RoR2 start
 STOP_WAIT_S = 60               # stop and a failed launch wait this long for the watcher's stop.json
 QUIT_GRACE_S = 10              # a quitting game gets this long before it is ended through its handle
@@ -745,7 +746,9 @@ def stop(paths, handle, yes=False):
             _write(paths, run_dir / "held.json", held)
             if keeper is not None:
                 keeper.stop(release=False)
-            result = {"steam_changed": changed, "paused": paused, "held": True}
+            # the watcher is what renews a held lease; without it the orphan exit ends the game by itself
+            result = {"steam_changed": changed, "paused": paused, "held": True,
+                      "unwatched": not _watcher_alive(paths, run_id)}
             if check_error:
                 result["steam_error"] = check_error
             return result
@@ -863,6 +866,9 @@ def ended_report(paths, run_id=None):
     if isinstance(settle, dict):
         if "error" in settle:
             text, ok = "%s\nAfter Steam settled: %s" % (text, settle["error"]), False
+        elif stop.get("settleTimedOut"):
+            text, ok = ("%s\nSteam hadn't gone quiet after %d minutes, so the later check ran anyway and proves "
+                        "less: %s" % (text, QUIET_MAX_S // 60, baseline.describe(settle, run_id))), False
         elif unchanged(settle):
             text += "\nAfter Steam settled: still nothing changed."
         else:
@@ -990,7 +996,17 @@ def collect(paths, run_id, terminated=False, failure=None):
               "steamRemoved": _steam_removed(paths, since), "collected": _iso(_clock().time(), "milliseconds")}
     if failure:
         result["failure"] = failure
+    # collect runs once the game is gone, so a hold has nothing left to hold. Its record moves into stop.json
+    # (without the lease id) and the file goes, whoever collects: a hold whose watcher died must not block
+    # every later launch.
+    held_path = run_dir / "held.json"
+    held = _read(held_path)
+    if isinstance(held, dict):
+        result["heldWhenEnded"] = {k: held[k] for k in ("steamChanged", "steamCheckError", "since") if k in held}
     _write(paths, run_dir / "stop.json", result)
+    if os.path.lexists(held_path):
+        config.assert_writable(paths, held_path)
+        fsutil.unlink(held_path)
     if not unchanged(diff):
         mark_keep(paths, run_dir)
     return result

@@ -201,6 +201,13 @@ class StopTests(unittest.TestCase):
         self.assertIn("PermissionError: remotecache.vdf", text)
         self.assertIn("rp stop 20261209-101500-smoke --yes", text)
 
+    def test_an_unwatched_hold_warns_that_it_wont_last(self):          # M2 review: protocol-seams-2
+        code, text, _ = self.stop_with({"held": True, "paused": True, "steam_changed": ["a"], "unwatched": True})
+        self.assertEqual(code, 3)
+        self.assertIn("its watcher is gone", text)
+        code, text, _ = self.stop_with({"held": True, "paused": True, "steam_changed": ["a"], "unwatched": False})
+        self.assertNotIn("its watcher is gone", text)
+
     def test_stop_collects_a_run_whose_watcher_and_game_are_gone(self):     # review #17
         clean = {"exit": "gone", "failure": "the watcher and the game were gone",
                  "diff": {"changed": [], "added": [], "removed": [], "registry": {"ok": True}}}

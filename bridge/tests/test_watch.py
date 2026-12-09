@@ -542,6 +542,35 @@ class ReviewFixTests(HostTestCase):
         self.assertIn("the settle check didn't run", settle["error"])
         self.assertTrue((run_dir / "keep").exists())
 
+    # M2 review (pc-processes-quiet-hold-endless): Steam that never settles must not hold the lab, or keep the
+    # PC awake, for ever.
+    def test_quiet_hold_is_capped_when_steam_never_settles(self):
+        self.script.guard_at = None
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        run_dir = self.run_dirs()[-1]
+        verifies = self.verify.call_count
+        set_manifest(self.P, state="6")                                  # an update that never finishes
+        self.clock.advance(launcher.QUIET_MAX_S - 20)
+        self.assertIsNotNone(lab.lock_info(self.P))
+        self.clock.advance(40)
+        self.assertIsNone(lab.lock_info(self.P), "the hold has no upper bound")
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertEqual(self.verify.call_count, verifies + 1, "the saves are still checked before the release")
+        self.assertIn("diffAfterSettle", stop)
+        self.assertIs(stop.get("settleTimedOut"), True)
+        self.assertTrue((run_dir / "keep").exists())
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertIn("Steam hadn't gone quiet", text)
+        self.assertFalse(ok, "a check made before Steam settled proves nothing")
+
+    def test_the_pc_may_sleep_during_the_quiet_hold(self):
+        self.script.guard_at = None
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        self.assertIsNotNone(lab.lock_info(self.P))
+        self.assertIs(self.fake.awake[-1], False, self.fake.awake)
+
 
 if __name__ == "__main__":
     unittest.main()

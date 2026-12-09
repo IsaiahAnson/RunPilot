@@ -779,6 +779,7 @@ class Run:
         self.quiet_mono = self.clock.monotonic()
         if self.watcher is not None:
             self.watcher.quiet = True
+        procs.keep_awake(False)              # the game is gone; waiting for Steam needn't keep the PC awake
         self.log("settling", {"reason": self.failure})
 
     def _quiet(self):
@@ -788,15 +789,22 @@ class Run:
             w.quiet = True
         w.tick()
         last = max(self.quiet_mono, w.last_start or 0.0)
-        if launcher.state_flags(self.paths) != "4" or self.clock.monotonic() - last < launcher.QUIET_S:
+        now = self.clock.monotonic()
+        # Steam that never settles (an update that hangs, a manifest that never reads 4, a game that keeps
+        # starting) doesn't hold the lab for ever: after QUIET_MAX_S the check runs anyway and says so.
+        timed_out = now - self.quiet_mono >= launcher.QUIET_MAX_S
+        if not timed_out and (launcher.state_flags(self.paths) != "4" or now - last < launcher.QUIET_S):
             return
         diff = baseline.verify(self.paths, self.run_dir)
         stop = self._read("stop.json") or {}
         stop["diffAfterSettle"] = diff
+        if timed_out:
+            stop["settleTimedOut"] = True
+            self.log("settle_timed_out", {"afterS": int(now - self.quiet_mono)})
         path = self.run_dir / "stop.json"
         config.assert_writable(self.paths, path)
         jsonio.write_atomic(path, stop)
-        if not launcher.unchanged(diff):
+        if timed_out or not launcher.unchanged(diff):
             launcher.mark_keep(self.paths, self.run_dir)
         self._release()
 
