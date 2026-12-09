@@ -454,23 +454,33 @@ namespace RunPilot
             return config;
         }
 
-        /// <summary>The loaded plugin's ConfigFile whose file is this one, after both are resolved through reparse
-        /// points and checked to stay inside BepInEx\config.</summary>
+        /// <summary>The ConfigFile whose file is this one (BepInEx's own core config or a loaded plugin's), after
+        /// both are resolved through reparse points and checked to stay inside BepInEx\config.</summary>
         static ConfigFile ByFile(string file)
         {
-            const string want = "a .cfg file inside this lab profile's BepInEx\\config folder that a loaded plugin owns";
+            const string want = "a .cfg file inside this lab profile's BepInEx\\config folder that BepInEx or a loaded plugin owns";
             string lexical = ConfigRules.File(Paths.ConfigPath, file);
             string dir = FinalPath(Paths.ConfigPath) ?? throw ArgReader.Invalid("file", want, "the config folder can't be resolved");
             string final = FinalPath(lexical) ?? throw ArgReader.Invalid("file", want, "no such file");
             final = ConfigRules.File(dir, final);
-            foreach (var info in Chainloader.PluginInfos.Values)
+            foreach (var config in Owners())
             {
-                var config = info.Instance?.Config;
-                if (config == null) continue;
                 string owned = FinalPath(config.ConfigFilePath);
                 if (owned != null && string.Equals(owned, final, StringComparison.OrdinalIgnoreCase)) return config;
             }
-            throw ArgReader.Invalid("file", want, "no loaded plugin owns it");
+            throw ArgReader.Invalid("file", want, "neither BepInEx nor a loaded plugin owns it");
+        }
+
+        /// <summary>BepInEx.cfg (ConfigFile.CoreConfig, internal in BepInEx 5.4), then every loaded plugin's config.</summary>
+        static IEnumerable<ConfigFile> Owners()
+        {
+            var core = typeof(ConfigFile).GetProperty("CoreConfig", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (core?.GetValue(null) is ConfigFile coreConfig) yield return coreConfig;
+            foreach (var info in Chainloader.PluginInfos.Values.ToArray())
+            {
+                var config = info.Instance?.Config;
+                if (config != null) yield return config;
+            }
         }
 
         /// <summary>True when something subscribed to the object's SettingChanged event, so a set reaches the plugin
