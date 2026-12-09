@@ -11,8 +11,9 @@ from pathlib import Path
 from unittest import mock
 
 from runpilot import procs
+from tests import fixtures
 
-SLEEP = "import time; time.sleep(30)"
+SLEEP ="import time; time.sleep(30)"
 FILETIME_UNIX_EPOCH = 11644473600
 
 
@@ -200,6 +201,21 @@ class HandleTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 procs.open_process(bad)
 
+    def test_is_running_needs_only_query_rights(self):
+        created = self.h.created()
+        fixtures.restrict_to_query(self.child)          # how an elevated process looks from a normal one
+        self.assertIsNone(procs.open_process(self.child.pid), "the child can still be opened to end it")
+        self.assertTrue(procs.is_running(self.child.pid, created))
+        self.assertFalse(procs.is_running(self.child.pid, created + 1))   # its pid, another start: not it
+        self.assertFalse(procs.is_running(0x7FFFFFF0, created))
+        for pid, made in ((0, created), (True, created), (2 ** 32, created), (self.child.pid, 0),
+                          (self.child.pid, True), (self.child.pid, "1")):
+            with self.assertRaises(ValueError, msg=repr((pid, made))):
+                procs.is_running(pid, made)
+        self.child.kill()
+        self.child.wait(10)
+        self.assertFalse(procs.is_running(self.child.pid, created))   # exited, though self.h keeps its pid
+
 
 class SystemTests(unittest.TestCase):
     def test_listener_pid_is_own_process(self):
@@ -239,6 +255,12 @@ class SystemTests(unittest.TestCase):
         cl, ct, cr, cb = procs.clip_rect()
         self.assertTrue(vl <= cl <= cr <= vr and vt <= ct <= cb <= vb, (procs.clip_rect(), procs.virtual_screen()))
         self.assertGreaterEqual(procs.idle_ms(), 0)
+
+    def test_current_user_sid_matches_whoami(self):
+        # an ACL names the user by SID, so no user name goes on a command line; never printed here
+        sid = procs.current_user_sid()
+        self.assertTrue(re.fullmatch(r"S-1-\d+(-\d+)+", sid), "not a SID string")
+        self.assertTrue(sid == fixtures.user_sid(), "current_user_sid() isn't the SID whoami reports")
 
     def test_only_procs_reaches_powershell_or_kills(self):
         # the brief's single doors: PowerShell, command lines and process ends go through procs alone

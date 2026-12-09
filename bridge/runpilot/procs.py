@@ -155,11 +155,13 @@ _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _u32 = ctypes.WinDLL("user32", use_last_error=True)
 _ntdll = ctypes.WinDLL("ntdll")
 _iphlp = ctypes.WinDLL("iphlpapi")
+_adv = ctypes.WinDLL("advapi32", use_last_error=True)
 
 PROCESS_TERMINATE = 0x0001
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 SYNCHRONIZE = 0x00100000
 _ACCESS = PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+_QUERY_ACCESS = SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
 _WAIT_OBJECT_0 = 0
 _WAIT_TIMEOUT = 0x102
 _TH32CS_SNAPPROCESS = 0x2
@@ -169,6 +171,8 @@ _PROCESS_COMMAND_LINE_INFORMATION = 60
 _AF_INET = 2
 _TCP_TABLE_OWNER_PID_LISTENER = 3
 _ERROR_INSUFFICIENT_BUFFER = 122
+_TOKEN_QUERY = 0x0008
+_TOKEN_USER = 1
 
 
 class _FILETIME(ctypes.Structure):
@@ -214,6 +218,12 @@ _proto(_k32, "CreateToolhelp32Snapshot", wintypes.HANDLE, [wintypes.DWORD, winty
 _proto(_k32, "Process32FirstW", wintypes.BOOL, [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)])
 _proto(_k32, "Process32NextW", wintypes.BOOL, [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)])
 _proto(_k32, "GetTickCount", wintypes.DWORD, [])
+_proto(_k32, "GetCurrentProcess", wintypes.HANDLE, [])
+_proto(_k32, "LocalFree", ctypes.c_void_p, [ctypes.c_void_p])
+_proto(_adv, "OpenProcessToken", wintypes.BOOL, [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)])
+_proto(_adv, "GetTokenInformation", wintypes.BOOL,
+       [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)])
+_proto(_adv, "ConvertSidToStringSidW", wintypes.BOOL, [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)])
 _proto(_ntdll, "NtQueryInformationProcess", ctypes.c_long,
        [wintypes.HANDLE, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)])
 _proto(_iphlp, "GetExtendedTcpTable", wintypes.DWORD,
@@ -413,6 +423,22 @@ def open_process(pid):
     return ProcHandle(pid, handle) if handle else None
 
 
+def is_running(pid, created):
+    """True while a process with this pid and this creation time (FILETIME ticks) still runs.
+
+    It opens the process for waiting and querying only, the access a normal process also gets to an
+    elevated one, so it sees processes this user may not end. False when none matches."""
+    if not _is_int(pid) or not 0 < pid <= 0xFFFFFFFF:
+        raise ValueError("not a process id: %r" % (pid,))
+    if not _is_int(created) or created <= 0:
+        raise ValueError("not a process creation time: %r" % (created,))
+    handle = _k32.OpenProcess(_QUERY_ACCESS, False, pid)
+    if not handle:
+        return False
+    with ProcHandle(pid, handle) as proc:
+        return not proc.wait(0) and proc.created() == created
+
+
 def snapshot():
     """Every process now: ProcEntry(pid, ppid, exe), exe being the file name only."""
     snap = _k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
@@ -527,3 +553,31 @@ def idle_ms():
     if not _u32.GetLastInputInfo(ctypes.byref(info)):
         raise _win_error("can't read the last input time")
     return (_k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
+
+
+def current_user_sid():
+    """The SID of the user this process runs as (S-1-5-21-...), so an ACL can name the user without the
+    user name going on a command line."""
+    token = wintypes.HANDLE()
+    if not _adv.OpenProcessToken(_k32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+        raise _win_error("can't open this process's token")
+    try:
+        need = wintypes.DWORD()
+        _adv.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(need))
+        if not need.value:
+            raise _win_error("can't size this process's token user")
+        buf = ctypes.create_string_buffer(need.value)
+        if not _adv.GetTokenInformation(token, _TOKEN_USER, buf, need, ctypes.byref(need)):
+            raise _win_error("can't read this process's token user")
+        sid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]   # TOKEN_USER.User.Sid
+        text = wintypes.LPWSTR()
+        if not _adv.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            raise _win_error("can't write this user's SID as text")
+        try:
+            if not text.value:
+                raise ProcError("this user's SID came back empty")
+            return text.value
+        finally:
+            _k32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+    finally:
+        _k32.CloseHandle(token)
