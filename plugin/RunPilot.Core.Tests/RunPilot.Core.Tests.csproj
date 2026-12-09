@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Offline tests: prints PASS/FAIL rows and RESULT lines, exits 1 on any failure. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>RunPilot.Core.Tests</AssemblyName>
+    <RootNamespace>RunPilot.Core.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RunPilot.Core\RunPilot.Core.csproj" />
+    <Compile Include="..\RunPilot\GameMembers.cs" Link="GameMembers.cs" />
+    <Reference Include="Mono.Cecil">
+      <HintPath>$(CecilDll)</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <!-- MembersTests reads the DLL folders from its own assembly metadata. -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>Managed</_Parameter1>
+      <_Parameter2>$(Managed)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>BepInExCore</_Parameter1>
+      <_Parameter2>$(BepInExCore)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>
