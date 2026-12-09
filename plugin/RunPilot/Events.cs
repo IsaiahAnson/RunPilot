@@ -6,11 +6,22 @@ using RunPilot.Core;
 
 namespace RunPilot
 {
-    /// <summary>The event stream (PROTOCOL §5). Every module emits through Emit, from any thread. Task 13b keeps
-    /// events in the ring only; Task 17 also appends them to runs\&lt;id&gt;\events.jsonl.</summary>
+    /// <summary>The event stream (PROTOCOL §5). Every module emits through Emit, from any thread. Each event goes
+    /// to the ring and, once OpenFile has run (arming), to runs\&lt;id&gt;\events.jsonl in sequence order.</summary>
     public static class Events
     {
         public static readonly EventRing Ring = new EventRing(8192);
+
+        static readonly object appendGate = new object();
+        static JsonlWriter file;
+
+        /// <summary>Starts appending every event to runDir\events.jsonl; its flusher runs during LabExit, after
+        /// LabExit's own harness.exit event.</summary>
+        internal static void OpenFile(string runDir)
+        {
+            lock (appendGate)
+                if (file == null) file = new JsonlWriter(System.IO.Path.Combine(runDir, "events.jsonl"), "events.jsonl");
+        }
 
         static readonly Stopwatch clock = Stopwatch.StartNew();
         static readonly double startOffset = SecondsSinceProcessStart();
@@ -48,7 +59,18 @@ namespace RunPilot
             data?.Invoke(w);
             w.EndObject();
             string wall = DateTimeOffset.Now.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
-            Ring.Append(kind, Json.Parse(w.ToString()), T, Frame, GameTime, wall);
+            var value = Json.Parse(w.ToString());
+            double t = T;
+            lock (appendGate)
+            {
+                long fr = Frame;
+                double? g = GameTime;
+                long seq = Ring.Append(kind, value, t, fr, g, wall);
+                if (file == null) return;
+                var line = new JsonWriter();
+                new EventRecord(seq, kind, value, t, fr, g, wall).Write(line);
+                file.Append(line.ToString());
+            }
         }
 
         static double SecondsSinceProcessStart()

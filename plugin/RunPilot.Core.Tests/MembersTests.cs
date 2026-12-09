@@ -46,6 +46,30 @@ namespace RunPilot.Core.Tests
             T.Check("members_lobby_isinlobby_base", PluginRows.LobbyIsInLobby.Type == "RoR2.LobbyManager" && PluginRows.LobbyIsInLobby.Kind == "property"
                 && PluginRows.LobbyManagerField.Kind == "field" && PluginRows.RunInstance.Kind == "property" && PluginRows.AppSinglePlayer.Kind == "property");
 
+            // Task 17's event sources, watched projectiles and states; each must be one of the rows above.
+            var task17 = new[]
+            {
+                PluginRows.CharacterDeathServer, PluginRows.TeleporterBeginCharging, PluginRows.TeleporterCharged, PluginRows.TeleporterFinish,
+                PluginRows.InventoryChangedGlobal, PluginRows.InventoryCountPermanent, PluginRows.InventoryAcquisitionOrder,
+                PluginRows.PurchaseGlobalServer, PluginRows.RunStartGlobal, PluginRows.StageStartGlobal, PluginRows.ChatChanged, PluginRows.ChatLog,
+                PluginRows.BuffFirstStackGained, PluginRows.BuffFinalStackLost, PluginRows.BossGroupStart, PluginRows.BossGroupDefeated,
+                PluginRows.CharacterLevelUp, PluginRows.EquipmentActivated, PluginRows.InteractionsGlobal, PluginRows.CharacterPickupItem,
+                PluginRows.PauseStart, PluginRows.PauseEnd, PluginRows.ServerDamageDealt, PluginRows.ServerStageComplete,
+                PluginRows.RunDestroyGlobal, PluginRows.ServerGameOver, PluginRows.SceneDefChanged, PluginRows.BodyStartGlobal,
+                PluginRows.ProjectileStart, PluginRows.ProjectileCatalogIndex, PluginRows.FindProjectileIndex,
+                PluginRows.StateMachineSetState, PluginRows.StateMachineCustomName,
+            };
+            T.Check("members_task17_rows", task17.All(m => m != null && GameMembers.All.Contains(m)),
+                string.Join(", ", task17.Where(m => m == null || !GameMembers.All.Contains(m)).Select(m => m == null ? "null" : m.Name)));
+            T.Equal("members_purchase_event_type", "System.Action`2<RoR2.CostTypeDef/PayCostContext,RoR2.CostTypeDef/PayCostResults>",
+                MemberType(PluginRows.PurchaseGlobalServer));
+            T.Check("members_pause_actions_are_fields", PluginRows.PauseStart.Kind == "field" && PluginRows.PauseEnd.Kind == "field"
+                && MemberType(PluginRows.PauseStart) == "System.Action" && MemberType(PluginRows.PauseEnd) == "System.Action",
+                MemberType(PluginRows.PauseStart) + " / " + MemberType(PluginRows.PauseEnd));
+            T.Equal("members_death_event_type", "System.Action`1<RoR2.DamageReport>", MemberType(PluginRows.CharacterDeathServer));
+            T.Equal("members_pickup_event_type", "System.Action`3<RoR2.CharacterBody,RoR2.PickupIndex,System.Int32>",
+                MemberType(PluginRows.CharacterPickupItem));
+
             ConsoleChecks();
 
             // The cursor layer's transpiler replaces exactly one Cursor.lockState write in each method.
@@ -195,6 +219,21 @@ namespace RunPilot.Core.Tests
                         + "; it has " + string.Join(" and ", methods.Select(x => m.Name + "(" + string.Join(",", x.Parameters.Select(p => p.ParameterType.FullName)) + ")"));
                 default:
                     return "unknown kind '" + m.Kind + "'";
+            }
+        }
+
+        /// <summary>The Cecil full name of a field's or an event's type (a property's for property rows), or the
+        /// reason it can't be read.</summary>
+        public static string MemberType(GameMember m)
+        {
+            var type = Load(m.Assembly)?.MainModule.GetType(m.Type);
+            if (type == null) return "no type " + m.Type;
+            switch (m.Kind)
+            {
+                case "field": return type.Fields.FirstOrDefault(f => f.Name == m.Name)?.FieldType.FullName ?? "no field " + m.Name;
+                case "event": return type.Events.FirstOrDefault(e => e.Name == m.Name)?.EventType.FullName ?? "no event " + m.Name;
+                case "property": return type.Properties.FirstOrDefault(p => p.Name == m.Name)?.PropertyType.FullName ?? "no property " + m.Name;
+                default: return "a " + m.Kind + " row has no member type";
             }
         }
 

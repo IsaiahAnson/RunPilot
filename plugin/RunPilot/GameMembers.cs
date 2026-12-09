@@ -263,6 +263,45 @@ namespace RunPilot
         public static readonly GameMember ConsoleSenderCtor = M(R, "RoR2.Console/CmdSender", ".ctor", new[] { "RoR2.LocalUser" }, "console.run: the sender (its network user, if any, comes with it)");
         public static readonly GameMember LocalUserBody = Prop(R, "RoR2.LocalUser", "cachedBody", "needs: the player has a body");
 
+        // events (Task 17): every PROTOCOL §5 source, subscribed through these rows
+        const string Gem = "RoR2.GlobalEventManager", Tp = "RoR2.TeleporterInteraction", Inv = "RoR2.Inventory", Body = "RoR2.CharacterBody";
+        static GameMember Ev(string type, string name, string why) { return new GameMember("event", R, type, name, null, why); }
+        public static readonly GameMember CharacterDeathServer = Ev(Gem, "onCharacterDeathServer", "events: character.death");
+        public static readonly GameMember ServerDamageDealt = Ev(Gem, "onServerDamageDealt", "events: damage.player and damage.summary");
+        public static readonly GameMember CharacterLevelUp = Ev(Gem, "onCharacterLevelUp", "events: player.levelup");
+        public static readonly GameMember CharacterPickupItem = Ev(Gem, "onCharacterPickupItem", "events: item.pickup");
+        public static readonly GameMember InteractionsGlobal = Ev(Gem, "OnInteractionsGlobal", "events: interact");
+        public static readonly GameMember TeleporterBeginCharging = Ev(Tp, "onTeleporterBeginChargingGlobal", "events: teleporter.state charging");
+        public static readonly GameMember TeleporterCharged = Ev(Tp, "onTeleporterChargedGlobal", "events: teleporter.state charged");
+        public static readonly GameMember TeleporterFinish = Ev(Tp, "onTeleporterFinishGlobal", "events: teleporter.state finished");
+        public static readonly GameMember InventoryChangedGlobal = Ev(Inv, "onInventoryChangedGlobal", "events: inventory.changed");
+        public static readonly GameMember InventoryCountPermanent = M(R, Inv, "GetItemCountPermanent", new[] { "RoR2.ItemIndex" }, "events: inventory.changed counts");
+        public static readonly GameMember InventoryAcquisitionOrder = Fld(Inv, "itemAcquisitionOrder", "events: inventory.changed: the items an inventory holds");
+        public static readonly GameMember PurchaseGlobalServer = Ev("RoR2.PurchaseInteraction", "onPurchaseGlobalServer", "events: purchase (both arguments are pool rentals, copied at once)");
+        public static readonly GameMember RunStartGlobal = Ev("RoR2.Run", "onRunStartGlobal", "events: run.start");
+        public static readonly GameMember RunDestroyGlobal = Ev("RoR2.Run", "onRunDestroyGlobal", "events: run.end");
+        public static readonly GameMember ServerGameOver = Ev("RoR2.Run", "onServerGameOver", "events: run.gameover");
+        public static readonly GameMember StageStartGlobal = Ev("RoR2.Stage", "onStageStartGlobal", "events: stage.start");
+        public static readonly GameMember ServerStageComplete = Ev("RoR2.Stage", "onServerStageComplete", "events: stage.complete");
+        public static readonly GameMember SceneDefChanged = Ev("RoR2.SceneCatalog", "onMostRecentSceneDefChanged", "events: scene.changed");
+        public static readonly GameMember ChatChanged = Ev("RoR2.Chat", "onChatChanged", "events: chat");
+        public static readonly GameMember ChatLog = Prop(R, "RoR2.Chat", "readOnlyLog", "events: chat: the newest line");
+        public static readonly GameMember BuffFirstStackGained = Ev(Body, "onBuffFirstStackGained", "events: buff.added (player only)");
+        public static readonly GameMember BuffFinalStackLost = Ev(Body, "onBuffFinalStackLost", "events: buff.removed (player only)");
+        public static readonly GameMember BodyStartGlobal = Ev(Body, "onBodyStartGlobal", "events: player.respawned (a player body after that player's death)");
+        public static readonly GameMember BossGroupStart = Ev("RoR2.BossGroup", "onBossGroupStartServer", "events: boss.start");
+        public static readonly GameMember BossGroupDefeated = Ev("RoR2.BossGroup", "onBossGroupDefeatedServer", "events: boss.defeated");
+        public static readonly GameMember EquipmentActivated = Ev("RoR2.EquipmentSlot", "onServerEquipmentActivated", "events: equipment.used");
+        public static readonly GameMember PauseStart = Fld("RoR2.PauseManager", "onPauseStartGlobal", "events: pause.changed (a public static Action field, not an event)");
+        public static readonly GameMember PauseEnd = Fld("RoR2.PauseManager", "onPauseEndGlobal", "events: pause.changed (a public static Action field, not an event)");
+
+        // events.watch (Task 17): watched projectiles and states
+        public static readonly GameMember ProjectileStart = M(R, "RoR2.Projectile.ProjectileController", "Start", None, "events.watch: the projectile.spawned postfix");
+        public static readonly GameMember ProjectileCatalogIndex = Fld("RoR2.Projectile.ProjectileController", "catalogIndex", "events.watch: the watched-prefab check");
+        public static readonly GameMember FindProjectileIndex = M(R, "RoR2.ProjectileCatalog", "FindProjectileIndex", Str, "events.watch: prefab names to catalog indexes");
+        public static readonly GameMember StateMachineSetState = M(R, "RoR2.EntityStateMachine", "SetState", new[] { "EntityStates.EntityState" }, "events.watch: the state.entered postfix");
+        public static readonly GameMember StateMachineCustomName = Fld("RoR2.EntityStateMachine", "customName", "events.watch: state.entered's machine");
+
         public static readonly GameMember[] All = Join(new[]
         {
             SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
@@ -277,6 +316,12 @@ namespace RunPilot
             AppLoadFinished, AppMainMenuInitialized, AppFixedUpdate, AppSinglePlayer, LobbyIsInLobby, LobbyManagerField,
             RunInstance, RunStopwatch, PreGameInstance, PauseIsPaused, ClientActive,
             ConsoleInstance, ConsoleSubmit, ConsoleLogReceived, ConsoleLogMessage, ConsoleSenderCtor, LocalUserBody,
+            CharacterDeathServer, ServerDamageDealt, CharacterLevelUp, CharacterPickupItem, InteractionsGlobal,
+            TeleporterBeginCharging, TeleporterCharged, TeleporterFinish, InventoryChangedGlobal, InventoryCountPermanent, InventoryAcquisitionOrder,
+            PurchaseGlobalServer, RunStartGlobal, RunDestroyGlobal, ServerGameOver, StageStartGlobal, ServerStageComplete, SceneDefChanged,
+            ChatChanged, ChatLog, BuffFirstStackGained, BuffFinalStackLost, BodyStartGlobal, BossGroupStart, BossGroupDefeated,
+            EquipmentActivated, PauseStart, PauseEnd,
+            ProjectileStart, ProjectileCatalogIndex, FindProjectileIndex, StateMachineSetState, StateMachineCustomName,
         }, LobbyBlock);
 
         static GameMember[] Join(GameMember[] a, GameMember[] b)

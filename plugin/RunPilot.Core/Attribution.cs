@@ -32,6 +32,48 @@ namespace RunPilot.Core
             return null;
         }
 
+        /// <summary>The declaring type of each frame in a stack, top first, as reflection names it (Ns.Outer+Inner,
+        /// Ns.Gen`1). Unity writes "Ns.Type:Method (args)" and Mono "at Ns.Type.Method (args) [0x..] in &lt;mvid&gt;:0";
+        /// a "(wrapper ...)" frame yields its "(wrapper ...)" prefix, which Pick skips. Lines without a call are skipped.</summary>
+        public static IEnumerable<string> FrameTypes(string stack)
+        {
+            if (string.IsNullOrEmpty(stack)) yield break;
+            foreach (var raw in stack.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("at ", StringComparison.Ordinal)) line = line.Substring(3).TrimStart();
+                if (line.StartsWith("(wrapper", StringComparison.Ordinal))
+                {
+                    int close = line.IndexOf(')');
+                    if (close > 0) yield return line.Substring(0, close + 1);
+                    continue;
+                }
+                int paren = line.IndexOf('(');
+                if (paren <= 0) continue;
+                string head = line.Substring(0, paren).Trim();
+                head = StripGenericArgs(head);
+                int colon = head.IndexOf(':');
+                string type = colon > 0 ? head.Substring(0, colon) : head.LastIndexOf('.') > 0 ? head.Substring(0, head.LastIndexOf('.')) : null;
+                if (!string.IsNullOrEmpty(type)) yield return type;
+            }
+        }
+
+        /// <summary>Drops "[T]"-style generic arguments, keeping the `N arity reflection uses.</summary>
+        static string StripGenericArgs(string s)
+        {
+            int open = s.IndexOf('[');
+            if (open < 0) return s;
+            var sb = new System.Text.StringBuilder(s.Length);
+            int depth = 0;
+            foreach (char c in s)
+            {
+                if (c == '[') { depth++; continue; }
+                if (c == ']') { if (depth > 0) depth--; continue; }
+                if (depth == 0) sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
         static bool IsSkipped(string type)
         {
             foreach (var prefix in Skipped)
