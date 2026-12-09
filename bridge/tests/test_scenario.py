@@ -529,3 +529,31 @@ class CliTests(ScenarioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StallTests(ScenarioTestCase):
+    """A stage load freezes the game for a few seconds: calls get 503 until frames come back."""
+
+    def stall_for(self, seconds):
+        def setup(game, variant):
+            game.health["stalled"] = True
+            timer = threading.Timer(seconds, lambda: game.health.update(stalled=False))
+            timer.daemon = True
+            timer.start()
+        self.setup_game = setup
+
+    def test_a_short_stall_is_waited_out(self):
+        self.stall_for(1.2)
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        v = rs["variants"][0]
+        self.assertIsNone(v["error"])
+        self.assertEqual(v["phases"]["main"]["status"], "ok")
+        ran = [c["body"]["command"] for c in self.games[0].calls if c["path"] == "/v1/call" and c.get("body")]
+        self.assertEqual(ran.count("player.teleport"), 1)
+
+    def test_a_stall_that_stays_fails_the_step(self):
+        self.stall_for(3600)
+        with mock.patch.object(steps, "STALL_WAIT_S", 1.0):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        self.assertIn("stalled", rs["variants"][0]["error"])
+        self.assertIn("still no frame after 1 s", rs["variants"][0]["error"])

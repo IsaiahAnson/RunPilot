@@ -17,6 +17,8 @@ NAME_WANT = "a name of 1 to 40 lowercase letters, digits and hyphens, not starti
 POLL_MS = 1000                                            # no long-poll outlives a look at the game's handle
 JOB_POLL_MS = 5000
 CALL_S = 30
+STALL_WAIT_S = 60          # how long a call waits for frames to come back (a stage load freezes the game)
+STALL_POLL_S = 0.25
 WAIT_KEYS = {"seconds": "s", "ticks": "ticks", "frames": "frames"}
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
                  "capture", "give", "call", "autopilot")
@@ -163,8 +165,22 @@ class Runner:
         """The command's result. A job is followed in 5 s looks, with the game's handle checked between them."""
         self.alive()
         try:
-            r = self.api.call(command, args or {}, lease_id=self.lease, timeout_ms=int(timeout_s * 1000),
-                              wait_ms=JOB_POLL_MS, follow=False)
+            waited_from = None
+            while True:
+                try:
+                    r = self.api.call(command, args or {}, lease_id=self.lease, timeout_ms=int(timeout_s * 1000),
+                                      wait_ms=JOB_POLL_MS, follow=False)
+                    break
+                except client.RunPilotError as e:
+                    # A stalled game refuses the call before running it, so asking again is safe.
+                    if e.status != 503 or "stalled" not in e.message:
+                        raise
+                    waited_from = waited_from if waited_from is not None else time.monotonic()
+                    if time.monotonic() - waited_from >= STALL_WAIT_S:
+                        raise client.RunPilotError(e.kind, e.status, "%s; still no frame after %d s"
+                                                   % (e.message, STALL_WAIT_S)) from None
+                    self.alive()
+                    time.sleep(STALL_POLL_S)
             if not (isinstance(r, dict) and set(r) == {"jobId"}):
                 return r
             while True:
