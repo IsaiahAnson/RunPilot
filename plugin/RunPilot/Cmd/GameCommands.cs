@@ -72,7 +72,8 @@ namespace RunPilot
             w.Name("singlePlayer"); w.Value(GameReads.SinglePlayer());
             w.Name("owner"); w.Value(RunPilotState.Owner.ToString());
             w.Name("autopilot"); w.Null();        // Task 28
-            w.Name("lastProjectile"); w.Null();   // the projectile watcher's task
+            w.Name("lastProjectile");
+            if (WatchSets.LastProjectile is Vector3 last) EventHooks.Vec(w, last); else w.Null();
             w.EndObject();
             yield return Json.Parse(w.ToString());
         }

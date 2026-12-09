@@ -187,7 +187,7 @@ namespace RunPilot
 
         /// <summary>Plugin DLL path → GUID, from Chainloader.PluginInfos (rebuilt when more plugins load). Keyed
         /// by path, because a plugin's Instance is still null while its own Awake runs.</summary>
-        static Dictionary<string, string> GuidByLocation()
+        internal static Dictionary<string, string> GuidByLocation()
         {
             var infos = Chainloader.PluginInfos;
             lock (gate)
@@ -202,7 +202,7 @@ namespace RunPilot
             }
         }
 
-        static string Location(Assembly a)
+        internal static string Location(Assembly a)
         {
             try { return a.IsDynamic ? null : a.Location; }
             catch (Exception) { return null; }

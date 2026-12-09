@@ -96,7 +96,7 @@ namespace RunPilot
                     Watchdog.RequestQuit();
                     status = 202;
                     return Ok(w => { w.BeginObject(); w.EndObject(); });
-                case RouteId.Logs: throw new ApiException(ErrorKind.NotFound, "this build has no /v1/logs yet");
+                case RouteId.Logs: return LogsAnswer(query);
                 case RouteId.Capture: throw new ApiException(ErrorKind.NotFound, "this build has no /v1/capture yet");
                 default: throw new ApiException(ErrorKind.NotFound, "no such endpoint");
             }
@@ -218,6 +218,31 @@ namespace RunPilot
                 w.EndArray();
                 w.Name("next"); w.Value(next);
                 w.Name("dropped"); w.Value(dropped);
+                w.EndObject();
+            });
+        }
+
+        /// <summary>/v1/logs (PROTOCOL section 6): records after the cursor plus the store's summary, on the request
+        /// thread. It doesn't wait for new lines.</summary>
+        static string LogsAnswer(Dictionary<string, string> query)
+        {
+            long after = QInt(query, "after", 0, 0, long.MaxValue);
+            int limit = (int)QInt(query, "limit", 500, 0, 5000);
+            query.TryGetValue("min", out var min);
+            query.TryGetValue("sig", out var sig);
+            query.TryGetValue("plugin", out var plugin);
+            var read = LogCapture.Store.Read(after, string.IsNullOrEmpty(min) ? null : min,
+                string.IsNullOrEmpty(sig) ? null : sig, string.IsNullOrEmpty(plugin) ? null : plugin, limit);
+            return Ok(w =>
+            {
+                w.BeginObject();
+                w.Name("logs");
+                w.BeginArray();
+                foreach (var r in read.Items) r.Write(w);
+                w.EndArray();
+                w.Name("next"); w.Value(read.Next);
+                w.Name("dropped"); w.Value(read.Dropped);
+                w.Name("summary"); LogCapture.Store.WriteSummary(w);
                 w.EndObject();
             });
         }

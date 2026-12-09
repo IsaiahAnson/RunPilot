@@ -122,6 +122,7 @@ namespace RunPilot
         {
             JobRunner.Sweep();
             if (LabExit.Exiting) return;
+            EventHooks.Second();
 
             object manager = GameReads.LobbyManager();
             bool hasManager = Readiness.Alive(manager);

@@ -83,6 +83,11 @@ namespace RunPilot
             LabExit.Prepare(runDir);
             Application.wantsToQuit += OnWantsToQuit;
 
+            // 3b. Logs and events: capture starts before the layers, so their lines and events reach the run folder.
+            step = "logs";
+            Events.OpenFile(runDir);
+            LogCapture.Install(runDir);
+
             // 4. Layers: all of them are tried, then the whole list is checked.
             step = "layers";
             var layers = Layers.Apply(new Harmony(Plugin.Guid), session);
@@ -113,9 +118,12 @@ namespace RunPilot
             // 8. Server: the game reads, the jobs and the lease, the commands, the pump, the listener, the watchdog.
             step = "server";
             GameReads.Bind();
+            EventHooks.Install();
+            WatchSets.Install(new Harmony(Plugin.Guid));
             RunPilotState.Jobs = new JobTable(32, 256, Clock.Read);
             RunPilotState.Leases = new LeaseManager(session.LeaseTtlMs > 0 ? session.LeaseTtlMs : 5000, Clock.Read);
             GameCommands.Register();
+            HarnessCommands.Register();
             if (session.SelfTest) DebugCommands.Register();
             Pump.Create();
             RunPilotState.Port = HttpServer.Start(session.Port, new Router(session.Token));

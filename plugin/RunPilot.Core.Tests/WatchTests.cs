@@ -15,6 +15,41 @@ namespace RunPilot.Core.Tests
             SplitRows();
             StartupRows();
             FrameRows();
+            MatchRows();
+        }
+
+        static string[] Closest(ApiException e)
+        {
+            return e.Data is JsonObject d && d["closest"] is JsonArray a ? a.OfType<JsonString>().Select(x => x.Value).ToArray() : new string[0];
+        }
+
+        static bool Names(ApiException e, string arg, string name)
+        {
+            return e.Kind == ErrorKind.InvalidRequest && e.Data is JsonObject d && d["arg"] is JsonString a && a.Value == arg
+                && d["name"] is JsonString n && n.Value == name && e.Message.Contains(name);
+        }
+
+        static void MatchRows()
+        {
+            // events.watch's unknown names: the closest names, an exact match ignoring case first, then names that
+            // contain the query (or that it contains), then by edit distance.
+            var names = new[] { "TreebotFlower1", "TreebotFlower2Projectile", "Fireball", "treebotflower2" };
+            Equal("namematch_closest_order", "treebotflower2|TreebotFlower2Projectile|TreebotFlower1",
+                string.Join("|", NameMatch.Closest("TreebotFlower2", names, 3)));
+            Check("namematch_closest_cap", NameMatch.Closest("x", names, 2).Length == 2);
+            Check("namematch_closest_empty", NameMatch.Closest("x", new string[0]).Length == 0);
+            Check("namematch_unknown", Names(NameMatch.Unknown("projectiles", "Fireball2", names), "projectiles", "Fireball2")
+                && Closest(NameMatch.Unknown("projectiles", "Fireball2", names)).FirstOrDefault() == "Fireball");
+
+            // State types: a full name, or a short name (after the last . or +) that only one type has.
+            var types = new[] { "EntityStates.Treebot.Weapon.FireFlower2", "EntityStates.Idle", "EntityStates.Foo.Idle", "EntityStates.Bar+Inner" };
+            Equal("namematch_resolve_full", "EntityStates.Idle", NameMatch.ResolveType("states", "EntityStates.Idle", types));
+            Equal("namematch_resolve_short", "EntityStates.Treebot.Weapon.FireFlower2", NameMatch.ResolveType("states", "FireFlower2", types));
+            Equal("namematch_resolve_nested_short", "EntityStates.Bar+Inner", NameMatch.ResolveType("states", "Inner", types));
+            Check("namematch_resolve_ambiguous", Throws<ApiException>(() => NameMatch.ResolveType("states", "Idle", types),
+                e => Names(e, "states", "Idle") && Closest(e).Contains("EntityStates.Idle") && Closest(e).Contains("EntityStates.Foo.Idle")));
+            Check("namematch_resolve_unknown", Throws<ApiException>(() => NameMatch.ResolveType("states", "FireFlower3", types),
+                e => Names(e, "states", "FireFlower3") && Closest(e).FirstOrDefault() == "EntityStates.Treebot.Weapon.FireFlower2"));
         }
 
         static void FrameRows()

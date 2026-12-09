@@ -54,21 +54,27 @@ namespace RunPilot
         /// may capture only values the caller already copied out of the game's objects.</summary>
         public static void Emit(string kind, Action<JsonWriter> data)
         {
+            Emit(kind, data, out _, out _, out _);
+        }
+
+        /// <summary>The same, reporting the event's seq, frame and t (harness.mark returns them).</summary>
+        public static void Emit(string kind, Action<JsonWriter> data, out long seq, out long frame, out double t)
+        {
             var w = new JsonWriter();
             w.BeginObject();
             data?.Invoke(w);
             w.EndObject();
             string wall = DateTimeOffset.Now.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
             var value = Json.Parse(w.ToString());
-            double t = T;
+            t = T;
             lock (appendGate)
             {
-                long fr = Frame;
+                frame = Frame;
                 double? g = GameTime;
-                long seq = Ring.Append(kind, value, t, fr, g, wall);
+                seq = Ring.Append(kind, value, t, frame, g, wall);
                 if (file == null) return;
                 var line = new JsonWriter();
-                new EventRecord(seq, kind, value, t, fr, g, wall).Write(line);
+                new EventRecord(seq, kind, value, t, frame, g, wall).Write(line);
                 file.Append(line.ToString());
             }
         }
