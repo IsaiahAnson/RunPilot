@@ -11,7 +11,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from . import baseline, client, config, jsonio, lab, launcher, procs, profiles
+from . import baseline, client, config, jsonio, lab, launcher, procs, profiles, scenario
 
 PROG = "rp"
 
@@ -39,7 +39,7 @@ def _parser():
     p = argparse.ArgumentParser(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
                                                        "on a separate test profile.")
     sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,events,logs,"
-                                               "selftest,registry}")
+                                               "selftest,registry,scenario}")
     sub.required = True
 
     s = sub.add_parser("lab", help="lab init [--refresh]: make the lab folders and the cloud template")
@@ -107,6 +107,10 @@ def _parser():
     s.add_argument("action", choices=["restore"])
     s.add_argument("run")
     s.add_argument("--yes", action="store_true")
+    s = sub.add_parser("scenario", help="scenario check <file> | scenario run <file> [--variant NAME]")
+    s.add_argument("action", choices=["check", "run"])
+    s.add_argument("file")
+    s.add_argument("--variant", action="append", help="run only this variant (repeatable)")
     return p
 
 
@@ -120,6 +124,7 @@ def main(argv=None, out=None, stdin=None):
     try:
         return COMMANDS[ns.cmd](ns, out, stdin)
     except (launcher.LaunchError, lab.LabError, profiles.ProfileError, baseline.BaselineError, client.RunPilotError,
+            scenario.ScenarioError,
             config.ConfigError, config.UnsafePathError) as e:
         out.say("failed: %s" % e)
         return 1
@@ -416,6 +421,26 @@ def cmd_registry(ns, out, stdin):
     return 0
 
 
+def cmd_scenario(ns, out, stdin):
+    sc = scenario.Scenario.load(ns.file)
+    if ns.action == "check":
+        out.say("valid: %d variants, %d phases, %d checks" % (len(sc.variant_names), len(sc.phases), sc.check_count))
+        return 0
+    paths = config.load()
+    out.say("running scenario %s: %s" % (sc.name, ", ".join(ns.variant or sc.variant_names)))
+    rs = scenario.run(paths, sc, variants=ns.variant)
+    out.say("result set %s" % rs["set_id"])
+    for v in rs["variants"]:
+        phases = ", ".join("%s %s" % (name, p["status"]) for name, p in v["phases"].items())
+        out.say("%s (run %s, attempt %d): %s%s" % (v["variant"], v["run_id"] or "none", v["attempt"], phases,
+                                                   "; " + v["error"] if v["error"] else ""))
+    if rs["held"]:
+        out.say("Steam's cloud copy changed during the run, so the set stops here")
+        out.say("run %s is held for your decision; rp stop %s --yes ends it" % (rs["held"]["run_id"], rs["held"]["run_id"]))
+        return 3
+    return 1 if any(v["error"] for v in rs["variants"]) else 0
+
+
 COMMANDS = {"lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
             "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "events": cmd_events, "logs": cmd_logs,
-            "selftest": cmd_selftest, "registry": cmd_registry}
+            "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}

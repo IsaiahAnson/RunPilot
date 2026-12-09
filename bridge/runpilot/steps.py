@@ -1,0 +1,333 @@
+"""Scenario steps: checking them when a scenario loads, and running them against a live game.
+
+A step is a one-key mapping, `{<kind>: <args>}`, plus an optional `id`. Each kind maps to plugin commands; waits
+run on game time inside the plugin. The Runner keeps what the checks read later: markers with their event and
+log cursors, samples, frames, spawn groups and the last projectile."""
+
+import math
+import re
+import time
+
+from . import client
+
+STEP_KINDS = ("teleport", "spawn", "look", "tap", "hold", "move", "act", "wait", "wait_for", "assert_near", "mark",
+              "respawn", "sample", "capture", "console", "give", "god", "call", "autopilot")
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")          # PROTOCOL section 4: marks, groups, captures, samples
+NAME_WANT = "a name of 1 to 40 lowercase letters, digits and hyphens, not starting with a hyphen"
+POLL_MS = 1000                                            # no long-poll outlives a look at the game's handle
+JOB_POLL_MS = 5000
+CALL_S = 30
+WAIT_KEYS = {"seconds": "s", "ticks": "ticks", "frames": "frames"}
+MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
+                 "capture", "give", "call", "autopilot")
+
+
+class StepError(Exception):
+    """A step that is wrong as written (found at load)."""
+
+
+class StepFailed(Exception):
+    """A step that couldn't do its job in the live game."""
+
+
+class Inconclusive(Exception):
+    """The setup didn't reach the condition under test; evidence says how far off it was."""
+
+    def __init__(self, why, evidence=None):
+        super().__init__(why)
+        self.evidence = evidence
+
+
+class Died(Exception):
+    """The game's process ended while a step ran."""
+
+
+def _clock():
+    return time
+
+
+def _need(cond, what):
+    if not cond:
+        raise StepError(what)
+
+
+def _name(value, what):
+    _need(isinstance(value, str) and NAME_RE.fullmatch(value) is not None,
+          "%s must be %s, not %r" % (what, NAME_WANT, value))
+
+
+def _num(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _vec3(value):
+    return isinstance(value, list) and len(value) == 3 and all(_num(v) for v in value)
+
+
+def parse(raw, where):
+    """{kind, arg, id} for one step as written. where names it in errors ("phase main step 2")."""
+    if not isinstance(raw, dict):
+        raise StepError("%s: a step is a mapping like {tap: special}, not %r" % (where, raw))
+    kinds = [k for k in raw if k != "id"]
+    if len(kinds) != 1 or kinds[0] not in STEP_KINDS:
+        raise StepError("%s: unknown step %s; a step is one of %s" % (
+            where, ", ".join(repr(k) for k in kinds) or "(none)", ", ".join(STEP_KINDS)))
+    kind, arg = kinds[0], raw[kinds[0]]
+    step_id = raw.get("id", kind)
+    try:
+        _need(isinstance(step_id, str) and step_id, "id must be text")
+        _check(kind, arg)
+    except StepError as e:
+        raise StepError("%s (%s): %s" % (where, kind, e)) from None
+    return {"kind": kind, "arg": arg, "id": step_id}
+
+
+def _check(kind, a):
+    d = a if isinstance(a, dict) else {}
+    if kind in MAPPING_KINDS:
+        _need(isinstance(a, dict), "its value is a mapping")
+    if kind == "teleport":
+        _need(_vec3(d.get("pos")) != isinstance(d.get("target"), str), "it needs pos: [x, y, z] or target: <name>")
+    elif kind == "spawn":
+        _need(isinstance(d.get("master"), str), "it needs master")
+        if "as" in d:
+            _name(d["as"], "as")
+    elif kind == "look":
+        _need(isinstance(d.get("at"), str) or _vec3(d.get("at")), "it needs at: <target> or at: [x, y, z]")
+    elif kind in ("tap", "god", "console", "mark"):
+        _need(isinstance(a, str) and a, "its value is text")
+        if kind == "mark":
+            _name(a, "the mark's name")
+    elif kind == "hold":
+        _need(isinstance(d.get("btn"), str) and _num(d.get("for_s")), "it needs btn and for_s")
+    elif kind == "move":
+        _need(_num(d.get("x")) and _num(d.get("y")) and _num(d.get("for_s")), "it needs x, y and for_s")
+    elif kind == "act":
+        _need(isinstance(a, list) and a and all(isinstance(s, dict) for s in a), "its value is a list of act steps")
+    elif kind == "wait":
+        _need(len(d) == 1 and next(iter(d)) in WAIT_KEYS and _num(next(iter(d.values()))),
+              "it needs exactly one of seconds, ticks, frames")
+    elif kind == "wait_for":
+        _need(_num(d.get("timeout_s")) and d["timeout_s"] > 0, "it needs timeout_s")
+        _need(isinstance(d.get("event"), str) != isinstance(d.get("skill_ready"), str),
+              "it needs event or skill_ready")
+    elif kind == "assert_near":
+        _need(d.get("of") == "last_projectile", "of is last_projectile")
+        _need(isinstance(d.get("targets"), str) and _num(d.get("max_m")), "it needs targets: <group> and max_m")
+    elif kind == "sample":
+        targets = d.get("targets")
+        _need(isinstance(targets, str) or (isinstance(targets, list) and targets
+                                           and all(isinstance(t, str) for t in targets)), "it needs targets")
+        _need(isinstance(d.get("fields"), list) and d["fields"], "it needs fields")
+        _need(_num(d.get("every_s")) and _num(d.get("for_s")), "it needs every_s and for_s")
+        if "as" in d:
+            _name(d["as"], "as")
+    elif kind == "capture":
+        _name(d.get("name"), "the capture's name")
+    elif kind == "give":
+        _need(isinstance(d.get("item"), str), "it needs item")
+    elif kind == "call":
+        _need(isinstance(d.get("command"), str), "it needs command")
+        _need(isinstance(d.get("args", {}), dict), "args is a mapping")
+    elif kind == "autopilot":
+        _need(_num(d.get("timeout_s")), "it needs timeout_s")
+
+
+def matches(value, want):
+    """A string matches the full value or its last dotted segment; anything else must be equal."""
+    if isinstance(want, str) and isinstance(value, str):
+        return value == want or value.rsplit(".", 1)[-1] == want
+    return value == want
+
+
+class Runner:
+    """Runs steps against one attached run. handle is the launcher's RunHandle (lease held)."""
+
+    def __init__(self, handle):
+        self.handle, self.api = handle, handle.client
+        self.lease = handle.keeper.lease_id if handle.keeper is not None else None
+        self.events, self.logs = [], []
+        self.event_cursor = self.log_cursor = 0
+        self.markers, self.samples, self.frames = [], [], []
+        self.groups = {}                       # spawn `as` -> the bodies that call returned
+        self._prev_cursor = 0                  # the event cursor when the step before this one began
+
+    # --- talking to the game ---
+
+    def alive(self):
+        if self.handle.proc.wait(0):
+            raise Died("the game ended")
+
+    def call(self, command, args=None, timeout_s=CALL_S):
+        """The command's result. A job is followed in 5 s looks, with the game's handle checked between them."""
+        self.alive()
+        try:
+            r = self.api.call(command, args or {}, lease_id=self.lease, timeout_ms=int(timeout_s * 1000),
+                              wait_ms=JOB_POLL_MS, follow=False)
+            if not (isinstance(r, dict) and set(r) == {"jobId"}):
+                return r
+            while True:
+                self.alive()
+                env = self.api.job(r["jobId"], wait_ms=JOB_POLL_MS)
+                if "result" in env and (env.get("job") or {}).get("state", "done") == "done":
+                    return env["result"]
+        except client.RunPilotError as e:
+            if self.handle.proc.wait(0):
+                raise Died("the game ended") from None
+            raise StepFailed("%s failed: %s" % (command, e)) from None
+
+    def pull(self):
+        """Reads every new event and log record into events and logs and moves the cursors."""
+        try:
+            while True:
+                got, nxt, _ = self.api.events(after=self.event_cursor, limit=500)
+                self.events += got
+                done = nxt == self.event_cursor or len(got) < 500
+                self.event_cursor = max(self.event_cursor, nxt)
+                if done:
+                    break
+            while True:
+                got, nxt, _, _ = self.api.logs(after=self.log_cursor, limit=500)
+                self.logs += got
+                done = nxt == self.log_cursor or len(got) < 500
+                self.log_cursor = max(self.log_cursor, nxt)
+                if done:
+                    break
+        except client.RunPilotError as e:
+            if self.handle.proc.wait(0):
+                raise Died("the game ended") from None
+            raise StepFailed("reading events and logs failed: %s" % e) from None
+
+    # --- steps ---
+
+    def run(self, step, phase, index):
+        """Runs one step. Raises StepFailed, Inconclusive or Died."""
+        self.pull()
+        before = self._prev_cursor
+        self._prev_cursor = self.event_cursor
+        self.markers.append({"id": step["id"], "phase": phase, "step": index, "kind": step["kind"],
+                             "eventCursor": self.event_cursor, "logCursor": self.log_cursor,
+                             "t": round(_clock().time(), 3)})
+        getattr(self, "_" + step["kind"])(step["arg"], step, phase, before)
+
+    def _teleport(self, a, *_):
+        args = {"to": a["pos"]} if "pos" in a else {"target": a["target"]}
+        if "yaw" in a:
+            args["yaw"] = a["yaw"]
+        self.call("player.teleport", args)
+
+    def _spawn(self, a, *_):
+        bodies = self.call("spawn", dict(a))
+        if "as" in a:
+            self.groups[a["as"]] = bodies if isinstance(bodies, list) else []
+
+    def _look(self, a, *_):
+        self.call("look.at", {"target": a["at"]} if isinstance(a["at"], str) else {"point": a["at"]})
+
+    def _act(self, a, *_):
+        total = 0
+        for s in a:
+            for value in (s.get("for_s"), (s.get("wait") or {}).get("s") if isinstance(s.get("wait"), dict) else None,
+                          (s.get("wait_for") or {}).get("timeout_s") if isinstance(s.get("wait_for"), dict) else None):
+                if _num(value):
+                    total += value
+        self.call("act", {"steps": a}, timeout_s=3 * total + CALL_S)
+
+    def _tap(self, a, *_):
+        self._act([{"tap": a}])
+
+    def _hold(self, a, *_):
+        self._act([{"hold": a["btn"], "for_s": a["for_s"]}])
+
+    def _move(self, a, *_):
+        self._act([{"move": {"x": a["x"], "y": a["y"]}, "for_s": a["for_s"]}])
+
+    def _wait(self, a, *_):
+        key, value = next(iter(a.items()))
+        self._act([{"wait": {WAIT_KEYS[key]: value}}])
+
+    def _wait_for(self, a, step, phase, before):
+        if "skill_ready" in a:
+            r = self.call("skills.ready", {"skill": a["skill_ready"], "wait_s": a["timeout_s"]},
+                          timeout_s=a["timeout_s"] + CALL_S)
+            if isinstance(r, dict) and r.get("ready") is False:
+                raise StepFailed("skill %s wasn't ready within %s s" % (a["skill_ready"], a["timeout_s"]))
+            return
+        kind = a["event"]
+        want = {k: v for k, v in a.items() if k not in ("event", "timeout_s")}
+        # From the step before this one: the event may come while that step (the tap) is still answering.
+        cursor = before
+        deadline = _clock().monotonic() + a["timeout_s"]
+        while True:
+            self.alive()
+            left_ms = int(max(0, deadline - _clock().monotonic()) * 1000)
+            try:
+                got, nxt, _ = self.api.events(after=cursor, wait_ms=min(POLL_MS, left_ms), kinds=[kind], limit=500)
+            except client.RunPilotError as e:
+                if self.handle.proc.wait(0):
+                    raise Died("the game ended") from None
+                raise StepFailed("waiting for %s failed: %s" % (kind, e)) from None
+            for e in got:
+                data = e.get("data") or {}
+                if all(k in data and matches(data[k], v) for k, v in want.items()):
+                    return
+            cursor = max(cursor, nxt)
+            if _clock().monotonic() >= deadline:
+                raise StepFailed("no %s event%s within %s s" % (
+                    kind, (" with " + ", ".join("%s %s" % kv for kv in want.items())) if want else "",
+                    a["timeout_s"]))
+
+    def _assert_near(self, a, *_):
+        self.pull()
+        shots = [e for e in self.events if e.get("kind") == "projectile.spawned"
+                 and isinstance((e.get("data") or {}).get("position"), list)]
+        if not shots:
+            raise Inconclusive("no projectile was seen, so nothing landed near %s" % a["targets"])
+        at = shots[-1]["data"]["position"]
+        bodies = [b for b in self.groups.get(a["targets"], [])
+                  if isinstance(b, dict) and isinstance(b.get("position"), list)]
+        if not bodies:
+            raise StepFailed("assert_near: no spawn step made group %s" % a["targets"])
+        distances = sorted(round(math.dist(at, b["position"]), 1) for b in bodies)
+        if distances[0] > a["max_m"]:
+            raise Inconclusive("the last projectile landed %s m from the nearest of %s (limit %s m)"
+                               % (distances[0], a["targets"], a["max_m"]),
+                               {"projectile": at, "distances": distances, "max_m": a["max_m"]})
+
+    def _mark(self, a, *_):
+        r = self.call("harness.mark", {"name": a})
+        self.pull()
+        self.markers.append({"name": a, "seq": r.get("seq"), "t": r.get("t"), "frame": r.get("frame"),
+                             "eventCursor": r.get("seq"), "logCursor": self.log_cursor})
+
+    def _respawn(self, a, *_):
+        self.call("player.respawn", {k: a[k] for k in ("at", "yaw") if k in a})
+
+    def _sample(self, a, step, phase, *_):
+        targets = [a["targets"]] if isinstance(a["targets"], str) else list(a["targets"])
+        args = {"targets": targets, "fields": a["fields"], "everyS": a["every_s"], "forS": a["for_s"]}
+        if "as" in a:
+            args["as"] = a["as"]
+        result = self.call("state.sample", args, timeout_s=3 * a["for_s"] + CALL_S)
+        self.samples.append({"id": step["id"], "phase": phase, "targets": targets, "fields": a["fields"],
+                             "result": result})
+
+    def _capture(self, a, step, phase, *_):
+        r = self.call("capture.save", {k: a[k] for k in ("name", "size", "hud") if k in a})
+        self.frames.append(dict(r if isinstance(r, dict) else {}, name=a["name"], phase=phase))
+
+    def _console(self, a, *_):
+        self.call("console.run", {"line": a})
+
+    def _give(self, a, *_):
+        self.call("items.give", {k: a[k] for k in ("item", "count") if k in a})
+
+    def _god(self, a, *_):
+        self.call("player.god", {"mode": a})
+
+    def _call(self, a, *_):
+        self.call(a["command"], a.get("args") or {}, timeout_s=a.get("timeout_s", CALL_S))
+
+    def _autopilot(self, a, *_):
+        self.call("autopilot.start", {k: a[k] for k in ("until", "goals", "seed") if k in a},
+                  timeout_s=a["timeout_s"])

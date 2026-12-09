@@ -1,0 +1,473 @@
+"""The scenario runner (plan Task 24): loading and checking a scenario file, mapping steps to plugin calls,
+markers, re-runs of an inconclusive variant, and what a failed launch, a dead game and a held run do to a set."""
+
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from runpilot import client, jsonio, launcher, profiles, scenario, steps
+from tests import fake_game, fixtures
+
+TOKEN = "t" * 43
+
+BASE = """
+name: demo
+issue: Owner/Repo#3
+profile: {name: demo, kind: minimal, source: Default, packages: [Some-Mod]}
+variants:
+  mod-off: {toggle: {plugins/Some-Mod: off}}
+  mod-on:  {toggle: {plugins/Some-Mod: on}}
+run: {survivor: CommandoBody, seed: 4242, stage: golemplains, pod: false, level: L1, god: master}
+watch: {projectiles: [Flower], states: [EntityStates.X.Y.Z]}
+"""
+
+ONE_PHASE = BASE + """
+steps:
+  - teleport: {pos: [1, 2, 3], yaw: 0}
+  - spawn: {as: group-a, master: LemurianMaster, count: 2, distance: 9}
+  - look: {at: group-a.center}
+  - tap: special
+  - wait: {ticks: 15}
+  - mark: respawn-a
+  - respawn: {}
+  - sample: {targets: group-a, fields: [hp], every_s: 0.25, for_s: 1}
+  - capture: {name: start-path}
+checks:
+  all:
+    - saves_unchanged: {}
+  mod-on:
+    - log: {text: hello}
+"""
+
+
+class FakeProc:
+    def __init__(self):
+        self.dead = False
+
+    def wait(self, ms):
+        return self.dead
+
+
+class FakeKeeper:
+    def __init__(self, lease_id):
+        self.lease_id, self.owner, self.stopped = lease_id, "rp", None
+
+    def stop(self, release=True):
+        self.stopped = release
+
+
+class FakeHandle:
+    def __init__(self, run_id, run_dir, api, lease_id):
+        self.run_id, self.run_dir, self.pid = run_id, run_dir, 4242
+        self.proc, self.client, self.keeper, self.expect = FakeProc(), api, FakeKeeper(lease_id), None
+        self.closed = False
+
+    def close(self, release=True):
+        self.closed = True
+
+
+class ScenarioTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rp-scenario-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        self.P = fixtures.make_world(self.tmp)
+        self.games, self.handles, self.launches, self.toggles, self.stops = [], [], [], [], []
+        self.fail_launch = set()            # variants whose launch raises
+        self.stop_answers = {}              # run id -> what stop returns
+        self.setup_game = lambda game, variant: None
+        self.projectile_at = [0.0, 0.0, 0.0]
+        for target, fn in ((scenario.launcher, "launch"), (scenario.launcher, "stop"), (scenario.launcher, "collect")):
+            patcher = mock.patch.object(target, fn, getattr(self, "fake_" + fn))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for fn in ("create", "verify", "toggle", "list"):
+            patcher = mock.patch.object(scenario.profiles, fn, getattr(self, "fake_" + fn))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.existing = []
+
+    # --- fakes ---
+
+    def fake_list(self, paths):
+        return [{"name": n} for n in self.existing]
+
+    def fake_create(self, paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None):
+        self.existing.append(name)
+        self.created = {"name": name, "kind": kind, "source": source, "packages": list(packages), "sideloads": list(sideloads)}
+        return {}
+
+    def fake_verify(self, paths, name, build_dir=None):
+        return True, []
+
+    def fake_toggle(self, paths, name, rel, on):
+        self.toggles.append((name, rel, on))
+        return {"rel": rel, "state": "on" if on else "off", "files": []}
+
+    def fake_launch(self, paths, profile, label="", reason="", scenario=None, **kw):
+        variant = reason.rsplit(" ", 1)[-1]
+        self.launches.append({"profile": profile, "reason": reason, "scenario": scenario, "variant": variant})
+        if variant in self.fail_launch:
+            raise launcher.LaunchError("Steam isn't running")
+        game = fake_game.FakeGame(TOKEN)
+        self.addCleanup(game.stop)
+
+        def mark(args):
+            game.push_event("harness.mark", {"name": args["name"]})
+            return {"seq": game._event_seq, "frame": 7, "t": 12.5}
+
+        def spawn(args):
+            return [{"name": "LemurianBody", "netId": i + 1, "position": [10.0 + i, 0.0, 0.0]} for i in range(args.get("count", 1))]
+
+        def tap(args):
+            game.push_event("projectile.spawned", {"prefab": "Flower", "position": self.projectile_at})
+            game.push_event("state.entered", {"state": "EntityStates.X.Y.Z"})
+            return {"steps": []}
+
+        game.on_call.update({
+            "run.start": lambda a: {"applied": [], "runSeedRead": a.get("seed"), "manifest": {"seed": a.get("seed")}},
+            "events.watch": lambda a: {}, "player.teleport": lambda a: {}, "spawn": spawn,
+            "look.at": lambda a: {"errorDeg": 0.1}, "act": tap, "harness.mark": mark, "player.respawn": lambda a: {},
+            "state.sample": lambda a: {"series": {}, "points": 0},
+            "capture.save": lambda a: {"path": "x.jpg", "frame": 9, "gameTime": 1.0, "hud": False},
+            "skills.ready": lambda a: {"ready": True}, "items.give": lambda a: {}, "player.god": lambda a: {},
+            "console.run": lambda a: {"lines": []}, "game.status": lambda a: {}})
+        self.setup_game(game, variant)
+        api = client.Client(game.port, TOKEN)
+        run_id = "20261209-10150%d-%s" % (len(self.handles), profile)
+        run_dir = self.P.lab_root / "runs" / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        handle = FakeHandle(run_id, run_dir, api, api.lease("acquire", "rp")["lease"]["id"])
+        self.games.append(game)
+        self.handles.append(handle)
+        return handle
+
+    def fake_stop(self, paths, handle, yes=False):
+        self.stops.append(handle.run_id)
+        return self.stop_answers.get(handle.run_id) or {
+            "runId": handle.run_id, "exit": {"reason": "quit-requested", "code": 0}, "diff": {"changed": []},
+            "registry": None, "steam": None, "focus": []}
+
+    def fake_collect(self, paths, run_id, terminated=False, failure=None):
+        self.collected = run_id
+        return {"runId": run_id, "exit": "gone", "diff": {"changed": []}, "registry": None, "steam": None, "focus": []}
+
+    # --- helpers ---
+
+    def write(self, text, name="demo.yaml"):
+        path = self.tmp / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def load(self, text):
+        return scenario.Scenario.load(self.write(text))
+
+    def commands(self, game):
+        return [c["body"]["command"] for c in game.calls if c["path"] == "/v1/call"]
+
+    def bodies(self, game, command):
+        return [c["body"]["args"] for c in game.calls if c["path"] == "/v1/call" and c["body"]["command"] == command]
+
+
+class LoadTests(ScenarioTestCase):
+    def test_load_reads_the_parts(self):
+        sc = self.load(ONE_PHASE)
+        self.assertEqual((sc.name, sc.issue, sc.regression), ("demo", "Owner/Repo#3", []))
+        self.assertEqual(list(sc.phases), ["main"])
+        self.assertEqual(len(sc.phases["main"]), 9)
+        self.assertEqual(sc.check_count, 2)
+        self.assertEqual(sc.run["seed"], 4242)
+
+    def test_load_rejects_unknown_step(self):
+        with self.assertRaises(scenario.ScenarioError) as cm:
+            self.load(BASE + "steps:\n  - dance: {}\n")
+        text = str(cm.exception)
+        self.assertIn("dance", text)
+        for kind in steps.STEP_KINDS:
+            self.assertIn(kind, text)
+
+    def test_load_rejects_unknown_check(self):
+        with self.assertRaises(scenario.ScenarioError) as cm:
+            self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  all:\n    - time: {max_s: 3}\n")
+        text = str(cm.exception)
+        self.assertIn("time", text)
+        for kind in scenario.CHECK_KINDS:
+            self.assertIn(kind, text)
+
+    def test_load_rejects_bad_names(self):
+        for step in ("mark: groupA", 'mark: "../x"', "spawn: {as: groupA, master: LemurianMaster}",
+                     'capture: {name: "../x"}', "sample: {targets: [player], fields: [hp], every_s: 1, for_s: 1, as: Bad Name}"):
+            with self.assertRaises(scenario.ScenarioError, msg=step) as cm:
+                self.load(BASE + "steps:\n  - tap: jump\n  - %s\n" % step)
+            self.assertIn("step 2", str(cm.exception), step)
+            self.assertIn(step.split(":")[0], str(cm.exception), step)
+        with self.assertRaises(scenario.ScenarioError):
+            self.load(BASE.replace("name: demo", "name: Demo Scenario", 1) + "steps:\n  - tap: jump\n")
+        with self.assertRaises(scenario.ScenarioError):
+            self.load(BASE.replace("mod-off:", "Mod_Off:") + "steps:\n  - tap: jump\n")
+
+    def test_load_rejects_a_check_group_for_no_variant(self):
+        with self.assertRaises(scenario.ScenarioError) as cm:
+            self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  mod-sideways:\n    - saves_unchanged: {}\n")
+        self.assertIn("mod-sideways", str(cm.exception))
+
+    def test_phases_keep_file_order_and_exclude_top_level_steps(self):
+        sc = self.load(BASE + "phases:\n  zeta:\n    - tap: jump\n  alpha:\n    - tap: primary\n")
+        self.assertEqual(list(sc.phases), ["zeta", "alpha"])
+        with self.assertRaises(scenario.ScenarioError):
+            self.load(BASE + "steps:\n  - tap: jump\nphases:\n  a:\n    - tap: jump\n")
+
+    def test_sideload_from_expands_userprofile(self):
+        text = BASE.replace("packages: [Some-Mod]}", "packages: [Some-Mod], sideload: [{from: '%USERPROFILE%/Projects/x/a.dll', "
+                            "to: patchers/X, md5: 4574d223c03d97f1751321bdc1763d5e}]}")
+        with mock.patch.dict("os.environ", {"USERPROFILE": str(self.tmp / "home")}):
+            sc = self.load(text + "steps:\n  - tap: jump\n")
+        self.assertEqual(Path(sc.profile["sideload"][0]["from"]), self.tmp / "home" / "Projects" / "x" / "a.dll")
+
+    def test_variants_expand_toggles(self):
+        sc = self.load(ONE_PHASE)
+        self.assertEqual(sc.variants, {"mod-off": {"toggle": {"plugins/Some-Mod": False}},
+                                       "mod-on": {"toggle": {"plugins/Some-Mod": True}}})
+        rs = scenario.run(self.P, sc)
+        self.assertEqual(self.toggles, [("demo", "plugins/Some-Mod", False), ("demo", "plugins/Some-Mod", True)])
+        self.assertEqual([v["variant"] for v in rs["variants"]], ["mod-off", "mod-on"])
+        self.assertEqual(self.created["packages"], ["Some-Mod"])
+        self.assertEqual([l["reason"] for l in self.launches], ["scenario demo variant mod-off", "scenario demo variant mod-on"])
+
+    def test_a_scenario_without_variants_runs_once(self):
+        sc = self.load(ONE_PHASE.replace("variants:\n  mod-off: {toggle: {plugins/Some-Mod: off}}\n  mod-on:  {toggle: {plugins/Some-Mod: on}}\n", "")
+                       .replace("  mod-on:\n    - log: {text: hello}\n", ""))
+        rs = scenario.run(self.P, sc)
+        self.assertEqual([v["variant"] for v in rs["variants"]], ["default"])
+        self.assertEqual(self.toggles, [])
+
+
+class StepTests(ScenarioTestCase):
+    def test_steps_map_to_calls(self):
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])
+        game = self.games[0]
+        self.assertEqual(self.commands(game),
+                         ["run.start", "events.watch", "player.teleport", "spawn", "look.at", "act", "act", "harness.mark",
+                          "player.respawn", "state.sample", "capture.save"])
+        self.assertEqual(self.bodies(game, "player.teleport"), [{"to": [1, 2, 3], "yaw": 0}])
+        self.assertEqual(self.bodies(game, "look.at"), [{"target": "group-a.center"}])
+        self.assertEqual(self.bodies(game, "act"), [{"steps": [{"tap": "special"}]}, {"steps": [{"wait": {"ticks": 15}}]}])
+        self.assertEqual(self.bodies(game, "events.watch"), [{"projectiles": ["Flower"], "states": ["EntityStates.X.Y.Z"]}])
+        self.assertEqual(self.bodies(game, "capture.save"), [{"name": "start-path"}])
+        v = rs["variants"][0]
+        self.assertIsNone(v["error"])
+        self.assertEqual(v["phases"], {"main": {"status": "ok", "why": None}})
+        self.assertEqual(v["frames"][0]["name"], "start-path")
+        self.assertEqual(v["manifest"]["runSeedRead"], 4242)
+        self.assertEqual(self.stops, [self.handles[0].run_id])
+
+    def test_other_steps_map(self):
+        text = BASE + """
+steps:
+  - hold: {btn: primary, for_s: 1.5}
+  - move: {x: 0, y: 1, for_s: 2}
+  - act: [{tap: jump}, {wait: {s: 0.5}}]
+  - wait: {seconds: 6}
+  - give: {item: Hoof, count: 3}
+  - god: buddha
+  - console: "kill_all"
+  - call: {command: game.status, args: {}}
+  - wait_for: {skill_ready: special, timeout_s: 15}
+  - look: {at: [1, 2, 3]}
+"""
+        scenario.run(self.P, self.load(text), variants=["mod-on"])
+        game = self.games[0]
+        self.assertEqual(self.bodies(game, "act"), [
+            {"steps": [{"hold": "primary", "for_s": 1.5}]}, {"steps": [{"move": {"x": 0, "y": 1}, "for_s": 2}]},
+            {"steps": [{"tap": "jump"}, {"wait": {"s": 0.5}}]}, {"steps": [{"wait": {"s": 6}}]}])
+        self.assertEqual(self.bodies(game, "items.give"), [{"item": "Hoof", "count": 3}])
+        self.assertEqual(self.bodies(game, "player.god"), [{"mode": "buddha"}])
+        self.assertEqual(self.bodies(game, "console.run"), [{"line": "kill_all"}])
+        self.assertEqual(self.bodies(game, "skills.ready"), [{"skill": "special", "wait_s": 15}])
+        self.assertEqual(self.bodies(game, "look.at"), [{"point": [1, 2, 3]}])
+
+    def test_sample_wraps_scalar_targets(self):
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])
+        self.assertEqual(self.bodies(self.games[0], "state.sample"),
+                         [{"targets": ["group-a"], "fields": ["hp"], "everyS": 0.25, "forS": 1}])
+        self.assertEqual(rs["variants"][0]["samples"][0]["targets"], ["group-a"])
+
+    def test_wait_for_matches_short_state_name(self):
+        text = BASE + "steps:\n  - tap: special\n  - wait_for: {event: state.entered, state: Z, timeout_s: 2}\n"
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        self.assertEqual(rs["variants"][0]["phases"]["main"]["status"], "ok", rs["variants"][0])
+
+    def test_wait_for_times_out_as_an_error(self):
+        text = BASE + "steps:\n  - tap: special\n  - wait_for: {event: state.entered, state: Other, timeout_s: 0.3}\n"
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        v = rs["variants"][0]
+        self.assertEqual(v["phases"]["main"]["status"], "error")
+        self.assertIn("state.entered", v["phases"]["main"]["why"])
+        self.assertIn("step 2", v["error"])
+        self.assertEqual(self.stops, [self.handles[0].run_id], "a failed step still stops its run")
+
+    def test_assert_near_in_range_passes(self):
+        self.projectile_at = [12.0, 0.0, 0.0]
+        text = BASE + ("steps:\n  - spawn: {as: group-a, master: LemurianMaster, count: 2}\n  - tap: special\n"
+                       "  - assert_near: {of: last_projectile, targets: group-a, max_m: 5}\n")
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        self.assertEqual(rs["variants"][0]["phases"]["main"]["status"], "ok", rs["variants"][0])
+        self.assertEqual(len(self.launches), 1)
+
+    def test_assert_near_out_of_range_reruns_once_then_inconclusive(self):
+        self.projectile_at = [500.0, 0.0, 0.0]
+        text = BASE + ("phases:\n  first:\n    - spawn: {as: group-a, master: LemurianMaster, count: 2}\n    - tap: special\n"
+                       "    - assert_near: {of: last_projectile, targets: group-a, max_m: 12}\n    - mark: after-it\n"
+                       "  second:\n    - tap: jump\n")
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        self.assertEqual(len(self.launches), 2, "one re-run from a fresh launch")
+        self.assertEqual(self.stops, [h.run_id for h in self.handles])
+        v = rs["variants"]
+        self.assertEqual(len(v), 1)
+        self.assertEqual(v[0]["attempt"], 2)
+        self.assertEqual(v[0]["phases"]["first"]["status"], "inconclusive")
+        self.assertIn("489", v[0]["phases"]["first"]["why"])       # the nearest target's distance is the evidence
+        self.assertEqual(self.bodies(self.games[0], "harness.mark"), [], "the phase ends at the failed assert")
+        self.assertEqual(len(self.bodies(self.games[0], "act")), 1, "attempt 1 stops at the inconclusive phase")
+        self.assertEqual(len(self.bodies(self.games[1], "act")), 2, "attempt 2 plays the later phases for evidence")
+        self.assertEqual(v[0]["phases"]["second"]["status"], "ok")
+        self.assertEqual(self.bodies(self.games[0], "run.start")[0]["seed"], self.bodies(self.games[1], "run.start")[0]["seed"])
+
+    def test_markers_record_cursors(self):
+        def setup(game, variant):
+            game.push_log({"text": "boot line", "startup": True})
+            game.push_log({"text": "live line"})
+        self.setup_game = setup
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])
+        v = rs["variants"][0]
+        named = [m for m in v["markers"] if m.get("name") == "respawn-a"]
+        self.assertEqual(len(named), 1)
+        self.assertEqual((named[0]["t"], named[0]["logCursor"]), (12.5, 2))
+        self.assertEqual(named[0]["eventCursor"], named[0]["seq"])
+        stepped = [m for m in v["markers"] if "step" in m]
+        self.assertEqual([m["id"] for m in stepped], ["teleport", "spawn", "look", "tap", "wait", "mark", "respawn", "sample", "capture"])
+        self.assertTrue(all(m["phase"] == "main" and "eventCursor" in m and "logCursor" in m and "t" in m for m in stepped))
+        self.assertLess(stepped[3]["eventCursor"], stepped[5]["eventCursor"])     # the tap raised events
+        self.assertEqual([l["text"] for l in v["startup_logs"]], ["boot line"])
+        self.assertEqual([l["text"] for l in v["logs"]], ["live line"])
+
+    def test_a_step_id_names_its_marker(self):
+        text = BASE + "steps:\n  - {tap: special, id: cast-one}\n"
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        self.assertEqual([m["id"] for m in rs["variants"][0]["markers"] if "step" in m], ["cast-one"])
+
+
+class SetTests(ScenarioTestCase):
+    def test_failed_launch_is_error_and_next_variant_runs(self):
+        self.fail_launch = {"mod-off"}
+        rs = scenario.run(self.P, self.load(ONE_PHASE))
+        off, on = rs["variants"]
+        self.assertIn("Steam isn't running", off["error"])
+        self.assertIsNone(off["run_id"])
+        self.assertIsNone(on["error"])
+        self.assertEqual(on["phases"]["main"]["status"], "ok")
+
+    def test_process_death_mid_phase(self):
+        def setup(game, variant):
+            if variant == "mod-off":
+                game.on_call["act"] = lambda a: {"steps": []}       # no event: the wait_for keeps polling
+                threading.Timer(0.4, lambda: setattr(self.handles[0].proc, "dead", True)).start()
+        self.setup_game = setup
+        text = BASE + "steps:\n  - tap: special\n  - wait_for: {event: projectile.spawned, timeout_s: 60}\n"
+        started = time.monotonic()
+        rs = scenario.run(self.P, self.load(text))
+        self.assertLess(time.monotonic() - started, 5)
+        off, on = rs["variants"]
+        self.assertIn("the game ended", off["error"])
+        self.assertEqual(off["exit"], "gone")
+        self.assertEqual(self.collected, self.handles[0].run_id)
+        self.assertNotIn(self.handles[0].run_id, self.stops)
+        self.assertEqual(on["phases"]["main"]["status"], "ok", on)
+
+    def test_steam_change_holds_the_set(self):
+        self.stop_answers["20261209-101500-demo"] = {"steam_changed": ["UserProfiles/x.xml"], "paused": True, "held": True}
+        rs = scenario.run(self.P, self.load(ONE_PHASE))
+        self.assertEqual(len(self.launches), 1, "no further launch")
+        self.assertFalse(self.games[0].quit_requested)
+        self.assertEqual(rs["held"], {"variant": "mod-off", "run_id": "20261209-101500-demo",
+                                      "steam_changed": ["UserProfiles/x.xml"], "paused": True})
+        self.assertFalse(self.handles[0].closed, "the held run keeps its handle: the watcher renews its lease")
+        written = jsonio.read(self.P.lab_root / "results" / rs["set_id"] / "results.json")
+        self.assertEqual(written["held"]["run_id"], "20261209-101500-demo")
+        self.assertEqual([v["variant"] for v in written["variants"]], ["mod-off"])
+
+    def test_results_file_and_set_id(self):
+        rs = scenario.run(self.P, self.load(ONE_PHASE))
+        self.assertRegex(rs["set_id"], r"^\d{8}-\d{6}-demo$")
+        self.assertIsNone(rs["held"])
+        self.assertEqual(rs["scenario"], "demo")
+        written = jsonio.read(self.P.lab_root / "results" / rs["set_id"] / "results.json")
+        self.assertEqual(written["set_id"], rs["set_id"])
+        self.assertNotIn(TOKEN, json.dumps(written))
+
+    def test_unknown_variant_is_refused_before_any_launch(self):
+        with self.assertRaises(scenario.ScenarioError):
+            scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-sideways"])
+        self.assertEqual(self.launches, [])
+
+    def test_watch_focus_events_merged(self):
+        def setup(game, variant):
+            game.push_event("run.start", {})
+            run_dir = self.P.lab_root / "runs" / ("20261209-10150%d-demo" % len(self.handles))
+            run_dir.mkdir(parents=True, exist_ok=True)
+            with open(run_dir / "watch.jsonl", "w", encoding="utf-8") as f:
+                f.write(json.dumps({"kind": "harness.focus_stolen", "wall": "2026-12-09T10:14:59.000-05:00", "data": {"hwnd": 1}}) + "\n")
+                f.write(json.dumps({"kind": "tick", "wall": "2026-12-09T10:15:00.500-05:00"}) + "\n")
+                f.write(json.dumps({"kind": "harness.cursor_clipped", "wall": "2026-12-09T10:15:01.000-05:00", "data": {}}) + "\n")
+                f.write("not json\n")
+        self.setup_game = setup
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])
+        kinds = [e["kind"] for e in rs["variants"][0]["events"]]
+        self.assertEqual(kinds[0], "harness.focus_stolen")          # earlier wall time than the game's events
+        self.assertEqual(kinds[-1], "harness.cursor_clipped")
+        self.assertIn("run.start", kinds)
+        self.assertNotIn("tick", kinds)
+
+    def test_launch_gets_console_allow(self):
+        text = ONE_PHASE.replace("watch:", "console_allow: [kill_all]\nwatch:")
+        scenario.run(self.P, self.load(text), variants=["mod-on"])
+        self.assertEqual(self.launches[0]["scenario"], {"consoleAllow": ["kill_all"], "l1": True})
+
+
+class CliTests(ScenarioTestCase):
+    def run_cli(self, *argv):
+        import io
+        from runpilot import cli
+        out = io.StringIO()
+        with mock.patch.object(cli.config, "load", lambda env=None: self.P):
+            code = cli.main(list(argv), out=out)
+        return code, out.getvalue()
+
+    def test_scenario_check_counts(self):
+        code, text = self.run_cli("scenario", "check", str(self.write(ONE_PHASE)))
+        self.assertEqual(code, 0, text)
+        self.assertIn("valid: 2 variants, 1 phases, 2 checks", text)
+
+    def test_scenario_check_says_what_is_wrong(self):
+        code, text = self.run_cli("scenario", "check", str(self.write(BASE + "steps:\n  - dance: {}\n")))
+        self.assertEqual(code, 1)
+        self.assertIn("dance", text)
+
+    def test_scenario_run_prints_the_set_and_the_hold(self):
+        self.stop_answers["20261209-101500-demo"] = {"steam_changed": ["a"], "paused": True, "held": True}
+        code, text = self.run_cli("scenario", "run", str(self.write(ONE_PHASE)))
+        self.assertEqual(code, 3, text)
+        self.assertRegex(text, r"result set \d{8}-\d{6}-demo")
+        self.assertIn("run 20261209-101500-demo is held for your decision; rp stop 20261209-101500-demo --yes ends it", text)
+
+    def test_scenario_run_one_variant(self):
+        code, text = self.run_cli("scenario", "run", str(self.write(ONE_PHASE)), "--variant", "mod-on")
+        self.assertEqual(code, 0, text)
+        self.assertEqual([l["variant"] for l in self.launches], ["mod-on"])
+
+
+if __name__ == "__main__":
+    unittest.main()
