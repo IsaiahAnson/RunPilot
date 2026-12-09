@@ -302,6 +302,10 @@ namespace RunPilot
         public static readonly GameMember StateMachineSetState = M(R, "RoR2.EntityStateMachine", "SetState", new[] { "EntityStates.EntityState" }, "events.watch: the state.entered postfix");
         public static readonly GameMember StateMachineCustomName = Fld("RoR2.EntityStateMachine", "customName", "events.watch: state.entered's machine");
 
+        // state.get and state.sample (Task 18)
+        public static readonly GameMember ObjectiveTrackers = Fld("RoR2.UI.ObjectivePanelController", "objectiveTrackers", "state.get objectives: the panel's live tracker list (private)");
+        public static readonly GameMember FindBuffIndex = M(R, "RoR2.BuffCatalog", "FindBuffIndex", Str, "state.sample: buffs.<name> resolves through the catalog");
+
         public static readonly GameMember[] All = Join(new[]
         {
             SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
@@ -322,6 +326,7 @@ namespace RunPilot
             ChatChanged, ChatLog, BuffFirstStackGained, BuffFinalStackLost, BodyStartGlobal, BossGroupStart, BossGroupDefeated,
             EquipmentActivated, PauseStart, PauseEnd,
             ProjectileStart, ProjectileCatalogIndex, FindProjectileIndex, StateMachineSetState, StateMachineCustomName,
+            ObjectiveTrackers, FindBuffIndex,
         }, LobbyBlock);
 
         static GameMember[] Join(GameMember[] a, GameMember[] b)

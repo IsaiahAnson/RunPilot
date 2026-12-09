@@ -70,6 +70,13 @@ namespace RunPilot.Core.Tests
             T.Equal("members_pickup_event_type", "System.Action`3<RoR2.CharacterBody,RoR2.PickupIndex,System.Int32>",
                 MemberType(PluginRows.CharacterPickupItem));
 
+            // Task 18: the snapshot's objectives read the panel's private tracker list; state.sample resolves buff names.
+            var task18 = new[] { PluginRows.ObjectiveTrackers, PluginRows.FindBuffIndex };
+            T.Check("members_task18_rows", task18.All(m => m != null && GameMembers.All.Contains(m)),
+                string.Join(", ", task18.Where(m => m == null || !GameMembers.All.Contains(m)).Select(m => m == null ? "null" : m.Name)));
+            T.Equal("members_objective_trackers_type", "System.Collections.Generic.List`1<RoR2.UI.ObjectivePanelController/ObjectiveTracker>",
+                MemberType(PluginRows.ObjectiveTrackers));
+
             ConsoleChecks();
 
             // The cursor layer's transpiler replaces exactly one Cursor.lockState write in each method.

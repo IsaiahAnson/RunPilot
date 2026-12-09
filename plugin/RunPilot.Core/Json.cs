@@ -77,6 +77,8 @@ namespace RunPilot.Core
 
         public void Add(JsonValue value) { items.Add(value ?? JsonNull.Instance); }
 
+        public void RemoveAt(int index) { items.RemoveAt(index); }
+
         public IEnumerator<JsonValue> GetEnumerator() { return items.GetEnumerator(); }
 
         IEnumerator IEnumerable.GetEnumerator() { return GetEnumerator(); }
