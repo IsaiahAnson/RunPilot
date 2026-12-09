@@ -53,6 +53,15 @@ def dead_process():
     return child.pid, created
 
 
+def wait_pid(pid, ms=30_000):
+    """Waits for a WMI child to exit; one that is already gone needs no wait."""
+    proc = procs.open_process(pid)
+    if proc is not None:
+        with proc:
+            if not proc.wait(ms):
+                raise AssertionError("process %d still runs after %d ms" % (pid, ms))
+
+
 def world(test):
     tmp = tempfile.TemporaryDirectory()
     test.addCleanup(tmp.cleanup)
@@ -210,8 +219,9 @@ class RegistryTests(unittest.TestCase):
         return key
 
     def reg(self, *args):
-        """reg.exe started through WMI, so its write lands in the real hive."""
-        procs.wmi_create(["reg.exe", *args], str(self.root))
+        """reg.exe started through WMI, so its write lands in the real hive; waited on, so its working folder
+        is free again before the temp folder is cleaned up."""
+        wait_pid(procs.wmi_create(["reg.exe", *args], str(self.root)))
 
     def reg_import(self, key, values):
         """Writes values ({name: .reg data}) under key with one reg.exe import."""
@@ -278,9 +288,10 @@ class RegistryTests(unittest.TestCase):
         self.addCleanup(child.wait)
         with procs.open_process(child.pid) as proc:
             created = proc.created()
-        procs.wmi_create([sys.executable, "-B", "-I", str(REGWATCH), "watch", str(child.pid), str(created),
-                          str(self.run), "--key", key], str(self.run))
+        watcher = procs.wmi_create([sys.executable, "-B", "-I", str(REGWATCH), "watch", str(child.pid), str(created),
+                                    str(self.run), "--key", key], str(self.run))
         check = self.wait_file(self.run / "registry-check.json")
+        wait_pid(watcher)
         self.assertEqual(check["changed"], [{"name": "Width", "type": "dword", "before": 0xa00, "after": 0x500}])
         self.assertEqual((check["added"], check["removed"]), ([{"name": "Added", "type": "binary", "data": "0102"}], []))
         self.assertTrue(check["lastWriteChanged"])
