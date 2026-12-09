@@ -1,16 +1,66 @@
+using System;
 using RunPilot.Core;
 using UnityEngine;
 
 namespace RunPilot
 {
-    /// <summary>The cursor layer's replacement for the game's two Cursor.lockState writes: the game may lock or
-    /// confine the cursor only while a human owns input and the window has focus, so it never traps the mouse
-    /// while Claude or the autopilot plays, or while the game sits in the background.</summary>
+    /// <summary>The cursor layer. The game's two Cursor.lockState writes go through SetLockState: the game may lock
+    /// or confine the cursor only while a human owns input and its window really is the foreground window, so it
+    /// never traps the mouse while Claude or the autopilot plays, or while the game sits in the background.
+    /// Tick and ReleaseStray free a clip the game holds anyway: Windows keeps a clip after its process ends, so a
+    /// leftover would leave his mouse stuck on one point (LIVE A).</summary>
     public static class CursorShim
     {
         public static void SetLockState(CursorLockMode wanted)
         {
-            Cursor.lockState = (CursorLockMode)CursorRules.Mode((int)wanted, RunPilotState.Owner == InputOwner.Human, Application.isFocused);
+            Cursor.lockState = (CursorLockMode)CursorRules.Mode((int)wanted, RunPilotState.Owner == InputOwner.Human, HasForeground());
+        }
+
+        /// <summary>The game is focused and its window is the foreground window. Application.isFocused alone is
+        /// true for a window that never had the foreground.</summary>
+        public static bool HasForeground()
+        {
+            return Application.isFocused && WindowKeeper.OwnsForeground();
+        }
+
+        /// <summary>Twice a second from the pump (main thread): while the game may not hold the cursor, a clip
+        /// that is its own is freed, and Unity is told to stop asking for one.</summary>
+        public static void Tick()
+        {
+            if (RunPilotState.Owner == InputOwner.Human && HasForeground()) return;
+            int[] freed = ReleaseStray();
+            if (freed == null) return;
+            Cursor.lockState = CursorLockMode.None;
+            RunPilotState.Log?.LogWarning("RunPilot: freed the cursor from the game's own clip");
+            Events.Emit("harness.cursor_released", w =>
+            {
+                w.Name("rect");
+                w.BeginArray();
+                foreach (int v in freed) w.Value((long)v);
+                w.EndArray();
+            });
+        }
+
+        /// <summary>Frees the cursor when its clip is this game's: the window's client area, or a point in it, at
+        /// any of the places the window has been. Returns the clip it freed, or null. Win32 only, so any thread
+        /// may call it; LabExit does from whichever thread ends the game. Never throws.</summary>
+        public static int[] ReleaseStray()
+        {
+            try
+            {
+                if (!Native.GetClipCursor(out var c)) return null;
+                var clip = new[] { c.Left, c.Top, c.Right, c.Bottom };
+                int x = Native.GetSystemMetrics(Native.SM_XVIRTUALSCREEN), y = Native.GetSystemMetrics(Native.SM_YVIRTUALSCREEN);
+                var full = new[] { x, y, x + Native.GetSystemMetrics(Native.SM_CXVIRTUALSCREEN), y + Native.GetSystemMetrics(Native.SM_CYVIRTUALSCREEN) };
+                foreach (var client in WindowKeeper.ClientRects())
+                    if (CursorRules.ClipIsGames(clip, client, full))
+                        return Native.ClipCursor(IntPtr.Zero) ? clip : null;
+                return null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
     }
 }

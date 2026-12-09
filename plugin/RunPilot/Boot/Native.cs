@@ -53,6 +53,27 @@ namespace RunPilot
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 
+        [DllImport("user32.dll")]
+        public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT { public int X, Y; }
+
+        [DllImport("user32.dll")]
+        public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetClipCursor(out RECT rect);
+
+        /// <summary>With IntPtr.Zero it frees the cursor.</summary>
+        [DllImport("user32.dll")]
+        public static extern bool ClipCursor(IntPtr rect);
+
+        public const int SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77, SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79;
+
+        [DllImport("user32.dll")]
+        public static extern int GetSystemMetrics(int index);
+
         public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
         public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10;
 

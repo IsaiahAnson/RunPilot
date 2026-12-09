@@ -114,6 +114,83 @@ class WatcherTests(HostTestCase):
         clipped = [r for r in self.watch_log(self.run_dir) if r["kind"] == "harness.cursor_clipped"]
         self.assertEqual(len(clipped), 1)
         self.assertEqual(clipped[0]["data"]["rect"], [100, 100, 1380, 820])
+        self.assertEqual(self.fake.released, [])              # no window of the game's matches it: not ours to free
+
+    def released_log(self):
+        return [r["data"] for r in self.watch_log(self.run_dir) if r["kind"] == "harness.cursor_released"]
+
+    def test_clip_is_games_rows(self):
+        full, client = (-3840, 0, 2560, 1611), (-1912, 179, -632, 899)     # the rects LIVE A recorded on his PC
+        yes = [(-1912, 179, -632, 899), (-1272, 539, -1272, 539), (-632, 899, -632, 899)]
+        no = [full, (-631, 899, -631, 899), (0, 0, 1280, 720), (-1800, 200, -700, 800)]
+        self.assertEqual([watch.clip_is_games(c, client, full) for c in yes], [True] * 3)
+        self.assertEqual([watch.clip_is_games(c, client, full) for c in no], [False] * 4)
+        self.assertTrue(watch.clip_is_games((-3840, 100, -3000, 820), (-3900, 100, -3000, 820), full))   # clamped
+        self.assertFalse(watch.clip_is_games((-1272, 539, -1272, 539), None, full))
+        self.assertFalse(watch.clip_is_games((1, 2), client, full))
+
+    def test_cursor_freed_when_game_clips_in_background(self):
+        w = self.game_in_front(hwnd=0)                        # the game runs, something else is in front
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.fake.clip = (740, 460, 740, 460)                 # locked to the window's center
+        w.tick()
+        self.assertEqual(self.fake.released, [(740, 460, 740, 460)])
+        self.assertEqual(self.released_log(), [{"rect": [740, 460, 740, 460], "afterExit": False}])
+        self.assertEqual(self.fake.clip, self.fake.vs)
+
+    def test_cursor_freed_when_owner_is_human_but_game_is_behind(self):
+        w = self.game_in_front(hwnd=0)
+        w.owner = "Human"                                     # the default owner; Unity still locked it (LIVE A)
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.fake.clip = (100, 100, 1380, 820)
+        w.tick()
+        self.assertEqual(self.fake.released, [(100, 100, 1380, 820)])
+
+    def test_cursor_left_alone_while_he_plays_the_lab_game(self):
+        w = self.game_in_front()                              # the game's window is in front
+        w.owner = "Human"
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.fake.clip = (740, 460, 740, 460)
+        w.tick()
+        self.assertEqual(self.fake.released, [])
+
+    def test_cursor_clip_of_another_app_left_alone(self):
+        w = self.game_in_front(hwnd=0)
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.fake.clip = (2000, 0, 3840, 1080)                # someone else's rectangle
+        w.tick()
+        self.assertEqual(self.fake.released, [])
+        self.assertEqual(self.released_log(), [])
+
+    def test_cursor_freed_after_exit_at_the_windows_old_place(self):
+        w = self.game_in_front(hwnd=0)
+        self.fake.client[10] = [(1, 31, 1281, 751)]           # where the window opened
+        w.tick()
+        self.fake.client[10] = [(100, 100, 1380, 820)]        # where it was moved to
+        w.tick()
+        self.fake.client[10] = []                             # the game is gone, and so is its window
+        self.fake.clip = (1281, 751, 1281, 751)               # the point it left behind at the old place
+        w.cursor_after_exit()
+        self.assertEqual(self.fake.released, [(1281, 751, 1281, 751)])
+        self.assertEqual(self.released_log(), [{"rect": [1281, 751, 1281, 751], "afterExit": True}])
+
+    def test_cursor_after_exit_frees_even_when_owner_was_human_in_front(self):
+        w = self.game_in_front()
+        w.owner = "Human"
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.fake.clip = (740, 460, 740, 460)
+        w.tick()
+        self.assertEqual(self.fake.released, [])
+        w.cursor_after_exit()
+        self.assertEqual(self.fake.released, [(740, 460, 740, 460)])
+
+    def test_cursor_release_refused_is_not_logged_as_freed(self):
+        w = self.game_in_front(hwnd=0)
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.fake.clip, self.fake.release_ok = (740, 460, 740, 460), False
+        w.tick()
+        self.assertEqual(self.released_log(), [])
+        self.assertIn("harness.cursor_clipped", self.kinds(self.run_dir))
 
 
 class RunTests(HostTestCase):
@@ -191,6 +268,23 @@ class RunTests(HostTestCase):
         self.assertFalse(game.alive)
         self.assertTrue((handle.run_dir / "stop.json").exists())
         self.assertIsNone(lab.lock_info(self.P))
+
+    def test_watch_frees_the_cursor_as_soon_as_the_game_exits(self):
+        handle = self.launch()
+        crash = self.fake.spawn("UnityCrashHandler64.exe", self.P.game_dir / "UnityCrashHandler64.exe",
+                                '"%s" --attach %d 0x1234' % (self.P.game_dir / "UnityCrashHandler64.exe", handle.pid),
+                                ppid=handle.pid)
+        self.fake.client[handle.pid] = [(100, 100, 1380, 820)]
+        self.clock.advance(1)
+        self.script.exit()
+        self.fake.client[handle.pid] = []
+        self.fake.clip = (740, 460, 740, 460)                 # the lock the dead game left behind
+        self.clock.advance(1)
+        self.assertEqual(self.fake.released, [(740, 460, 740, 460)])
+        self.assertNotIn(crash.pid, self.fake.terminated)     # freed before the wait for its helpers is over
+        released = [r["data"] for r in self.watch_log(handle.run_dir)
+                    if r["kind"] == "harness.cursor_released"]
+        self.assertEqual(released, [{"rect": [740, 460, 740, 460], "afterExit": True}])
 
     def test_watch_records_attached_and_pid(self):
         handle = self.launch()

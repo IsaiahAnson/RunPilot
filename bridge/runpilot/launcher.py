@@ -904,7 +904,7 @@ def collect(paths, run_id, terminated=False, failure=None):
             except ValueError:
                 continue
             if isinstance(rec, dict) and rec.get("kind") in ("harness.focus_stolen", "harness.cursor_clipped",
-                                                             "focus_user"):
+                                                             "harness.cursor_released", "focus_user"):
                 focus.append(rec)
     result = {"runId": run_id, "exit": ended, "diff": diff, "registry": diff.get("registry"),
               "steam": diff.get("steam"), "crashes": crashes, "focus": focus, "logs": logs,

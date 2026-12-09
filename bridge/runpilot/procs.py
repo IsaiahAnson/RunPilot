@@ -238,6 +238,12 @@ _proto(_iphlp, "GetExtendedTcpTable", wintypes.DWORD,
 _proto(_u32, "GetForegroundWindow", wintypes.HWND, [])
 _proto(_u32, "GetWindowThreadProcessId", wintypes.DWORD, [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)])
 _proto(_u32, "GetClipCursor", wintypes.BOOL, [ctypes.POINTER(wintypes.RECT)])
+_proto(_u32, "ClipCursor", wintypes.BOOL, [ctypes.POINTER(wintypes.RECT)])
+_proto(_u32, "GetClientRect", wintypes.BOOL, [wintypes.HWND, ctypes.POINTER(wintypes.RECT)])
+_proto(_u32, "ClientToScreen", wintypes.BOOL, [wintypes.HWND, ctypes.POINTER(wintypes.POINT)])
+_proto(_u32, "IsWindowVisible", wintypes.BOOL, [wintypes.HWND])
+_WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+_proto(_u32, "EnumWindows", wintypes.BOOL, [_WNDENUMPROC, wintypes.LPARAM])
 _proto(_u32, "GetSystemMetrics", ctypes.c_int, [ctypes.c_int])
 _proto(_u32, "GetLastInputInfo", wintypes.BOOL, [ctypes.POINTER(_LASTINPUTINFO)])
 _proto(_u32, "ShowWindowAsync", wintypes.BOOL, [wintypes.HWND, ctypes.c_int])
@@ -642,6 +648,30 @@ def virtual_screen():
         x, y = _u32.GetSystemMetrics(76), _u32.GetSystemMetrics(77)
         w, h = _u32.GetSystemMetrics(78), _u32.GetSystemMetrics(79)
     return (x, y, x + w, y + h)
+
+
+def client_rects(pids):
+    """The client rectangle, in screen pixels, of every visible top-level window the pids own, as
+    (left, top, right, bottom). A minimized window has no client area and is left out."""
+    pids, found = set(pids), []
+
+    def each(hwnd, _lparam):
+        if _u32.IsWindowVisible(hwnd) and window_pid(hwnd) in pids:
+            rect, origin = wintypes.RECT(), wintypes.POINT(0, 0)
+            if (_u32.GetClientRect(hwnd, ctypes.byref(rect)) and rect.right > 0 and rect.bottom > 0
+                    and _u32.ClientToScreen(hwnd, ctypes.byref(origin))):
+                found.append((origin.x, origin.y, origin.x + rect.right, origin.y + rect.bottom))
+        return True
+
+    callback = _WNDENUMPROC(each)
+    with _physical_pixels():
+        _u32.EnumWindows(callback, 0)
+    return found
+
+
+def release_clip():
+    """Frees the cursor (ClipCursor(NULL)). True when Windows took it."""
+    return bool(_u32.ClipCursor(None))
 
 
 def idle_ms():

@@ -7,6 +7,7 @@ his PC (item 5). Everything it changes in the lab profile for a case (extra-memb
 RunPilot.dll renamed away) is put back in a finally once that case's game has exited.
 """
 
+import collections
 import ctypes
 import http.client
 import json
@@ -485,6 +486,18 @@ def fail_dead(paths, profile, rows):
                _exit_reason(stop) == "guard:LoadUserProfiles: not armed", "%s" % _exit_reason(stop))
     rows.check("2 fail dead: without RunPilot.dll, the saves are unchanged", launcher.unchanged((stop or {}).get("diff")),
                _diff_detail(stop))
+    # Nothing shims the game's cursor writes in this case, and a clip outlives the game: the watcher frees it.
+    free, clip = _cursor_free()
+    rows.check("2 fail dead: without RunPilot.dll, the cursor is free afterwards", free, clip)
+
+
+def _cursor_free():
+    """(free, detail): whether the cursor clip is the whole virtual screen right now."""
+    try:
+        clip, full = tuple(procs.clip_rect()), tuple(procs.virtual_screen())
+    except procs.ProcError as e:
+        return False, "can't read the cursor clip: %s" % e
+    return clip == full, "free" if clip == full else "clipped to %s" % (list(clip),)
 
 
 # ---- item 4: exit paths ------------------------------------------------------------------------------------
@@ -556,6 +569,7 @@ def his_pc(paths, profile, rows):
         return
     samples, done = [], threading.Event()
     full = tuple(procs.virtual_screen())
+    before_free, before = _cursor_free()
 
     def sample():
         while not done.is_set():
@@ -594,7 +608,13 @@ def his_pc(paths, profile, rows):
     stolen = [r for r in records if r.get("kind") == "harness.focus_stolen"]
     detail = "idle %d s at launch; title and exit only until run.start exists" % (idle // 1000)
     rows.check("5 his PC: the game tree never had the foreground", not took and not stolen, detail)
-    rows.check("5 his PC: the cursor clip stayed the virtual screen", not clipped, detail)
+    seen = collections.Counter(clipped).most_common(3)
+    clip_detail = detail + "".join("; clipped to %s in %d of %d samples" % (list(c), n, len(samples)) for c, n in seen)
+    if not before_free:
+        clip_detail += "; before the launch it was already %s" % before
+    rows.check("5 his PC: the cursor clip stayed the virtual screen", not clipped, clip_detail)
+    free, after = _cursor_free()
+    rows.check("5 his PC: the cursor is free after the exit", free, after)
     rows.check("5 his PC: the saves are unchanged", launcher.unchanged((stop or {}).get("diff")), _diff_detail(stop))
 
 

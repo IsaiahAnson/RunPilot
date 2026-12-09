@@ -162,6 +162,7 @@ class FakeProcs:
         self.own_listeners = {}
         self.fg_hwnd, self.hwnd_pid, self.fg_after_demote = 0, {}, 0
         self.idle, self.clip, self.vs = 10 ** 6, VIRTUAL, VIRTUAL
+        self.client, self.released, self.release_ok = {}, [], True
         self.notification = 5
         self.steam = True
         self.on_create = None
@@ -229,6 +230,16 @@ class FakeProcs:
 
     def virtual_screen(self):
         return self.vs
+
+    def client_rects(self, pids):
+        return [r for pid in sorted(pids) for r in self.client.get(pid, [])]
+
+    def release_clip(self):
+        if not self.release_ok:
+            return False
+        self.released.append(self.clip)
+        self.clip = self.vs
+        return True
 
     def notification_state(self):
         return self.notification

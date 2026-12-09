@@ -24,6 +24,7 @@ TICK_S = 0.25
 CRASH_EXE = "unitycrashhandler64.exe"
 GUI_EXE = "bepinex_gui.exe"
 USER_INPUT_MS = 1000          # a focus switch this soon after his own input is his
+WINDOW_RECTS = 4              # how many of the game window's places the cursor check remembers
 HEALTH_EVERY_S = 1.0
 RENEW_EVERY_S = 2.0
 ADOPT_WAIT_S = 30.0           # how long the watcher waits for launch to hand it the lock
@@ -187,6 +188,7 @@ class Watcher:
         self._fg = None
         self._fg_user = None
         self._clip = None
+        self._windows = []
         if own_handle is not None:
             kind = classify(own_handle.cmdline(), run_id, paths)
             rec = Seen(own_handle.pid, own_handle, kind, own_handle.expect(run_id=run_id if kind == "ours" else None))
@@ -385,17 +387,59 @@ class Watcher:
             return
         procs.demote_window(hwnd)
 
-    def _cursor(self):
+    def _cursor(self, after_exit=False):
+        """Logs a cursor clip, and frees one that is the lab game's own. Unity locks the cursor for a window
+        that never had the foreground, and the clip outlives the process (LIVE A), so he could come back to a
+        mouse stuck on one point. Only a clip that matches the game's window is touched, and never while he
+        plays the lab game himself with its window in front."""
+        tree = {self.game.pid} | set(self.children)
         try:
             rect, full = tuple(procs.clip_rect()), tuple(procs.virtual_screen())
+            if not after_exit:
+                for client in procs.client_rects(tree):
+                    if client not in self._windows:
+                        self._windows = (self._windows + [client])[-WINDOW_RECTS:]
         except procs.ProcError:
             return
         if rect == full:
             self._clip = None
             return
-        if rect != self._clip and not self._human():
+        human = not after_exit and self._human()
+        if rect != self._clip and not human:
             self.log("harness.cursor_clipped", {"rect": list(rect)})
         self._clip = rect
+        if not any(clip_is_games(rect, client, full) for client in self._windows):
+            return
+        front = procs.foreground_hwnd()
+        if human and front and procs.window_pid(front) in tree:
+            return
+        if procs.release_clip():
+            self.log("harness.cursor_released", {"rect": list(rect), "afterExit": after_exit})
+            self._clip = None
+
+    def cursor_after_exit(self):
+        """Once the game has ended: frees a clip it left behind, whoever owned input."""
+        if self.game is not None:
+            self._cursor(after_exit=True)
+
+
+def clip_is_games(clip, client, full):
+    """True when the cursor clip is one the game's window set: its client rect (as Windows clamps it to the
+    screen) for a confined cursor, or a single point inside or on the edge of it for a locked one. A free
+    cursor, a smaller rect and another window's rect are not the game's. The plugin's CursorRules.ClipIsGames
+    is the same rule. Rects are (left, top, right, bottom)."""
+    def is_rect(r):
+        return (isinstance(r, (tuple, list)) and len(r) == 4 and all(isinstance(v, int) for v in r)
+                and r[2] >= r[0] and r[3] >= r[1])
+
+    if not is_rect(clip) or not is_rect(client) or not is_rect(full):
+        return False
+    clip, client, full = tuple(clip), tuple(client), tuple(full)
+    if clip == full:
+        return False
+    if clip[0] == clip[2] and clip[1] == clip[3]:
+        return client[0] <= clip[0] <= client[2] and client[1] <= clip[1] <= client[3]
+    return clip == (max(client[0], full[0]), max(client[1], full[1]), min(client[2], full[2]), min(client[3], full[3]))
 
 
 # ---- the whole flow ------------------------------------------------------------------------------------
@@ -682,7 +726,8 @@ class Run:
             if w is not None and w.game is not None and not w.game.ended:
                 w.end_game("the run failed")
         if w is not None:
-            w.game_exited()
+            if w.game_exited():
+                w.cursor_after_exit()         # before the wait for its helpers: a stuck mouse can't wait 10 s
             if w.children_running() and now - self.exit_mono < launcher.CHILD_GRACE_S:
                 return
             w.end_children()

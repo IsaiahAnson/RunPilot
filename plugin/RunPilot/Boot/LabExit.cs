@@ -68,6 +68,10 @@ namespace RunPilot
             Volatile.Write(ref exitingThread, me);
             RunPilotState.Stage = "exiting";
 
+            // A clip the game holds would outlive the process and leave his mouse stuck on one point.
+            if (CursorShim.ReleaseStray() != null)
+                try { RunPilotState.Log?.LogMessage("RunPilot: freed the cursor at exit"); } catch (Exception) { }
+
             try { RunPilotState.Log?.LogMessage("RunPilot: exiting (" + reason + ", code " + code + ")"); } catch (Exception) { }
             try
             {

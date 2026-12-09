@@ -13,8 +13,11 @@ namespace RunPilot
         const double SearchSeconds = 30;
 
         static Stopwatch searching;
+        const int ClientRectsKept = 4;
+
         static IntPtr hwnd;
         static uint pid;
+        static readonly List<int[]> clientRects = new List<int[]>();
         static readonly Native.EnumWindowsProc findCallback = FindCallback;
         static readonly Native.MonitorEnumProc monitorCallback = MonitorCallback;
         static readonly List<Native.MONITORINFO> monitors = new List<Native.MONITORINFO>();
@@ -28,23 +31,64 @@ namespace RunPilot
         }
 
         /// <summary>Every 0.5 s from Task 14's pump: until the window exists (for up to 30 s) it retries Find; once
-        /// found, it demotes and moves the window once.</summary>
+        /// found, it demotes and moves the window once, and from then on notes where the window's client area is
+        /// (the cursor check compares a clip against those places).</summary>
         public static void Tick()
         {
-            if (searching == null) return;
-            if (hwnd == IntPtr.Zero) hwnd = Find();
             if (hwnd == IntPtr.Zero)
             {
-                if (searching.Elapsed.TotalSeconds > SearchSeconds)
+                if (searching == null) return;
+                hwnd = Find();
+                if (hwnd == IntPtr.Zero)
                 {
-                    searching = null;
-                    RunPilotState.Log?.LogWarning("RunPilot: window_not_found after " + SearchSeconds + " s");
+                    if (searching.Elapsed.TotalSeconds > SearchSeconds)
+                    {
+                        searching = null;
+                        RunPilotState.Log?.LogWarning("RunPilot: window_not_found after " + SearchSeconds + " s");
+                    }
+                    return;
                 }
-                return;
             }
+            NoteClientRect();
+            if (searching == null) return;
             searching = null;
             RunPilotState.Window.WasForeground = Native.GetForegroundWindow() == hwnd;
             DemoteAndMove();
+            NoteClientRect();
+        }
+
+        /// <summary>True when the foreground window is one of this process's. Unity's Application.isFocused can't
+        /// answer that: it starts true and stays true for a window that never had the foreground.</summary>
+        public static bool OwnsForeground()
+        {
+            IntPtr front = Native.GetForegroundWindow();
+            if (front == IntPtr.Zero) return false;
+            Native.GetWindowThreadProcessId(front, out uint owner);
+            if (pid == 0)
+                using (var self = Process.GetCurrentProcess()) pid = (uint)self.Id;
+            return owner == pid;
+        }
+
+        /// <summary>The last few places the window's client area has been, in screen pixels as left, top, right,
+        /// bottom, oldest first. Any thread may read them.</summary>
+        public static int[][] ClientRects()
+        {
+            lock (clientRects) return clientRects.ToArray();
+        }
+
+        static void NoteClientRect()
+        {
+            if (!Native.GetClientRect(hwnd, out var r) || r.Right <= 0 || r.Bottom <= 0) return;   // minimized
+            var origin = new Native.POINT();
+            if (!Native.ClientToScreen(hwnd, ref origin)) return;
+            var now = new[] { origin.X, origin.Y, origin.X + r.Right, origin.Y + r.Bottom };
+            lock (clientRects)
+            {
+                foreach (var seen in clientRects)
+                    if (seen[0] == now[0] && seen[1] == now[1] && seen[2] == now[2] && seen[3] == now[3]) return;
+                clientRects.Add(now);
+                if (clientRects.Count > ClientRectsKept) clientRects.RemoveAt(0);
+            }
         }
 
         /// <summary>From the plugin's OnApplicationFocus: while Claude or the autopilot owns input, a window that

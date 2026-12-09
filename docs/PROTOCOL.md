@@ -230,9 +230,9 @@ v0.1 kinds:
 - **Watched only** (see `events.watch`; vanilla has no such events, so they come from postfixes on `ProjectileController.Start` and `EntityStateMachine.SetState`): `projectile.spawned {prefab, position, owner}` and `state.entered {machine, state, entity, position}`.
 - **Chat**: `chat`.
 - **Input and autopilot**: `input.owner {owner}` (Human/Claude/Autopilot), `autopilot.goal {goal}`, `autopilot.stuck`.
-- **Harness**: `harness.ready` (readiness turned true), `harness.mark`, `harness.guard_blocked {what, firstPlugin?, key?, files?}`, `harness.console_blocked`, `harness.stall` (the watchdog marked a stall), `harness.lease_expired`, `harness.exit` (written during LabExit's flush, with the reason).
+- **Harness**: `harness.ready` (readiness turned true), `harness.mark`, `harness.guard_blocked {what, firstPlugin?, key?, files?}`, `harness.console_blocked`, `harness.stall` (the watchdog marked a stall), `harness.lease_expired`, `harness.cursor_released {rect}` (the plugin freed a cursor clip the game held while it may not hold one), `harness.exit` (written during LabExit's flush, with the reason).
   - `harness.guard_blocked` comes from the plugin layers' skips: a lobby or invite member, with the stack's first plugin, or `OutputBadFileResults`, with the bad files' names in `files`. Each skip of the three `PlayerPrefs` setters emits it too, as `{what, key, firstPlugin}`: `what` is `PlayerPrefs.SetInt`, `PlayerPrefs.SetFloat` or `PlayerPrefs.SetString`, `key` is the key it would have set, and `firstPlugin` is the stack's first plugin, as for a lobby skip. The guard's own Cecil stubs raise no events; they show only in hello's `guard` object.
-  - Focus and cursor observations (`focus_stolen`, `cursor_clipped`) are the bridge watcher's. They go to `watch.jsonl`, not to this stream.
+  - Focus and cursor observations (`focus_stolen`, `cursor_clipped`, and the watcher's own `cursor_released {rect, afterExit}`) are the bridge watcher's. They go to `watch.jsonl`, not to this stream.
 - **Logs**: `log.new_error` (the first time an error or exception signature appears), `log.error_loop` (20 or more of one signature in 5 s), `log.storm` (500 or more lines in 5 s).
 
 ## 6. Logs

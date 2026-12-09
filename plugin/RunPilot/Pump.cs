@@ -105,6 +105,7 @@ namespace RunPilot
             {
                 windowMs = now;
                 WindowKeeper.Tick();
+                CursorShim.Tick();
             }
 
             if (now - secondMs >= 1000)
