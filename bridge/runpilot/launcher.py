@@ -1,0 +1,847 @@
+r"""Launching, attaching to, stopping and collecting a lab run (design section 8, plan Task 15).
+
+preflight checks the PC; start takes the lock, the backups and the registry snapshot, writes session.json and
+run.json, has Steam start the game with the one allowed command line, and starts the watcher (rp watch) with
+the lock; launch then waits for hello and attaches. Every process this module ends is ended through a handle
+it opened, against the procs.Expect recorded for it. Nothing here sends the token before the API listener's
+owner is checked against the game's pid.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import time
+from datetime import datetime
+from pathlib import Path
+
+from . import baseline, client, config, fsutil, jsonio, lab, procs, profiles
+
+clock = time
+
+PROTOCOL = 1
+OWNER = "rp"
+PORT = 17630
+LEASE_TTL_MS = 5000
+WINDOW = {"width": 1280, "height": 720}
+PLUGIN_GUID = "com.Mentalize.RunPilot"
+PLUGIN_VERSION = "0.1.0"
+
+GUARD_DEADLINE_S = 15          # BepInEx's log and a finished guard.json, from the process start; LIVE A tunes it
+HOOKGEN_LIMIT_S = 600          # while HookGenerator runs, the guard wait extends up to this
+HELLO_DEADLINE_S = 240
+HELLO_NO_MMHOOK_S = 600        # the first boot of a profile builds MMHOOK
+FIND_DEADLINE_S = 60           # Steam has this long to start the game
+CHILD_GRACE_S = 10             # the game's children get this long after the game exits
+QUIET_S = 300                  # after a failure the lock waits for this long without a RoR2 start
+STOP_WAIT_S = 60               # stop and a failed launch wait this long for the watcher's stop.json
+QUIT_GRACE_S = 10              # a quitting game gets this long before it is ended through its handle
+HEALTH_TIMEOUT_S = 2
+LEASE_WAIT_S = 6
+TICK_S = 0.25
+LAUNCH_WAIT_S = HOOKGEN_LIMIT_S + HELLO_NO_MMHOOK_S + FIND_DEADLINE_S
+GAME_EXIT_WAIT_MS = 5000
+REGWATCH_WAIT_MS = 15_000
+CRASH_EXE = "unitycrashhandler64.exe"
+GUI_EXE = "bepinex_gui.exe"
+DOORSTOP_FILES = ("winhttp.dll", ".doorstop_version")
+_STEAM_LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\].*Remove 632360 from running list", re.M)
+
+
+class LaunchError(Exception):
+    pass
+
+
+def _clock():
+    return globals()["clock"]
+
+
+# ---- small helpers ---------------------------------------------------------------------------------------
+
+def _b64(n):
+    return base64.urlsafe_b64encode(secrets.token_bytes(n)).rstrip(b"=").decode("ascii")
+
+
+def _iso(ts, spec="seconds"):
+    return datetime.fromtimestamp(ts).astimezone().isoformat(timespec=spec)
+
+
+def _parse_iso(text):
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _sha(path):
+    if not fsutil.plain_file(path):
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _read(path):
+    try:
+        return jsonio.read(path)
+    except (ValueError, OSError):
+        return None
+
+
+def _write(paths, path, obj):
+    config.assert_writable(paths, path)
+    jsonio.write_atomic(path, obj)
+
+
+def _whole(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _same_path(a, b):
+    return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(os.path.normpath(str(b)))
+
+
+def _run_dir(paths, run_id):
+    if not isinstance(run_id, str) or not lab.RUN_ID_RE.fullmatch(run_id):
+        raise LaunchError("not a run id: %r" % (run_id,))
+    return paths.lab_root / "runs" / run_id
+
+
+def _run_dirs(paths):
+    runs = paths.lab_root / "runs"
+    if not fsutil.plain_dir(runs):
+        return []
+    return sorted(p for p in runs.iterdir() if lab.RUN_ID_RE.fullmatch(p.name) and fsutil.plain_dir(p))
+
+
+def profile_dir(paths, profile):
+    return paths.lab_root / "profiles" / profile
+
+
+# ---- Steam's VDF files -----------------------------------------------------------------------------------
+
+_VDF_TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|([{}])|(\S+)', re.S)
+
+
+def parse_vdf(text):
+    """A Valve KeyValues text as nested dicts, keys lowercased; read by brace depth, unquoted words allowed."""
+    root, stack, key = {}, [], None
+    cur = root
+    for m in _VDF_TOKEN.finditer(text):
+        s, brace, bare = m.groups()
+        if brace == "{":
+            child = {}
+            if key is not None:
+                cur[key.lower()] = child
+            stack.append(cur)
+            cur, key = child, None
+        elif brace == "}":
+            if not stack:
+                break
+            cur, key = stack.pop(), None
+        else:
+            word = s if s is not None else bare
+            if key is None:
+                key = word
+            else:
+                cur[key.lower()] = word
+                key = None
+    return root
+
+
+def _vdf_file(path):
+    if not fsutil.plain_file(path):
+        return {}
+    return parse_vdf(Path(path).read_bytes().decode("utf-8", "replace"))
+
+
+def app_state(paths):
+    """{stateflags, buildid, targetbuildid} from RoR2's appmanifest, as strings ("" when missing)."""
+    state = _vdf_file(paths.appmanifest).get("appstate", {})
+    if not isinstance(state, dict):
+        state = {}
+    return {k: str(state.get(k, "")) for k in ("stateflags", "buildid", "targetbuildid")}
+
+
+def state_flags(paths):
+    return app_state(paths)["stateflags"]
+
+
+def launch_options(paths):
+    """RoR2's Steam launch options from localconfig.vdf, or ""."""
+    node = _vdf_file(paths.localconfig)
+    for key in ("userlocalconfigstore", "software", "valve", "steam", "apps", config.APP_ID):
+        node = node.get(key) if isinstance(node, dict) else None
+        if node is None:
+            return ""
+    value = node.get("launchoptions", "") if isinstance(node, dict) else ""
+    return value if isinstance(value, str) else ""
+
+
+# ---- preflight -------------------------------------------------------------------------------------------
+
+def preflight(paths, profile, end_stale=True, l1=False):
+    """Everything that stops a launch now, one sentence each; empty when ready. With end_stale, a leftover
+    game of an earlier run is ended through its handle when the stale-game rule allows it."""
+    problems = []
+    if not procs.steam_running():
+        problems.append("Steam isn't running")
+    state = app_state(paths)
+    target = state["targetbuildid"]
+    if state["stateflags"] != "4" or (target not in ("", "0") and target != state["buildid"]):
+        problems.append("a game update is pending")
+    if launch_options(paths).strip():
+        problems.append("RoR2 has Steam launch options set")
+    if not members_checked(paths, state["buildid"]):
+        problems.append("the member check hasn't run for build %s; run rp doctor --members" % state["buildid"])
+    try:
+        busy = procs.notification_state() in procs.BUSY_NOTIFICATION_STATES
+    except procs.ProcError:
+        busy = False
+    if busy:
+        problems.append("you're in a full-screen game or a presentation")
+    prof = profile_dir(paths, profile) if profile else None
+    if prof is not None and any(_sha(paths.game_dir / n) is None or _sha(paths.game_dir / n) != _sha(prof / n)
+                                for n in DOORSTOP_FILES):
+        problems.append("the game folder's Doorstop files differ from the profile's")
+    for run_dir in _run_dirs(paths):
+        if os.path.lexists(run_dir / "held.json"):
+            problems.append("run %s is held for your decision; rp stop %s --yes ends it" % (run_dir.name, run_dir.name))
+    info = lab.lock_info(paths)
+    if info is not None and info.get("alive"):
+        problems.append("the lab lock is being written" if info.get("unreadable")
+                        else "the lab is locked by run %s" % info.get("runId"))
+    problems += _running(paths, info, end_stale)
+    if prof is None:
+        return problems
+    try:
+        _ok, found = profiles.verify(paths, profile)
+        problems += list(found)
+    except Exception as e:                        # a profile that can't be read is a problem, not a crash
+        problems.append(str(e) or type(e).__name__)
+    if l1:
+        marker = _read(prof / "runpilot.profile.json")
+        if not isinstance(marker, dict) or marker.get("contaminated"):
+            problems.append("profile %s is contaminated for L1" % profile)
+    return problems
+
+
+def members_checked(paths, build):
+    ok = _read(paths.lab_root / "members-ok.json")
+    sha = _sha(paths.repo_root / "plugin" / "RunPilot" / "GameMembers.cs")
+    return isinstance(ok, dict) and bool(build) and ok.get("buildId") == build and sha is not None \
+        and ok.get("gameMembersSha") == sha
+
+
+def _running(paths, lock, end_stale):
+    problems, other = [], False
+    for e in procs.snapshot():
+        name = e.exe.lower()
+        if name == procs.GAME_EXE.lower():
+            verdict = _stale_game(paths, e.pid, lock, end_stale)
+            if verdict == "other":
+                other = True
+            elif verdict is not None:
+                problems.append("run %s is live" % verdict)
+        elif name == GUI_EXE:
+            other = True
+        elif name == CRASH_EXE:
+            handle = procs.open_process(e.pid)
+            if handle is None:
+                continue
+            with handle:
+                try:
+                    other = other or _same_path(Path(handle.image_path()).parent, paths.game_dir)
+                except procs.ProcError:
+                    other = True
+    if other:
+        problems.insert(0, "Risk of Rain 2 is already running")
+    return problems
+
+
+def _run_for_pid(paths, pid):
+    for run_dir in reversed(_run_dirs(paths)):
+        run = _read(run_dir / "run.json")
+        if isinstance(run, dict) and run.get("pid") == pid and run.get("runId") == run_dir.name:
+            return run_dir, run
+    return None, None
+
+
+def _stale_game(paths, pid, lock, end_stale):
+    """None when the game is gone or was ended as stale, a run id when it is a live run's, "other" otherwise."""
+    run_dir, run = _run_for_pid(paths, pid)
+    if run is None:
+        return "other"
+    run_id = run_dir.name
+    handle = procs.open_process(pid)
+    if handle is None:
+        return None
+    with handle:
+        try:
+            if not _same_path(handle.image_path(), paths.game_exe) or handle.created() != run.get("pidCreated"):
+                return "other"
+            expect = handle.expect(run_id=run_id)
+        except procs.ProcError:
+            return "other"
+        if isinstance(lock, dict) and lock.get("runId") == run_id and lock.get("alive"):
+            return run_id
+        hello = _read(run_dir / "hello.json")
+        port = hello.get("port") if isinstance(hello, dict) and hello.get("pid") == pid else run.get("port")
+        if _api_answers(port, pid, run.get("token")) or not end_stale:
+            return run_id
+        try:
+            handle.terminate(expect)
+        except procs.ProcError:
+            return "other"
+        _write(paths, run_dir / "terminated.json", {"by": "preflight", "why": "stale game"})
+        return None
+
+
+def _api_answers(port, pid, token):
+    """True when the game's API gives any answer within 2 s. The token goes out only to the game's listener."""
+    if not _whole(port) or not 0 < port < 65536 or not isinstance(token, str):
+        return False
+    if procs.listener_pid(port) != pid:
+        return False
+    try:
+        client.Client(port, token, timeout_s=HEALTH_TIMEOUT_S).health()
+        return True
+    except client.RunPilotError as e:
+        return e.status is not None
+
+
+# ---- the command line ------------------------------------------------------------------------------------
+
+def game_argv(paths, profile, run_dir, runpilot=True):
+    """The one command line RunPilot starts the game with (Global Constraints). runpilot=False drops only
+    --runpilot <session> (the selftest's fail-dead case)."""
+    run_dir = Path(run_dir)
+    argv = [str(paths.steam_exe), "-applaunch", config.APP_ID, "--doorstop-enabled", "true",
+            "--doorstop-target-assembly", str(profile_dir(paths, profile) / "BepInEx" / "core" / "BepInEx.Preloader.dll")]
+    if runpilot:
+        argv += ["--runpilot", str(run_dir / "session.json")]
+    return argv + ["-logFile", str(run_dir / "Player.log"), "-screen-fullscreen", "0", "-screen-width",
+                   str(WINDOW["width"]), "-screen-height", str(WINDOW["height"]), "-silent-crashes"]
+
+
+def watch_argv(paths, run_dir):
+    return [str(paths.python_exe), "-B", "-I", str(paths.repo_root / "bridge" / "rp.py"), "watch", "--run-dir",
+            str(run_dir)]
+
+
+def _crossplay_on(snapshot):
+    values = (snapshot or {}).get("values") or {}
+    return any(name.lower().startswith("egstoggle_h") and isinstance(v, dict) and v.get("data") == 1
+               for name, v in values.items())
+
+
+def _games_running():
+    return any(e.exe.lower() in (procs.GAME_EXE.lower(), GUI_EXE) for e in procs.snapshot())
+
+
+# ---- start and launch ------------------------------------------------------------------------------------
+
+class Started:
+    """A run whose game Steam was asked to start, with the watcher's process handle (None when the watcher
+    runs in-process) and, once attached, the game's handle and Expect."""
+
+    def __init__(self, paths, run_id, run_dir, watcher):
+        self.paths, self.run_id, self.run_dir, self.watcher = paths, run_id, Path(run_dir), watcher
+        self.game = self.expect = None
+
+    def close(self):
+        for h in (self.game, self.watcher):
+            if h is not None:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+
+
+class RunHandle:
+    """An attached run: the game's handle and Expect, an API client and, with the lease, a running keeper."""
+
+    def __init__(self, run_id, run_dir, pid, proc, client_, keeper, expect):
+        self.run_id, self.run_dir, self.pid, self.proc = run_id, Path(run_dir), pid, proc
+        self.client, self.keeper, self.expect = client_, keeper, expect
+
+    def __repr__(self):
+        return "RunHandle(%s, pid=%d)" % (self.run_id, self.pid)
+
+    def close(self, release=True):
+        if self.keeper is not None:
+            self.keeper.stop(release=release)
+
+
+def start(paths, profile, label="", reason="", scenario=None, selftest=False, orphan_minutes=10, before_start=None,
+          expect="ours", runpilot=True):
+    """Steps 1-10 of a launch: returns Started once Steam has the command and the watcher holds the lock."""
+    if expect not in ("ours", "lab"):
+        raise ValueError("expect is ours or lab")
+    scenario = scenario or {}
+    problems = preflight(paths, profile, l1=bool(scenario.get("l1")))
+    if problems:
+        raise LaunchError("; ".join(problems))
+    run_dir = lab.new_run(paths, profile, label)
+    run_id = run_dir.name
+    lock = lab.Lock(paths, run_id)
+    try:
+        lock.acquire()
+    except lab.LabError as e:
+        raise LaunchError(str(e)) from None
+    try:
+        baseline.capture(paths, run_dir, "pre")
+        snap = baseline.registry_snapshot(paths, run_dir)
+        if _crossplay_on(snap):
+            raise LaunchError("crossplay (EOS) is on")
+        try:
+            hwnd = int(procs.foreground_hwnd() or 0)
+        except procs.ProcError:
+            hwnd = 0
+        token, now = _b64(32), _clock().time()
+        prof = profile_dir(paths, profile)
+        template = _read(paths.lab_root / "cloud-template" / "template.json") or {}
+        session = {
+            "protocol": PROTOCOL, "runId": run_id, "created": _iso(now), "nonce": _b64(16), "token": token,
+            "labRoot": str(paths.lab_root), "bepinexRoot": str(prof / "BepInEx"), "runDir": str(run_dir),
+            "cloudDir": str(run_dir / "cloud"), "persistDir": str(run_dir / "persist"),
+            "testProfileGuid": template.get("testGuid"), "port": PORT, "leaseTtlMs": LEASE_TTL_MS,
+            "orphanExitMinutes": orphan_minutes, "consoleAllow": list(scenario.get("consoleAllow", [])),
+            "selftest": bool(selftest), "window": dict(WINDOW), "returnFocusHwnd": hwnd,
+            "expectPlugins": [{"guid": PLUGIN_GUID, "version": PLUGIN_VERSION}]}
+        _write(paths, run_dir / "session.json", session)
+        _write(paths, run_dir / "run.json", {
+            "runId": run_id, "profile": profile, "reason": reason, "label": label, "created": _iso(now, "milliseconds"),
+            "token": token, "expect": expect, "paths": config.to_json(paths),
+            "doorstopIniSha256": _sha(paths.game_dir / "doorstop_config.ini")})
+        if before_start is not None:
+            before_start(run_dir)
+        if _games_running():
+            raise LaunchError("Risk of Rain 2 is already running")
+        procs.wmi_create(game_argv(paths, profile, run_dir, runpilot), str(paths.steam_dir), hidden=False)
+    except BaseException as e:
+        lock.release()
+        if isinstance(e, (procs.ProcError, baseline.BaselineError, lab.LabError, config.UnsafePathError)):
+            raise LaunchError(str(e)) from e
+        raise
+    try:
+        pid = procs.wmi_create(watch_argv(paths, run_dir), str(run_dir))
+        watcher = procs.open_process(pid)
+        if watcher is None:
+            raise procs.ProcError("the watcher exited at once")
+        lock.handover(pid, watcher.created())
+    except (procs.ProcError, lab.LabError, ValueError):
+        _watch_in_process(paths, run_dir, lock, "the watcher didn't start")
+    return Started(paths, run_id, run_dir, watcher)
+
+
+def _watch_in_process(paths, run_dir, lock, reason):
+    """The watcher's failure path, here: ends our game, collects, holds the lock through the quiet period."""
+    from . import watch
+    flow = watch.Run(run_dir, clock=_clock(), lock=lock, failure=reason)
+    while not flow.done:
+        flow.step()
+        _clock().sleep(TICK_S)
+    raise LaunchError(failure_text(reason, _read(Path(run_dir) / "stop.json"), Path(run_dir).name))
+
+
+def failure_text(reason, stop, run_id):
+    diff = stop.get("diff") if isinstance(stop, dict) else None
+    if not isinstance(diff, dict):
+        return reason
+    if "error" in diff:
+        return "%s. The save check failed: %s" % (reason, diff["error"])
+    return "%s. %s" % (reason, baseline.describe(diff, run_id))
+
+
+class _Ended(Exception):
+    def __init__(self, stop):
+        super().__init__("the run ended")
+        self.stop = stop
+
+
+def _poll(s, cond, what, deadline):
+    c = _clock()
+    while True:
+        stop = _read(s.run_dir / "stop.json")
+        if isinstance(stop, dict):
+            raise _Ended(stop)
+        if s.game is not None and s.game.wait(0):
+            raise LaunchError("the game exited during %s" % what)
+        if s.watcher is not None and s.watcher.wait(0):
+            raise LaunchError("the watcher stopped during %s" % what)
+        found = cond()
+        if found:
+            return found
+        if c.monotonic() >= deadline:
+            raise LaunchError("%s took longer than %d s" % (what, LAUNCH_WAIT_S))
+        c.sleep(TICK_S)
+
+
+def launch(paths, profile, label="", reason="", scenario=None, selftest=False, orphan_minutes=10, before_start=None):
+    """Starts a run and waits until the game says ready; returns the attached RunHandle (lease held)."""
+    s = start(paths, profile, label, reason, scenario, selftest, orphan_minutes, before_start)
+    handle = None
+    try:
+        handle = _await_ready(paths, s)
+        return handle
+    except (LaunchError, _Ended, client.RunPilotError, procs.ProcError) as e:
+        if handle is not None:
+            handle.close()
+        _fail_started(paths, s, e)
+    finally:
+        if handle is None:
+            s.close()
+        elif s.watcher is not None:
+            s.watcher.close()
+
+
+def _await_ready(paths, s):
+    deadline = _clock().monotonic() + LAUNCH_WAIT_S
+
+    def attached():
+        run = _read(s.run_dir / "run.json")
+        return run if isinstance(run, dict) and _whole(run.get("pid")) and _whole(run.get("pidCreated")) else None
+
+    run = _poll(s, attached, "the game start", deadline)
+    s.game, s.expect = _open_game(paths, s.run_id, run)
+
+    def hello():
+        guard = _read(s.run_dir / "guard.json")
+        if not isinstance(guard, dict) or guard.get("pid") != run["pid"] or guard.get("finished") is not True:
+            return None                     # no hello counts before a finished guard; the watcher owns that deadline
+        h = _read(s.run_dir / "hello.json")
+        return h if isinstance(h, dict) and h.get("pid") == run["pid"] else None
+
+    h = _poll(s, hello, "the guard and hello wait", deadline)
+    if h.get("protocol") != PROTOCOL:
+        raise LaunchError("the game speaks protocol %r; this bridge speaks protocol %d" % (h.get("protocol"), PROTOCOL))
+    if h.get("why") == "steam init failed":
+        raise LaunchError("steam init failed")
+    if h.get("armed") is not True:
+        raise LaunchError("the game isn't armed: %s" % (h.get("why") or "no reason given"))
+    handle = attach(paths, s.run_id)
+    try:
+        def ready():
+            info = handle.client.hello()
+            if info.get("why") == "steam init failed":
+                raise LaunchError("steam init failed")
+            return info.get("ready") is True
+
+        _poll(s, ready, "the wait for the title screen", deadline)
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+def _fail_started(paths, s, error):
+    """A launch failed after Steam started the game: ends it through its handle, lets the watcher collect,
+    and raises LaunchError with the save check in it."""
+    reason = str(error)
+    stop_path = s.run_dir / "stop.json"
+    stop = error.stop if isinstance(error, _Ended) else _read(stop_path)
+    if not isinstance(stop, dict):
+        _write(paths, s.run_dir / "failed.json", {"reason": reason})
+        if s.game is not None:
+            try:
+                if s.game.terminate(s.expect):
+                    _write(paths, s.run_dir / "terminated.json", {"by": "launch", "why": reason})
+            except procs.ProcError:
+                pass
+            s.game.wait(GAME_EXIT_WAIT_MS)
+        c = _clock()
+        deadline = c.monotonic() + STOP_WAIT_S + CHILD_GRACE_S
+        while not os.path.lexists(stop_path):
+            if (s.watcher is not None and s.watcher.wait(0)) or c.monotonic() >= deadline:
+                break
+            c.sleep(TICK_S)
+        stop = _read(stop_path)
+        if not isinstance(stop, dict):
+            stop = collect(paths, s.run_id, failure=reason)
+    raise LaunchError(failure_text(stop.get("failure") or reason, stop, s.run_id))
+
+
+# ---- attach ----------------------------------------------------------------------------------------------
+
+def _open_game(paths, run_id, run):
+    pid, created = run.get("pid"), run.get("pidCreated")
+    proc = procs.open_process(pid) if _whole(pid) else None
+    if proc is None:
+        raise LaunchError("run %s's game isn't running" % run_id)
+    try:
+        if not _same_path(proc.image_path(), paths.game_exe) or proc.created() != created:
+            raise LaunchError("process %d is another program now, not run %s's game" % (pid, run_id))
+        expect = proc.expect(run_id=run_id) if run.get("expect", "ours") == "ours" else proc.expect()
+    except procs.ProcError as e:
+        proc.close()
+        raise LaunchError("process %d isn't run %s's game: %s" % (pid, run_id, e)) from None
+    except LaunchError:
+        proc.close()
+        raise
+    return proc, expect
+
+
+def live_run(paths):
+    """The run id of the live run: the lock's, else the newest with a game and no stop.json; or None."""
+    info = lab.lock_info(paths)
+    if isinstance(info, dict) and isinstance(info.get("runId"), str):
+        return info["runId"]
+    for run_dir in reversed(_run_dirs(paths)):
+        run = _read(run_dir / "run.json")
+        if isinstance(run, dict) and _whole(run.get("pid")) and not os.path.lexists(run_dir / "stop.json"):
+            return run_dir.name
+    return None
+
+
+def attach(paths, run_id=None, lease=True):
+    """Re-opens run_id's game (the live run when None) by handle and, with lease, takes the lease."""
+    if run_id is None:
+        run_id = live_run(paths)
+        if run_id is None:
+            raise LaunchError("no run is live")
+    run_dir = _run_dir(paths, run_id)
+    run = _read(run_dir / "run.json")
+    if not isinstance(run, dict) or not _whole(run.get("pid")):
+        raise LaunchError("run %s has no game" % run_id)
+    if lease and os.path.lexists(run_dir / "held.json"):
+        raise LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
+    hello = _read(run_dir / "hello.json")
+    port = hello.get("port") if isinstance(hello, dict) and hello.get("pid") == run["pid"] else None
+    if not _whole(port) or not 0 < port < 65536:
+        raise LaunchError("run %s's game hasn't said hello" % run_id)
+    proc, expect = _open_game(paths, run_id, run)
+    if procs.listener_pid(port) != run["pid"]:
+        proc.close()
+        raise LaunchError("another program holds the API port %d" % port)
+    api = client.Client(port, run.get("token"))
+    keeper = None
+    if lease:
+        keeper = client.LeaseKeeper(api, OWNER)
+        try:
+            keeper.start(wait_s=LEASE_WAIT_S)
+        except client.RunPilotError as e:
+            proc.close()
+            raise LaunchError("couldn't take run %s's lease: %s" % (run_id, e)) from None
+    return RunHandle(run_id, run_dir, run["pid"], proc, api, keeper, expect)
+
+
+# ---- stop and collect ------------------------------------------------------------------------------------
+
+def _soft_call(handle, command, args, lease_id):
+    """True when the command ran; False when the game has no such command or can't run it now."""
+    try:
+        handle.client.call(command, args, lease_id=lease_id, timeout_ms=5000, wait_ms=5000)
+        return True
+    except client.RunPilotError as e:
+        if e.kind in ("not_found", "precondition_failed"):
+            return False
+        raise
+
+
+def _watcher_alive(paths, run_id):
+    info = lab.lock_info(paths)
+    return isinstance(info, dict) and info.get("runId") == run_id and bool(info.get("alive"))
+
+
+def stop(paths, handle, yes=False):
+    """Ends the run. A Steam cloud change found first (without yes) pauses and holds the run instead and
+    returns {steam_changed, paused, held}. Otherwise quits, waits for stop.json and returns it."""
+    run_dir, run_id = handle.run_dir, handle.run_id
+    if not yes and handle.keeper is not None and not handle.proc.wait(0):
+        changed = baseline.steam_check(paths, run_dir)
+        if changed:
+            lease_id = handle.keeper.lease_id
+            _soft_call(handle, "input.release", {}, lease_id)
+            paused = _soft_call(handle, "time.scale", {"value": 0}, lease_id)
+            _write(paths, run_dir / "held.json", {"leaseId": lease_id, "owner": handle.keeper.owner,
+                                                  "steamChanged": changed, "since": _iso(_clock().time())})
+            handle.keeper.stop(release=False)
+            return {"steam_changed": changed, "paused": paused, "held": True}
+    temp = None
+    if handle.keeper is not None:
+        lease_id = handle.keeper.lease_id
+    else:
+        held = _read(run_dir / "held.json")
+        lease_id = held.get("leaseId") if isinstance(held, dict) else None
+        if lease_id is None and not handle.proc.wait(0):
+            temp = client.LeaseKeeper(handle.client, OWNER)
+            try:
+                lease_id = temp.start(wait_s=LEASE_WAIT_S)
+            except client.RunPilotError:
+                temp = None
+    quit_error = None
+    if not handle.proc.wait(0) and lease_id is not None:
+        try:
+            handle.client.quit(lease_id)
+        except client.RunPilotError as e:
+            quit_error = e
+    c = _clock()
+    t0 = c.monotonic()
+    stop_path = run_dir / "stop.json"
+    while not os.path.lexists(stop_path):
+        waited = c.monotonic() - t0
+        if not handle.proc.wait(0) and (waited >= QUIT_GRACE_S or lease_id is None or quit_error is not None):
+            try:
+                if handle.proc.terminate(handle.expect):
+                    _write(paths, run_dir / "terminated.json", {"by": "rp stop", "why": "it didn't quit"})
+            except procs.ProcError:
+                pass
+        if handle.proc.wait(0) and not _watcher_alive(paths, run_id):
+            break
+        if waited >= STOP_WAIT_S:
+            break
+        c.sleep(TICK_S)
+    for keeper in (handle.keeper, temp):
+        if keeper is not None:
+            keeper.stop(release=not handle.proc.wait(0))
+    result = _read(stop_path)
+    if not isinstance(result, dict):
+        _end_children(paths, handle)
+        result = collect(paths, run_id)
+    return result
+
+
+def _end_children(paths, handle):
+    """The watcher's child ending, for a run whose watcher is gone: the crash handler attached to the game
+    and the BepInEx GUI it started, each through a handle and an Expect."""
+    for e in procs.snapshot():
+        name = e.exe.lower()
+        if name not in (CRASH_EXE, GUI_EXE):
+            continue
+        child = procs.open_process(e.pid)
+        if child is None:
+            continue
+        with child:
+            try:
+                if name == CRASH_EXE:
+                    m = re.search(r"--attach\s+(\d+)", child.cmdline() or "", re.I)
+                    if not m or int(m.group(1)) != handle.pid:
+                        continue
+                    expect = child.expect()
+                elif child.parent_pid() == handle.pid:
+                    expect = child.expect(parent_pid=handle.pid)
+                else:
+                    continue
+                child.terminate(expect)
+            except procs.ProcError:
+                pass
+
+
+def unchanged(diff):
+    return (isinstance(diff, dict) and "error" not in diff and not diff.get("changed") and not diff.get("added")
+            and not diff.get("removed") and not diff.get("steam") and not diff.get("guard")
+            and baseline.registry_unchanged(diff.get("registry")))
+
+
+def mark_keep(paths, run_dir):
+    keep = Path(run_dir) / "keep"
+    config.assert_writable(paths, keep)
+    if not os.path.lexists(keep):
+        keep.write_bytes(b"")
+
+
+def _wait_regwatch(paths, run):
+    rw = run.get("regwatch") if isinstance(run, dict) else None
+    if not isinstance(rw, dict) or not _whole(rw.get("pid")) or not _whole(rw.get("created")):
+        return
+    if not procs.is_running(rw["pid"], rw["created"]):
+        return
+    proc = procs.open_process(rw["pid"])
+    if proc is None:
+        return
+    with proc:
+        try:
+            if _same_path(proc.image_path(), paths.python_exe) and proc.created() == rw["created"]:
+                proc.wait(REGWATCH_WAIT_MS)
+        except procs.ProcError:
+            pass
+
+
+def _crashes(paths, run_dir, since):
+    folder = paths.crash_dir
+    if since is None or not fsutil.plain_dir(folder):
+        return []
+    found = []
+    for entry in sorted(folder.iterdir(), key=lambda p: p.name):
+        try:
+            if not fsutil.plain_dir(entry) or entry.stat().st_mtime < since - 1:
+                continue
+        except OSError:
+            continue
+        dest = run_dir / "crashes" / entry.name
+        config.assert_writable(paths, dest)
+        shutil.copytree(entry, dest, dirs_exist_ok=True)
+        found.append(entry.name)
+    return found
+
+
+def _steam_removed(paths, since):
+    if not fsutil.plain_file(paths.gameprocess_log):
+        return False
+    with open(paths.gameprocess_log, "rb") as f:
+        text = f.read().decode("utf-8", "replace")
+    for m in _STEAM_LINE.finditer(text):
+        try:
+            stamp = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+        except ValueError:
+            continue
+        if since is None or stamp >= since - 2:
+            return True
+    return False
+
+
+def collect(paths, run_id, terminated=False, failure=None):
+    """Gathers what the run left: the exit, the save check, the registry check, Steam's record, crash folders,
+    focus events and logs. Writes stop.json (and keep when anything changed) and returns the same dict."""
+    run_dir = _run_dir(paths, run_id)
+    run = _read(run_dir / "run.json") or {}
+    since = _parse_iso(run.get("created"))
+    _wait_regwatch(paths, run)
+    exit_json = _read(run_dir / "exit.json")
+    if terminated or os.path.lexists(run_dir / "terminated.json"):
+        ended = "terminated"
+    elif isinstance(exit_json, dict):
+        ended = {"reason": exit_json.get("reason"), "code": exit_json.get("code")}
+    else:
+        ended = "gone"
+    logs = {}
+    profile = run.get("profile")
+    if isinstance(profile, str) and profile:
+        log = profile_dir(paths, profile) / "BepInEx" / "LogOutput.log"
+        if fsutil.plain_file(log):
+            dest = run_dir / "LogOutput.log"
+            config.assert_writable(paths, dest)
+            shutil.copyfile(log, dest)
+            logs["logOutput"] = True
+    logs["playerLog"] = fsutil.plain_file(run_dir / "Player.log")
+    crashes = _crashes(paths, run_dir, since)
+    try:
+        diff = baseline.verify(paths, run_dir)
+    except (baseline.BaselineError, OSError, ValueError) as e:
+        diff = {"error": str(e)}
+    focus = []
+    watch_log = run_dir / "watch.jsonl"
+    if fsutil.plain_file(watch_log):
+        for line in watch_log.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("kind") in ("harness.focus_stolen", "harness.cursor_clipped",
+                                                             "focus_user"):
+                focus.append(rec)
+    result = {"runId": run_id, "exit": ended, "diff": diff, "registry": diff.get("registry"),
+              "steam": diff.get("steam"), "crashes": crashes, "focus": focus, "logs": logs,
+              "steamRemoved": _steam_removed(paths, since), "collected": _iso(_clock().time(), "milliseconds")}
+    if failure:
+        result["failure"] = failure
+    _write(paths, run_dir / "stop.json", result)
+    if not unchanged(diff):
+        mark_keep(paths, run_dir)
+    return result

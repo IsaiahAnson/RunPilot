@@ -1,0 +1,389 @@
+"""rp: the RunPilot command line (plan Task 15). Each subcommand prints one short line per step, each starting
+with a 12-hour time. `call` prints its result as JSON on the last line."""
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from datetime import datetime
+
+from . import baseline, client, config, jsonio, lab, launcher, procs, profiles
+
+PROG = "rp"
+
+
+def stamp():
+    now = datetime.now()
+    return "%d:%02d:%02d %s" % (now.hour % 12 or 12, now.minute, now.second, "AM" if now.hour < 12 else "PM")
+
+
+class Out:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def say(self, text):
+        for line in str(text).splitlines() or [""]:
+            self.stream.write("%s %s\n" % (stamp(), line))
+        self.stream.flush()
+
+    def raw(self, text):
+        self.stream.write(text + "\n")
+        self.stream.flush()
+
+
+def _parser():
+    p = argparse.ArgumentParser(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
+                                                       "on a separate test profile.")
+    sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,events,logs,"
+                                               "selftest,registry}")
+    sub.required = True
+
+    s = sub.add_parser("lab", help="lab init [--refresh]: make the lab folders and the cloud template")
+    s.add_argument("action", choices=["init"])
+    s.add_argument("--refresh", action="store_true")
+
+    s = sub.add_parser("profile", help="profile create|list|toggle|verify|refresh")
+    s.add_argument("action", choices=["create", "list", "toggle", "verify", "refresh"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("--kind", choices=["minimal", "mirror"])
+    s.add_argument("--source", default="Default")
+    s.add_argument("--packages", "--package", dest="packages", nargs="+", action="extend", default=[],
+                   help="mod-manager package folder names (their dependencies come along)")
+    s.add_argument("--sideloads", "--sideload", dest="sideloads", nargs="+", action="extend", default=[],
+                   help="a local build to side-load, as src|dest under the profile|md5")
+    s.add_argument("--replace", action="store_true")
+    s.add_argument("--file", help="toggle: the file under the profile, e.g. BepInEx/plugins/X/X.dll")
+    s.add_argument("--on", dest="state", action="store_const", const=True)
+    s.add_argument("--off", dest="state", action="store_const", const=False)
+
+    s = sub.add_parser("doctor", help="doctor [<profile>] [--members]: every pre-flight check, launching nothing")
+    s.add_argument("profile", nargs="?")
+    s.add_argument("--members", action="store_true")
+
+    s = sub.add_parser("launch", help="launch <profile> --reason <text>: start a lab run and attach")
+    s.add_argument("profile")
+    s.add_argument("--reason", required=True)
+    s.add_argument("--label", default="")
+    s.add_argument("--orphan-minutes", type=float, default=10)
+
+    s = sub.add_parser("stop", help="stop [<run>] [--yes]: quit the run and check the saves")
+    s.add_argument("run", nargs="?")
+    s.add_argument("--yes", action="store_true", help="end a run held for your decision")
+
+    s = sub.add_parser("status", help="status [<run>]: the lab lock, the run and its health")
+    s.add_argument("run", nargs="?")
+
+    s = sub.add_parser("watch", help="watch --run-dir <absolute run folder> (started by launch only)")
+    s.add_argument("--run-dir", required=True)
+
+    s = sub.add_parser("call", help="call <command> [<json args> | --json-file <path>|-]")
+    s.add_argument("command")
+    s.add_argument("args", nargs="?")
+    s.add_argument("--json-file")
+    s.add_argument("--run")
+    s.add_argument("--timeout-ms", type=int, default=30000)
+
+    s = sub.add_parser("events", help="events [--after N] [--wait MS]")
+    s.add_argument("--after", type=int, default=0)
+    s.add_argument("--wait", type=int, default=0)
+    s.add_argument("--run")
+
+    s = sub.add_parser("logs", help="logs [--min LEVEL] [--sig SIG]")
+    s.add_argument("--min")
+    s.add_argument("--sig")
+    s.add_argument("--after", type=int, default=0)
+    s.add_argument("--run")
+
+    s = sub.add_parser("selftest", help="selftest <profile>: design section 14, items 1-6")
+    s.add_argument("profile")
+
+    s = sub.add_parser("registry", help="registry restore <run> [--yes]: undo a run's registry changes")
+    s.add_argument("action", choices=["restore"])
+    s.add_argument("run")
+    s.add_argument("--yes", action="store_true")
+    return p
+
+
+def main(argv=None, out=None, stdin=None):
+    out = Out(out if out is not None else sys.stdout)
+    stdin = stdin if stdin is not None else sys.stdin
+    try:
+        ns = _parser().parse_args(sys.argv[1:] if argv is None else argv)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 2
+    try:
+        return COMMANDS[ns.cmd](ns, out, stdin)
+    except (launcher.LaunchError, lab.LabError, profiles.ProfileError, baseline.BaselineError, client.RunPilotError,
+            config.ConfigError, config.UnsafePathError) as e:
+        out.say("failed: %s" % e)
+        return 1
+
+
+# ---- commands ----------------------------------------------------------------------------------------------
+
+def cmd_lab(ns, out, stdin):
+    paths = config.load()
+    record = lab.init(paths, refresh=ns.refresh)
+    out.say('lab ready; test profile "%s"%s' % (lab.TEST_PROFILE_NAME,
+                                               " (cloud template built)" if record.get("built") else ""))
+    return 0
+
+
+def cmd_profile(ns, out, stdin):
+    paths = config.load()
+    if ns.action == "list":
+        for p in profiles.list(paths):
+            out.say("%s: %s" % (p["name"], p.get("error") or "%s, %d packages%s" % (
+                p.get("kind"), len(p.get("packages") or {}),
+                ", contaminated for L1" if p.get("contaminated") else "")))
+        return 0
+    if not ns.name:
+        out.say("failed: profile %s needs a profile name" % ns.action)
+        return 2
+    if ns.action == "create":
+        out.say("building profile %s from %s" % (ns.name, ns.source))
+        loads = []
+        for spec in ns.sideloads:
+            parts = spec.split("|")
+            if len(parts) != 3 or not all(p.strip() for p in parts):
+                out.say("failed: a sideload is src|dest|md5, e.g. C:/build/X.dll|BepInEx/plugins/X/X.dll|<md5>")
+                return 2
+            loads.append(profiles.Sideload(parts[0].strip(), parts[1].strip(), parts[2].strip().lower()))
+        marker = profiles.create(paths, ns.name, ns.kind or "minimal", ns.source, ns.packages, loads, ns.replace)
+        out.say("packages: %s" % ", ".join("%s %s" % kv for kv in sorted((marker.get("packages") or {}).items())))
+        out.say("RunPilot files: %s" % ", ".join(sorted(marker.get("runpilot") or {})))
+        if marker.get("contaminated"):
+            out.say("contaminated for L1: %s" % ", ".join(marker["contaminated"]))
+        out.say("profile %s is ready" % ns.name)
+    elif ns.action == "toggle":
+        if not ns.file or ns.state is None:
+            out.say("failed: toggle needs --file and --on or --off")
+            return 2
+        profiles.toggle(paths, ns.name, ns.file, ns.state)
+        out.say("%s is %s in profile %s" % (ns.file, "on" if ns.state else "off", ns.name))
+    elif ns.action == "verify":
+        ok, problems = profiles.verify(paths, ns.name)
+        for problem in problems:
+            out.say(problem)
+        out.say("profile %s %s" % (ns.name, "checks out" if ok else "has %d problems" % len(problems)))
+        return 0 if ok else 1
+    elif ns.action == "refresh":
+        profiles.refresh_runpilot(paths, ns.name)
+        out.say("RunPilot's files in profile %s are refreshed" % ns.name)
+    return 0
+
+
+def hopoo_views(paths):
+    r"""{"inside", "outside"}: the Hopoo key's values as a process inside this app package sees them and as a
+    process started through WMI sees them, or None when either can't be read. Both are regwatch snapshots;
+    nothing is written to the registry."""
+    tmp = paths.lab_root / "tmp" / ("doctor-" + uuid.uuid4().hex[:8])
+    try:
+        for side in ("inside", "outside"):
+            config.assert_writable(paths, tmp / side)
+            (tmp / side).mkdir(parents=True, exist_ok=True)
+        inside_out = tmp / "inside" / "registry.json"
+        subprocess.run([str(paths.python_exe), "-B", "-I", str(paths.repo_root / "bridge" / "regwatch.py"), "snapshot",
+                        str(inside_out)], capture_output=True, timeout=60, cwd=str(tmp))
+        outside = baseline._regwatch(paths, tmp / "outside", ["snapshot", str(tmp / "outside" / "registry.json")],
+                                     "registry.json", None)
+        inside = jsonio.read(inside_out)
+        if not isinstance(inside, dict) or not isinstance(outside, dict):
+            return None
+        return {"inside": inside.get("values"), "outside": outside.get("values")}
+    except (OSError, subprocess.SubprocessError, baseline.BaselineError, ValueError):
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _members(paths, out):
+    out.say("running the member check against this game build")
+    script = paths.repo_root / "tools" / "run_tests.ps1"
+    try:
+        procs.run_ps("& %s -Only members\nexit $LASTEXITCODE" % procs.ps_quote(str(script)), timeout=1800)
+    except procs.ProcError as e:
+        for line in str(e).strip().splitlines()[-5:]:
+            out.say(line)
+        out.say("the member check failed")
+        return False
+    build = launcher.app_state(paths)["buildid"]
+    sha = hashlib.sha256((paths.repo_root / "plugin" / "RunPilot" / "GameMembers.cs").read_bytes()).hexdigest()
+    target = paths.lab_root / "members-ok.json"
+    config.assert_writable(paths, target)
+    jsonio.write_atomic(target, {"buildId": build, "gameMembersSha": sha})
+    out.say("members ok for build %s" % build)
+    return True
+
+
+def cmd_doctor(ns, out, stdin):
+    paths = config.load()
+    if ns.members and not _members(paths, out):
+        return 1
+    views = hopoo_views(paths)
+    if views is not None and views["inside"] != views["outside"]:
+        out.say("warning: this app's view of the Hopoo registry key is a stale copy; RunPilot reads the real key "
+                "from outside and leaves the copy alone")
+    problems = launcher.preflight(paths, ns.profile, end_stale=False)
+    for problem in problems:
+        out.say(problem)
+    if problems:
+        out.say("%d problem%s; not ready" % (len(problems), "" if len(problems) == 1 else "s"))
+        return 1
+    out.say("ready to launch")
+    return 0
+
+
+def cmd_launch(ns, out, stdin):
+    paths = config.load()
+    out.say("checking the PC and starting profile %s" % ns.profile)
+    handle = launcher.launch(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes)
+    try:
+        out.say("run %s is ready (game pid %d)" % (handle.run_id, handle.pid))
+        out.say("rp call, rp stop %s and the MCP tools attach to it" % handle.run_id)
+    finally:
+        handle.close()
+    return 0
+
+
+def cmd_stop(ns, out, stdin):
+    paths = config.load()
+    handle = launcher.attach(paths, ns.run, lease=not ns.yes)
+    out.say("stopping run %s" % handle.run_id)
+    result = launcher.stop(paths, handle, yes=ns.yes)
+    if result.get("held"):
+        out.say("Steam's cloud copy changed during the run: %s" % ", ".join(result["steam_changed"]))
+        out.say("the game is %s and held for your decision; rp stop %s --yes ends it"
+                % ("paused" if result.get("paused") else "not paused (no time.scale yet)", handle.run_id))
+        return 3
+    ended = result.get("exit")
+    out.say("the game ended: %s" % (ended.get("reason") if isinstance(ended, dict) else ended))
+    out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % handle.run_id, result,
+                                  handle.run_id))
+    return 0 if launcher.unchanged(result.get("diff")) else 1
+
+
+def cmd_status(ns, out, stdin):
+    paths = config.load()
+    info = lab.lock_info(paths)
+    if info is None:
+        out.say("the lab is unlocked")
+    else:
+        out.say("the lab is locked by run %s (%s)" % (info.get("runId"), "watcher running" if info.get("alive")
+                                                     else "its holder is gone"))
+    run_id = ns.run or launcher.live_run(paths)
+    if run_id is None:
+        out.say("no run is live")
+        return 0
+    try:
+        handle = launcher.attach(paths, run_id, lease=False)
+    except launcher.LaunchError as e:
+        out.say("run %s: %s" % (run_id, e))
+        return 0
+    try:
+        health = handle.client.health()
+        out.say("run %s: game pid %d, frame %s, owner %s, %s" % (run_id, handle.pid, health.get("frame"),
+                                                               health.get("owner"),
+                                                               "ready" if health.get("ready") else "not ready"))
+    finally:
+        handle.close()
+    return 0
+
+
+def cmd_watch(ns, out, stdin):
+    from . import watch
+    return watch.run(ns.run_dir)
+
+
+def _json_args(ns, stdin):
+    if ns.json_file is not None:
+        if ns.json_file == "-":
+            text = stdin.read()
+        else:
+            with open(ns.json_file, "r", encoding="utf-8-sig") as f:
+                text = f.read()
+    else:
+        text = ns.args if ns.args is not None else "{}"
+    value = json.loads(text)
+    if not isinstance(value, dict):
+        raise ValueError("the arguments must be a JSON object")
+    return value
+
+
+def cmd_call(ns, out, stdin):
+    try:
+        args = _json_args(ns, stdin)
+    except (ValueError, OSError) as e:
+        out.say("failed: the arguments aren't a JSON object: %s" % e)
+        return 2
+    paths = config.load()
+    handle = launcher.attach(paths, ns.run, lease=True)
+    try:
+        result = handle.client.call(ns.command, args, lease_id=handle.keeper.lease_id, timeout_ms=ns.timeout_ms)
+    finally:
+        handle.keeper.stop()
+    out.raw(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def cmd_events(ns, out, stdin):
+    paths = config.load()
+    handle = launcher.attach(paths, ns.run, lease=False)
+    try:
+        events, nxt, dropped = handle.client.events(after=ns.after, wait_ms=ns.wait)
+    finally:
+        handle.close()
+    for e in events:
+        out.raw(json.dumps(e, ensure_ascii=False))
+    out.say("next %d%s" % (nxt, ", %d dropped" % dropped if dropped else ""))
+    return 0
+
+
+def cmd_logs(ns, out, stdin):
+    paths = config.load()
+    handle = launcher.attach(paths, ns.run, lease=False)
+    try:
+        logs, nxt, dropped, summary = handle.client.logs(after=ns.after, min=ns.min, sig=ns.sig)
+    finally:
+        handle.close()
+    for rec in logs:
+        out.raw(json.dumps(rec, ensure_ascii=False))
+    out.say("next %d%s" % (nxt, ", %d dropped" % dropped if dropped else ""))
+    return 0
+
+
+def cmd_selftest(ns, out, stdin):
+    from . import selftest
+    paths = config.load()
+    return selftest.run(paths, ns.profile, out.say)
+
+
+def cmd_registry(ns, out, stdin):
+    paths = config.load()
+    run_dir = paths.lab_root / "runs" / ns.run
+    if not lab.RUN_ID_RE.fullmatch(ns.run) or not os.path.isdir(run_dir):
+        out.say("failed: no run %s" % ns.run)
+        return 2
+    result = baseline.registry_restore(paths, run_dir, dry_run=not ns.yes)
+    if result.get("error"):
+        out.say("failed: %s" % result["error"])
+        return 1
+    for op in result.get("ops", []):
+        out.say("%s %s" % ("restored" if ns.yes else "would restore", op.get("name") if isinstance(op, dict) else op))
+    for skipped in result.get("skipped", []):
+        out.say("skipped %s" % (skipped.get("name") if isinstance(skipped, dict) else skipped))
+    remaining = result.get("remaining", [])
+    if ns.yes:
+        out.say("applied; %s" % ("nothing remains" if not remaining else "still differs: " + ", ".join(map(str, remaining))))
+    else:
+        out.say("dry run only; rp registry restore %s --yes applies it" % ns.run)
+    return 0
+
+
+COMMANDS = {"lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
+            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "events": cmd_events, "logs": cmd_logs,
+            "selftest": cmd_selftest, "registry": cmd_registry}

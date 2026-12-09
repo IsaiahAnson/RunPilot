@@ -175,6 +175,7 @@ _INVALID_HANDLE = ctypes.c_void_p(-1).value
 _PROCESS_BASIC_INFORMATION = 0
 _PROCESS_COMMAND_LINE_INFORMATION = 60
 _AF_INET = 2
+_AF_INET6 = 23
 _TCP_TABLE_OWNER_PID_LISTENER = 3
 _ERROR_INSUFFICIENT_BUFFER = 122
 _TOKEN_QUERY = 0x0008
@@ -239,6 +240,11 @@ _proto(_u32, "GetWindowThreadProcessId", wintypes.DWORD, [wintypes.HWND, ctypes.
 _proto(_u32, "GetClipCursor", wintypes.BOOL, [ctypes.POINTER(wintypes.RECT)])
 _proto(_u32, "GetSystemMetrics", ctypes.c_int, [ctypes.c_int])
 _proto(_u32, "GetLastInputInfo", wintypes.BOOL, [ctypes.POINTER(_LASTINPUTINFO)])
+_proto(_u32, "ShowWindowAsync", wintypes.BOOL, [wintypes.HWND, ctypes.c_int])
+_proto(_u32, "IsWindow", wintypes.BOOL, [wintypes.HWND])
+_proto(_k32, "SetThreadExecutionState", wintypes.DWORD, [wintypes.DWORD])
+_shell32 = ctypes.WinDLL("shell32")
+_proto(_shell32, "SHQueryUserNotificationState", ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
 try:
     _proto(_u32, "SetThreadDpiAwarenessContext", ctypes.c_void_p, [ctypes.c_void_p])
     _HAS_DPI_CONTEXT = True
@@ -516,6 +522,86 @@ def listener_pid(port):
     if not _is_int(port) or not 0 < port < 65536:
         raise ValueError("not a TCP port: %r" % (port,))
     return _pick_listener(_tcp_listeners(), port)
+
+
+def _tcp6_listeners():
+    size = wintypes.DWORD(16384)
+    for _ in range(8):
+        buf = ctypes.create_string_buffer(size.value)
+        result = _iphlp.GetExtendedTcpTable(buf, ctypes.byref(size), False, _AF_INET6,
+                                            _TCP_TABLE_OWNER_PID_LISTENER, 0)
+        if result == 0:
+            break
+        if result != _ERROR_INSUFFICIENT_BUFFER:
+            raise ProcError("can't read the TCP6 table (error %d)" % result)
+    else:
+        raise ProcError("the TCP6 table kept growing while it was read")
+    count = struct.unpack_from("<I", buf, 0)[0]
+    rows = []
+    for i in range(count):   # MIB_TCP6ROW_OWNER_PID: local addr[16], scope, port, remote addr[16], scope, port, state, pid
+        off = 4 + 56 * i
+        addr = bytes(buf[off:off + 16])
+        port = struct.unpack_from("<I", buf, off + 20)[0]
+        pid = struct.unpack_from("<I", buf, off + 52)[0]
+        rows.append((socket.inet_ntop(socket.AF_INET6, addr), socket.ntohs(port & 0xFFFF), pid))
+    return rows
+
+
+def listeners(pid):
+    """Every TCP listener pid owns, IPv4 and IPv6, as (address, port)."""
+    if not _is_int(pid) or not 0 < pid <= 0xFFFFFFFF:
+        raise ValueError("not a process id: %r" % (pid,))
+    return sorted((addr, port) for addr, port, owner in _tcp_listeners() + _tcp6_listeners() if owner == pid)
+
+
+def foreground_hwnd():
+    """The foreground window's handle, or 0 when there is none."""
+    return _u32.GetForegroundWindow() or 0
+
+
+def window_pid(hwnd):
+    """The pid owning window hwnd, or 0."""
+    if not hwnd:
+        return 0
+    pid = wintypes.DWORD(0)
+    _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+_SW_MINIMIZE = 6
+_SW_SHOWNOACTIVATE = 4
+
+
+def demote_window(hwnd):
+    """Takes the foreground from hwnd without closing or hiding it: minimize, then show it again without
+    activating it, so the window keeps rendering and the next window in z-order gets the foreground."""
+    if not hwnd or not _u32.IsWindow(hwnd):
+        return False
+    _u32.ShowWindowAsync(hwnd, _SW_MINIMIZE)
+    _u32.ShowWindowAsync(hwnd, _SW_SHOWNOACTIVATE)
+    return True
+
+
+# SHQueryUserNotificationState: 2 busy (a full-screen app), 3 a Direct3D full-screen game, 4 presentation mode
+BUSY_NOTIFICATION_STATES = (2, 3, 4)
+
+
+def notification_state():
+    """The shell's user notification state (QUNS_*), or 0 when it can't be read."""
+    state = ctypes.c_int(0)
+    if _shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+        return 0
+    return state.value
+
+
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def keep_awake(on=True):
+    """Keeps the PC from sleeping while this thread asks (ES_CONTINUOUS | ES_SYSTEM_REQUIRED); on=False ends it."""
+    flags = _ES_CONTINUOUS | (_ES_SYSTEM_REQUIRED if on else 0)
+    return _k32.SetThreadExecutionState(flags) != 0
 
 
 def foreground_pid():

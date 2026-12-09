@@ -1,4 +1,4 @@
-# Builds the RunPilot plugin and the guard preloader and copies them to plugin\out\.
+# Builds the RunPilot plugin, the guard preloader and the selftest patcher and copies them to plugin\out\.
 # Usage: tools/build.ps1 [-Configuration Release]
 param([string]$Configuration = 'Release')
 
@@ -9,10 +9,12 @@ $out = Join-Path $root 'plugin\out'
 
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
-# Each project and the DLLs of it that go to plugin\out\: the plugin, and the guard preloader that lab profiles carry.
+# Each project and the DLLs of it that go to plugin\out\: the plugin, the guard preloader that lab profiles carry,
+# and the throwing patcher that only rp selftest's fail-dead case copies into a profile for one launch.
 $builds = [ordered]@{
-    'RunPilot'       = @('RunPilot.dll', 'RunPilot.Core.dll')
-    'RunPilot.Guard' = @('RunPilot.Guard.dll')
+    'RunPilot'          = @('RunPilot.dll', 'RunPilot.Core.dll')
+    'RunPilot.Guard'    = @('RunPilot.Guard.dll')
+    'RunPilot.SelfTest' = @('RunPilot.SelfTest.dll')
 }
 foreach ($name in $builds.Keys) {
     $project = Join-Path $root "plugin\$name\$name.csproj"
