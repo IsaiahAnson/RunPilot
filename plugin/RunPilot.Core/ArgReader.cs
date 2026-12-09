@@ -90,6 +90,33 @@ namespace RunPilot.Core
             throw Bad(name, want, v);
         }
 
+        /// <summary>An object, such as run.start's loadout, or null when not given.</summary>
+        public JsonObject Obj(string name, bool required = false)
+        {
+            const string want = "an object";
+            var v = Get(name, required, want);
+            if (v == null) return null;
+            if (v is JsonObject o) return o;
+            throw Bad(name, want, v);
+        }
+
+        /// <summary>A list of any values, such as act's steps, or null when not given.</summary>
+        public JsonArray Arr(string name, bool required = false)
+        {
+            const string want = "a list";
+            var v = Get(name, required, want);
+            if (v == null) return null;
+            if (v is JsonArray a) return a;
+            throw Bad(name, want, v);
+        }
+
+        /// <summary>The value as sent, for an arg that takes more than one type (spawn's around: a name or [x, y, z]).
+        /// The caller checks it. Null when not given.</summary>
+        public JsonValue Raw(string name, bool required = false)
+        {
+            return Get(name, required, "a value");
+        }
+
         /// <summary>Call after reading every arg the command takes: refuses any name no getter asked for.</summary>
         public void Done()
         {

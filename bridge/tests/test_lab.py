@@ -10,6 +10,7 @@ import unittest
 import warnings
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from runpilot import config, lab, procs
 from tests import fixtures
@@ -321,6 +322,48 @@ class LockTests(LabTestCase):
         with self.assertWarns(lab.LabWarning):
             with lab.Lock(self.P, RID):
                 pass
+        self.assertFalse(self.lockf.exists())
+
+    def test_lock_reclaim_race_leaves_one_holder(self):
+        # Two launches find the same stale lock. The one that deletes it second must not delete the fresh
+        # lock the other wrote meanwhile: only one of them may end up holding the lab.
+        self.write_lock(NO_SUCH_PID, created_of(os.getpid()))
+        a, b = lab.Lock(self.P, OTHER_RID), lab.Lock(self.P, RID)
+        real_unlink = lab._unlink
+        inner = {}
+
+        def unlink(path):
+            if Path(path) == self.lockf and "a" not in inner:
+                inner["a"] = None             # b is about to delete the stale lock: a gets there first
+                try:
+                    a.acquire()
+                    inner["a"] = "held"
+                except lab.LabError as e:
+                    inner["a"] = e
+            return real_unlink(path)
+
+        with mock.patch.object(lab, "_unlink", unlink), mock.patch.object(lab, "RECLAIM_WAIT_S", 0.2, create=True), \
+                warnings.catch_warnings():
+            warnings.simplefilter("ignore", lab.LabWarning)
+            b.acquire()
+        self.assertIsInstance(inner["a"], lab.LabError)
+        self.assertEqual(read_json(self.lockf)["runId"], RID)
+        self.assertTrue(b.release())
+
+    def test_lock_reclaim_guard_left_by_a_crash_goes_stale(self):
+        self.write_lock(NO_SUCH_PID, created_of(os.getpid()))
+        guard = self.lab / "lock.reclaim"
+        guard.write_bytes(b"")
+        with mock.patch.object(lab, "RECLAIM_WAIT_S", 0.2, create=True):
+            with self.assertRaises(lab.LabError) as cm:        # another launch is reclaiming: wait, then give up
+                lab.Lock(self.P, RID).acquire()
+            self.assertNotIsInstance(cm.exception, lab.LabLocked)
+            old = time.time() - 60
+            os.utime(guard, (old, old))                          # left by a launch that died mid-reclaim
+            with self.assertWarns(lab.LabWarning):
+                with lab.Lock(self.P, RID):
+                    self.assertEqual(read_json(self.lockf)["runId"], RID)
+        self.assertFalse(guard.exists())
         self.assertFalse(self.lockf.exists())
 
     def test_lock_handover_and_adopt(self):

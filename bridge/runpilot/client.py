@@ -4,6 +4,7 @@ Every request goes to 127.0.0.1 through an opener with no proxy, carries Host: 1
 token, and never an Origin or Sec-Fetch-* header. Every failure raises RunPilotError with the protocol's kind.
 """
 
+import http.client
 import json
 import socket
 import threading
@@ -64,6 +65,9 @@ class Client:
             raise RunPilotError("unavailable", None, "the game's API doesn't answer: %s" % e.reason, True) from e
         except (ConnectionError, OSError) as e:
             raise RunPilotError("unavailable", None, "the game's API doesn't answer: %s" % e, True) from e
+        except http.client.HTTPException as e:      # IncompleteRead: the game closed partway through an answer
+            raise RunPilotError("unavailable", None, "the game's API answer was cut off (%s)" % type(e).__name__,
+                                True) from e
         if raw and status == 200:
             return status, payload
         try:
@@ -219,6 +223,10 @@ class LeaseKeeper:
                 self.error = e
                 if not e.retryable:                      # the lease is gone: renewing it again can't help
                     return
+            except Exception as e:                       # anything else: keep it where callers look, and stop
+                self.error = RunPilotError("internal", None, "renewing the lease failed: %s: %s"
+                                           % (type(e).__name__, e), False)
+                return
 
     def stop(self, release=True):
         """Stops renewing; releases the lease unless release is False. A failed release is kept in error."""

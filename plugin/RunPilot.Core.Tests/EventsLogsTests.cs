@@ -275,6 +275,13 @@ namespace RunPilot.Core.Tests
                 "BepInEx.Logging.Logger", "HarmonyLib.Z", "MonoMod.Cil.ILContext", "Mono.Cecil.X", "Rewired.Player", "Zio.FileSystem",
                 "EntityStates.Treebot.X", "UnityEngine.Debug", "Mod.Hooks",
             }, plugins));
+            // A mod's own type in a game namespace (EntityStates.<Mod>.X) is still the mod's: the map, keyed by full
+            // type name, decides, so the vanilla types around it in the same namespaces aren't claimed.
+            Func<string, string> byType = t => t == "EntityStates.MyMod.FireBeam" ? "com.me.mymod" : t == "Other.Hooks" ? "com.other" : null;
+            Equal("attrib_mod_in_game_namespace", "com.me.mymod",
+                Attribution.Pick(new[] { "EntityStates.MyMod.FireBeam", "RoR2.EntityStateMachine", "Other.Hooks" }, byType));
+            Equal("attrib_vanilla_in_game_namespace", "com.other",
+                Attribution.Pick(new[] { "RoR2.EntityStateMachine", "EntityStates.Commando.FirePistol", "UnityEngine.Debug", "Other.Hooks" }, byType));
             Equal("attrib_null_frames", "com.example.mod", Attribution.Pick(new[] { null, "", "Mod.Hooks" }, plugins));
             Equal("attrib_no_frames", null, Attribution.Pick(new string[0], plugins));
         }

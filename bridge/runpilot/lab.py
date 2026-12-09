@@ -33,6 +33,8 @@ TEST_PROFILE_NAME = "RunPilot Test"
 MAX_RUNS = 20
 FRAMES_DAYS = 7
 LOCK_WRITE_GRACE_S = 10.0
+RECLAIM_WAIT_S = 2.0       # how long a launch waits while another reclaims a stale lock
+RECLAIM_STALE_S = 10.0     # a reclaim guard this old was left by a launch that died mid-reclaim
 PROFILE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 LABEL_RE = re.compile(r"[a-z0-9-]{0,24}")
 RUN_ID_RE = re.compile(r"\d{8}-\d{6}-[a-z0-9][a-z0-9-]{0,57}")
@@ -397,9 +399,10 @@ class Lock:
             raise LabLocked(record["runId"])
         else:
             why = "run %s's process %d is gone" % (record["runId"], record["pid"])
-        if _read_raw(self.path) != raw:
-            return                    # it changed while we looked: look again
-        _unlink(self.path)
+        with _reclaim_guard(self.paths, self.path):
+            if _read_raw(self.path) != raw:
+                return                # it changed while we looked (another launch reclaimed it): look again
+            _unlink(self.path)
         self.warning = "reclaimed a stale lab lock: " + why
         _warn(self.warning)
 
@@ -494,6 +497,32 @@ def _create_exclusive(path, record):
             os.unlink(path)
         raise
     os.close(fd)
+
+
+@contextlib.contextmanager
+def _reclaim_guard(paths, lock_path):
+    """Lets one launch at a time check and delete a stale lock. Without it, two launches that read the same
+    stale lock could both delete: the second delete would remove the fresh lock the first had just written,
+    and both would hold the lab."""
+    guard = lock_path.with_name(lock_path.name + ".reclaim")
+    config.assert_writable(paths, guard)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    deadline = time.monotonic() + RECLAIM_WAIT_S
+    while True:
+        try:
+            os.close(os.open(guard, flags))
+            break
+        except FileExistsError:
+            if _age_s(guard) > RECLAIM_STALE_S:        # left by a launch that died mid-reclaim
+                _unlink(guard)
+                continue
+            if time.monotonic() >= deadline:
+                raise LabError("another launch is reclaiming the lab lock; try again in a moment") from None
+            time.sleep(_RETRY_STEP_S)
+    try:
+        yield
+    finally:
+        _unlink(guard)
 
 
 def _read_raw(path):

@@ -126,6 +126,20 @@ namespace RunPilot.Core.Tests
             T.Check("args_bad_values", accepted.Count == 0, "accepted bad value #" + string.Join(", #", accepted));
             T.Check("args_required_missing", Throws<ApiException>(() => Args("{}").Str("master", required: true), e => ((JsonObject)e.Data).Str("arg") == "master"));
             T.Check("args_null_is_missing", Args("{\"count\":null}").Int("count", def: 9) == 9);
+
+            // Object, array and either-type args: act's steps, run.start's loadout and rules, spawn's around.
+            var nested = Args("{\"steps\":[{\"tap\":\"jump\"},{\"wait\":0.5}],\"loadout\":{\"skin\":1},\"around\":\"player\"}");
+            T.Check("args_obj_arr_raw",
+                nested.Arr("steps", required: true).Count == 2 && ((JsonObject)nested.Arr("steps")[0]).Str("tap") == "jump"
+                && nested.Obj("loadout").Has("skin") && nested.Raw("around") is JsonString
+                && !Throws<Exception>(() => nested.Done()));
+            var none = Args(null);
+            T.Check("args_obj_arr_raw_absent", none.Obj("rules") == null && none.Arr("steps") == null && none.Raw("around") == null
+                && !Throws<Exception>(() => none.Done()));
+            T.Check("args_obj_arr_wrong_type",
+                Throws<ApiException>(() => Args("{\"steps\":{\"tap\":\"jump\"}}").Arr("steps"), e => ((JsonObject)e.Data).Str("arg") == "steps")
+                && Throws<ApiException>(() => Args("{\"rules\":[1]}").Obj("rules"), e => ((JsonObject)e.Data).Str("arg") == "rules")
+                && Throws<ApiException>(() => Args("{}").Raw("around", required: true), e => ((JsonObject)e.Data).Str("arg") == "around"));
         }
 
         static ArgReader Args(string json) => new ArgReader(json == null ? null : (JsonObject)Json.Parse(json), "spawn");

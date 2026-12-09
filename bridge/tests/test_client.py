@@ -1,6 +1,8 @@
 """The bridge's API client and lease keeper, against the fake game (PROTOCOL sections 2-4 and 9)."""
 
 import json
+import re
+import socket
 import threading
 import time
 import unittest
@@ -284,3 +286,63 @@ class LeaseTests(ClientTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def cut_off_server(test):
+    """A server that answers 200 with a Content-Length it never sends, then closes: the game ending mid-answer."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    test.addCleanup(srv.close)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            with conn:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                head, _, body = data.partition(b"\r\n\r\n")
+                m = re.search(rb"(?i)content-length:\s*(\d+)", head)
+                while m and len(body) < int(m.group(1)):
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    body += chunk
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{\"ok\":")
+                conn.shutdown(socket.SHUT_WR)      # a clean close (FIN), not a reset
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+class CutOffTests(unittest.TestCase):
+    def test_cut_off_answer_is_unavailable(self):
+        # The game can end partway through an answer: that is "unavailable", like a refused connection.
+        c = client.Client(cut_off_server(self), TOKEN, timeout_s=5)
+        with self.assertRaises(client.RunPilotError) as cm:
+            c.lease("acquire")
+        self.assertEqual((cm.exception.kind, cm.exception.retryable), ("unavailable", True))
+
+    def test_lease_keeper_keeps_an_unexpected_renew_failure(self):
+        class Odd:
+            def lease(self, op, owner="rp", lease_id=None):
+                if op == "renew":
+                    raise ValueError("not an envelope")
+                return {"lease": {"id": "L1"}}
+
+        keeper = client.LeaseKeeper(Odd(), "rp", period_s=0.05)
+        keeper.start()
+        deadline = time.monotonic() + 3
+        while keeper.error is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsInstance(keeper.error, client.RunPilotError)
+        self.assertEqual(keeper.error.kind, "internal")
+        self.assertIn("ValueError", str(keeper.error))
+        keeper.stop()

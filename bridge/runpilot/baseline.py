@@ -291,9 +291,12 @@ def _regwatch(paths, run_dir, args, result, key):
     proc = procs.open_process(pid)
     if proc is not None:
         with proc:
-            if os.path.normcase(proc.image_path()) == os.path.normcase(str(paths.python_exe)):
-                if not proc.wait(REGWATCH_WAIT_MS):
-                    raise BaselineError("regwatch didn't finish %s in %d s" % (result, REGWATCH_WAIT_MS // 1000))
+            try:
+                ours = os.path.normcase(proc.image_path()) == os.path.normcase(str(paths.python_exe))
+            except procs.ProcError:
+                ours = True              # mid-exit, its image path can't be read for a moment: wait for it
+            if ours and not proc.wait(REGWATCH_WAIT_MS):
+                raise BaselineError("regwatch didn't finish %s in %d s" % (result, REGWATCH_WAIT_MS // 1000))
     data = jsonio.read(out)
     if data is None:
         raise BaselineError("regwatch wrote no %s" % result)

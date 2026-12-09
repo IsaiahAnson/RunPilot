@@ -204,6 +204,37 @@ class WmiWaitTests(unittest.TestCase):
                 baseline.registry_restore(paths, run, key=key)
 
 
+    def test_wmi_child_exiting_when_checked(self):
+        # The child can be mid-exit when its image path is read: wait for it and read its result.
+        root, paths = world(self)
+        run = new_run(paths, "20261209-101600-x")
+        key = TEST_ROOT + "exiting"
+        waits = []
+
+        class Exiting:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def image_path(self):
+                raise procs.ProcError("can't read the image path of process 4242 (Windows error 5)")
+
+            def wait(self, ms):
+                waits.append(ms)
+                return True
+
+        def fake_wmi(argv, cwd, hidden=True):
+            jsonio.write_atomic(Path(argv[argv.index("snapshot") + 1]), dict(SNAP, key=key))
+            return 4242
+
+        with mock.patch.object(procs, "wmi_create", fake_wmi), \
+                mock.patch.object(procs, "open_process", lambda pid: Exiting()):
+            self.assertEqual(baseline.registry_snapshot(paths, run, key=key), dict(SNAP, key=key))
+        self.assertEqual(len(waits), 1)
+
+
 class RegistryTests(unittest.TestCase):
     """reg.exe and regwatch on keys of their own under HKCU\\Software\\RunPilotTest, all through WMI."""
 

@@ -177,6 +177,18 @@ class HandleTests(unittest.TestCase):
         self.assertTrue(self.h.terminate(e))
         self.assertTrue(self.h.wait(2000))
 
+    def test_terminate_of_an_exiting_process_is_already_gone(self):
+        # A process being torn down can't be read for a moment while wait(0) still says it runs:
+        # terminate reports it as already gone, not as a mismatch.
+        e = self.h.expect(run_id=self.marker)
+
+        def exiting(handle, expect):
+            self.child.kill()
+            raise procs.ProcError("can't read the image path of process %d (Windows error 5)" % handle.pid)
+        with mock.patch.object(procs.ProcHandle, "_check", exiting):
+            self.assertFalse(self.h.terminate(e))
+        self.assertTrue(self.h.wait(0))
+
     def test_cmdline_falls_back_to_cim(self):
         scripts = []
 

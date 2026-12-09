@@ -28,9 +28,15 @@ class ProcError(Exception):
     """A PowerShell, WMI or process step failed, or a process isn't the one expected."""
 
 
+class ProcMismatch(ProcError):
+    """The process could be read, and it isn't the one expected."""
+
+
 ProcEntry = namedtuple("ProcEntry", "pid ppid exe")
 
 STEAM_EXE = "steam.exe"
+# A process being torn down can't be read for up to about a second while wait(0) still says it runs.
+EXITING_WAIT_MS = 2000
 GAME_EXE = "Risk of Rain 2.exe"
 
 
@@ -388,13 +394,13 @@ class ProcHandle:
 
     def _check(self, expect):
         if os.path.normcase(self.image_path()) != os.path.normcase(expect.image):
-            raise ProcError("process %d runs another program than the one recorded" % self.pid)
+            raise ProcMismatch("process %d runs another program than the one recorded" % self.pid)
         if self.created() != expect.created:
-            raise ProcError("process %d started at another time than the one recorded: its pid was reused" % self.pid)
+            raise ProcMismatch("process %d started at another time than the one recorded: its pid was reused" % self.pid)
         if expect.run_id is not None and not _has_run_id(self.cmdline(), expect.run_id):
-            raise ProcError("process %d doesn't carry run %s" % (self.pid, expect.run_id))
+            raise ProcMismatch("process %d doesn't carry run %s" % (self.pid, expect.run_id))
         if expect.parent_pid is not None and self.parent_pid() != expect.parent_pid:
-            raise ProcError("process %d has another parent than the one recorded" % self.pid)
+            raise ProcMismatch("process %d has another parent than the one recorded" % self.pid)
 
     def terminate(self, expect, code=1):
         """End the process if it is still the one in expect. True if it ended it, False if it had already
@@ -406,7 +412,13 @@ class ProcHandle:
         handle = self._live()
         if self.wait(0):
             return False
-        self._check(expect)
+        try:
+            self._check(expect)
+        except ProcError as e:
+            # Mid-exit, its details can't be read (or read empty) while wait(0) still says it runs: that's gone.
+            if self.wait(0 if isinstance(e, ProcMismatch) else EXITING_WAIT_MS):
+                return False
+            raise
         if not _k32.TerminateProcess(handle, code):
             error = _win_error("can't end process %d" % self.pid)
             if self.wait(0):
