@@ -480,6 +480,12 @@ def _watch_in_process(paths, run_dir, lock, reason):
     raise LaunchError(failure_text(reason, _read(Path(run_dir) / "stop.json"), Path(run_dir).name))
 
 
+# After a failed run Steam can still write to the cloud copy, so the watcher checks the saves again once Steam
+# has been quiet for QUIET_S. Until then the first check isn't the last word.
+SETTLE_PENDING = ("The check after Steam settles is still to come (about %d minutes after Steam goes quiet); "
+                  "rp status shows it." % (QUIET_S // 60))
+
+
 def failure_text(reason, stop, run_id):
     diff = stop.get("diff") if isinstance(stop, dict) else None
     if not isinstance(diff, dict):
@@ -596,7 +602,10 @@ def _fail_started(paths, s, error):
         stop = _read(stop_path)
         if not isinstance(stop, dict):
             stop = collect(paths, s.run_id, failure=reason)
-    raise LaunchError(failure_text(stop.get("failure") or reason, stop, s.run_id))
+    text = failure_text(stop.get("failure") or reason, stop, s.run_id)
+    if _watcher_alive(paths, s.run_id) and not isinstance(stop.get("diffAfterSettle"), dict):
+        text += "\n" + SETTLE_PENDING
+    raise LaunchError(text)
 
 
 # ---- attach ----------------------------------------------------------------------------------------------
@@ -711,24 +720,31 @@ def _watcher_alive(paths, run_id):
 
 
 def stop(paths, handle, yes=False):
-    """Ends the run. A Steam cloud change found first (without yes) pauses and holds the run instead and
-    returns {steam_changed, paused, held}. Otherwise quits, waits for stop.json and returns it."""
+    """Ends the run. A Steam cloud change found first pauses and holds the run instead and returns
+    {steam_changed, paused, held}. Otherwise quits, waits for stop.json and returns it. yes answers a hold: it
+    skips the Steam check only for a run that is already held (held.json exists). On a run nobody held, the
+    check still runs first, because once the game exits Steam uploads a changed cloud file to every device."""
     run_dir, run_id = handle.run_dir, handle.run_id
-    if not yes and handle.keeper is not None and not handle.proc.wait(0):
+    answered = yes and isinstance(_read(run_dir / "held.json"), dict)
+    if not answered and not handle.proc.wait(0):
         try:
             changed, check_error = baseline.steam_check(paths, run_dir), None
         except Exception as e:                            # an unknown result holds, as for the registry check
             changed, check_error = [], "%s: %s" % (type(e).__name__, e)
         if changed or check_error:
-            lease_id = handle.keeper.lease_id
-            _pause_call(handle, "input.release", {}, lease_id)
-            paused = _pause_call(handle, "time.scale", {"value": 0}, lease_id)
-            held = {"leaseId": lease_id, "owner": handle.keeper.owner, "steamChanged": changed,
-                    "since": _iso(_clock().time())}
+            keeper = handle.keeper                        # None with yes: no lease of ours, so nothing can pause it
+            lease_id = keeper.lease_id if keeper is not None else None
+            paused = False
+            if lease_id is not None:
+                _pause_call(handle, "input.release", {}, lease_id)
+                paused = _pause_call(handle, "time.scale", {"value": 0}, lease_id)
+            held = {"leaseId": lease_id, "owner": keeper.owner if keeper is not None else None,
+                    "steamChanged": changed, "since": _iso(_clock().time())}
             if check_error:
                 held["steamCheckError"] = check_error
             _write(paths, run_dir / "held.json", held)
-            handle.keeper.stop(release=False)
+            if keeper is not None:
+                keeper.stop(release=False)
             result = {"steam_changed": changed, "paused": paused, "held": True}
             if check_error:
                 result["steam_error"] = check_error
@@ -810,6 +826,66 @@ def unchanged(diff):
     return (isinstance(diff, dict) and "error" not in diff and not diff.get("changed") and not diff.get("added")
             and not diff.get("removed") and not diff.get("steam") and not diff.get("guard")
             and baseline.registry_unchanged(diff.get("registry")))
+
+
+def _last_collected(paths):
+    for run_dir in reversed(_run_dirs(paths)):
+        if isinstance(_read(run_dir / "stop.json"), dict):
+            return run_dir.name
+    return None
+
+
+def ended_report(paths, run_id=None):
+    """(text, ok) for a run that has been collected, the newest one when run_id is None; None when there is no
+    such run. text names the exit, any failure, the save check and, after a failure, the check made once Steam
+    had settled: its result, or that it is still to come, or that it never ran. ok is True only when every
+    check that should have run did and found nothing changed. A run that ended by itself (a crash, the orphan
+    exit, a closed window) is collected by the watcher with nobody watching the output; this is how its verdict
+    still reaches him."""
+    if run_id is None:
+        run_id = _last_collected(paths)
+        if run_id is None:
+            return None
+    try:
+        run_dir = _run_dir(paths, run_id)
+    except LaunchError:
+        return None
+    stop = _read(run_dir / "stop.json")
+    if not isinstance(stop, dict):
+        return None
+    ended = stop.get("exit")
+    why = ended.get("reason") if isinstance(ended, dict) else ended
+    head = "run %s ended%s" % (run_id, ": %s" % why if why else "")
+    if stop.get("failure"):
+        head += " (%s)" % stop["failure"]
+    text, ok = failure_text(head, stop, run_id), unchanged(stop.get("diff"))
+    settle = stop.get("diffAfterSettle")
+    if isinstance(settle, dict):
+        if "error" in settle:
+            text, ok = "%s\nAfter Steam settled: %s" % (text, settle["error"]), False
+        elif unchanged(settle):
+            text += "\nAfter Steam settled: still nothing changed."
+        else:
+            text, ok = "%s\nAfter Steam settled: %s" % (text, baseline.describe(settle, run_id)), False
+    elif stop.get("failure"):
+        if _watcher_alive(paths, run_id):
+            text += "\n" + SETTLE_PENDING
+        else:
+            text += "\nThe check after Steam settles never ran: the watcher ended first. rp doctor checks the saves now."
+        ok = False
+    return text, ok
+
+
+def settle_warning(paths):
+    """Text when the newest collected run's check after Steam settled found a change, else None. The next launch
+    takes a fresh baseline, so without this line that change would pass unseen."""
+    run_id = _last_collected(paths)
+    if run_id is None:
+        return None
+    settle = (_read(_run_dir(paths, run_id) / "stop.json") or {}).get("diffAfterSettle")
+    if not isinstance(settle, dict) or "error" in settle or unchanged(settle):
+        return None
+    return "after run %s ended and Steam settled: %s" % (run_id, baseline.describe(settle, run_id))
 
 
 def mark_keep(paths, run_dir):

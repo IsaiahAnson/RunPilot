@@ -72,7 +72,8 @@ def _parser():
 
     s = sub.add_parser("stop", help="stop [<run>] [--yes]: quit the run and check the saves")
     s.add_argument("run", nargs="?")
-    s.add_argument("--yes", action="store_true", help="end a run held for your decision")
+    s.add_argument("--yes", action="store_true",
+                   help="end a run held for your decision (on a run that isn't held, the Steam check still runs first)")
 
     s = sub.add_parser("status", help="status [<run>]: the lab lock, the run and its health")
     s.add_argument("run", nargs="?")
@@ -241,6 +242,9 @@ def cmd_doctor(ns, out, stdin):
 
 def cmd_launch(ns, out, stdin):
     paths = config.load()
+    warning = launcher.settle_warning(paths)
+    if warning is not None:
+        out.say(warning)                     # this launch takes a fresh baseline, so say it before it is gone
     out.say("checking the PC and starting profile %s" % ns.profile)
     handle = launcher.launch(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes)
     try:
@@ -258,7 +262,14 @@ def cmd_stop(ns, out, stdin):
     except launcher.LaunchError:
         run_id = ns.run or launcher.live_run(paths)
         if run_id is None or not launcher.orphaned_run(paths, run_id):
-            raise
+            # The run ended by itself and the watcher collected it (a crash, the orphan exit, a closed window):
+            # nobody was reading then, so its save check is printed now. With no run named and none live, it is
+            # the newest ended run's.
+            report = launcher.ended_report(paths, run_id)
+            if report is None:
+                raise
+            out.say(report[0])
+            return 0 if report[1] else 1
         out.say("run %s's watcher and game are both gone; collecting it" % run_id)
         result = launcher.collect(paths, run_id, failure="the watcher and the game were gone")
         out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
@@ -290,13 +301,16 @@ def cmd_status(ns, out, stdin):
         out.say("the lab is locked by run %s (%s)" % (info.get("runId"), "watcher running" if info.get("alive")
                                                      else "its holder is gone"))
     run_id = ns.run or launcher.live_run(paths)
+    report = launcher.ended_report(paths, run_id)       # the named or locked run's, else the newest ended run's
     if run_id is None:
         out.say("no run is live")
+        if report is not None:
+            out.say(report[0])
         return 0
     try:
         handle = launcher.attach(paths, run_id, lease=False)
     except launcher.LaunchError as e:
-        out.say("run %s: %s" % (run_id, e))
+        out.say(report[0] if report is not None else "run %s: %s" % (run_id, e))
         return 0
     try:
         health = handle.client.health()

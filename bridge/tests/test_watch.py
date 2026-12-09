@@ -269,6 +269,9 @@ class RunTests(HostTestCase):
             self.launch()
         self.assertIn("the guard didn't run", str(cm.exception))
         self.assertIn("BepInEx started from the lab profile", str(cm.exception))
+        # saves-files-3: the first save check isn't the last word after a failed launch
+        self.assertIn("The check after Steam settles is still to come", str(cm.exception))
+        self.assertIn("rp status shows it", str(cm.exception))
 
     def test_guard_unfinished(self):
         self.script.finished = False

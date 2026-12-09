@@ -383,6 +383,35 @@ class AttachStopTests(HostTestCase):
         self.assertIsNone(lab.lock_info(self.P))
 
 
+    # M2 review (saves-files-4): --yes answers a hold. On a run nobody held it must not skip the Steam check.
+    def test_yes_on_a_run_that_isnt_held_still_checks_steam_first(self):
+        handle = self.launch()
+        handle.close()                                              # the launch's own lease is gone
+        self.change_remote()
+        yes = launcher.attach(self.P, handle.run_id, lease=False)
+        result = launcher.stop(self.P, yes, yes=True)
+        self.assertTrue(result.get("held"), result)
+        self.assertTrue(result["steam_changed"])
+        self.assertFalse(result["paused"], "no lease, so nothing could pause it")
+        self.assertFalse(self.api.quit_requested)
+        self.assertEqual(self.fake.terminated, [])
+        self.assertIsNone(jsonio.read(handle.run_dir / "held.json")["leaseId"])
+        self.clock.advance(5)                                       # the watcher has no lease to renew, and says nothing
+        self.assertNotIn("renew_failed", self.kinds(handle.run_dir))
+        again = launcher.attach(self.P, handle.run_id, lease=False)
+        result = launcher.stop(self.P, again, yes=True)             # now it answers the hold
+        self.assertEqual(result["exit"]["reason"], "quit-requested")
+        self.assertIsNone(lab.lock_info(self.P))
+
+    def test_yes_on_a_run_that_isnt_held_quits_when_steam_is_unchanged(self):
+        handle = self.launch()
+        handle.close()
+        yes = launcher.attach(self.P, handle.run_id, lease=False)
+        result = launcher.stop(self.P, yes, yes=True)
+        self.assertEqual(result["exit"]["reason"], "quit-requested")
+        self.assertFalse((handle.run_dir / "held.json").exists())
+
+
 class CollectTests(HostTestCase):
     def dead_run(self):
         run_dir = self.new_run()
@@ -397,6 +426,86 @@ class CollectTests(HostTestCase):
         self.assertEqual(result["exit"], "gone")
         self.assertTrue(self.verify.called)
         self.assertEqual(jsonio.read(run_dir / "stop.json")["exit"], "gone")
+
+    # M2 review (saves-files-2 and -3): the save check of a run that ended by itself, and the check after Steam
+    # settled, must reach him.
+    CLEAN = {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
+             "registry": {"changed": [], "added": [], "removed": [], "lastWriteChanged": False,
+                          "unityKeyAppeared": False, "deviceId": "unchanged"}}
+
+    def collected_run(self, **stop):
+        run_dir = self.dead_run()
+        record = {"runId": run_dir.name, "exit": {"reason": "orphan", "code": 0}, "diff": dict(self.CLEAN)}
+        record.update(stop)
+        jsonio.write_atomic(run_dir / "stop.json", record)
+        return run_dir
+
+    def test_ended_report_gives_the_save_check_of_a_run_that_ended_by_itself(self):
+        run_dir = self.collected_run()
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertTrue(ok)
+        self.assertIn("run %s ended: orphan" % run_dir.name, text)
+        self.assertIn(baseline.UNCHANGED, text)
+
+    def test_ended_report_names_a_change_and_isnt_ok(self):
+        run_dir = self.collected_run(exit="gone", failure="the game ended without an exit record (a crash or a kill)",
+                                     diff=dict(self.CLEAN, changed=["cloud/UserProfiles/x.xml"]))
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertFalse(ok)
+        self.assertIn("ended: gone", text)
+        self.assertIn("a crash or a kill", text)
+        self.assertIn("Changed: cloud/UserProfiles/x.xml", text)
+
+    def test_ended_report_shows_a_change_found_after_steam_settled(self):
+        run_dir = self.collected_run(failure="the guard didn't run",
+                                     diffAfterSettle=dict(self.CLEAN, steam=["remote/UserProfiles/x.xml"]))
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertFalse(ok, "the first check was clean, the one after settling wasn't")
+        self.assertIn(baseline.UNCHANGED, text)
+        self.assertIn("After Steam settled", text)
+        self.assertIn("Steam cloud file changed: remote/UserProfiles/x.xml", text)
+
+    def test_ended_report_says_the_settle_check_passed_or_failed(self):
+        run_dir = self.collected_run(failure="the guard didn't run", diffAfterSettle=dict(self.CLEAN))
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertTrue(ok)
+        self.assertIn("After Steam settled: still nothing changed", text)
+        run_dir = self.collected_run(failure="the guard didn't run", diffAfterSettle={"error": "the settle check didn't run: X"})
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertFalse(ok)
+        self.assertIn("the settle check didn't run: X", text)
+
+    def test_ended_report_says_when_the_settle_check_is_still_to_come(self):
+        run_dir = self.collected_run(failure="the guard didn't run")
+        with mock.patch.object(launcher, "_watcher_alive", lambda paths, run_id: True):
+            text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertIn("still to come", text)
+        self.assertFalse(ok, "not proven until the settle check has run")
+        text, ok = launcher.ended_report(self.P, run_dir.name)       # its watcher is gone: the check never ran
+        self.assertIn("never ran", text)
+        self.assertFalse(ok)
+
+    def test_ended_report_without_a_run_id_is_the_newest_collected_run(self):
+        self.assertIsNone(launcher.ended_report(self.P))
+        first = self.collected_run()
+        self.clock.advance(2)
+        second = self.collected_run()
+        self.clock.advance(2)
+        self.dead_run()                                              # newer, but never collected
+        self.assertNotEqual(first.name, second.name)
+        text, _ = launcher.ended_report(self.P)
+        self.assertIn("run %s ended" % second.name, text)
+        self.assertIsNone(launcher.ended_report(self.P, "20200101-000000-none"))
+
+    def test_settle_warning_only_for_a_change_after_settling(self):
+        self.assertIsNone(launcher.settle_warning(self.P))
+        self.collected_run(failure="x", diffAfterSettle=dict(self.CLEAN))
+        self.assertIsNone(launcher.settle_warning(self.P))
+        self.clock.advance(2)
+        run_dir = self.collected_run(failure="x", diffAfterSettle=dict(self.CLEAN, changed=["remote/a"]))
+        warning = launcher.settle_warning(self.P)
+        self.assertIn(run_dir.name, warning)
+        self.assertIn("Changed: remote/a", warning)
 
     def test_ended_names_the_exit(self):                                  # review #9
         self.assertEqual(str(launcher._Ended({"exit": {"reason": "orphan", "code": 0}})), "the run ended: orphan")

@@ -723,7 +723,8 @@ class Run:
             return
         held = self._read("held.json")
         now = self.clock.monotonic()
-        if isinstance(held, dict) and now >= self._next_renew:
+        # a hold made without a lease (rp stop --yes on a run nobody held) has nothing to renew
+        if isinstance(held, dict) and held.get("leaseId") is not None and now >= self._next_renew:
             self._next_renew = now + RENEW_EVERY_S
             self._renew(held)
 

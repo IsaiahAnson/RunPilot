@@ -118,8 +118,12 @@ class StopTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.handle = mock.Mock(run_id="20261209-101500-smoke")
 
-    def stop_with(self, result=None, attach_error=None, orphaned=False, collected=None):
+    def stop_with(self, result=None, attach_error=None, orphaned=False, collected=None, report=None, argv=None):
         calls = {}
+
+        def ended_report(paths, run_id=None):
+            calls["report"] = run_id
+            return report
 
         def attach(paths, run_id=None, lease=True):
             if attach_error:
@@ -134,9 +138,60 @@ class StopTests(unittest.TestCase):
         with mock.patch.object(launcher, "attach", attach), \
                 mock.patch.object(launcher, "stop", lambda paths, handle, yes=False: result), \
                 mock.patch.object(launcher, "orphaned_run", lambda paths, run_id: orphaned), \
+                mock.patch.object(launcher, "live_run", lambda paths: None), \
+                mock.patch.object(launcher, "ended_report", ended_report), \
                 mock.patch.object(launcher, "collect", collect):
-            code = cli.main(["stop", "20261209-101500-smoke"], out=out)
+            code = cli.main(argv or ["stop", "20261209-101500-smoke"], out=out)
         return code, out.getvalue(), calls
+
+    # M2 review (saves-files-2): a run that ended by itself was collected with nobody reading the output.
+    def test_stop_on_a_run_that_ended_by_itself_prints_its_save_check(self):
+        code, text, calls = self.stop_with(attach_error="run 20261209-101500-smoke's game isn't running",
+                                           report=("run 20261209-101500-smoke ended: orphan. Your saves and "
+                                                   "settings didn't change", True))
+        self.assertEqual(code, 0)
+        self.assertEqual(calls["report"], "20261209-101500-smoke")
+        self.assertIn("ended: orphan. Your saves and settings didn't change", text)
+        self.assertNotIn("isn't running", text)
+
+    def test_stop_on_an_ended_run_whose_saves_changed_exits_1(self):
+        code, text, _ = self.stop_with(attach_error="run 20261209-101500-smoke's game isn't running",
+                                       report=("run 20261209-101500-smoke ended: gone. Your saves and settings "
+                                               "changed:\n- Changed: x", False))
+        self.assertEqual(code, 1)
+        self.assertIn("- Changed: x", text)
+
+    def test_status_shows_the_newest_ended_runs_checks_when_nothing_is_live(self):     # saves-files-3
+        out = io.StringIO()
+        report = ("run 20261209-101500-smoke ended: gone (the guard didn't run). Your saves and settings didn't "
+                  "change\nAfter Steam settled: Your saves and settings changed:\n- Changed: remote/a", False)
+        with mock.patch.object(cli.lab, "lock_info", lambda paths: None), \
+                mock.patch.object(launcher, "live_run", lambda paths: None), \
+                mock.patch.object(launcher, "ended_report", lambda paths, run_id=None: report):
+            code = cli.main(["status"], out=out)
+        self.assertEqual(code, 0)
+        self.assertIn("no run is live", out.getvalue())
+        self.assertIn("After Steam settled: Your saves and settings changed:", out.getvalue())
+        self.assertIn("- Changed: remote/a", out.getvalue())
+
+    def test_launch_says_first_what_changed_after_the_last_run_settled(self):
+        out = io.StringIO()
+        handle = mock.Mock(run_id="20261209-111500-smoke", pid=77)
+        with mock.patch.object(launcher, "settle_warning", lambda paths: "after run X ended and Steam settled: "
+                               "Your saves and settings changed:\n- Changed: remote/a"), \
+                mock.patch.object(launcher, "launch", lambda paths, profile, **kw: handle):
+            code = cli.main(["launch", "smoke", "--reason", "test"], out=out)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(code, 0)
+        self.assertIn("after run X ended and Steam settled", lines[0])
+        self.assertTrue(any("checking the PC" in line for line in lines[1:]), lines)
+
+    def test_stop_without_a_run_reports_the_newest_ended_run(self):
+        code, text, calls = self.stop_with(attach_error="no run is live", argv=["stop"],
+                                           report=("run 20261209-101500-smoke ended: quit-intercepted. ok", True))
+        self.assertEqual(code, 0)
+        self.assertIsNone(calls["report"])
+        self.assertIn("ended: quit-intercepted", text)
 
     def test_held_by_a_failed_steam_check_says_so(self):
         code, text, _ = self.stop_with({"held": True, "paused": False, "steam_changed": [],
