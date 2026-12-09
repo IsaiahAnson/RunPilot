@@ -1,0 +1,19 @@
+name: Idea or change
+description: Something new, or a change to how it works
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: One line that says how we'll know it works.

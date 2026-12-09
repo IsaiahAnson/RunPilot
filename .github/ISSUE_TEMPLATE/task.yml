@@ -1,0 +1,17 @@
+name: Task
+description: Testing, setup or upkeep
+labels: ["task"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What needs doing
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: One line that says how we'll know it's finished.
+    validations:
+      required: true
