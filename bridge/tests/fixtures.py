@@ -396,3 +396,40 @@ def make_build_dir(root):
     for name, data in BUILD_FILES.items():
         put(build / name, data)
     return build
+
+
+# --- Task 11: the save set around a make_world tree ---------------------------------------------------------
+
+EMPTY_CHECK = {"changed": [], "added": [], "removed": [], "lastWriteChanged": False, "deviceId": "unchanged",
+               "unityKeyAppeared": False,
+               "early": {"changed": [], "added": [], "removed": [], "lastWriteChanged": False}}
+EMPTY_DIFF = {"changed": [], "added": [], "removed": [], "steam": [], "registry": EMPTY_CHECK, "guard": []}
+
+
+def remotecache_text(remote_dir, change=417):
+    """A remotecache.vdf shaped like Steam's for the files under remote_dir: tabs, LF line ends, a SHA-1 per file."""
+    lines = ['"632360"', "{", '\t"ChangeNumber"\t\t"%d"' % change, '\t"OSType"\t\t"0"']
+    for path in sorted(p for p in Path(remote_dir).rglob("*") if p.is_file()):
+        data = path.read_bytes()
+        lines += ['\t"%s"' % path.relative_to(remote_dir).as_posix(), "\t{",
+                  '\t\t"root"\t\t"0"', '\t\t"size"\t\t"%d"' % len(data), '\t\t"localtime"\t\t"1765000000"',
+                  '\t\t"time"\t\t"1765000000"', '\t\t"remotetime"\t\t"1765000000"',
+                  '\t\t"sha"\t\t"%s"' % hashlib.sha1(data).hexdigest(), '\t\t"syncstate"\t\t"1"',
+                  '\t\t"persiststate"\t\t"0"', '\t\t"platformstosync2"\t\t"-1"', "\t}"]
+    return "\n".join(lines + ["}"]) + "\n"
+
+
+def make_saves(paths):
+    """Adds the rest of the save set to a make_world tree: Steam's remote cache and stats, the run history,
+    LocalLow and the game's own top-level files, plus a file in a subfolder of each top-only folder."""
+    put(paths.app_user_dir / "remotecache.vdf", remotecache_text(paths.remote_dir).encode("utf-8"))
+    put(paths.run_history_dir / "run-a.xml", b"<RunReport>a</RunReport>\r\n")
+    put(paths.run_history_dir / "run-b.xml", b"<RunReport>b</RunReport>\r\n")
+    put(paths.locallow / "Player.log", b"Initialize engine version\r\n")
+    put(paths.locallow / "ProperSave" / "save.json", b'{"stage": 3}')
+    put(paths.stats_bin, b"\x00\x01stats")
+    put(paths.game_dir / "UnityPlayer.dll", b"MZ unity")
+    put(paths.game_dir / "BepInEx" / "core" / "BepInEx.dll", b"MZ bepinex")
+    data = paths.game_dir / (config.GAME_NAME + "_Data")
+    put(data / "globalgamemanagers", b"unity data")
+    put(data / "Managed" / "RoR2.dll", b"MZ ror2")
