@@ -146,6 +146,13 @@ namespace RunPilot.Core
                 "arg '" + name + "' for " + command + " must be " + want + "; got " + shown, data: Data(name, want));
         }
 
+        /// <summary>An InvalidRequest for an arg that parsed but breaks a rule across args (spawn's at with around),
+        /// with the same {arg, want} data as the getters' errors.</summary>
+        public static ApiException Invalid(string arg, string want, string why = null)
+        {
+            return new ApiException(ErrorKind.InvalidRequest, (why != null ? why + "; " : "") + "arg '" + arg + "' must be " + want, data: Data(arg, want));
+        }
+
         static JsonObject Data(string arg, string want)
         {
             var data = new JsonObject();

@@ -103,6 +103,12 @@ namespace RunPilot
             catch (Exception e) { failed.Add(row.Name + " (" + e.Message + ")"); }
         }
 
+        /// <summary>player.respawn emits player.respawned itself, so the body start after it isn't reported again.</summary>
+        internal static void ForgetDeath()
+        {
+            playerDied = false;
+        }
+
         internal static void Warn(string source, Exception e)
         {
             lock (warnGate)
@@ -158,6 +164,8 @@ namespace RunPilot
             lastItems.Clear();
             playerDied = false;
             SpawnGroups.Clear();
+            Spawner.Reset();
+            God.Reset();
             string seed = run != null ? run.seed.ToString(CultureInfo.InvariantCulture) : null;
             Events.Emit("run.start", w => { w.Name("seed"); w.Value(seed); });
         }

@@ -77,6 +77,34 @@ namespace RunPilot.Core.Tests
             T.Equal("members_objective_trackers_type", "System.Collections.Generic.List`1<RoR2.UI.ObjectivePanelController/ObjectiveTracker>",
                 MemberType(PluginRows.ObjectiveTrackers));
 
+            // Task 19: run start, setup commands, levels and god mode.
+            var task19 = new[]
+            {
+                PluginRows.MasterGodMode, PluginRows.MasterUpdateBodyGodMode, PluginRows.MasterAiComponents, PluginRows.MasterMoney,
+                PluginRows.MasterLoadout, PluginRows.MasterRespawn,
+                PluginRows.InventorySetEquipment, PluginRows.InventoryGivePermanent, PluginRows.InventoryRemovePermanent,
+                PluginRows.InventoryCountEffective, PluginRows.InventoryCountPermanent,
+                PluginRows.SummonMasterPrefab, PluginRows.SummonPosition, PluginRows.SummonRotation, PluginRows.SummonTeam,
+                PluginRows.SummonIgnoreLimit, PluginRows.SummonAmbientLevel, PluginRows.SummonPerform, PluginRows.FindMasterPrefab,
+                PluginRows.RunStartGlobal, PluginRows.PreGameInstance, PluginRows.PreGameRunSeed,
+                PluginRows.VoteFindForUser, PluginRows.VoteSetVote,
+                PluginRows.ProfileCopyLoadout, PluginRows.ProfileSetLoadout, PluginRows.UserNetworkLoadout, PluginRows.NetworkLoadoutCopy,
+                PluginRows.UserSetBodyPreference, PluginRows.UserBodyPreference,
+                PluginRows.BodySkillSlots, PluginRows.SkillVariantIndex, PluginRows.LoadoutSetSkillVariant, PluginRows.LoadoutGetSkillVariant,
+                PluginRows.DirectorCombatDisable, PluginRows.PrePopulateScene, PluginRows.InteractableCredit,
+                PluginRows.TeleportBody, PluginRows.RunStopwatchShouldUpdate, PluginRows.RunAdvanceStage, PluginRows.FindSceneDef,
+                PluginRows.TeamSetLevel, PluginRows.TakeDamage, PluginRows.FindConVar,
+            };
+            T.Check("members_task19_rows", task19.All(m => m != null && GameMembers.All.Contains(m)),
+                string.Join(", ", task19.Where(m => m == null || !GameMembers.All.Contains(m)).Select(m => m == null ? "null" : m.Name)));
+            T.Check("members_equipment_location_overload", PluginRows.InventorySetEquipment.Params.SequenceEqual(new[] { "RoR2.EquipmentIndex", "RoR2.EquipmentLocation&" }),
+                string.Join(",", PluginRows.InventorySetEquipment.Params));
+            T.Check("members_master_privates_are_fields", PluginRows.MasterGodMode.Kind == "field" && PluginRows.MasterAiComponents.Kind == "field"
+                && PluginRows.MasterUpdateBodyGodMode.Kind == "method" && PluginRows.MasterMoney.Kind == "property");
+            T.Equal("members_ai_components_type", "RoR2.CharacterAI.BaseAI[]", MemberType(PluginRows.MasterAiComponents));
+            T.Equal("members_prepopulate_event_type", "System.Action`1<RoR2.SceneDirector>", MemberType(PluginRows.PrePopulateScene));
+            T.Check("members_teleport_three_args", PluginRows.TeleportBody.Params.SequenceEqual(new[] { "RoR2.CharacterBody", "UnityEngine.Vector3", "System.Boolean" }));
+
             ConsoleChecks();
 
             // The cursor layer's transpiler replaces exactly one Cursor.lockState write in each method.

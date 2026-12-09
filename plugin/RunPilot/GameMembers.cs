@@ -306,6 +306,49 @@ namespace RunPilot
         public static readonly GameMember ObjectiveTrackers = Fld("RoR2.UI.ObjectivePanelController", "objectiveTrackers", "state.get objectives: the panel's live tracker list (private)");
         public static readonly GameMember FindBuffIndex = M(R, "RoR2.BuffCatalog", "FindBuffIndex", Str, "state.sample: buffs.<name> resolves through the catalog");
 
+        // run.start and the setup commands (Task 19)
+        const string Master = "RoR2.CharacterMaster", Summon = "RoR2.MasterSummon", NetUser = "RoR2.NetworkUser";
+        public static readonly GameMember MasterGodMode = Fld(Master, "godMode", "god master: the private flag");
+        public static readonly GameMember MasterUpdateBodyGodMode = M(R, Master, "UpdateBodyGodMode", None, "god master: pushes the flag to the body");
+        public static readonly GameMember MasterAiComponents = Fld(Master, "aiComponents", "spawn braindead: set to an empty array, never null");
+        public static readonly GameMember MasterMoney = Prop(R, Master, "money", "money.set");
+        public static readonly GameMember MasterLoadout = Fld(Master, "loadout", "run.start: the loadout read back once the body exists");
+        public static readonly GameMember MasterRespawn = M(R, Master, "Respawn", new[] { "UnityEngine.Vector3", "UnityEngine.Quaternion", "System.Boolean" }, "player.respawn");
+        public static readonly GameMember InventorySetEquipment = M(R, Inv, "SetEquipmentIndex", new[] { "RoR2.EquipmentIndex", "RoR2.EquipmentLocation&" }, "equipment.give (not the obsolete one-argument overload)");
+        public static readonly GameMember InventoryGivePermanent = M(R, Inv, "GiveItemPermanent", new[] { "RoR2.ItemIndex", "System.Int32" }, "items.give");
+        public static readonly GameMember InventoryRemovePermanent = M(R, Inv, "RemoveItemPermanent", new[] { "RoR2.ItemIndex", "System.Int32" }, "items.remove");
+        public static readonly GameMember InventoryCountEffective = M(R, Inv, "GetItemCountEffective", new[] { "RoR2.ItemIndex" }, "items.give: the effective count after");
+        public static readonly GameMember SummonMasterPrefab = Fld(Summon, "masterPrefab", "spawn");
+        public static readonly GameMember SummonPosition = Fld(Summon, "position", "spawn");
+        public static readonly GameMember SummonRotation = Fld(Summon, "rotation", "spawn");
+        public static readonly GameMember SummonTeam = Fld(Summon, "teamIndexOverride", "spawn: team");
+        public static readonly GameMember SummonIgnoreLimit = Fld(Summon, "ignoreTeamMemberLimit", "spawn");
+        public static readonly GameMember SummonAmbientLevel = Fld(Summon, "useAmbientLevel", "spawn");
+        public static readonly GameMember SummonPerform = M(R, Summon, "Perform", None, "spawn");
+        public static readonly GameMember FindMasterPrefab = M(R, "RoR2.MasterCatalog", "FindMasterPrefab", Str, "spawn: master names");
+        public static readonly GameMember PreGameRunSeed = Fld("RoR2.PreGameController", "runSeed", "run.start: the seed, set after Start");
+        public static readonly GameMember VoteFindForUser = M(R, "RoR2.PreGameRuleVoteController", "FindForUser", new[] { NetUser }, "run.start: the local user's ballot");
+        public static readonly GameMember VoteSetVote = M(R, "RoR2.PreGameRuleVoteController", "SetVote", new[] { "System.Int32", "System.Int32" }, "run.start: one vote per rule");
+        public static readonly GameMember ProfileCopyLoadout = M(R, "RoR2.UserProfile", "CopyLoadout", new[] { "RoR2.Loadout" }, "run.start loadout: edit a copy");
+        public static readonly GameMember ProfileSetLoadout = M(R, "RoR2.UserProfile", "SetLoadout", new[] { "RoR2.Loadout" }, "run.start loadout: apply the copy");
+        public static readonly GameMember UserNetworkLoadout = Prop(R, NetUser, "networkLoadout", "run.start loadout: read back");
+        public static readonly GameMember NetworkLoadoutCopy = M(R, "RoR2.Networking.NetworkLoadout", "CopyLoadout", new[] { "RoR2.Loadout" }, "run.start loadout: read back");
+        public static readonly GameMember UserSetBodyPreference = M(R, NetUser, "CallCmdSetBodyPreference", new[] { "RoR2.BodyIndex" }, "run.start: the survivor");
+        public static readonly GameMember UserBodyPreference = Fld(NetUser, "bodyIndexPreference", "run.start: the survivor read back");
+        public static readonly GameMember BodySkillSlots = M(R, "RoR2.BodyCatalog", "GetBodyPrefabSkillSlots", new[] { "RoR2.BodyIndex" }, "run.start loadout: slot indexes");
+        public static readonly GameMember SkillVariantIndex = M(R, "RoR2.Skills.SkillFamily", "GetVariantIndex", Str, "run.start loadout: SkillDef names");
+        public static readonly GameMember LoadoutSetSkillVariant = M(R, "RoR2.Loadout/BodyLoadoutManager", "SetSkillVariant", new[] { "RoR2.BodyIndex", "System.Int32", "System.UInt32" }, "run.start loadout");
+        public static readonly GameMember LoadoutGetSkillVariant = M(R, "RoR2.Loadout/BodyLoadoutManager", "GetSkillVariant", new[] { "RoR2.BodyIndex", "System.Int32" }, "run.start loadout: read back");
+        public static readonly GameMember DirectorCombatDisable = Fld("RoR2.CombatDirector", "cvDirectorCombatDisable", "L1 and director.set combat");
+        public static readonly GameMember PrePopulateScene = Ev("RoR2.SceneDirector", "onPrePopulateSceneServer", "L1 and director.set interactables");
+        public static readonly GameMember InteractableCredit = Prop(R, "RoR2.SceneDirector", "interactableCredit", "L1 and director.set interactables: zeroed");
+        public static readonly GameMember TeleportBody = M(R, "RoR2.TeleportHelper", "TeleportBody", new[] { "RoR2.CharacterBody", "UnityEngine.Vector3", "System.Boolean" }, "player.teleport");
+        public static readonly GameMember RunStopwatchShouldUpdate = M(R, "RoR2.Run", "ShouldUpdateRunStopwatch", None, "L1: the stopwatch is pinned by a postfix");
+        public static readonly GameMember RunAdvanceStage = M(R, "RoR2.Run", "AdvanceStage", new[] { "RoR2.SceneDef" }, "stage.set");
+        public static readonly GameMember FindSceneDef = M(R, "RoR2.SceneCatalog", "FindSceneDef", Str, "run.start and stage.set: scene names");
+        public static readonly GameMember TeamSetLevel = M(R, "RoR2.TeamManager", "SetTeamLevel", new[] { "RoR2.TeamIndex", "System.UInt32" }, "level.set");
+        public static readonly GameMember TakeDamage = M(R, "RoR2.HealthComponent", "TakeDamage", new[] { "RoR2.DamageInfo" }, "god buddha: the NonLethal prefix");
+
         public static readonly GameMember[] All = Join(new[]
         {
             SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
@@ -327,6 +370,13 @@ namespace RunPilot
             EquipmentActivated, PauseStart, PauseEnd,
             ProjectileStart, ProjectileCatalogIndex, FindProjectileIndex, StateMachineSetState, StateMachineCustomName,
             ObjectiveTrackers, FindBuffIndex,
+            MasterGodMode, MasterUpdateBodyGodMode, MasterAiComponents, MasterMoney, MasterLoadout, MasterRespawn,
+            InventorySetEquipment, InventoryGivePermanent, InventoryRemovePermanent, InventoryCountEffective,
+            SummonMasterPrefab, SummonPosition, SummonRotation, SummonTeam, SummonIgnoreLimit, SummonAmbientLevel, SummonPerform, FindMasterPrefab,
+            PreGameRunSeed, VoteFindForUser, VoteSetVote, ProfileCopyLoadout, ProfileSetLoadout, UserNetworkLoadout, NetworkLoadoutCopy,
+            UserSetBodyPreference, UserBodyPreference, BodySkillSlots, SkillVariantIndex, LoadoutSetSkillVariant, LoadoutGetSkillVariant,
+            DirectorCombatDisable, PrePopulateScene, InteractableCredit, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
+            TeamSetLevel, TakeDamage,
         }, LobbyBlock);
 
         static GameMember[] Join(GameMember[] a, GameMember[] b)
