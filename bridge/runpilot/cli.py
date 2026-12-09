@@ -438,7 +438,16 @@ def cmd_scenario(ns, out, stdin):
         out.say("Steam's cloud copy changed during the run, so the set stops here")
         out.say("run %s is held for your decision; rp stop %s --yes ends it" % (rs["held"]["run_id"], rs["held"]["run_id"]))
         return 3
-    return 1 if any(v["error"] for v in rs["variants"]) else 0
+    for name, verdict in rs["verdicts"].items():
+        rows = rs["rows"][name]
+        out.say("%s: %s (%d of %d rows pass)" % (name, verdict, sum(r["status"] == "PASS" for r in rows), len(rows)))
+        for r in rows:
+            if r["status"] in ("FAIL", "INCONCLUSIVE"):
+                out.say("  %s %s: %s" % (r["status"], r["name"], "; ".join(r["evidence"][:2])))
+    if rs["comparable"] is not None:
+        out.say("comparable: %s" % ("yes" if rs["comparable"] else "no (%s)" % "; ".join(rs["diffs"][:3])))
+    bad = any(v["error"] for v in rs["variants"]) or rs["comparable"] is False
+    return 1 if bad or any(v in ("FAIL", "INCONCLUSIVE") for v in rs["verdicts"].values()) else 0
 
 
 COMMANDS = {"lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,

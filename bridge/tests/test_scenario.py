@@ -89,11 +89,12 @@ class ScenarioTestCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.existing = []
+        self.toggle_state = {}
 
     # --- fakes ---
 
     def fake_list(self, paths):
-        return [{"name": n} for n in self.existing]
+        return [{"name": n, "toggles": dict(self.toggle_state)} for n in self.existing]
 
     def fake_create(self, paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None):
         self.existing.append(name)
@@ -104,6 +105,11 @@ class ScenarioTestCase(unittest.TestCase):
         return True, []
 
     def fake_toggle(self, paths, name, rel, on):
+        state = "on" if on else "off"
+        key = next((k for k in self.toggle_state if k.casefold() == rel.casefold()), rel)
+        if self.toggle_state.get(key, "on") == state:           # as the real one: nothing to rename
+            raise profiles.ProfileError("no DLL to turn %s under %s" % (state, rel))
+        self.toggle_state[key] = state
         self.toggles.append((name, rel, on))
         return {"rel": rel, "state": "on" if on else "off", "files": []}
 
@@ -148,7 +154,9 @@ class ScenarioTestCase(unittest.TestCase):
     def fake_stop(self, paths, handle, yes=False):
         self.stops.append(handle.run_id)
         return self.stop_answers.get(handle.run_id) or {
-            "runId": handle.run_id, "exit": {"reason": "quit-requested", "code": 0}, "diff": {"changed": []},
+            "runId": handle.run_id, "exit": {"reason": "quit-requested", "code": 0},
+            "diff": {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
+                     "registry": {"added": [], "changed": [], "removed": [], "deviceId": "unchanged"}},
             "registry": None, "steam": None, "focus": []}
 
     def fake_collect(self, paths, run_id, terminated=False, failure=None):
@@ -237,6 +245,35 @@ class LoadTests(ScenarioTestCase):
         self.assertEqual(self.created["packages"], ["Some-Mod"])
         self.assertEqual([l["reason"] for l in self.launches], ["scenario demo variant mod-off", "scenario demo variant mod-on"])
 
+    def test_a_toggle_already_in_its_state_is_left_alone(self):
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])      # a fresh profile has it on
+        self.assertIsNone(rs["variants"][0]["error"])
+        self.assertEqual(self.toggles, [])
+        self.assertEqual(rs["variants"][0]["toggles"], {"plugins/Some-Mod": True})
+        self.toggle_state["PLUGINS/some-mod"] = "off"                           # the marker keeps the folder's spelling
+        scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])
+        self.assertEqual(self.toggles, [("demo", "plugins/Some-Mod", True)])
+
+    def test_a_toggle_no_variant_of_this_run_names_goes_back_on(self):
+        text = ONE_PHASE.replace("  mod-on:  {toggle: {plugins/Some-Mod: on}}\n", "  mod-on:  {toggle: {}}\n")
+        scenario.run(self.P, self.load(text))
+        self.assertEqual(self.toggles, [("demo", "plugins/Some-Mod", False), ("demo", "plugins/Some-Mod", True)])
+
+    def test_toggled_plugins_are_read_from_the_toggled_dlls(self):
+        folder = self.P.lab_root / "profiles" / "demo" / "BepInEx" / "plugins" / "Some-Mod"
+        folder.mkdir(parents=True)
+        (folder / "A.dll").write_bytes(b"MZ")
+        (folder / "B.dll.old").write_bytes(b"MZ")
+        (folder / "notes.txt").write_bytes(b"x")
+        seen = []
+        def scan(path):
+            seen.append(Path(path).name)
+            return profiles.DllScan({"com.%s" % Path(path).name[0]: []}, False)
+        with mock.patch.object(scenario.profiles, "scan_dll", scan):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])
+        self.assertEqual(sorted(seen), ["A.dll", "B.dll.old"])
+        self.assertEqual(rs["variants"][0]["toggled_plugins"], ["com.A", "com.B"])
+
     def test_a_scenario_without_variants_runs_once(self):
         sc = self.load(ONE_PHASE.replace("variants:\n  mod-off: {toggle: {plugins/Some-Mod: off}}\n  mod-on:  {toggle: {plugins/Some-Mod: on}}\n", "")
                        .replace("  mod-on:\n    - log: {text: hello}\n", ""))
@@ -288,6 +325,12 @@ steps:
         self.assertEqual(self.bodies(game, "console.run"), [{"line": "kill_all"}])
         self.assertEqual(self.bodies(game, "skills.ready"), [{"skill": "special", "wait_s": 15}])
         self.assertEqual(self.bodies(game, "look.at"), [{"point": [1, 2, 3]}])
+
+    def test_call_results_are_kept_by_step_id(self):
+        text = BASE + "steps:\n  - {call: {command: game.status}, id: snap}\n"
+        self.setup_game = lambda game, variant: game.on_call.update({"game.status": lambda a: {"scene": "golemplains"}})
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        self.assertEqual(rs["variants"][0]["results"], {"snap": {"scene": "golemplains"}})
 
     def test_sample_wraps_scalar_targets(self):
         rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])
@@ -408,6 +451,14 @@ class SetTests(ScenarioTestCase):
         self.assertEqual(written["set_id"], rs["set_id"])
         self.assertNotIn(TOKEN, json.dumps(written))
 
+    def test_the_set_is_graded_before_it_is_written(self):
+        rs = scenario.run(self.P, self.load(ONE_PHASE))
+        written = jsonio.read(self.P.lab_root / "results" / rs["set_id"] / "results.json")
+        self.assertEqual([r["name"] for r in written["rows"]["mod-off"]], ["saves unchanged"])
+        self.assertEqual(len(written["rows"]["mod-on"]), 2)
+        self.assertEqual(set(written["verdicts"]), {"mod-off", "mod-on"})
+        self.assertIs(written["comparable"], True)
+
     def test_unknown_variant_is_refused_before_any_launch(self):
         with self.assertRaises(scenario.ScenarioError):
             scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-sideways"])
@@ -464,9 +515,16 @@ class CliTests(ScenarioTestCase):
         self.assertIn("run 20261209-101500-demo is held for your decision; rp stop 20261209-101500-demo --yes ends it", text)
 
     def test_scenario_run_one_variant(self):
-        code, text = self.run_cli("scenario", "run", str(self.write(ONE_PHASE)), "--variant", "mod-on")
+        code, text = self.run_cli("scenario", "run", str(self.write(ONE_PHASE)), "--variant", "mod-off")
         self.assertEqual(code, 0, text)
-        self.assertEqual([l["variant"] for l in self.launches], ["mod-on"])
+        self.assertEqual([l["variant"] for l in self.launches], ["mod-off"])
+
+    def test_scenario_run_prints_verdicts_and_exits_1_on_a_fail(self):
+        code, text = self.run_cli("scenario", "run", str(self.write(ONE_PHASE)))
+        self.assertEqual(code, 1, text)                       # mod-on wants a log line the fake never prints
+        self.assertIn("mod-off: PASS", text)
+        self.assertIn("mod-on: FAIL", text)
+        self.assertIn("comparable: yes", text)
 
 
 if __name__ == "__main__":

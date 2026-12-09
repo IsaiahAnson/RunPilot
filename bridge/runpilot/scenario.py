@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from . import baseline, client, config, jsonio, lab, launcher, procs, profiles, steps
+from . import baseline, checks, client, config, jsonio, lab, launcher, procs, profiles, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded")
@@ -157,7 +157,8 @@ def _checks(raw_checks, variants):
 
 def _blank(variant, attempt, phases):
     return {"variant": variant, "run_id": None, "attempt": attempt, "manifest": None, "hello": None, "events": [],
-            "logs": [], "startup_logs": [], "samples": [], "frames": [], "markers": [],
+            "logs": [], "startup_logs": [], "samples": [], "frames": [], "markers": [], "results": {},
+            "toggles": {}, "toggled_plugins": [],
             "phases": {p: {"status": "not_run", "why": None} for p in phases},
             "exit": None, "registry": None, "steam": None, "focus": [], "stop": None, "error": None}
 
@@ -171,8 +172,40 @@ def _ensure_profile(paths, sc, variant):
         ok, problems = profiles.verify(paths, p["name"])
         if not ok:
             raise profiles.ProfileError("profile %s doesn't verify: %s" % (p["name"], "; ".join(problems[:5])))
-    for rel, on in sc.variants.get(variant, {}).get("toggle", {}).items():
-        profiles.toggle(paths, p["name"], rel, on)
+    # Every file any variant toggles is set for this one: its own state, or on when it doesn't name the file.
+    wanted = {rel: True for v in sc.variants.values() for rel in v["toggle"]}
+    wanted.update(sc.variants.get(variant, {}).get("toggle", {}))
+    now = {}
+    for entry in profiles.list(paths):
+        if entry.get("name") == p["name"]:
+            now = {_key(k): state for k, state in (entry.get("toggles") or {}).items()}
+    for rel, on in wanted.items():
+        if now.get(_key(rel), "on") != ("on" if on else "off"):      # toggle refuses a file already in that state
+            profiles.toggle(paths, p["name"], rel, on)
+    return wanted
+
+
+def _key(rel):
+    return rel.replace("\\", "/").strip("/").casefold()
+
+
+def _toggled_plugins(paths, profile, rels):
+    """The [BepInPlugin] GUIDs in the DLLs under the toggled files, on or off: the only plugins two variants
+    may differ in. A file that can't be read adds nothing, so a difference it causes stays "not comparable"."""
+    guids = set()
+    for rel in rels:
+        target = paths.lab_root / "profiles" / profile / "BepInEx" / Path(rel.replace("\\", "/"))
+        if target.is_dir():
+            files = [f for f in target.rglob("*") if f.is_file()]
+        else:
+            files = [f for f in (target, target.with_name(target.name + ".old")) if f.is_file()]
+        for f in files:
+            if f.name.casefold().endswith((".dll", ".dll.old")):
+                try:
+                    guids |= set(profiles.scan_dll(f).plugins)
+                except (profiles.ProfileError, OSError):
+                    pass
+    return sorted(guids)
 
 
 def _wall(rec):
@@ -228,7 +261,8 @@ def _run_variant(paths, sc, variant, attempt):
     """(VariantResult, inconclusive, held) for one launch of one variant."""
     v = _blank(variant, attempt, sc.phases)
     try:
-        _ensure_profile(paths, sc, variant)
+        v["toggles"] = _ensure_profile(paths, sc, variant)
+        v["toggled_plugins"] = _toggled_plugins(paths, sc.profile["name"], v["toggles"])
         handle = launcher.launch(paths, sc.profile["name"], label=variant,
                                  reason="scenario %s variant %s" % (sc.name, variant),
                                  scenario={"consoleAllow": list(sc.console_allow), "l1": sc.run.get("level") == "L1"})
@@ -258,6 +292,7 @@ def _run_variant(paths, sc, variant, attempt):
     v["logs"] = [r for r in runner.logs if not r.get("startup")]
     v["startup_logs"] = [r for r in runner.logs if r.get("startup")]
     v["samples"], v["frames"], v["markers"] = runner.samples, runner.frames, runner.markers
+    v["results"] = runner.results
 
     held = None
     if died or handle.proc.wait(0):
@@ -297,6 +332,7 @@ def run(paths, sc, variants=None):
         if held is not None:
             rs["held"] = held
             break
+    checks.grade(sc, rs)
     out = paths.lab_root / "results" / rs["set_id"] / "results.json"
     config.assert_writable(paths, out)
     out.parent.mkdir(parents=True, exist_ok=True)

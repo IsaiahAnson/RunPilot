@@ -150,6 +150,7 @@ class Runner:
         self.event_cursor = self.log_cursor = 0
         self.markers, self.samples, self.frames = [], [], []
         self.groups = {}                       # spawn `as` -> the bodies that call returned
+        self.results = {}                      # a call step's id -> what its command answered
         self._prev_cursor = 0                  # the event cursor when the step before this one began
 
     # --- talking to the game ---
@@ -325,8 +326,8 @@ class Runner:
     def _god(self, a, *_):
         self.call("player.god", {"mode": a})
 
-    def _call(self, a, *_):
-        self.call(a["command"], a.get("args") or {}, timeout_s=a.get("timeout_s", CALL_S))
+    def _call(self, a, step, *_):
+        self.results[step["id"]] = self.call(a["command"], a.get("args") or {}, timeout_s=a.get("timeout_s", CALL_S))
 
     def _autopilot(self, a, *_):
         self.call("autopilot.start", {k: a[k] for k in ("until", "goals", "seed") if k in a},

@@ -1,0 +1,423 @@
+"""Checks (plan Task 25): grading a variant's recorded logs, events, samples and stop record into rows with
+evidence, comparing two variants' manifests, and grading a whole result set."""
+
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+
+from runpilot import checks, scenario
+
+MANIFEST = {"runId": "r1", "level": "L1", "seed": 4242, "runSeedRead": 4242,
+            "game": {"version": "1.5.1", "buildId": "1"}, "profile": {"name": "demo", "pluginsHash": "aa"},
+            "plugins": ["com.rune580.riskofoptions@2.8.2", "com.Some.Mod@1.1.38"], "survivor": "TreebotBody",
+            "stage": "golemplains", "rules": {"Difficulty": "Easy"}, "god": "master",
+            "applied": [{"what": "seed", "want": 4242, "got": 4242, "ok": True}]}
+REG = {"added": [], "changed": [], "removed": [], "lastWriteChanged": False, "unityKeyAppeared": False,
+       "deviceId": "unchanged",
+       "early": {"added": [], "changed": [], "removed": [], "lastWriteChanged": False}}
+STOP = {"runId": "r1", "exit": {"reason": "quit-requested", "code": 0},
+        "diff": {"changed": [], "added": [], "removed": [], "steam": [], "guard": [], "registry": REG},
+        "registry": REG, "steam": [], "focus": []}
+MARK = {"name": "respawn-a", "seq": 40, "t": 100.0, "eventCursor": 40, "logCursor": 7}
+HOOK = "On_TreebotFlower2RootPulse"
+
+
+def L(text, t=10.0, level="info", source="Unity Log", plugin=None, stack="", repeat=1, startup=False):
+    rec = {"seq": 1, "t": t, "level": level, "source": source, "plugin": plugin, "text": text, "stack": stack,
+           "repeat": repeat}
+    if startup:
+        rec["startup"] = True
+    return rec
+
+
+def E(kind, t=10.0, seq=1, source=None, **data):
+    rec = {"seq": seq, "t": t, "kind": kind, "data": data}
+    if source:
+        rec["source"] = source
+    return rec
+
+
+def S(target, members, field="hp"):
+    return {"id": "sample", "phase": "main", "targets": [target], "fields": [field],
+            "result": {"series": {target: {m: {field: pts} for m, pts in members.items()}}, "points": 1}}
+
+
+def V(variant="patch-on", **kw):
+    v = scenario._blank(variant, 1, ["main"])
+    v["phases"]["main"]["status"] = "ok"
+    v.update(run_id="r1", manifest=copy.deepcopy(MANIFEST), stop=copy.deepcopy(STOP), exit=dict(STOP["exit"]),
+             markers=[dict(MARK)])
+    v.update(kw)
+    return v
+
+
+def ev(check_kind, vr, /, **args):
+    return checks.evaluate({"kind": check_kind, "args": args}, vr)
+
+
+class LogTests(unittest.TestCase):
+    def test_text_pass_and_fail(self):
+        vr = V(logs=[L("Ancient thing found (1.1.38)")])
+        row = ev("log", vr, text="found (1.1.38)")
+        self.assertEqual(row.status, "PASS")
+        self.assertIn("Ancient thing found (1.1.38)", row.evidence[0])
+        self.assertEqual(ev("log", vr, text="never said").status, "FAIL")
+
+    def test_pattern_and_level_and_plugin(self):
+        vr = V(logs=[L("NullReferenceException: x", level="error", plugin="com.Some.Mod"), L("fine")])
+        self.assertEqual(ev("log", vr, pattern=r"Null\w+Exception", level="ERROR", plugin="COM.some.mod").status, "PASS")
+        self.assertEqual(ev("log", vr, pattern=r"Null\w+Exception", level="warning").status, "FAIL")
+        self.assertEqual(ev("log", vr, level="error", max=0).status, "FAIL")
+        self.assertEqual(ev("log", vr, level="fatal", max=0).status, "PASS")
+
+    def test_counts_include_repeat(self):
+        vr = V(logs=[L("boom", repeat=3)])
+        self.assertEqual(ev("log", vr, text="boom", min=3).status, "PASS")
+        self.assertEqual(ev("log", vr, text="boom", max=2).status, "FAIL")
+        self.assertEqual(ev("log", vr, text="boom", min=4).status, "FAIL")
+
+    def test_contains_any(self):
+        vr = V(logs=[L("x", stack="at A.On_Enter ()")])
+        self.assertEqual(ev("log", vr, contains_any=["On_Pulse", "On_Enter"]).status, "PASS")
+        self.assertEqual(ev("log", vr, contains_any=["On_Pulse", "On_Enter"], max=0).status, "FAIL")
+        self.assertEqual(ev("log", vr, contains_any=["On_Pulse"]).status, "FAIL")
+
+    def test_after_reads_live_records_from_the_marker(self):
+        vr = V(logs=[L("early", t=99.0), L("late", t=100.5)], startup_logs=[L("early", startup=True)])
+        self.assertEqual(ev("log", vr, text="late", after="respawn-a").status, "PASS")
+        self.assertEqual(ev("log", vr, text="early", after="respawn-a").status, "FAIL")
+
+    def test_log_startup_phase_reads_startup_records(self):
+        vr = V(startup_logs=[L("Settings: A=True", startup=True)], logs=[L("live only")])
+        self.assertEqual(ev("log", vr, text="Settings: A=True", phase="startup").status, "PASS")
+        self.assertEqual(ev("log", vr, text="live only", phase="startup").status, "FAIL")
+
+    def test_none_of_sees_startup_records(self):
+        vr = V(startup_logs=[L("REX flower: not applied: the hook is missing", startup=True)], logs=[L("fine")])
+        row = ev("log", vr, none_of=["not applied", "already applied"])
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("not applied", " ".join(row.evidence))
+        self.assertEqual(ev("log", V(startup_logs=[L("ok", startup=True)], logs=[L("fine")]),
+                            none_of=["not applied", "already applied"]).status, "PASS")
+
+    def test_source_check_counts_that_source_only(self):
+        other = [L("a", source="BepInEx", startup=True), L("b", source="Unity Log", startup=True)]
+        args = {"source": "AncientScepter Unofficial Patch", "phase": "startup", "max": 0}
+        self.assertEqual(ev("log", V(startup_logs=other), **args).status, "PASS")
+        mine = other + [L("hello", source="ancientscepter unofficial patch", startup=True)]
+        self.assertEqual(ev("log", V(startup_logs=mine), **args).status, "FAIL")
+
+    def test_contains_searches_stack(self):
+        vr = V(logs=[L("MissingReferenceException: The object of type 'CharacterBody' has been destroyed",
+                       level="error", stack="at Mod.Thing.%s (orig, self)" % HOOK)])
+        self.assertEqual(ev("log", vr, contains=HOOK).status, "PASS")
+        self.assertEqual(ev("log", vr, text=HOOK).status, "PASS")
+
+    def test_missing_data_is_fail_not_skip(self):
+        row = ev("log", V(logs=[L("x")]), text="x", after="no-such-mark")
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("no data: no marker named no-such-mark", row.evidence[0])
+        row = ev("log", V(), source="Some Patch", phase="startup", max=0)      # nothing was read at all
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("no data", row.evidence[0])
+        row = ev("series", V(), of="group-a.hp", expect="never")
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("no data: no samples of group-a.hp", row.evidence[0])
+
+
+class EventTests(unittest.TestCase):
+    def test_kind_and_match(self):
+        vr = V(events=[E("state.entered", state="EntityStates.X.Flower"), E("run.start")])
+        self.assertEqual(ev("event", vr, kind="state.entered", match={"state": "Flower"}).status, "PASS")
+        self.assertEqual(ev("event", vr, kind="state.entered", match={"state": "Other"}).status, "FAIL")
+        self.assertEqual(ev("event", vr, kind="run.start", max=0).status, "FAIL")
+        self.assertEqual(ev("event", vr, kind="run.end", max=0).status, "PASS")
+
+    def test_after_and_within(self):
+        vr = V(events=[E("character.death", t=99.0), E("character.death", t=103.0)])
+        self.assertEqual(ev("event", vr, kind="character.death", after="respawn-a", min=1, max=1).status, "PASS")
+        self.assertEqual(ev("event", vr, kind="character.death", after="respawn-a", within_s=2).status, "FAIL")
+        self.assertEqual(ev("event", vr, kind="character.death", after="respawn-a", within_s=4).status, "PASS")
+        self.assertIn("no data", ev("event", vr, kind="character.death", after="nope").evidence[0])
+
+
+class SeriesTests(unittest.TestCase):
+    def test_never(self):
+        zero = V(samples=[S("group-a", {"Lem#1": [[100.0, 0], [101.0, 0]], "Lem#2": [[100.0, 0]]}, "buffs.bdEntangle")])
+        self.assertEqual(ev("series", zero, of="group-a.buffs.bdEntangle", after="respawn-a", expect="never").status, "PASS")
+        some = V(samples=[S("group-a", {"Lem#1": [[100.0, 0], [101.0, 1]]}, "buffs.bdEntangle")])
+        row = ev("series", some, of="group-a.buffs.bdEntangle", after="respawn-a", expect="never")
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("Lem#1", " ".join(row.evidence))
+
+    def test_present_on_all_needs_every_target(self):
+        both = {"Lem#1": [[100.0, 0], [101.0, 1]], "Lem#2": [[100.0, 1]]}
+        self.assertEqual(ev("series", V(samples=[S("g", both, "buffs.b")]), of="g.buffs.b", expect="present_on_all").status, "PASS")
+        one = {"Lem#1": [[100.0, 0], [101.0, 1]], "Lem#2": [[100.0, 0], [101.0, 0]]}
+        row = ev("series", V(samples=[S("g", one, "buffs.b")]), of="g.buffs.b", expect="present_on_all")
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("Lem#2", " ".join(row.evidence))
+        self.assertNotIn("Lem#1", " ".join(row.evidence))
+
+    def test_dropped_on_all(self):
+        drop = {"Lem#1": [[100.0, 80], [101.0, 60]], "Lem#2": [[100.0, 80], [101.0, 79]]}
+        self.assertEqual(ev("series", V(samples=[S("g", drop)]), of="g.hp", expect="dropped_on_all").status, "PASS")
+        flat = {"Lem#1": [[100.0, 80], [101.0, 60]], "Lem#2": [[100.0, 80], [101.0, 79.9]]}
+        self.assertEqual(ev("series", V(samples=[S("g", flat)]), of="g.hp", expect="dropped_on_all").status, "FAIL")
+
+    def test_unchanged_uses_marker_baseline(self):
+        pts = {"Lem#1": [[90.0, 100], [100.0, 80], [101.0, 80], [102.0, 84]]}       # the seed's blast lands before the mark
+        vr = V(samples=[S("g", pts)])
+        self.assertEqual(ev("series", vr, of="g.hp", after="respawn-a", expect="unchanged").status, "PASS")
+        self.assertEqual(ev("series", vr, of="g.hp", expect="unchanged").status, "FAIL")
+
+    def test_for_s_bounds_the_window(self):
+        pts = {"Lem#1": [[100.0, 80], [101.0, 80], [109.0, 10]]}
+        vr = V(samples=[S("g", pts)])
+        self.assertEqual(ev("series", vr, of="g.hp", after="respawn-a", for_s=4, expect="unchanged").status, "PASS")
+        self.assertEqual(ev("series", vr, of="g.hp", after="respawn-a", expect="unchanged").status, "FAIL")
+
+    def test_trends(self):
+        vr = V(samples=[S("g", {"a": [[1.0, 5], [2.0, 4], [3.0, 2]]})])
+        self.assertEqual(ev("series", vr, of="g.hp", expect="decreasing").status, "PASS")
+        self.assertEqual(ev("series", vr, of="g.hp", expect="increasing").status, "FAIL")
+        self.assertEqual(ev("series", vr, of="g.hp", expect="constant").status, "FAIL")
+        self.assertEqual(ev("series", vr, of="g.hp", expect="present").status, "PASS")
+        self.assertEqual(ev("series", vr, of="g.hp", expect="absent").status, "FAIL")
+        self.assertEqual(ev("series", V(samples=[S("g", {"a": [[1.0, 5], [2.0, 5]]})]), of="g.hp", expect="constant").status, "PASS")
+
+    def test_unknown_expect_and_empty_group_fail(self):
+        self.assertEqual(ev("series", V(samples=[S("g", {"a": [[1.0, 5]]})]), of="g.hp", expect="sideways").status, "FAIL")
+        row = ev("series", V(samples=[S("g", {})]), of="g.hp", expect="never")
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("no data", row.evidence[0])
+
+    def test_samples_of_one_target_join_across_steps(self):
+        vr = V(samples=[S("g", {"a": [[1.0, 0]]}, "buffs.b"), S("g", {"a": [[2.0, 1]]}, "buffs.b")])
+        self.assertEqual(ev("series", vr, of="g.buffs.b", expect="present_on_all").status, "PASS")
+
+
+class StateAndScreenTests(unittest.TestCase):
+    def test_state(self):
+        vr = V(results={"snap": {"player": {"hp": 110.0, "items": ["Hoof"]}}})
+        self.assertEqual(ev("state", vr, path="manifest.seed", op="eq", value=4242).status, "PASS")
+        self.assertEqual(ev("state", vr, path="manifest.seed", op="ne", value=4242).status, "FAIL")
+        self.assertEqual(ev("state", vr, path="results.snap.player.hp", op="ge", value=100).status, "PASS")
+        self.assertEqual(ev("state", vr, path="results.snap.player.hp", op="lt", value=100).status, "FAIL")
+        self.assertEqual(ev("state", vr, path="results.snap.player.items", op="contains", value="Hoof").status, "PASS")
+        row = ev("state", vr, path="results.snap.enemy.hp", op="eq", value=1)
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("no data: nothing at results.snap.enemy.hp", row.evidence[0])
+        self.assertEqual(ev("state", vr, path="manifest.seed", op="about", value=1).status, "FAIL")
+
+    def test_screen_is_a_look_row(self):
+        vr = V(frames=[{"name": "start-path", "path": "frames/101500-start-path.jpg", "gameTime": 41.3}])
+        row = ev("screen", vr, frame="start-path")
+        self.assertEqual(row.status, "LOOK")
+        self.assertEqual(row.data["frame"], "frames/101500-start-path.jpg")
+        self.assertEqual(ev("screen", vr, frame="other").status, "FAIL")
+
+
+class BuiltInTests(unittest.TestCase):
+    def test_saves_unchanged(self):
+        self.assertEqual(ev("saves_unchanged", V()).status, "PASS")
+        changed = V()
+        changed["stop"]["diff"]["changed"] = ["UserProfiles/a.xml"]
+        row = ev("saves_unchanged", changed)
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("UserProfiles/a.xml", " ".join(row.evidence))
+        steam = V()
+        steam["stop"]["diff"]["steam"] = ["remote/x"]
+        self.assertEqual(ev("saves_unchanged", steam).status, "FAIL")
+        reg = V()
+        reg["stop"]["diff"]["registry"] = dict(REG, changed=["Screenmanager Fullscreen mode"])
+        row = ev("saves_unchanged", reg)
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("registry changed: Screenmanager Fullscreen mode", row.evidence)
+        dev = V()
+        dev["stop"]["diff"]["registry"] = dict(REG, deviceId="changed")
+        self.assertIn("registry: the device id changed", ev("saves_unchanged", dev).evidence)
+        row = ev("saves_unchanged", V(stop=None))
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("no data", row.evidence[0])
+        self.assertEqual(ev("saves_unchanged", V(stop={"diff": {"error": "can't read the baseline"}})).status, "FAIL")
+
+    def test_guard_blocked_write_fails_saves_unchanged(self):
+        bad = V(events=[E("harness.guard_blocked", what="OutputBadFileResults", files=["a.xml"])])
+        row = ev("saves_unchanged", bad)
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("a.xml", " ".join(row.evidence))
+        lobby = V(events=[E("harness.guard_blocked", what="SteamworksLobbyManager.CreateLobby", firstPlugin="com.x")])
+        row = ev("saves_unchanged", lobby)
+        self.assertEqual(row.status, "PASS")
+        self.assertEqual([b["what"] for b in row.data["blocked"]], ["SteamworksLobbyManager.CreateLobby"])
+        prefs = V(events=[E("harness.guard_blocked", what="PlayerPrefs.SetInt", key="egsToggle")])
+        row = ev("saves_unchanged", prefs)
+        self.assertEqual(row.status, "PASS")
+        self.assertEqual(row.data["blocked"][0]["key"], "egsToggle")
+
+    def test_single_player(self):
+        self.assertEqual(ev("single_player", V()).status, "PASS")
+        lobby = V(exit={"reason": "lobby", "code": 0})
+        self.assertEqual(ev("single_player", lobby).status, "FAIL")
+        row = ev("single_player", V(manifest=None))
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("no data", row.evidence[0])
+
+    def test_pc_untouched_fails_on_focus_stolen(self):
+        self.assertEqual(ev("pc_untouched", V(events=[E("focus_user", source="watch")])).status, "PASS")
+        row = ev("pc_untouched", V(events=[E("harness.focus_stolen", source="watch", hwnd=1)]))
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("focus_stolen", " ".join(row.evidence))
+        self.assertEqual(ev("pc_untouched", V(events=[E("harness.cursor_clipped", source="watch")])).status, "FAIL")
+        took = V()
+        took["stop"]["focus"] = [{"kind": "harness.focus_stolen", "wall": "x"}]
+        self.assertEqual(ev("pc_untouched", took).status, "FAIL")
+        self.assertIn("no data", ev("pc_untouched", V(stop=None)).evidence[0])
+
+    def test_no_new_errors(self):
+        self.assertEqual(ev("no_new_errors", V(logs=[L("fine"), L("hm", level="warning")])).status, "PASS")
+        vr = V(logs=[L("NullReferenceException", level="error", stack="at Mod.Hook ()", repeat=4)],
+               startup_logs=[L("old startup error", level="error", startup=True)])
+        row = ev("no_new_errors", vr)
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("x4", " ".join(row.evidence))
+        self.assertEqual(ev("no_new_errors", vr, **{"except": ["Mod.Hook"]}).status, "PASS")
+
+    def test_plugin_loaded(self):
+        self.assertEqual(ev("plugin_loaded", V(), guid="com.Some.Mod").status, "PASS")
+        self.assertEqual(ev("plugin_loaded", V(), guid="com.some.mod", version="1.1.38").status, "PASS")
+        self.assertEqual(ev("plugin_loaded", V(), guid="com.Some.Mod", version="1.1.39").status, "FAIL")
+        self.assertEqual(ev("plugin_loaded", V(), guid="com.Not.Here").status, "FAIL")
+        self.assertIn("no data", ev("plugin_loaded", V(manifest=None), guid="com.Some.Mod").evidence[0])
+
+    def test_evaluate_covers_exactly_the_check_kinds(self):
+        self.assertEqual(sorted(checks.EVALUATORS), sorted(scenario.CHECK_KINDS))
+        with self.assertRaises(ValueError):
+            checks.evaluate({"kind": "time", "args": {}}, V())
+
+
+class CompareTests(unittest.TestCase):
+    def test_same_but_run_id_is_comparable(self):
+        b = dict(copy.deepcopy(MANIFEST), runId="r2")
+        self.assertEqual(checks.compare(MANIFEST, b, set()), (True, []))
+
+    def test_not_comparable_when_plugins_differ_beyond_toggle(self):
+        b = copy.deepcopy(MANIFEST)
+        b["plugins"] = ["com.rune580.riskofoptions@2.8.2"]
+        b["profile"]["pluginsHash"] = "bb"
+        self.assertEqual(checks.compare(MANIFEST, b, {"com.Some.Mod"}), (True, []))
+        ok, diffs = checks.compare(MANIFEST, b, set())
+        self.assertFalse(ok)
+        self.assertIn("com.Some.Mod@1.1.38", " ".join(diffs))
+        c = copy.deepcopy(b)
+        c["plugins"].append("com.Extra.Thing@1.0.0")
+        ok, diffs = checks.compare(MANIFEST, c, {"com.Some.Mod"})
+        self.assertFalse(ok)
+        self.assertEqual(len(diffs), 1)
+        self.assertIn("com.Extra.Thing@1.0.0", diffs[0])
+
+    def test_other_fields_must_match(self):
+        b = dict(copy.deepcopy(MANIFEST), seed=7, stage="blackbeach")
+        ok, diffs = checks.compare(MANIFEST, b, set())
+        self.assertFalse(ok)
+        self.assertEqual(len(diffs), 2)
+        self.assertIn("seed: 4242 vs 7", diffs)
+        ok, diffs = checks.compare(MANIFEST, None, set())
+        self.assertFalse(ok)
+
+
+SCENARIO = """
+name: demo
+profile: {name: demo, kind: minimal, source: Default}
+variants:
+  patch-off: {toggle: {patchers/P: off}}
+  patch-on:  {toggle: {patchers/P: on}}
+run: {seed: 4242, level: L1}
+steps:
+  - tap: special
+checks:
+  all:
+    - saves_unchanged: {}
+  patch-off:
+    - log: {level: error, contains: Hook, min: 1}
+  patch-on:
+    - log: {level: error, contains: Hook, max: 0}
+    - screen: {frame: start-path}
+"""
+
+
+class GradeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp(prefix="rp-checks-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        (tmp / "demo.yaml").write_text(SCENARIO, encoding="utf-8")
+        self.sc = scenario.Scenario.load(tmp / "demo.yaml")
+        err = L("boom", level="error", stack="at Mod.Hook ()")
+        self.off = V("patch-off", logs=[err], startup_logs=[L("s", startup=True)])
+        self.on = V("patch-on", logs=[L("fine")], startup_logs=[L("s", startup=True)],
+                    frames=[{"name": "start-path", "path": "f.jpg"}])
+
+    def rs(self, *variants):
+        return {"set_id": "s", "scenario": "demo", "variants": list(variants), "rows": {}, "comparable": None,
+                "diffs": [], "held": None}
+
+    def test_grade_fills_rows_and_verdicts(self):
+        rs = checks.grade(self.sc, self.rs(self.off, self.on))
+        self.assertEqual([r["status"] for r in rs["rows"]["patch-off"]], ["PASS", "PASS"])
+        self.assertEqual([r["status"] for r in rs["rows"]["patch-on"]], ["PASS", "PASS", "LOOK"])
+        self.assertEqual(rs["verdicts"], {"patch-off": "PASS", "patch-on": "PASS"})
+        self.assertEqual((rs["comparable"], rs["diffs"]), (True, []))
+        self.assertEqual(set(rs["rows"]["patch-on"][0]), {"name", "status", "expect", "evidence", "data"})
+
+    def test_a_failing_row_fails_the_variant(self):
+        self.on["logs"] = [L("boom", level="error", stack="at Mod.Hook ()")]
+        rs = checks.grade(self.sc, self.rs(self.off, self.on))
+        self.assertEqual(rs["verdicts"]["patch-on"], "FAIL")
+
+    def test_variant_error_is_one_fail_row(self):
+        self.off["error"] = "the launch failed: Steam isn't running"
+        self.off["manifest"] = None
+        rs = checks.grade(self.sc, self.rs(self.off, self.on))
+        rows = rs["rows"]["patch-off"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "FAIL")
+        self.assertIn("Steam isn't running", rows[0]["evidence"][0])
+        self.assertEqual(rs["verdicts"]["patch-off"], "FAIL")
+        self.assertIsNone(rs["comparable"], "one usable variant: nothing to compare")
+
+    def test_inconclusive_variant_rows(self):
+        self.on["attempt"] = 2
+        self.on["phases"]["main"] = {"status": "inconclusive", "why": "the last projectile landed 489.0 m from the nearest"}
+        rs = checks.grade(self.sc, self.rs(self.off, self.on))
+        rows = rs["rows"]["patch-on"]
+        self.assertEqual(rows[0]["status"], "INCONCLUSIVE")
+        self.assertEqual(rows[0]["name"], "INCONCLUSIVE main: the last projectile landed 489.0 m from the nearest")
+        self.assertEqual(len(rows), 4, "its other checks are still graded")
+        self.assertEqual(rs["verdicts"]["patch-on"], "INCONCLUSIVE")
+        self.on["logs"] = [L("boom", level="error", stack="at Mod.Hook ()")]
+        self.assertEqual(checks.grade(self.sc, self.rs(self.off, self.on))["verdicts"]["patch-on"], "FAIL")
+
+    def test_a_variant_that_did_not_run_is_skipped(self):
+        rs = checks.grade(self.sc, self.rs(self.on))
+        self.assertEqual([r["status"] for r in rs["rows"]["patch-off"]], ["SKIP", "SKIP"])
+        self.assertEqual(rs["verdicts"]["patch-off"], "SKIP")
+        self.assertIsNone(rs["comparable"])
+
+    def test_not_comparable_set(self):
+        self.on["manifest"]["seed"] = 7
+        rs = checks.grade(self.sc, self.rs(self.off, self.on))
+        self.assertIs(rs["comparable"], False)
+        self.assertIn("seed: 4242 vs 7", rs["diffs"][0])
+
+    def test_toggled_plugins_may_differ(self):
+        self.off["manifest"]["plugins"] = ["com.rune580.riskofoptions@2.8.2"]
+        self.off["toggled_plugins"] = ["com.Some.Mod"]
+        self.on["toggled_plugins"] = ["com.Some.Mod"]
+        rs = checks.grade(self.sc, self.rs(self.off, self.on))
+        self.assertIs(rs["comparable"], True)
+
+
+if __name__ == "__main__":
+    unittest.main()
