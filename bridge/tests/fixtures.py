@@ -5,9 +5,12 @@ import ctypes
 import hashlib
 import os
 import re
+import struct
 import subprocess
 from ctypes import wintypes
 from pathlib import Path
+
+import yaml
 
 from runpilot import config
 
@@ -189,3 +192,207 @@ def restrict_to_query(popen):
             raise OSError(rc, "SetSecurityInfo failed")
     finally:
         _k32.LocalFree(psd)
+
+
+# ---- a fake mod-manager profile and a stub RunPilot build ----------------------------------------------
+
+def _compressed(n):
+    """An ECMA-335 compressed unsigned integer."""
+    if n < 0x80:
+        return bytes([n])
+    if n < 0x4000:
+        return struct.pack(">H", 0x8000 | n)
+    return struct.pack(">I", 0xC0000000 | n)
+
+
+def _ser_string(text):
+    raw = text.encode("utf-8")
+    return _compressed(len(raw)) + raw
+
+
+def _pad4(data):
+    return bytes(data) + b"\0" * (-len(data) % 4)
+
+
+class _Heap:
+    """A #Strings or #Blob heap. Index 0 is the empty item; equal items share an index."""
+
+    def __init__(self, blob):
+        self.data = bytearray(b"\0")
+        self.blob = blob
+        self.seen = {}
+
+    def add(self, item):
+        if not item:
+            return 0
+        if item not in self.seen:
+            self.seen[item] = len(self.data)
+            self.data += _compressed(len(item)) + item if self.blob else item.encode("utf-8") + b"\0"
+        return self.seen[item]
+
+
+def make_plugin_dll(path, guid, deps=(), persist=False):
+    """Writes a minimal .NET assembly: PE32 and CLI headers, then #~, #Strings, #US, #GUID and #Blob streams.
+    Its class Fake.Plugin (extending BepInEx.BaseUnityPlugin) carries [BepInPlugin(guid, "Fake", "1.0.0")] and
+    one [BepInDependency(dep)] per dep. With persist it also holds a MemberRef
+    UnityEngine.Application::get_persistentDataPath. A guid of None leaves out [BepInPlugin]."""
+    s, b = _Heap(False), _Heap(True)
+
+    def u16(v):
+        return struct.pack("<H", v)
+
+    # TypeRef rows: (ResolutionScope, name, namespace). AssemblyRef n is (n << 2) | 2, TypeRef n is (n << 2) | 3.
+    typerefs = [(1 << 2 | 2, "BaseUnityPlugin", "BepInEx"), (1 << 2 | 2, "BepInPlugin", "BepInEx"),
+                (1 << 2 | 2, "BepInDependency", "BepInEx"), (2 << 2 | 2, "Application", "UnityEngine"),
+                (3 << 2 | 3, "DependencyFlags", "")]
+    # MemberRef rows: (MemberRefParent, name, signature). TypeRef n is (n << 3) | 1.
+    memberrefs = [(2 << 3 | 1, ".ctor", bytes([0x20, 3, 1, 0x0E, 0x0E, 0x0E])),          # (string, string, string)
+                  (3 << 3 | 1, ".ctor", bytes([0x20, 2, 1, 0x0E, 0x11, 5 << 2 | 1]))]    # (string, DependencyFlags)
+    if persist:
+        memberrefs.append((4 << 3 | 1, "get_persistentDataPath", bytes([0x00, 0, 0x0E])))
+    # CustomAttribute rows, all on TypeDef 2 ((2 << 5) | 3); MemberRef n as the constructor is (n << 3) | 3.
+    attrs = []
+    if guid is not None:
+        attrs.append((2 << 5 | 3, 1 << 3 | 3, b"\x01\x00" + _ser_string(guid) + _ser_string("Fake")
+                      + _ser_string("1.0.0") + b"\0\0"))
+    for dep in deps:
+        attrs.append((2 << 5 | 3, 2 << 3 | 3, b"\x01\x00" + _ser_string(dep) + struct.pack("<i", 1) + b"\0\0"))
+    tables = {
+        0x00: [u16(0) + u16(s.add("fake.dll")) + u16(1) + u16(0) + u16(0)],
+        0x01: [u16(scope) + u16(s.add(n)) + u16(s.add(ns)) for scope, n, ns in typerefs],
+        0x02: [struct.pack("<I", 0) + u16(s.add("<Module>")) + u16(0) + u16(0) + u16(1) + u16(1),
+               struct.pack("<I", 0x100001) + u16(s.add("Plugin")) + u16(s.add("Fake")) + u16(1 << 2 | 1)
+               + u16(1) + u16(1)],
+        0x0A: [u16(parent) + u16(s.add(n)) + u16(b.add(sig)) for parent, n, sig in memberrefs],
+        0x0C: [u16(parent) + u16(ctor) + u16(b.add(value)) for parent, ctor, value in attrs],
+        0x20: [struct.pack("<IHHHHI", 0x8004, 1, 0, 0, 0, 0) + u16(0) + u16(s.add("FakePlugin")) + u16(0)],
+        0x23: [struct.pack("<HHHHI", 5, 4, 0, 0, 0) + u16(0) + u16(s.add("BepInEx")) + u16(0) + u16(0),
+               struct.pack("<HHHHI", 0, 0, 0, 0, 0) + u16(0) + u16(s.add("UnityEngine.CoreModule")) + u16(0)
+               + u16(0)],
+    }
+    tables = {t: rows for t, rows in tables.items() if rows}      # a table with no rows isn't in the image
+    tilde = struct.pack("<IBBBBQQ", 0, 2, 0, 0, 1, sum(1 << t for t in tables), 0x16003301FA00)
+    tilde += b"".join(struct.pack("<I", len(tables[t])) for t in sorted(tables))
+    tilde += b"".join(b"".join(tables[t]) for t in sorted(tables))
+    streams = [("#~", _pad4(tilde)), ("#Strings", _pad4(s.data)), ("#US", _pad4(b"\0")),
+               ("#GUID", hashlib.md5(str(guid).encode("utf-8")).digest()), ("#Blob", _pad4(b.data))]
+    version = _pad4(b"v4.0.30319\0")
+    root = struct.pack("<IHHII", 0x424A5342, 1, 1, 0, len(version)) + version + struct.pack("<HH", 0, len(streams))
+    names = [_pad4(n.encode("ascii") + b"\0") for n, _ in streams]
+    offset = len(root) + sum(8 + len(n) for n in names)
+    headers, body = b"", b""
+    for (_, data), name in zip(streams, names):
+        headers += struct.pack("<II", offset + len(body), len(data)) + name
+        body += data
+    metadata = root + headers + body
+
+    text_rva, file_align, sect_align = 0x2000, 0x200, 0x2000
+    text = struct.pack("<IHHIII", 72, 2, 5, text_rva + 72, len(metadata), 1) + b"\0" * 52 + metadata
+    raw_size = -(-len(text) // file_align) * file_align
+    dos = bytearray(0x80)
+    dos[0:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, 0x80)
+    coff = struct.pack("<HHIIIHH", 0x14C, 1, 0, 0, 0, 224, 0x2102)
+    opt = bytearray(224)
+    struct.pack_into("<HBBIIIIIII", opt, 0, 0x10B, 8, 0, raw_size, 0, 0, 0, text_rva, 0, 0x10000000)
+    struct.pack_into("<II", opt, 32, sect_align, file_align)
+    struct.pack_into("<HHHHHH", opt, 40, 4, 0, 0, 0, 4, 0)
+    struct.pack_into("<III", opt, 56, text_rva + -(-len(text) // sect_align) * sect_align, 0x200, 0)
+    struct.pack_into("<HH", opt, 68, 3, 0x8540)
+    struct.pack_into("<IIIIII", opt, 72, 0x100000, 0x1000, 0x100000, 0x1000, 0, 16)
+    struct.pack_into("<II", opt, 96 + 14 * 8, text_rva, 72)        # the CLI header's data directory
+    section = struct.pack("<8sIIIIIIHHI", b".text", len(text), text_rva, raw_size, 0x200, 0, 0, 0, 0, 0x60000020)
+    head = bytes(dos) + b"PE\0\0" + coff + bytes(opt) + section
+    put(Path(path), head + b"\0" * (0x200 - len(head)) + text + b"\0" * (raw_size - len(text)))
+
+
+# (name, version, dependencies as mods.yml writes them, enabled)
+FAKE_MODS = (
+    ("bbepis-BepInExPack", "5.4.2121", (), True),
+    ("RiskofThunder-HookGenPatcher", "1.2.3", (), True),
+    ("RiskofThunder-BepInEx_GUI", "3.0.3", ("bbepis-BepInExPack-5.4.2121",), True),
+    ("RiskofThunder-R2API_Core", "5.1.5", ("RiskofThunder-HookGenPatcher-1.2.3", "RiskofThunder-BepInEx_GUI-3.0.3"),
+     True),
+    ("amogus_lovers-StandaloneAncientScepter", "1.1.38",
+     ("RiskofThunder-R2API_Core-5.1.5", "bbepis-BepInExPack-5.4.2121"), True),
+    ("IHarbHD-DebugToolkit", "3.15.0", (), True),
+    ("Fake-StartInBazaar", "1.0.0", (), True),
+    ("Other-CoreLib", "1.0.0", (), True),
+    ("Fake-Disabled", "2.0.0", (), False),
+)
+SCEPTER_GUID = "com.DestroyedClone.AncientScepter"
+
+# CRLF, and every value the lab sets starts out the other way
+BEPINEX_CFG = (b"[Caching]\r\n\r\n## Enable/disable assembly metadata cache\r\n# Setting type: Boolean\r\n"
+               b"EnableAssemblyCache = true\r\n\r\n"
+               b"[Logging]\r\n\r\nUnityLogListening = false\r\nLogConsoleToUnityLog = false\r\n\r\n"
+               b"[Logging.Console]\r\n\r\n## Enables showing a console for log output.\r\nEnabled = true\r\n"
+               b"LogLevels = Fatal, Error, Warning, Message, Info\r\n\r\n"
+               b"[Logging.Disk]\r\n\r\nWriteUnityLog = false\r\nAppendLog = true\r\nEnabled = true\r\n"
+               b"LogLevels = Fatal, Error, Warning, Message, Info\r\n")
+GUI_CFG = (b"[Settings]\r\n\r\n## Enable the custom BepInEx GUI\r\n# Setting type: Boolean\r\n"
+           b"Enable BepInEx GUI = true\r\n\r\nClose Window When Game Loaded = false\r\n")
+BUILD_FILES = {"RunPilot.Guard.dll": b"MZ guard stub", "RunPilot.dll": b"MZ plugin stub",
+               "RunPilot.Core.dll": b"MZ core stub"}
+
+
+def mods_entry(name, version, deps=(), enabled=True):
+    """One mods.yml entry, shaped like the mod manager's."""
+    major, minor, patch = (int(x) for x in version.split("."))
+    owner, display = name.split("-", 1)
+    return {"manifestVersion": 1, "name": name, "authorName": owner, "websiteUrl": "", "displayName": display,
+            "description": "fake", "gameVersion": "0", "networkMode": "both", "packageType": "other",
+            "installMode": "managed", "installedAtTime": 1764000000000, "loaders": [],
+            "dependencies": list(deps), "incompatibilities": [], "optionalDependencies": [],
+            "versionNumber": {"major": major, "minor": minor, "patch": patch}, "enabled": enabled}
+
+
+def write_mods(profile, entries):
+    put(Path(profile) / "mods.yml", yaml.safe_dump(list(entries), sort_keys=False, allow_unicode=True).encode("utf-8"))
+
+
+def add_package(profile, name, version, deps=(), enabled=True):
+    """Adds an entry to profile's mods.yml (its files are the caller's)."""
+    path = Path(profile) / "mods.yml"
+    write_mods(profile, yaml.safe_load(path.read_text("utf-8")) + [mods_entry(name, version, deps, enabled)])
+
+
+def make_fake_default(paths):
+    """Writes the mod manager's profile "Default" (on top of make_world's Some-Mod folder) and returns its folder."""
+    prof = paths.tmm_profiles / "Default"
+    bx = prof / "BepInEx"
+    put(prof / "winhttp.dll", b"MZ doorstop")
+    put(prof / "doorstop_config.ini", b"[General]\r\nenabled=true\r\n")
+    put(prof / ".doorstop_version", b"4\r\n")
+    put(prof / "_state" / "installed.json", b"{}")
+    put(bx / "core" / "BepInEx.dll", b"MZ core BepInEx")
+    put(bx / "core" / "BepInEx.Preloader.dll", b"MZ core preloader")
+    put(bx / "core" / "Other-CoreLib" / "CoreLib.dll", b"MZ core lib")
+    put(bx / "patchers" / "RiskofThunder-HookGenPatcher" / "BepInEx.MonoMod.HookGenPatcher.dll", b"MZ hookgen")
+    put(bx / "patchers" / "RiskofThunder-BepInEx_GUI" / "BepInEx.GUI.Loader.dll", b"MZ gui loader")
+    put(bx / "patchers" / "RiskofThunder-BepInEx_GUI" / "BepInEx.GUI" / "bepinex_gui.exe", b"MZ gui exe")
+    put(bx / "patchers" / "Mentalize-SomePatch" / "SomePatch.dll", b"MZ unlisted patch")
+    make_plugin_dll(bx / "plugins" / "RiskofThunder-R2API_Core" / "R2API.Core" / "R2API.Core.dll", "com.bepis.r2api")
+    make_plugin_dll(bx / "plugins" / "amogus_lovers-StandaloneAncientScepter" / "AncientScepter.dll", SCEPTER_GUID,
+                    deps=["com.bepis.r2api"])
+    put(bx / "plugins" / "amogus_lovers-StandaloneAncientScepter" / "lang" / "en.json", b'{"x": "y"}')
+    make_plugin_dll(bx / "plugins" / "IHarbHD-DebugToolkit" / "DebugToolkit.dll", "iHarbHD.DebugToolkit")
+    make_plugin_dll(bx / "plugins" / "Fake-StartInBazaar" / "StartInBazaar.dll", "fake.startinbazaar")
+    put(bx / "plugins" / "Fake-Disabled" / "Disabled.dll.old", b"MZ disabled")
+    put(bx / "plugins" / "MMHOOK" / "MMHOOK_RoR2.dll", b"MZ hooks")
+    put(bx / "config" / "BepInEx.cfg", BEPINEX_CFG)
+    put(bx / "config" / "BepInEx.GUI.cfg", GUI_CFG)
+    put(bx / "config" / (SCEPTER_GUID + ".cfg"), b"[General]\r\nEnabled = true\r\n")
+    put(bx / "config" / "sub" / "data.json", b"{}")
+    put(bx / "LogOutput.log", b"a log")
+    put(bx / "cache" / "chainloader_typeloader.dat", b"a cache")
+    write_mods(prof, [mods_entry(n, v, d, e) for n, v, d, e in FAKE_MODS])
+    return prof
+
+
+def make_build_dir(root):
+    """A stand-in for plugin\\out holding RunPilot's three DLLs."""
+    build = Path(root) / "build"
+    for name, data in BUILD_FILES.items():
+        put(build / name, data)
+    return build

@@ -25,6 +25,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import config, jsonio, procs
+from .fsutil import READONLY as _READONLY, REPARSE as _REPARSE, RETRY_S as _RETRY_S
+from .fsutil import RETRY_STEP_S as _RETRY_STEP_S, plain_dir as _plain_dir, plain_file as _plain_file
+from .fsutil import retrying as _retrying, strictly_under as _strictly_under, unlink as _unlink
 
 TEST_PROFILE_NAME = "RunPilot Test"
 MAX_RUNS = 20
@@ -43,10 +46,6 @@ _NAME_ELEMENT = re.compile(rb"<name>[^<]*</name>")
 _TEST_GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _BOM = b"\xef\xbb\xbf"
-_REPARSE = 0x400     # FILE_ATTRIBUTE_REPARSE_POINT: junctions, symlinks, mount points
-_READONLY = 0x1      # FILE_ATTRIBUTE_READONLY
-_RETRY_S = 1.0
-_RETRY_STEP_S = 0.025
 
 
 class LabError(Exception):
@@ -569,44 +568,3 @@ def _write_new(paths, path, data):
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-
-
-def _plain_file(path):
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return False
-    return stat.S_ISREG(st.st_mode) and not st.st_file_attributes & _REPARSE
-
-
-def _plain_dir(path):
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return False
-    return stat.S_ISDIR(st.st_mode) and not st.st_file_attributes & _REPARSE
-
-
-def _strictly_under(child, root):
-    c, r = os.path.normcase(child), os.path.normcase(root)
-    try:
-        return c != r and os.path.commonpath([c, r]) == r
-    except ValueError:
-        return False
-
-
-def _retrying(fn, *args):
-    """fn(*args), retried for up to a second while Windows refuses it because a reader holds the file."""
-    deadline = time.monotonic() + _RETRY_S
-    while True:
-        try:
-            return fn(*args)
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(_RETRY_STEP_S)
-
-
-def _unlink(path):
-    with contextlib.suppress(FileNotFoundError):
-        _retrying(os.unlink, path)
