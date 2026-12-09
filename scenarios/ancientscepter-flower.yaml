@@ -1,0 +1,72 @@
+name: ancientscepter-flower
+issue: IsaiahAnson/AncientScepterUnofficialPatch#3
+regression: [IsaiahAnson/AncientScepterUnofficialPatch#1]
+profile:
+  name: ancientscepter
+  kind: minimal
+  source: Default
+  packages: [amogus_lovers-StandaloneAncientScepter, IHarbHD-DebugToolkit]
+  sideload:
+    - from: "%USERPROFILE%/OneDrive/Desktop/RoR2 Mod Watcher/ancientscepter-unofficial-patch/bin/Release/netstandard2.1/AncientScepterUnofficialPatch.dll"
+      to: patchers/Mentalize-AncientScepter_Unofficial_Patch
+      md5: 4574d223c03d97f1751321bdc1763d5e
+variants:
+  patch-off: {toggle: {patchers/Mentalize-AncientScepter_Unofficial_Patch: off}}
+  patch-on:  {toggle: {patchers/Mentalize-AncientScepter_Unofficial_Patch: on}}
+run: {survivor: TreebotBody, loadout: {special: TreebotBodyFireFlower2}, seed: 4242,
+      stage: golemplains, pod: false, difficulty: Easy, level: L1, god: master}
+watch: {projectiles: [TreebotFlower2],
+        states: [EntityStates.Treebot.TreebotFlower.TreebotFlower2Projectile]}
+phases:
+  start-path:      # issue #3: the flower's main state starts after its owner's body is gone
+    - teleport: {pos: [-5.8, -142.3, 95.4], yaw: 0}
+    - spawn: {as: group-a, master: LemurianMaster, count: 5, distance: 9, spread: 2,
+              braindead: true, team: Monster}
+    - look: {at: group-a.center}
+    - tap: special
+    - wait_for: {event: projectile.spawned, prefab: TreebotFlower2, timeout_s: 3}
+    - assert_near: {of: last_projectile, targets: group-a, max_m: 12}   # else INCONCLUSIVE
+    - wait: {ticks: 15}          # 0.25 s of game time at the 60 Hz fixed step: inside the flower's 1.0 s SpawnState
+    - mark: respawn-a
+    - respawn: {}
+    - sample: {targets: [group-a], fields: [hp, buffs.bdEntangle], every_s: 0.25, for_s: 4}
+    - capture: {name: start-path}
+    - wait: {seconds: 6}         # the flower lives about 9 s
+  outlived-path:   # issue #1 regression: the flower keeps rooting after its owner's body is gone
+    - wait_for: {skill_ready: special, timeout_s: 15}
+    - look: {at: group-a.center}
+    - tap: special
+    - wait_for: {event: state.entered, state: TreebotFlower2Projectile, timeout_s: 3}
+    - wait: {seconds: 1.0}
+    - mark: respawn-b
+    - respawn: {}
+    - spawn: {as: group-b, master: LemurianMaster, count: 3, around: last_projectile, distance: 5,
+              spread: 1, braindead: true, team: Monster}
+    - sample: {targets: [group-b], fields: [hp, buffs.bdEntangle], every_s: 0.25, for_s: 4}
+    - capture: {name: outlived-path}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+  patch-off:
+    - log: {source: "AncientScepter Unofficial Patch", phase: startup, max: 0}   # the patch logs nothing
+    - log: {level: error, contains: On_TreebotFlower2RootPulse, after: respawn-a, min: 1}
+    - series: {of: group-a.buffs.bdEntangle, after: respawn-a, expect: never}
+    - series: {of: group-a.hp, after: respawn-a, expect: unchanged}
+    - series: {of: group-b.buffs.bdEntangle, expect: never}
+  patch-on:
+    - log: {text: "Settings: FlowerWorksWithoutOwner=True, FlowerStartsWithoutOwner=True", phase: startup}
+    - log: {text: "Ancient Scepter found (1.1.38)", phase: startup}
+    - log: {text: "REX flower: a root flower keeps rooting and damaging after its owner's body is gone", phase: startup}
+    - log: {text: "REX flower: a root flower that starts after its owner's body is gone still starts, at the normal radius", phase: startup}
+    - log: {none_of: ["not applied", "already applied", "hasn't been checked with",
+                      "couldn't check a flower's owner", "couldn't look up a flower's owner"]}
+    - log: {text: "REX flower: a flower started with no owner body (the owner is gone) and started at the normal radius (logged once)", after: respawn-a}
+    - log: {text: "REX flower: a flower outlived its owner's body and carries on with no owner (logged once)", after: respawn-a}
+    - series: {of: group-a.buffs.bdEntangle, after: respawn-a, expect: present_on_all}
+    - series: {of: group-a.hp, after: respawn-a, expect: dropped_on_all}
+    - series: {of: group-b.buffs.bdEntangle, expect: present_on_all}
+    - series: {of: group-b.hp, expect: dropped_on_all}
+    - log: {level: error, contains_any: [On_TreebotFlower2RootPulse, On_TreebotFlower2Enter,
+            TreebotFlower2Projectile], max: 0}
