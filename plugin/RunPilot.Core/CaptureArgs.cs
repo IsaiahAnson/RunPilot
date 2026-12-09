@@ -44,7 +44,7 @@ namespace RunPilot.Core
             return a;
         }
 
-        /// <summary>/v1/capture's query: size=s|m|l, hud=0|1, quality=1..100.</summary>
+        /// <summary>/v1/capture's query: size=s|m|l, hud=0|1, q=1..100.</summary>
         public static CaptureArgs FromQuery(IDictionary<string, string> query)
         {
             var a = new CaptureArgs();
@@ -54,10 +54,10 @@ namespace RunPilot.Core
                 if (hud != "0" && hud != "1") throw ArgReader.Invalid("hud", "0 or 1");
                 a.Hud = hud == "1";
             }
-            if (query.TryGetValue("quality", out string quality))
+            if (query.TryGetValue("q", out string quality))
             {
                 if (!int.TryParse(quality, NumberStyles.None, CultureInfo.InvariantCulture, out int q) || q < 1 || q > 100)
-                    throw ArgReader.Invalid("quality", "a whole number from 1 to 100");
+                    throw ArgReader.Invalid("q", "a whole number from 1 to 100");
                 a.Quality = q;
             }
             return a;

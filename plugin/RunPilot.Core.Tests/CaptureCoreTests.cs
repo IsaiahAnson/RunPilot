@@ -26,11 +26,11 @@ namespace RunPilot.Core.Tests
 
             var q = CaptureArgs.FromQuery(new Dictionary<string, string>());
             Equal("capture_query_defaults", "m,False,80", q.Size + "," + q.Hud + "," + q.Quality);
-            var q2 = CaptureArgs.FromQuery(new Dictionary<string, string> { { "size", "s" }, { "hud", "1" }, { "quality", "60" } });
+            var q2 = CaptureArgs.FromQuery(new Dictionary<string, string> { { "size", "s" }, { "hud", "1" }, { "q", "60" } });
             Equal("capture_query_given", "s,True,60", q2.Size + "," + q2.Hud + "," + q2.Quality);
             Check("capture_query_bad", Bad(() => CaptureArgs.FromQuery(new Dictionary<string, string> { { "hud", "yes" } }))
-                && Bad(() => CaptureArgs.FromQuery(new Dictionary<string, string> { { "quality", "0" } }))
-                && Bad(() => CaptureArgs.FromQuery(new Dictionary<string, string> { { "quality", "101" } }))
+                && Bad(() => CaptureArgs.FromQuery(new Dictionary<string, string> { { "q", "0" } }))
+                && Bad(() => CaptureArgs.FromQuery(new Dictionary<string, string> { { "q", "101" } }))
                 && Bad(() => CaptureArgs.FromQuery(new Dictionary<string, string> { { "size", "q" } })));
 
             string runDir = Path.Combine(Path.GetTempPath(), "rp-capture-test", "run1");
