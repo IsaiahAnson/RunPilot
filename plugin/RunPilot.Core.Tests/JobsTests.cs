@@ -85,6 +85,8 @@ namespace RunPilot.Core.Tests
             T.Check("job_get_unknown", table.Get("j99") == null && table.Get(null) == null);
             T.Check("job_needs_final_state", Throws<ArgumentException>(() => b.TryComplete(JobState.Running, null, null)) && b.State == JobState.Running);
             T.Check("job_needs_positive_timeout", Throws<ArgumentException>(() => table.Enqueue("x", 0)));
+            var leased = table.Enqueue("act", 1000, "L3");
+            T.Check("job_lease_id", leased.LeaseId == "L3" && a.LeaseId == null, "lease ids " + leased.LeaseId + "," + a.LeaseId);
 
             // cancelled while queued: never starts, and the next queued job comes out instead.
             var cq = new JobTable(clockMs: clock.Read);
@@ -154,6 +156,7 @@ namespace RunPilot.Core.Tests
             lc.Now = renewed.ExpiresMs;
             T.Check("lease_valid_at_expiry", leases.IsValid(la.Id) && !leases.CheckExpired(out _));
             lc.Now = renewed.ExpiresMs + 1;
+            T.Check("lease_lapsed_invalid_before_check", !leases.IsValid(la.Id));
             bool once = leases.CheckExpired(out var lapsed), twice = leases.CheckExpired(out var none);
             T.Check("lease_lapse_once", once && lapsed?.Id == la.Id && !twice && none == null);
             T.Check("lease_lapsed_is_gone", !leases.IsValid(la.Id) && leases.Current == null);

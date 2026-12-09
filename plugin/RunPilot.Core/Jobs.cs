@@ -42,10 +42,11 @@ namespace RunPilot.Core
 
         internal LinkedListNode<Job> QueueNode;
 
-        internal Job(string id, string command, long createdMs, long deadlineMs, Func<long> clock, Action<Job> settled)
+        internal Job(string id, string command, string leaseId, long createdMs, long deadlineMs, Func<long> clock, Action<Job> settled)
         {
             Id = id;
             Command = command;
+            LeaseId = leaseId;
             CreatedMs = createdMs;
             DeadlineMs = deadlineMs;
             this.clock = clock;
@@ -54,6 +55,11 @@ namespace RunPilot.Core
 
         public string Id { get; }
         public string Command { get; }
+
+        /// <summary>The lease the call was made under (null for a read-only command). A job that drives input
+        /// ends cancelled on the first tick that this lease is no longer valid.</summary>
+        public string LeaseId { get; }
+
         public long CreatedMs { get; }
         public long DeadlineMs { get; }
 
@@ -168,8 +174,9 @@ namespace RunPilot.Core
         /// so reading it allocates nothing.</summary>
         public IReadOnlyList<Job> Running => Volatile.Read(ref runningView);
 
-        /// <summary>Throws ApiException(Busy) when queueCap jobs are already queued or running.</summary>
-        public Job Enqueue(string command, int timeoutMs)
+        /// <summary>Throws ApiException(Busy) when queueCap jobs are already queued or running. leaseId is the
+        /// lease the call was made under, kept as Job.LeaseId.</summary>
+        public Job Enqueue(string command, int timeoutMs, string leaseId = null)
         {
             if (timeoutMs <= 0) throw new ArgumentOutOfRangeException(nameof(timeoutMs), "a job needs a positive timeout");
             lock (gate)
@@ -177,7 +184,7 @@ namespace RunPilot.Core
                 if (active >= queueCap)
                     throw new ApiException(ErrorKind.Busy, "the job queue is full (" + queueCap.ToString(CultureInfo.InvariantCulture) + " queued or running)");
                 long now = clock();
-                var job = new Job("j" + (++lastId).ToString(CultureInfo.InvariantCulture), command, now, now + timeoutMs, clock, Settled);
+                var job = new Job("j" + (++lastId).ToString(CultureInfo.InvariantCulture), command, leaseId, now, now + timeoutMs, clock, Settled);
                 job.QueueNode = queue.AddLast(job);
                 byId[job.Id] = job;
                 active++;
