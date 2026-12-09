@@ -24,6 +24,44 @@ class FakeHandle:
         self.run_id = "20261209-1200-selftest-boot"
 
 
+def rec(kind, **data):
+    return {"kind": kind, "data": data}
+
+
+class FocusRowTests(unittest.TestCase):
+    """LIVE A: Unity's new window takes the foreground for a moment. The row proves it was given back fast."""
+
+    def test_no_steal_passes(self):
+        ok, detail = selftest.focus_row([], 0)
+        self.assertTrue(ok)
+        self.assertIn("never in front", detail)
+
+    def test_a_steal_given_back_within_a_second_passes_and_says_how_long(self):
+        ok, detail = selftest.focus_row([rec("harness.focus_stolen", hwnd=1), rec("harness.focus_returned", hwnd=1, heldMs=260)], 3)
+        self.assertTrue(ok, detail)
+        self.assertIn("in front 1 time", detail)
+        self.assertIn("260 ms", detail)
+
+    def test_a_steal_never_given_back_fails(self):
+        ok, detail = selftest.focus_row([rec("harness.focus_stolen", hwnd=1)], 40)
+        self.assertFalse(ok)
+        self.assertIn("not given back", detail)
+
+    def test_a_slow_give_back_fails(self):
+        ok, _ = selftest.focus_row([rec("harness.focus_stolen", hwnd=1), rec("harness.focus_returned", hwnd=1, heldMs=1500)], 15)
+        self.assertFalse(ok)
+
+    def test_a_focus_counted_as_his_fails_because_nobody_was_there(self):
+        ok, detail = selftest.focus_row([rec("focus_user", hwnd=1)], 20)
+        self.assertFalse(ok)
+        self.assertIn("counted as his", detail)
+
+    def test_samples_in_front_with_no_steal_on_record_fail(self):
+        ok, detail = selftest.focus_row([], 4)
+        self.assertFalse(ok)
+        self.assertIn("4 samples", detail)
+
+
 class EnsureStoppedTests(unittest.TestCase):
     def test_never_passes_yes(self):
         calls = []

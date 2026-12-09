@@ -100,11 +100,12 @@ class WatcherTests(HostTestCase):
         w.tick()
         self.assertEqual(self.fake.terminated, [13])
 
-    def game_in_front(self, hwnd=0x1234):
+    def game_in_front(self, hwnd=0x1234, booted=True):
         self.add_game(10, self.ours_args(self.run_dir))
         w = self.watcher()
         w.tick()
         self.assertEqual(w.game.pid, 10)
+        w.booting = not booted                  # the flow clears it at hello
         self.fake.fg_hwnd, self.fake.hwnd_pid[hwnd] = hwnd, 10
         return w
 
@@ -115,6 +116,28 @@ class WatcherTests(HostTestCase):
         records = [r for r in self.watch_log(self.run_dir) if r["kind"] == "harness.focus_stolen"]
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["data"]["pid"], 10)
+
+    # LIVE A: the game's window takes the foreground when Unity creates it, before the plugin is up.
+    def test_a_window_in_front_during_boot_is_stolen_even_while_he_types(self):
+        w = self.game_in_front(booted=False)
+        self.fake.idle = 300                    # he is typing somewhere else; he didn't pick a window that just appeared
+        w.tick()
+        self.assertEqual(self.fake.demoted, [0x1234])
+        self.assertIn("harness.focus_stolen", self.kinds(self.run_dir))
+        self.assertNotIn("focus_user", self.kinds(self.run_dir))
+
+    def test_a_foreground_given_back_is_logged_with_how_long_it_was_held(self):
+        w = self.game_in_front()
+        w.tick()
+        self.clock.advance(0.25)
+        self.fake.fg_hwnd = 0x99                # someone else's window again
+        w.tick()
+        back = [r for r in self.watch_log(self.run_dir) if r["kind"] == "harness.focus_returned"]
+        self.assertEqual(len(back), 1, self.kinds(self.run_dir))
+        self.assertEqual(back[0]["data"]["hwnd"], 0x1234)
+        self.assertAlmostEqual(back[0]["data"]["heldMs"], 250, delta=5)
+        w.tick()
+        self.assertEqual(self.kinds(self.run_dir).count("harness.focus_returned"), 1)
 
     def test_focus_user_initiated_not_demoted(self):
         w = self.game_in_front()
@@ -446,6 +469,14 @@ class ReviewFixTests(HostTestCase):
         handle = self.launch()
         self.assertEqual(self.fake.terminated, [])
         self.assertTrue(self.fake.table[handle.pid].alive)
+
+    def test_after_hello_a_window_he_clicks_is_his(self):         # boot is over at hello
+        handle = self.launch()
+        self.fake.idle = 300
+        self.fake.fg_hwnd, self.fake.hwnd_pid[0x77] = 0x77, handle.pid
+        self.clock.advance(1)
+        self.assertIn("focus_user", self.kinds(handle.run_dir))
+        self.assertEqual(self.fake.demoted, [])
 
     def after_exit(self, end):
         """Launches, ends the game with end(script, run_dir), lets the watcher collect: (stop.json, run dir)."""

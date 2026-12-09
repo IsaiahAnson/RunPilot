@@ -192,6 +192,8 @@ class Watcher:
         self._next_health = 0.0
         self._fg = None
         self._fg_user = None
+        self._stolen = None           # (hwnd, monotonic) of a foreground the game took and hasn't given back yet
+        self.booting = True           # until hello: Unity's new window takes the foreground, and never by his choice
         self._clip = None
         self._windows = []
         if own_handle is not None:
@@ -383,13 +385,21 @@ class Watcher:
         owner_pid = procs.window_pid(hwnd) if hwnd else 0
         if not hwnd or owner_pid not in tree:
             self._fg_user = None
+            if self._stolen is not None:
+                taken, since = self._stolen
+                self._stolen = None
+                self.log("harness.focus_returned", {"hwnd": taken,
+                                                    "heldMs": int((self.clock.monotonic() - since) * 1000)})
             return
         if newly:
-            if procs.idle_ms() < USER_INPUT_MS:
+            # During boot his input proves nothing: he can't have picked a window that has only just appeared.
+            if not self.booting and procs.idle_ms() < USER_INPUT_MS:
                 self._fg_user = hwnd
                 self.log("focus_user", {"pid": owner_pid, "hwnd": hwnd})
                 return
             self._fg_user = None
+            if self._stolen is None:
+                self._stolen = (hwnd, self.clock.monotonic())
             self.log("harness.focus_stolen", {"pid": owner_pid, "hwnd": hwnd})
         if hwnd == self._fg_user:
             return
@@ -703,6 +713,7 @@ class Run:
             port = hello.get("port")
             if hello.get("protocol") == launcher.PROTOCOL and isinstance(port, int) and 0 < port < 65536:
                 w.port = port
+            w.booting = False
             self.record["port"] = port
             self._write_run()
             self.log("hello", {"port": port, "protocol": hello.get("protocol")})
