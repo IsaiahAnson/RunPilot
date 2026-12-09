@@ -349,6 +349,27 @@ namespace RunPilot
         public static readonly GameMember TeamSetLevel = M(R, "RoR2.TeamManager", "SetTeamLevel", new[] { "RoR2.TeamIndex", "System.UInt32" }, "level.set");
         public static readonly GameMember TakeDamage = M(R, "RoR2.HealthComponent", "TakeDamage", new[] { "RoR2.DamageInfo" }, "god buddha: the NonLethal prefix");
 
+        // virtual input, the UI gate and the look controller (Task 21)
+        const string Pcmc = "RoR2.PlayerCharacterMasterController", Rig = "RoR2.CameraRigController", Rw = "Rewired_Core.dll";
+        static readonly string[] Int = { "System.Int32" };
+        public static readonly GameMember PcmcPoll = M(R, Pcmc, "PollInputToButtonBuffers", None, "input_shim: 10 GetButton and 2 GetAxis calls go through VInput");
+        public static readonly GameMember PcmcUpdate = M(R, Pcmc, "Update", None, "input_shim: 4 GetAxis calls go through VInput");
+        public static readonly GameMember PlayerGetButton = M(Rw, "Rewired.Player", "GetButton", Int, "input_shim: the call the transpiler replaces");
+        public static readonly GameMember PlayerGetAxis = M(Rw, "Rewired.Player", "GetAxis", Int, "input_shim: the call the transpiler replaces");
+        public static readonly GameMember LocalUserIsUIFocused = Prop(R, "RoR2.LocalUser", "isUIFocused", "ui_gate: a postfix on the getter");
+        public static readonly GameMember LocalUserPauseScreen = Fld("RoR2.LocalUser", "pauseScreenController", "ui_gate: an open pause screen keeps the UI focused");
+        public static readonly GameMember LocalUserRig = Prop(R, "RoR2.LocalUser", "cameraRigController", "look and world moves: the first local user's rig");
+        public static readonly GameMember CameraRigEarlyUpdate = M(R, Rig, "EarlyUpdate", None, "look: the postfix (private)");
+        public static readonly GameMember CameraRigGetCameraRay = M(R, Rig, "GetCameraRay", None, "look: the ray the camera has now");
+        public static readonly GameMember CameraRigTargetParams = Fld(Rig, "targetParams", "look: the pivot");
+        public static readonly GameMember CameraRigModeContext = Fld(Rig, "cameraModeContext", "look: the context EarlyUpdate just made (private)");
+        public static readonly GameMember CameraRigMode = Prop(R, Rig, "cameraMode", "look: applies the turn");
+        public static readonly GameMember CameraRigLerpTime = Fld(Rig, "lerpCameraTime", "look: below 1 the rig is blending camera states (private)");
+        public static readonly GameMember CameraModeApplyLookInput = M(R, "RoR2.CameraModes.CameraModeBase", "ApplyLookInput",
+            new[] { "RoR2.CameraModes.CameraModeBase/CameraModeContext&", "RoR2.CameraModes.CameraModeBase/ApplyLookInputArgs&" }, "look: turns the camera as the mouse would");
+        public static readonly GameMember TargetParamsPivot = Fld("RoR2.CameraTargetParams", "cameraPivotTransform", "look: the pivot");
+        public static readonly GameMember TargetParamsCurrentData = Prop(R, "RoR2.CameraTargetParams", "currentCameraParamsData", "look: the pivot's vertical offset (a ref return, bound at compile time)");
+
         public static readonly GameMember[] All = Join(new[]
         {
             SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
@@ -377,6 +398,9 @@ namespace RunPilot
             UserSetBodyPreference, UserBodyPreference, BodySkillSlots, SkillVariantIndex, LoadoutSetSkillVariant, LoadoutGetSkillVariant,
             DirectorCombatDisable, PrePopulateScene, InteractableCredit, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
             TeamSetLevel, TakeDamage,
+            PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
+            CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime,
+            CameraModeApplyLookInput, TargetParamsPivot, TargetParamsCurrentData,
         }, LobbyBlock);
 
         static GameMember[] Join(GameMember[] a, GameMember[] b)

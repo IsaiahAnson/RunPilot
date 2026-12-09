@@ -152,6 +152,17 @@ namespace RunPilot.Core
             return s.DownUntilSeen || HeldNow(s);
         }
 
+        /// <summary>True while a tap of this button is still to be read by the game: down and unseen, or queued.
+        /// A hold is not pending.</summary>
+        public bool Pending(Btn b)
+        {
+            var s = Get(b);
+            return s.DownUntilSeen || s.QueuedTaps > 0;
+        }
+
+        /// <summary>Key-item cycles the game hasn't been handed yet.</summary>
+        public int PendingCycles { get { return cycles.Count; } }
+
         /// <summary>True while anything is held, a tap is down or waiting, or a key-item cycle waits.</summary>
         public bool AnyActive
         {

@@ -85,13 +85,20 @@ namespace RunPilot
         /// the switch). Only then may the game keep the foreground and lock the cursor. Main thread only.</summary>
         public static bool ByUser => focus.ByUser;
 
+        /// <summary>The foreground window was this process's at the pump's last frame. Any thread may read it.</summary>
+        public static bool InFront => inFront;
+
+        static volatile bool inFront;
+
         /// <summary>Every frame from the pump: gives the foreground back when the game took it without his
         /// input, whoever owns input. Human is the default owner, so the owner can't switch this off.</summary>
         public static void Frame()
         {
             try
             {
-                if (!focus.Update(OwnsForeground(), IdleMs())) return;
+                bool owns = OwnsForeground();
+                inFront = owns;
+                if (!focus.Update(owns, IdleMs())) return;
                 giveBacks = 0;
                 if (hwnd != IntPtr.Zero) DemoteAndMove();
             }

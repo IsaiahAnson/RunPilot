@@ -9,7 +9,8 @@ namespace RunPilot
 {
     /// <summary>The main-thread heartbeat on its own GameObject("RunPilot"). Each frame: the frame counter and
     /// times, the FrameSnapshot swap (only on a change), the run stopwatch, the lease-lapse check, the window keeper
-    /// every 0.5 s, then the jobs within 2 ms. Each second: the lobby watchdog, readiness and the job sweep. The tick
+    /// every 0.5 s, then the jobs within 2 ms. It also runs virtual input's dead-man timer, and its tick handler
+    /// moves the virtual buttons on. Each second: the lobby watchdog, readiness and the job sweep. The tick
     /// clock counts RoR2Application.onFixedUpdate. Nothing here allocates while idle.</summary>
     public sealed class Pump : MonoBehaviour
     {
@@ -19,7 +20,8 @@ namespace RunPilot
         static Type lobbyType;
         static string lobbyName;
 
-        static readonly Action SetOwnerHuman = () => RunPilotState.Owner = InputOwner.Human;
+        static readonly Action ReleaseInput = VirtualInput.ReleaseAll;
+        static readonly Action SetOwnerHuman = () => VirtualInput.Owner = InputOwner.Human;   // emits input.owner
         static readonly Action<Lease> EmitExpired = l => Events.Emit("harness.lease_expired", w =>
         {
             w.Name("leaseId"); w.Value(l.Id);
@@ -54,7 +56,7 @@ namespace RunPilot
         {
             try
             {
-                Interlocked.Increment(ref tick);
+                VirtualInput.Tick(Interlocked.Increment(ref tick));
             }
             catch (Exception)
             {
@@ -100,7 +102,8 @@ namespace RunPilot
             Events.GameTime = Readiness.Alive(run) ? GameReads.RunStopwatch(run) : (double?)null;
 
             if (RunPilotState.Leases != null)
-                LeaseLapse.Run(RunPilotState.Leases, null, null, SetOwnerHuman, EmitExpired);   // input: Task 21, autopilot: Task 28
+                LeaseLapse.Run(RunPilotState.Leases, ReleaseInput, null, SetOwnerHuman, EmitExpired);   // autopilot: Task 28
+            VirtualInput.Frame(now);
 
             if (now - windowMs >= 500)
             {

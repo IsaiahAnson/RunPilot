@@ -111,6 +111,82 @@ namespace RunPilot.Core.Tests
             const string setLock = "System.Void UnityEngine.Cursor::set_lockState(UnityEngine.CursorLockMode)";
             T.Equal("cursor_site_mpeventsystem", 1, CallCount("RoR2.dll", "RoR2.MPEventSystemManager", "Update", setLock));
             T.Equal("cursor_site_application", 1, CallCount("RoR2.dll", "RoR2.RoR2Application", "UpdateCursorState", setLock));
+
+            // Task 21: the input shim's call sites, the action map, and the look controller's members.
+            const string getButton = "System.Boolean Rewired.Player::GetButton(System.Int32)";
+            const string getAxis = "System.Single Rewired.Player::GetAxis(System.Int32)";
+            T.Equal("pcmc_poll_getbutton", 10, CallCount("RoR2.dll", Pcmc, "PollInputToButtonBuffers", getButton));
+            T.Equal("pcmc_poll_getaxis", 2, CallCount("RoR2.dll", Pcmc, "PollInputToButtonBuffers", getAxis));
+            T.Equal("pcmc_update_getaxis", 4, CallCount("RoR2.dll", Pcmc, "Update", getAxis));
+            T.Equal("pcmc_update_getbutton", 0, CallCount("RoR2.dll", Pcmc, "Update", getButton));
+            T.Equal("cursor_writers", "1,1", CallCount("RoR2.dll", "RoR2.MPEventSystemManager", "Update", setLock) + ","
+                + CallCount("RoR2.dll", "RoR2.RoR2Application", "UpdateCursorState", setLock));
+            T.Check("input_sites_are_callvirt", CallOpcodes("RoR2.dll", Pcmc, "PollInputToButtonBuffers", getButton).All(c => c == "callvirt")
+                && CallOpcodes("RoR2.dll", Pcmc, "PollInputToButtonBuffers", getAxis).All(c => c == "callvirt")
+                && CallOpcodes("RoR2.dll", Pcmc, "Update", getAxis).All(c => c == "callvirt"));
+            var buttonIds = CallIntArgs("RoR2.dll", Pcmc, "PollInputToButtonBuffers", getButton);
+            var all = (Btn[])Enum.GetValues(typeof(Btn));
+            T.Equal("vinput_action_map_covers_buttons", string.Join(",", all.Select(Btns.ActionId).OrderBy(i => i)),
+                string.Join(",", buttonIds.OrderBy(i => i)));
+            T.Equal("vinput_key_item_axis", "47,47", string.Join(",", CallIntArgs("RoR2.dll", Pcmc, "PollInputToButtonBuffers", getAxis)));
+            T.Equal("vinput_update_axes", "0,1,12,13", string.Join(",", CallIntArgs("RoR2.dll", Pcmc, "Update", getAxis)));
+            var task21 = new[] { PluginRows.PcmcPoll, PluginRows.PcmcUpdate, PluginRows.PlayerGetButton, PluginRows.PlayerGetAxis,
+                PluginRows.LocalUserIsUIFocused, PluginRows.LocalUserPauseScreen, PluginRows.LocalUserRig, PluginRows.CameraRigEarlyUpdate,
+                PluginRows.CameraRigGetCameraRay, PluginRows.CameraRigTargetParams, PluginRows.CameraRigModeContext, PluginRows.CameraRigMode, PluginRows.CameraRigLerpTime,
+                PluginRows.CameraModeApplyLookInput, PluginRows.TargetParamsPivot, PluginRows.TargetParamsCurrentData };
+            T.Check("members_task21_rows", task21.All(m => m != null && GameMembers.All.Contains(m)),
+                string.Join(", ", task21.Where(m => m == null || !GameMembers.All.Contains(m)).Select(m => m == null ? "null" : m.Name)));
+            T.Equal("members_camera_params_ref_return", "RoR2.CharacterCameraParamsData&", MemberType(PluginRows.TargetParamsCurrentData));
+            T.Equal("members_rig_mode_context_type", "RoR2.CameraModes.CameraModeBase/CameraModeContext", MemberType(PluginRows.CameraRigModeContext));
+            T.Equal("members_rig_lerp_time_type", "System.Single", MemberType(PluginRows.CameraRigLerpTime));
+            T.Check("members_early_update_private", PluginRows.CameraRigEarlyUpdate.Params.Length == 0 && PluginRows.CameraRigEarlyUpdate.Name == "EarlyUpdate"
+                && PluginRows.PlayerGetButton.Assembly == "Rewired_Core.dll");
+        }
+
+        /// <summary>The opcode name of each call to the callee in type::method, in order.</summary>
+        static List<string> CallOpcodes(string asm, string type, string method, string calleeFullName)
+        {
+            return Calls(asm, type, method, calleeFullName).Select(c => c.ins.OpCode.Name).ToList();
+        }
+
+        /// <summary>The ldc.i4 constant pushed just before each call to the callee in type::method, in order.
+        /// Throws when a call's last argument isn't a constant.</summary>
+        static List<int> CallIntArgs(string asm, string type, string method, string calleeFullName)
+        {
+            var found = new List<int>();
+            foreach (var c in Calls(asm, type, method, calleeFullName))
+            {
+                var prev = c.ins.Previous ?? throw new InvalidOperationException("a call opens " + type + "::" + method);
+                switch (prev.OpCode.Code)
+                {
+                    case Code.Ldc_I4_0: found.Add(0); break;
+                    case Code.Ldc_I4_1: found.Add(1); break;
+                    case Code.Ldc_I4_2: found.Add(2); break;
+                    case Code.Ldc_I4_3: found.Add(3); break;
+                    case Code.Ldc_I4_4: found.Add(4); break;
+                    case Code.Ldc_I4_5: found.Add(5); break;
+                    case Code.Ldc_I4_6: found.Add(6); break;
+                    case Code.Ldc_I4_7: found.Add(7); break;
+                    case Code.Ldc_I4_8: found.Add(8); break;
+                    case Code.Ldc_I4_S: found.Add((sbyte)prev.Operand); break;
+                    case Code.Ldc_I4: found.Add((int)prev.Operand); break;
+                    default: throw new InvalidOperationException("the argument of a " + calleeFullName + " call in " + type + "::" + method + " isn't a constant (" + prev.OpCode.Name + ")");
+                }
+            }
+            return found;
+        }
+
+        static IEnumerable<(MethodDefinition method, Instruction ins)> Calls(string asm, string type, string method, string calleeFullName)
+        {
+            var a = Load(asm) ?? throw new InvalidOperationException("no " + asm + " in " + string.Join(" or ", Folders));
+            var t = a.MainModule.GetType(type) ?? throw new InvalidOperationException("no type " + type + " in " + asm);
+            var methods = t.Methods.Where(x => x.Name == method && x.HasBody).ToList();
+            if (methods.Count == 0) throw new InvalidOperationException("no method " + method + " on " + type);
+            foreach (var m in methods)
+                foreach (var ins in m.Body.Instructions)
+                    if ((ins.OpCode.Code == Code.Call || ins.OpCode.Code == Code.Callvirt)
+                        && ins.Operand is MethodReference callee && callee.FullName == calleeFullName)
+                        yield return (m, ins);
         }
 
         /// <summary>The console filter's lists against today's RoR2.dll: every vanilla name is classified,

@@ -16,7 +16,87 @@ namespace RunPilot.Core.Tests
             VirtualButtonRows();
             KeyItemRows();
             AimRows();
+            LookRows();
+            DeadmanRows();
             ActStepRows();
+        }
+
+        static string R3(double v) { return (Math.Round(v, 3) + 0.0).ToString(CultureInfo.InvariantCulture); }   // + 0.0: no "-0"
+
+        static void LookRows()
+        {
+            Equal("delta_wraps", "20,-20,180,0", string.Join(",", new[] { AimMath.Delta(350, 10), AimMath.Delta(10, 350), AimMath.Delta(0, 180), AimMath.Delta(90, 450) }.Select(R3)));
+
+            // world direction to the game's camera-relative move axes (x right, y forward)
+            var east = LookMath.MoveAxes(new V3(1, 0, 0), 0);
+            Equal("move_east_camera_north", "1,0", R3(east.x) + "," + R3(east.y));
+            var eastFacingEast = LookMath.MoveAxes(new V3(1, 0, 0), 90);
+            Equal("move_east_camera_east", "0,1", R3(eastFacingEast.x) + "," + R3(eastFacingEast.y));
+            var northFacingEast = LookMath.MoveAxes(new V3(0, 0, 1), 90);
+            Equal("move_north_camera_east", "-1,0", R3(northFacingEast.x) + "," + R3(northFacingEast.y));
+            var longer = LookMath.MoveAxes(new V3(3, 7, 4), 0);
+            Equal("move_is_a_direction", "0.6,0.8", R3(longer.x) + "," + R3(longer.y));
+            var none = LookMath.MoveAxes(new V3(0, 5, 0), 30);
+            Equal("move_straight_up_is_none", "0,0", R3(none.x) + "," + R3(none.y));
+
+            // the camera sits 5 m behind the pivot looking north; the target is 10 m east of the pivot
+            var behind = LookMath.Toward(new V3(0, 0, -5), new V3(0, 0, 1), new V3(0, 0, 0), new V3(10, 0, 0));
+            Equal("look_turns_about_the_pivot", "90,0", R3(behind.dYaw) + "," + R3(behind.dPitch));
+            Equal("look_error_is_the_rays", R3(AimMath.Angle(new V3(0, 0, 1), new V3(10, 0, 5))), R3(behind.errorDeg));
+            // an over-the-shoulder camera whose ray already passes through the target needs no turn
+            var shoulder = LookMath.Toward(new V3(1, 0.5, -5), new V3(0, 0, 1), new V3(0, 0, 0), new V3(1, 0.5, 30));
+            Equal("look_on_target_is_still", "0,0,0", R3(shoulder.dYaw) + "," + R3(shoulder.dPitch) + "," + R3(shoulder.errorDeg));
+            // the ray points at yaw 350; the target is at yaw 10: the short way is +20
+            double r350 = 350 * Math.PI / 180, r10 = 10 * Math.PI / 180;
+            var wrap = LookMath.Toward(new V3(0, 0, 0), new V3(Math.Sin(r350), 0, Math.Cos(r350)), new V3(0, 0, 0), new V3(50 * Math.Sin(r10), 0, 50 * Math.Cos(r10)));
+            Equal("look_takes_the_short_way", "20", R3(wrap.dYaw));
+            var up = LookMath.Toward(new V3(0, 0, 0), new V3(0, 0, 1), new V3(0, 0, 0), new V3(0, 40, 0.0001));
+            Equal("look_pitch_is_clamped", "-85", R3(up.dPitch));
+            var down = LookMath.Toward(new V3(0, 0, 0), new V3(0, 0, 1), new V3(0, 0, 0), new V3(0, -10, 10));
+            Equal("look_down_is_positive_pitch", "45", R3(down.dPitch));
+            var onPivot = LookMath.Toward(new V3(0, 0, -5), new V3(0, 0, 1), new V3(0, 0, 0), new V3(0, 0, 0.01));
+            Equal("look_at_the_pivot_is_still", "0,0", R3(onPivot.dYaw) + "," + R3(onPivot.dPitch));
+
+            var angles = LookMath.Angles(new V3(0, 0, 1), 90, 10);
+            Equal("look_angles", "90,10,90", R3(angles.dYaw) + "," + R3(angles.dPitch) + "," + R3(angles.errorDeg));
+            var steep = LookMath.Angles(new V3(1, 0, 0), 90, -120);
+            Equal("look_angles_clamped", "0,-85,85", R3(steep.dYaw) + "," + R3(steep.dPitch) + "," + R3(steep.errorDeg));
+        }
+
+        static void DeadmanRows()
+        {
+            // what an act step waits on: the game has read the tap, and the cycle has been handed over
+            var p = new VirtualButtons();
+            Check("pending_idle", !p.Pending(Btn.Jump) && p.PendingCycles == 0);
+            p.Tap(Btn.Jump);
+            p.Tap(Btn.Jump);
+            Check("pending_until_read", p.Pending(Btn.Jump) && !p.Pending(Btn.Primary));
+            p.Observe(Btn.Jump, p.IsDown(Btn.Jump));
+            Check("pending_while_a_tap_is_queued", p.Pending(Btn.Jump));
+            p.Tick(5);
+            p.Observe(Btn.Jump, p.IsDown(Btn.Jump));
+            Check("pending_ends_once_every_tap_was_read", !p.Pending(Btn.Jump));
+            p.Hold(Btn.Primary);
+            Check("a_hold_is_not_pending", !p.Pending(Btn.Primary));
+            p.CycleKeyItem(1);
+            p.CycleKeyItem(-1);
+            Equal("pending_cycles", 2, p.PendingCycles);
+            p.KeyItemAxis(1);
+            Equal("pending_cycles_after_a_latch", 1, p.PendingCycles);
+            p.ReleaseAll();
+            Equal("pending_cycles_after_release", 0, p.PendingCycles);
+
+            var d = new Deadman();
+            Equal("deadman_default_ttl", 3000, Deadman.DefaultTtlMs);
+            Check("deadman_idle_never_fires", !d.ShouldRelease(1000000, active: false, holders: 0));
+            Check("deadman_unrenewed_fires", d.ShouldRelease(1, active: true, holders: 0));
+            d.Renew(1000, 500);
+            Equal("deadman_expiry", 1500L, d.ExpiresMs);
+            Check("deadman_holds_until_ttl", !d.ShouldRelease(1499, active: true, holders: 0));
+            Check("deadman_fires_at_ttl", d.ShouldRelease(1500, active: true, holders: 0));
+            Check("deadman_waits_for_a_job", !d.ShouldRelease(999999, active: true, holders: 1));
+            d.Renew(2000, 0);
+            Equal("deadman_zero_ttl_is_default", 5000L, d.ExpiresMs);
         }
 
         static void ButtonNameRows()

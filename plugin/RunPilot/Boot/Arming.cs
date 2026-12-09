@@ -122,6 +122,9 @@ namespace RunPilot
             WatchSets.Install(new Harmony(Plugin.Guid));
             Sampler.Install(runDir);
             SetupHooks.Install(new Harmony(Plugin.Guid));
+            var input = new Harmony(Plugin.Guid + ".input");   // its own id: a half-applied shim is undone by id
+            InputPatches.Install(input);
+            LookController.Install(input);
             RunPilotState.Jobs = new JobTable(32, 256, Clock.Read);
             RunPilotState.Leases = new LeaseManager(session.LeaseTtlMs > 0 ? session.LeaseTtlMs : 5000, Clock.Read);
             GameCommands.Register();
@@ -129,6 +132,7 @@ namespace RunPilot
             StateCommands.Register();
             RunStart.Register();
             SetupCommands.Register();
+            InputCommands.Register();
             if (session.SelfTest) DebugCommands.Register();
             Pump.Create();
             RunPilotState.Port = HttpServer.Start(session.Port, new Router(session.Token));

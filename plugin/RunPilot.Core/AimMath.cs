@@ -54,6 +54,13 @@ namespace RunPilot.Core
             return p < -MaxPitch ? -MaxPitch : p > MaxPitch ? MaxPitch : p;
         }
 
+        /// <summary>The shortest turn from one angle to another, in (-180, 180].</summary>
+        public static double Delta(double from, double to)
+        {
+            double d = Normalize(to - from);
+            return d > 180 ? d - 360 : d;
+        }
+
         /// <summary>Maps an angle into [0, 360). The last % turns a sum that rounds up to exactly 360 into 0.</summary>
         public static double Normalize(double degrees)
         {
