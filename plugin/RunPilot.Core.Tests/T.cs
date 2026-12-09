@@ -28,6 +28,15 @@ namespace RunPilot.Core.Tests
             Check(name, ok, ok ? null : "expected " + Show(expected) + ", got " + Show(actual));
         }
 
+        /// <summary>True when the action throws TE (and the optional check accepts it).</summary>
+        public static bool Throws<TE>(Action action, Func<TE, bool> check = null) where TE : Exception
+        {
+            try { action(); }
+            catch (TE e) { return check == null || check(e); }
+            catch (Exception) { return false; }
+            return false;
+        }
+
         static string Show(object value)
         {
             if (value == null) return "null";
