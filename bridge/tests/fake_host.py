@@ -331,6 +331,7 @@ class GameScript:
         self.proc = self.run_dir = None
         self.done = set()
         self.quit_at = None
+        self.log_later = None             # (seconds, text): the log is rewritten again, e.g. with HookGenerator's Done.
 
     def start(self, proc, run_dir):
         self.proc, self.run_dir, self.t0 = proc, Path(run_dir), self.clock.time()
@@ -351,6 +352,10 @@ class GameScript:
         if self.once("log", self.log_at):
             log = profile_dir(self.paths, self.profile) / "BepInEx" / "LogOutput.log"
             log.write_text(self.log_text, encoding="utf-8")
+            os.utime(log, (self.clock.time(), self.clock.time()))
+        if self.log_later is not None and self.once("log_later", self.log_later[0]):
+            log = profile_dir(self.paths, self.profile) / "BepInEx" / "LogOutput.log"
+            log.write_text(self.log_later[1], encoding="utf-8")
             os.utime(log, (self.clock.time(), self.clock.time()))
         if self.once("guard", self.guard_at):
             record = {"pid": self.proc.pid, "processStart": "x", "guard": "0.1.0", "runId": self.run_dir.name}

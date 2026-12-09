@@ -746,6 +746,9 @@ def stop(paths, handle, yes=False):
             except client.RunPilotError:
                 temp = None
     quit_error = None
+    if not handle.proc.wait(0):
+        # before the game is asked to go: the watcher tells a game rp stop is ending from a crash by this file
+        _write(paths, run_dir / "stopping.json", {"by": "rp stop"})
     if not handle.proc.wait(0) and lease_id is not None:
         try:
             handle.client.quit(lease_id)

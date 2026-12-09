@@ -276,6 +276,29 @@ class RunTests(HostTestCase):
             self.launch()
         self.assertIn("the guard didn't finish", str(cm.exception))
 
+    HOOKGEN_DONE = "[Info] Starting HookGenerator\r\n[Info] Done.\r\n"
+
+    def test_guard_deadline_outlasts_hookgen_done(self):      # M2 review: protocol-seams-1
+        self.script.log_text = "[Info] Starting HookGenerator\r\n"
+        self.script.log_later = (100, self.HOOKGEN_DONE)      # a new profile's first boot builds MMHOOK
+        self.script.guard_at, self.script.hello_at = 103, 110  # the guard finishes a few seconds after Done.
+        handle = self.launch()
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue(self.fake.table[handle.pid].alive)
+
+    def test_guard_gets_thirty_seconds_after_hookgen_done_and_no_more(self):
+        self.script.log_text = "[Info] Starting HookGenerator\r\n"
+        self.script.log_later = (100, self.HOOKGEN_DONE)
+        self.script.guard_at = self.script.hello_at = None
+        t0 = self.clock.time()
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the guard didn't run", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
+        waited = self.fake.terminated_at[0] - t0
+        self.assertGreaterEqual(waited, 100 + launcher.GUARD_DEADLINE_S)
+        self.assertLess(waited, 100 + launcher.GUARD_DEADLINE_S + 5)
+
     def test_guard_wait_extends_during_hookgen(self):
         self.script.guard_at = None
         self.script.log_text = "[Info] Starting HookGenerator\r\n"
@@ -420,6 +443,55 @@ class ReviewFixTests(HostTestCase):
         handle = self.launch()
         self.assertEqual(self.fake.terminated, [])
         self.assertTrue(self.fake.table[handle.pid].alive)
+
+    def after_exit(self, end):
+        """Launches, ends the game with end(script, run_dir), lets the watcher collect: (stop.json, run dir)."""
+        handle = self.launch()
+        self.clock.advance(1)
+        end(self.script, handle.run_dir)
+        self.clock.advance(launcher.CHILD_GRACE_S + 2)
+        return jsonio.read(handle.run_dir / "stop.json"), handle.run_dir
+
+    def assert_quiet_hold(self, run_dir):
+        info = lab.lock_info(self.P)
+        self.assertIsNotNone(info, "the lock is released: no quiet hold")
+        self.assertEqual((info["runId"], info["alive"]), (run_dir.name, True))
+        self.assertIn("settling", self.kinds(run_dir))
+
+    def test_safety_exit_after_hello_is_a_failure_with_a_quiet_hold(self):   # M2 review: protocol-seams-3
+        for reason in ("signin-not-lab", "lobby"):
+            with self.subTest(reason=reason):
+                self.setUp()
+                stop, run_dir = self.after_exit(lambda script, d, r=reason: script.exit(r, code=3))
+                self.assertIn(reason, stop.get("failure") or "", stop)
+                self.assert_quiet_hold(run_dir)
+                self.tearDown()
+        self.setUp()
+
+    def test_crash_after_hello_is_a_failure_with_a_quiet_hold(self):
+        def crash(script, run_dir):
+            script.proc.alive, script.proc.code = False, -1073741819      # no exit.json
+        stop, run_dir = self.after_exit(crash)
+        self.assertIn("without an exit record", stop.get("failure") or "", stop)
+        self.assert_quiet_hold(run_dir)
+
+    def test_clean_exits_release_the_lock_at_once(self):
+        for reason in ("quit-requested", "orphan", "quit-intercepted"):
+            with self.subTest(reason=reason):
+                self.setUp()
+                stop, run_dir = self.after_exit(lambda script, d, r=reason: script.exit(r))
+                self.assertIsNone(stop.get("failure"), stop)
+                self.assertIsNone(lab.lock_info(self.P))
+                self.tearDown()
+        self.setUp()
+
+    def test_a_game_rp_stop_had_to_end_isnt_a_crash(self):
+        def killed_by_stop(script, run_dir):
+            jsonio.write_atomic(run_dir / "stopping.json", {"by": "rp stop"})
+            script.proc.alive, script.proc.code = False, 1
+        stop, run_dir = self.after_exit(killed_by_stop)
+        self.assertIsNone(stop.get("failure"), stop)
+        self.assertIsNone(lab.lock_info(self.P))
 
     def test_exit_before_hello_is_a_failure_with_a_quiet_hold(self):    # review #9
         self.script.hello_at = None

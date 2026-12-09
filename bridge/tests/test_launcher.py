@@ -302,6 +302,8 @@ class AttachStopTests(HostTestCase):
         self.assertEqual(self.fake.terminated, [])
         self.assertTrue((handle.run_dir / "stop.json").exists())
         self.assertIsNone(lab.lock_info(self.P))
+        # the watcher reads this to tell a game rp stop is ending from a crash (M2 review)
+        self.assertEqual(jsonio.read(handle.run_dir / "stopping.json"), {"by": "rp stop"})
 
     def change_remote(self):
         target = self.P.remote_dir / "UserProfiles" / (fixtures.HIS_GUID + ".xml")
@@ -323,6 +325,7 @@ class AttachStopTests(HostTestCase):
         self.assertEqual(held["leaseId"], handle.keeper.lease_id)
         self.assertIn("since", held)
         self.assertIn("run %s is held" % handle.run_id, " ".join(launcher.preflight(self.P, "smoke")))
+        self.assertFalse((handle.run_dir / "stopping.json").exists(), "a held run isn't being ended")
 
     def test_stop_unpaused_when_time_scale_missing(self):
         handle = self.launch()

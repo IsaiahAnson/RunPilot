@@ -24,6 +24,10 @@ TICK_S = 0.25
 CRASH_EXE = "unitycrashhandler64.exe"
 GUI_EXE = "bepinex_gui.exe"
 USER_INPUT_MS = 1000          # a focus switch this soon after his own input is his
+# exit.json reasons that are an ordinary end of a run. Any other reason after hello (signin-not-lab, lobby, a
+# guard reason) is a safety exit: it is a failure and gets the settle hold, whichever tick sees it first.
+CLEAN_EXITS = ("quit-requested", "orphan", "quit-intercepted")
+STOP_MARKERS = ("stopping.json", "terminated.json")
 WINDOW_RECTS = 4              # how many of the game window's places the cursor check remembers
 HEALTH_EVERY_S = 1.0
 RENEW_EVERY_S = 2.0
@@ -483,6 +487,7 @@ class Run:
         self.t0 = self.clock.monotonic()
         self.mmhook_was_empty = None      # at attach: an empty MMHOOK means HookGenerator builds it this boot
         self.hookgen_seen = False         # LogOutput.log of this boot shows HookGenerator starting
+        self.hookgen_done = None          # when the watcher first saw its Done. line
         self.quiet_error_since = None
 
     # -- helpers --
@@ -575,10 +580,18 @@ class Run:
                 launch_failure = self._read("failed.json")
                 if isinstance(launch_failure, dict):
                     self.failure = str(launch_failure.get("reason") or "the launch failed")
-                elif self.expect_kind == "ours" and self.phase in ("guard", "hello"):
+                elif self.expect_kind == "ours":
                     ended = self._read("exit.json")
                     why = ended.get("reason") if isinstance(ended, dict) else None
-                    self.failure = "the game exited before hello: %s" % (why or "it left no exit.json")
+                    if self.phase in ("guard", "hello"):
+                        self.failure = "the game exited before hello: %s" % (why or "it left no exit.json")
+                    elif why is None:
+                        # no exit record: a crash or a kill, unless rp stop is ending it (it writes
+                        # stopping.json before it asks the game to quit).
+                        if not any(os.path.lexists(self.run_dir / name) for name in STOP_MARKERS):
+                            self.failure = "the game ended without an exit record (a crash or a kill)"
+                    elif why not in CLEAN_EXITS:
+                        self.failure = "the game ended itself: %s" % why
                 if self.failure is not None:
                     self.log("failure", {"reason": self.failure})
             self.phase = "ending"
@@ -655,7 +668,17 @@ class Run:
         if "Starting HookGenerator" in text:
             self.hookgen_seen = True
             hookgen = "Done." not in text.split("Starting HookGenerator", 1)[1]
-        limit = launcher.HOOKGEN_LIMIT_S if hookgen else launcher.GUARD_DEADLINE_S
+            if not hookgen and self.hookgen_done is None:
+                self.hookgen_done = self.clock.time()
+        # After HookGenerator's Done. the guard still has to patch and finish, so it gets the base deadline
+        # again from the moment Done. was seen; falling back to 30 s from the process start would end every
+        # first boot of a new profile (M2 review).
+        if hookgen:
+            limit = launcher.HOOKGEN_LIMIT_S
+        elif self.hookgen_done is not None:
+            limit = max(launcher.GUARD_DEADLINE_S, self.hookgen_done - game.start + launcher.GUARD_DEADLINE_S)
+        else:
+            limit = launcher.GUARD_DEADLINE_S
         w.kill_after_s = limit
         if self.expect_kind == "lab":
             return                                  # the game should end itself; the watcher ends it at the limit
