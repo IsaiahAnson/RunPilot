@@ -87,6 +87,16 @@ namespace RunPilot
 
         public static int Pid;
 
+        /// <summary>The port the server listens on; 0 until it does.</summary>
+        public static volatile int Port;
+
+        /// <summary>hello.lobbyManager: steam, eos, another type's name, or null until the game creates its lobby manager.</summary>
+        public static volatile string LobbyManager;
+
+        /// <summary>The command jobs and the session lease, created at arming step 8 (server).</summary>
+        public static JobTable Jobs;
+        public static LeaseManager Leases;
+
         /// <summary>The signed-in test profile's name and file system ("lab"); null until the sign-in check runs.</summary>
         public static volatile string TestProfileName, TestProfileFileSystem;
 

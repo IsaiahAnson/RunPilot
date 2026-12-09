@@ -174,6 +174,12 @@ namespace RunPilot.Core
         /// so reading it allocates nothing.</summary>
         public IReadOnlyList<Job> Running => Volatile.Read(ref runningView);
 
+        /// <summary>How many jobs are queued or running (health's queue).</summary>
+        public int Active
+        {
+            get { lock (gate) return active; }
+        }
+
         /// <summary>Throws ApiException(Busy) when queueCap jobs are already queued or running. leaseId is the
         /// lease the call was made under, kept as Job.LeaseId.</summary>
         public Job Enqueue(string command, int timeoutMs, string leaseId = null)

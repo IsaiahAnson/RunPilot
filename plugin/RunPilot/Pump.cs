@@ -1,0 +1,159 @@
+using System;
+using System.Reflection;
+using System.Threading;
+using RunPilot.Core;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace RunPilot
+{
+    /// <summary>The main-thread heartbeat on its own GameObject("RunPilot"). Each frame: the frame counter and
+    /// times, the FrameSnapshot swap (only on a change), the run stopwatch, the lease-lapse check, the window keeper
+    /// every 0.5 s, then the jobs within 2 ms. Each second: the lobby watchdog, readiness and the job sweep. The tick
+    /// clock counts RoR2Application.onFixedUpdate. Nothing here allocates while idle.</summary>
+    public sealed class Pump : MonoBehaviour
+    {
+        static long tick;
+        static volatile bool inLobby;
+        static string scene = "";
+        static Type lobbyType;
+        static string lobbyName;
+
+        static readonly Action SetOwnerHuman = () => RunPilotState.Owner = InputOwner.Human;
+        static readonly Action<Lease> EmitExpired = l => Events.Emit("harness.lease_expired", w =>
+        {
+            w.Name("leaseId"); w.Value(l.Id);
+            w.Name("owner"); w.Value(l.Owner);
+        });
+
+        long windowMs, secondMs, lastErrorMs = -60000;
+        int frames;
+
+        /// <summary>Fixed-update ticks since the pump started.</summary>
+        public static long Tick { get { return Interlocked.Read(ref tick); } }
+
+        /// <summary>The lobby manager reported a lobby at the latest 1 s check.</summary>
+        public static bool InLobby { get { return inLobby; } }
+
+        public static Pump Create()
+        {
+            scene = SceneManager.GetActiveScene().name ?? "";
+            SceneManager.activeSceneChanged += OnSceneChanged;
+            var fixedUpdate = GameReads.FixedUpdate;
+            var onFixed = typeof(Pump).GetMethod(nameof(OnFixedUpdate), BindingFlags.NonPublic | BindingFlags.Static);
+            fixedUpdate.AddEventHandler(null, Delegate.CreateDelegate(fixedUpdate.EventHandlerType, onFixed));
+            FrameSnapshot.LastFrameMs = Clock.Ms;
+
+            var go = new GameObject("RunPilot");
+            DontDestroyOnLoad(go);
+            go.hideFlags = HideFlags.HideAndDontSave;
+            return go.AddComponent<Pump>();
+        }
+
+        static void OnFixedUpdate()
+        {
+            try
+            {
+                Interlocked.Increment(ref tick);
+            }
+            catch (Exception)
+            {
+                // never let the tick clock break the game's fixed update.
+            }
+        }
+
+        static void OnSceneChanged(Scene from, Scene to)
+        {
+            scene = to.name ?? "";
+        }
+
+        void Update()
+        {
+            try
+            {
+                Frame();
+            }
+            catch (Exception e)
+            {
+                long now = Clock.Ms;
+                if (now - lastErrorMs < 60000) return;
+                lastErrorMs = now;
+                RunPilotState.Log?.LogError("RunPilot: the pump failed: " + e.GetType().Name + ": " + e.Message);
+            }
+        }
+
+        void Frame()
+        {
+            long now = Clock.Ms;
+            Events.Frame = Events.Frame + 1;
+            FrameSnapshot.LastFrameMs = now;
+            frames++;
+
+            bool paused = GameReads.Paused();
+            float timeScale = Time.timeScale;
+            bool focused = Application.isFocused;
+            if (!FrameSnapshot.Current.Same(scene, paused, timeScale, focused))
+                FrameSnapshot.Current = new FrameSnapshot(scene, paused, timeScale, focused);
+
+            object run = GameReads.RunInstance();
+            Events.GameTime = Readiness.Alive(run) ? GameReads.RunStopwatch(run) : (double?)null;
+
+            if (RunPilotState.Leases != null)
+                LeaseLapse.Run(RunPilotState.Leases, null, null, SetOwnerHuman, EmitExpired);   // input: Task 21, autopilot: Task 28
+
+            if (now - windowMs >= 500)
+            {
+                windowMs = now;
+                WindowKeeper.Tick();
+            }
+
+            if (now - secondMs >= 1000)
+            {
+                FrameSnapshot.Fps = frames;
+                frames = 0;
+                secondMs = now;
+                Second(run);
+            }
+
+            JobRunner.Step();
+        }
+
+        static void Second(object run)
+        {
+            JobRunner.Sweep();
+            if (LabExit.Exiting) return;
+
+            object manager = GameReads.LobbyManager();
+            bool hasManager = Readiness.Alive(manager);
+            bool lobby = hasManager && GameReads.IsInLobby(manager);
+            inLobby = lobby;
+            string managerName = hasManager ? LobbyName(manager.GetType()) : null;
+            if (LobbyRules.ShouldExit(lobby, Readiness.Alive(run), GameReads.ClientActive(), GameReads.SinglePlayer()))
+            {
+                RunPilotState.Log?.LogWarning("RunPilot: a lobby or multiplayer session started; ending the lab game");
+                LabExit.Now("lobby", 1);
+                return;
+            }
+
+            bool ready = Readiness.Evaluate(out string stage, out string why);
+            bool turnedReady = ready && !RunPilotState.Ready;
+            if (ready == RunPilotState.Ready && why == RunPilotState.Why && stage == RunPilotState.Stage && managerName == RunPilotState.LobbyManager)
+                return;
+            RunPilotState.Ready = ready;
+            RunPilotState.Why = why;
+            RunPilotState.Stage = stage;
+            RunPilotState.LobbyManager = managerName;
+            if (turnedReady) Events.Emit("harness.ready", w => { w.Name("stage"); w.Value(stage); });
+            RunPilotState.WriteHello();
+        }
+
+        /// <summary>hello.lobbyManager: steam, eos, or the type's full name; cached per type.</summary>
+        static string LobbyName(Type t)
+        {
+            if (t == lobbyType) return lobbyName;
+            lobbyType = t;
+            lobbyName = t.Name == "SteamworksLobbyManager" ? "steam" : t.Name == "EOSLobbyManager" ? "eos" : t.FullName;
+            return lobbyName;
+        }
+    }
+}

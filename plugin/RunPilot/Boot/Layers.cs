@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using BepInEx;
 using BepInEx.Bootstrap;
 using HarmonyLib;
@@ -65,6 +66,81 @@ namespace RunPilot
             var e = TypeOf(row).GetEvent(row.Name, All);
             if (e == null) throw new LayerFailed("no event " + row.Type + "." + row.Name);
             return e;
+        }
+
+        /// <summary>A compiled reader of a static field, a static property or a static method without parameters:
+        /// no reflection and no allocation per call, except that a value read as object is boxed.</summary>
+        public static Func<T> Static<T>(GameMember row)
+        {
+            var dm = new DynamicMethod("rp_read_" + row.Name, typeof(T), Type.EmptyTypes, typeof(Bind).Module, true);
+            var il = dm.GetILGenerator();
+            Convert(il, EmitRead(il, row, true), typeof(T), row);
+            il.Emit(OpCodes.Ret);
+            return (Func<T>)dm.CreateDelegate(typeof(Func<T>));
+        }
+
+        /// <summary>The same for an instance field, property or method without parameters, called virtually, so an
+        /// abstract property (LobbyManager.isInLobby) reads the override. The argument is cast to the declaring type.</summary>
+        public static Func<TIn, T> Instance<TIn, T>(GameMember row)
+        {
+            var dm = new DynamicMethod("rp_read_" + row.Name, typeof(T), new[] { typeof(TIn) }, typeof(Bind).Module, true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            var declaring = TypeOf(row);
+            if (!declaring.IsAssignableFrom(typeof(TIn))) il.Emit(OpCodes.Castclass, declaring);
+            Convert(il, EmitRead(il, row, false), typeof(T), row);
+            il.Emit(OpCodes.Ret);
+            return (Func<TIn, T>)dm.CreateDelegate(typeof(Func<TIn, T>));
+        }
+
+        /// <summary>A delegate over a method row, open over its instance for an instance method.</summary>
+        public static TDelegate Call<TDelegate>(GameMember row) where TDelegate : Delegate
+        {
+            if (row.Kind != "method") throw new LayerFailed(row.Type + "." + row.Name + " isn't a method row");
+            var m = Method(row) as MethodInfo ?? throw new LayerFailed(row.Type + "." + row.Name + " is a constructor");
+            return (TDelegate)Delegate.CreateDelegate(typeof(TDelegate), m);
+        }
+
+        static Type EmitRead(ILGenerator il, GameMember row, bool wantStatic)
+        {
+            switch (row.Kind)
+            {
+                case "field":
+                    var f = Field(row);
+                    Expect(f.IsStatic, wantStatic, row);
+                    il.Emit(f.IsStatic ? OpCodes.Ldsfld : OpCodes.Ldfld, f);
+                    return f.FieldType;
+                case "property":
+                    var g = Property(row).GetGetMethod(true) ?? throw new LayerFailed("no getter " + row.Type + "." + row.Name);
+                    Expect(g.IsStatic, wantStatic, row);
+                    il.Emit(g.IsStatic ? OpCodes.Call : OpCodes.Callvirt, g);
+                    return g.ReturnType;
+                case "method":
+                    var m = Method(row) as MethodInfo;
+                    if (m == null || m.GetParameters().Length != 0) throw new LayerFailed(row.Type + "." + row.Name + " isn't a method without parameters");
+                    Expect(m.IsStatic, wantStatic, row);
+                    il.Emit(m.IsStatic ? OpCodes.Call : OpCodes.Callvirt, m);
+                    return m.ReturnType;
+                default:
+                    throw new LayerFailed("can't read a " + row.Kind + " row (" + row.Type + "." + row.Name + ")");
+            }
+        }
+
+        static void Expect(bool isStatic, bool wantStatic, GameMember row)
+        {
+            if (isStatic != wantStatic) throw new LayerFailed(row.Type + "." + row.Name + (isStatic ? " is static" : " isn't static"));
+        }
+
+        static void Convert(ILGenerator il, Type from, Type to, GameMember row)
+        {
+            if (from == to) return;
+            if (from.IsValueType && to == typeof(object))
+            {
+                il.Emit(OpCodes.Box, from);
+                return;
+            }
+            if (!from.IsValueType && !to.IsValueType && to.IsAssignableFrom(from)) return;
+            throw new LayerFailed(row.Type + "." + row.Name + " is " + from.FullName + ", not " + to.FullName);
         }
 
         /// <summary>A Params entry: a full type name, with a trailing &amp; for a ref parameter.</summary>

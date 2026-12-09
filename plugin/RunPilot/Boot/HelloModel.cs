@@ -20,7 +20,7 @@ namespace RunPilot
             w.Name("protocol"); w.Value((long)CoreInfo.Protocol);
             w.Name("runId"); Str(w, s?.RunId);
             w.Name("pid"); w.Value((long)RunPilotState.Pid);
-            w.Name("port"); w.Value((long)(s?.Port ?? 0));
+            w.Name("port"); w.Value((long)(RunPilotState.Port != 0 ? RunPilotState.Port : s?.Port ?? 0));   // the port the server listens on
 
             w.Name("plugin");
             w.BeginObject();
@@ -39,7 +39,7 @@ namespace RunPilot
             w.Name("ready"); w.Value(RunPilotState.Ready);
             w.Name("why"); Str(w, RunPilotState.Ready ? null : RunPilotState.Why);
             w.Name("stage"); Str(w, RunPilotState.Stage);
-            w.Name("lobbyManager"); w.Null();   // Task 14 reads PlatformSystems.lobbyManager
+            w.Name("lobbyManager"); Str(w, RunPilotState.LobbyManager);   // the pump reads PlatformSystems.lobbyManager each second
 
             w.Name("guard"); Guard(w);
             w.Name("armed"); w.Value(RunPilotState.Armed);

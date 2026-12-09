@@ -28,6 +28,24 @@ namespace RunPilot.Core.Tests
             foreach (var m in GameMembers.All)
                 T.Check(RowName(m), Resolve(m) == null, Resolve(m));
 
+            // Task 14's readiness, lobby watchdog, pump and console.run read these; each must be one of the rows above.
+            var task14 = new[]
+            {
+                PluginRows.MenuInstance, PluginRows.MenuCurrentScreen, PluginRows.MenuTitleScreen,
+                PluginRows.DialogInstances, PluginRows.DialogHeader, PluginRows.DialogDescription,
+                PluginRows.AppLoadFinished, PluginRows.AppMainMenuInitialized, PluginRows.AppFixedUpdate, PluginRows.AppSinglePlayer,
+                PluginRows.UserSignIn, PluginRows.LobbyIsInLobby, PluginRows.LobbyManagerField,
+                PluginRows.RunInstance, PluginRows.RunStopwatch, PluginRows.PreGameInstance, PluginRows.PauseIsPaused, PluginRows.ClientActive,
+                PluginRows.ConsoleInstance, PluginRows.ConsoleSubmit, PluginRows.ConsoleLogReceived, PluginRows.ConsoleLogMessage,
+                PluginRows.ConsoleSenderCtor, PluginRows.LocalUserBody,
+            };
+            T.Check("members_task14_rows", task14.All(m => m != null && GameMembers.All.Contains(m)),
+                string.Join(", ", task14.Where(m => m == null || !GameMembers.All.Contains(m)).Select(m => m == null ? "null" : m.Name)));
+            T.Check("members_console_submit_as_local_user", PluginRows.ConsoleSubmit.Params.SequenceEqual(new[] { "RoR2.Console/CmdSender", "System.String", "System.Boolean" })
+                && PluginRows.ConsoleSenderCtor.Type == "RoR2.Console/CmdSender" && PluginRows.ConsoleSenderCtor.Params.SequenceEqual(new[] { "RoR2.LocalUser" }));
+            T.Check("members_lobby_isinlobby_base", PluginRows.LobbyIsInLobby.Type == "RoR2.LobbyManager" && PluginRows.LobbyIsInLobby.Kind == "property"
+                && PluginRows.LobbyManagerField.Kind == "field" && PluginRows.RunInstance.Kind == "property" && PluginRows.AppSinglePlayer.Kind == "property");
+
             ConsoleChecks();
 
             // The cursor layer's transpiler replaces exactly one Cursor.lockState write in each method.

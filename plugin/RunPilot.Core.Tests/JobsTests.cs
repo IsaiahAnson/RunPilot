@@ -43,6 +43,17 @@ namespace RunPilot.Core.Tests
             capped.TryDequeue(out var first);
             first.TryComplete(JobState.Done, null, null);
             T.Check("job_cap_frees", !Throws<ApiException>(() => capped.Enqueue("x", 1000)));
+
+            // Active: queued plus running, what health reports as queue.
+            var counted = new JobTable(clockMs: clock.Read);
+            T.Equal("job_active_empty", 0, counted.Active);
+            counted.Enqueue("x", 1000);
+            var queuedTwo = counted.Enqueue("x", 1000);
+            counted.TryDequeue(out var runningOne);
+            T.Equal("job_active_counts", 2, counted.Active);
+            runningOne.TryComplete(JobState.Done, null, null);
+            queuedTwo.TryComplete(JobState.Cancelled, null, null);
+            T.Equal("job_active_settled", 0, counted.Active);
             var crowd = new JobTable(clockMs: clock.Read);
             int accepted = 0, refused = 0;
             var crowders = Enumerable.Range(0, 8).Select(_ => new Thread(() =>

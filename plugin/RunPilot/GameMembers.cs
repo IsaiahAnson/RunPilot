@@ -160,7 +160,7 @@ namespace RunPilot
     /// so the members suite and the guard's boot check verify exactly what it patches.</summary>
     public static class PluginRows
     {
-        const string R = "RoR2.dll", U = "UnityEngine.CoreModule.dll", F = "Facepunch.Steamworks.dll";
+        const string R = "RoR2.dll", U = "UnityEngine.CoreModule.dll", F = "Facepunch.Steamworks.dll", H = "com.unity.multiplayer-hlapi.Runtime.dll";
         static readonly string[] None = new string[0];
         static readonly string[] Str = { "System.String" };
 
@@ -237,6 +237,32 @@ namespace RunPilot
         public static readonly GameMember LocalUserProfile = Prop(R, "RoR2.LocalUser", "userProfile", "arming: the sign-in check");
         public static readonly GameMember UserProfileName = Fld("RoR2.UserProfile", "name", "hello: testProfile.name");
 
+        // Task 14: readiness, the lobby watchdog, the pump and console.run
+        const string Menu = "RoR2.UI.MainMenu.MainMenuController", Dialog = "RoR2.UI.SimpleDialogBox", App = "RoR2.RoR2Application";
+        public static readonly GameMember MenuInstance = Fld(Menu, "instance", "readiness: the main menu");
+        public static readonly GameMember MenuCurrentScreen = Fld(Menu, "currentMenuScreen", "readiness: the title screen is up");
+        public static readonly GameMember MenuTitleScreen = Fld(Menu, "titleMenuScreen", "readiness: the title screen is up");
+        public static readonly GameMember DialogInstances = Fld(Dialog, "instancesList", "readiness: no dialog is open");
+        public static readonly GameMember DialogHeader = Fld(Dialog, "headerLabel", "readiness: an open dialog's text");
+        public static readonly GameMember DialogDescription = Fld(Dialog, "descriptionLabel", "readiness: an open dialog's text");
+        public static readonly GameMember AppLoadFinished = Prop(R, App, "loadFinished", "readiness: loading finished");
+        public static readonly GameMember AppMainMenuInitialized = Prop(R, App, "IsMainMenuInitialized", "readiness: the main menu is initialized");
+        public static readonly GameMember AppFixedUpdate = new GameMember("event", R, App, "onFixedUpdate", null, "pump: the tick clock");
+        public static readonly GameMember AppSinglePlayer = Prop(R, App, "isInSinglePlayer", "lobby watchdog and mutating commands: single player");
+        public static readonly GameMember LobbyIsInLobby = Prop(R, "RoR2.LobbyManager", "isInLobby", "lobby watchdog: the base member covers Steam and EOS");
+        public static readonly GameMember LobbyManagerField = Fld("RoR2.PlatformSystems", "lobbyManager", "lobby watchdog and hello.lobbyManager");
+        public static readonly GameMember RunInstance = Prop(R, "RoR2.Run", "instance", "lobby watchdog, stage and needs: a run exists");
+        public static readonly GameMember RunStopwatch = M(R, "RoR2.Run", "GetRunStopwatch", None, "events: gt is the run stopwatch");
+        public static readonly GameMember PreGameInstance = Prop(R, "RoR2.PreGameController", "instance", "stage: lobby (character select)");
+        public static readonly GameMember PauseIsPaused = Fld("RoR2.PauseManager", "isPaused", "health and game.status: paused");
+        public static readonly GameMember ClientActive = Prop(H, "UnityEngine.Networking.NetworkClient", "active", "lobby watchdog: a network client is active");
+        public static readonly GameMember ConsoleInstance = Prop(R, "RoR2.Console", "instance", "console.run");
+        public static readonly GameMember ConsoleSubmit = M(R, "RoR2.Console", "SubmitCmd", new[] { "RoR2.Console/CmdSender", "System.String", "System.Boolean" }, "console.run: sends as the first local user, as the game's console does");
+        public static readonly GameMember ConsoleLogReceived = new GameMember("event", R, "RoR2.Console", "onLogReceived", null, "console.run: the lines a command printed");
+        public static readonly GameMember ConsoleLogMessage = Fld("RoR2.Console/Log", "message", "console.run: a line's text");
+        public static readonly GameMember ConsoleSenderCtor = M(R, "RoR2.Console/CmdSender", ".ctor", new[] { "RoR2.LocalUser" }, "console.run: the sender (its network user, if any, comes with it)");
+        public static readonly GameMember LocalUserBody = Prop(R, "RoR2.LocalUser", "cachedBody", "needs: the player has a body");
+
         public static readonly GameMember[] All = Join(new[]
         {
             SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
@@ -247,6 +273,10 @@ namespace RunPilot
             RunCmd, ConCommandCatalog, ConCommandAction, FindConVar, ArgsCommandName, ArgsArgs,
             CursorEventSystem, CursorApplication, CursorSetLock,
             UserSignIn, FirstLocalUser, LocalUserProfile, UserProfileName,
+            MenuInstance, MenuCurrentScreen, MenuTitleScreen, DialogInstances, DialogHeader, DialogDescription,
+            AppLoadFinished, AppMainMenuInitialized, AppFixedUpdate, AppSinglePlayer, LobbyIsInLobby, LobbyManagerField,
+            RunInstance, RunStopwatch, PreGameInstance, PauseIsPaused, ClientActive,
+            ConsoleInstance, ConsoleSubmit, ConsoleLogReceived, ConsoleLogMessage, ConsoleSenderCtor, LocalUserBody,
         }, LobbyBlock);
 
         static GameMember[] Join(GameMember[] a, GameMember[] b)

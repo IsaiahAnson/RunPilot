@@ -110,9 +110,18 @@ namespace RunPilot
             step = "signin";
             SubscribeSignIn();
 
-            // 8. Server: Task 14.
+            // 8. Server: the game reads, the jobs and the lease, the commands, the pump, the listener, the watchdog.
             step = "server";
-            p.Log.LogInfo("RunPilot: armed");
+            GameReads.Bind();
+            RunPilotState.Jobs = new JobTable(32, 256, Clock.Read);
+            RunPilotState.Leases = new LeaseManager(session.LeaseTtlMs > 0 ? session.LeaseTtlMs : 5000, Clock.Read);
+            GameCommands.Register();
+            if (session.SelfTest) DebugCommands.Register();
+            Pump.Create();
+            RunPilotState.Port = HttpServer.Start(session.Port, new Router(session.Token));
+            Watchdog.Start(session.OrphanExitMinutes);
+            RunPilotState.WriteHello();
+            p.Log.LogInfo("RunPilot: armed; listening on 127.0.0.1:" + RunPilotState.Port);
         }
 
         static bool OnWantsToQuit()

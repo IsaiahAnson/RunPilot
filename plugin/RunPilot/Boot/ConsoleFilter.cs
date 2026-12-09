@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading;
 using HarmonyLib;
 using RunPilot.Core;
 
@@ -78,9 +79,20 @@ namespace RunPilot
             return true;
         }
 
+        static long blockedCount;
+        static string lastBlocked;
+
+        /// <summary>How many commands the filter has blocked; console.run compares it around its SubmitCmd.</summary>
+        public static long BlockedCount { get { return Interlocked.Read(ref blockedCount); } }
+
+        /// <summary>"command (why)" of the latest block.</summary>
+        public static string LastBlocked { get { return Volatile.Read(ref lastBlocked); } }
+
         static void Blocked(string name, string why)
         {
             string command = name ?? "";
+            Volatile.Write(ref lastBlocked, command + " (" + why + ")");
+            Interlocked.Increment(ref blockedCount);
             RunPilotState.Log?.LogWarning("RunPilot: console command blocked: " + command + " (" + why + ")");
             Events.Emit("harness.console_blocked", w =>
             {
