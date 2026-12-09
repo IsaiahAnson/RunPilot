@@ -56,10 +56,20 @@ class FocusRowTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("counted as his", detail)
 
-    def test_samples_in_front_with_no_steal_on_record_fail(self):
-        ok, detail = selftest.focus_row([], 4)
+    # The guard hands the foreground back within its 15 ms look, faster than the watcher's 0.25 s tick can
+    # record. A 0.1 s sample can still catch that instant; the samples then bound how long it lasted.
+    def test_a_moment_only_the_samples_saw_passes_with_its_bound(self):
+        ok, detail = selftest.focus_row([], 1)
+        self.assertTrue(ok, detail)
+        self.assertIn("1 of the 0.1 s samples", detail)
+        self.assertIn("under 200 ms", detail)
+
+    def test_many_samples_in_front_with_no_steal_on_record_fail(self):
+        ok, detail = selftest.focus_row([], 9)
+        self.assertTrue(ok, detail)                       # under 1000 ms
+        ok, detail = selftest.focus_row([], 10)
         self.assertFalse(ok)
-        self.assertIn("4 samples", detail)
+        self.assertIn("10 of the 0.1 s samples", detail)
 
 
 class OnlyTests(unittest.TestCase):

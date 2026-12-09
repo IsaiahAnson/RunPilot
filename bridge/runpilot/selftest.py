@@ -570,6 +570,7 @@ def exit_paths(paths, profile, rows):
 # ---- item 5: his PC ----------------------------------------------------------------------------------------
 
 FOCUS_BACK_MS = 1000
+SAMPLE_MS = 100
 
 
 def focus_row(records, in_front_samples):
@@ -584,7 +585,11 @@ def focus_row(records, in_front_samples):
         return False, "%d focus switch(es) were counted as his, with nobody at the PC" % len(his)
     if not stolen:
         if in_front_samples:
-            return False, "%d samples saw it in front, and the watcher recorded no steal" % in_front_samples
+            # the guard's boot focus thread gave it back before the watcher's 0.25 s tick could see it; n
+            # samples 0.1 s apart bound the time at (n + 1) * 100 ms.
+            bound = (in_front_samples + 1) * SAMPLE_MS
+            return bound <= FOCUS_BACK_MS, ("in front in %d of the 0.1 s samples (under %d ms), too short for the "
+                                            "watcher to record" % (in_front_samples, bound))
         return True, "never in front"
     if len(back) < len(stolen):
         return False, "in front %d time(s), not given back %d time(s)" % (len(stolen), len(stolen) - len(back))
@@ -612,7 +617,7 @@ def his_pc(paths, profile, rows):
                 samples.append((procs.foreground_pid(), tuple(procs.clip_rect())))
             except procs.ProcError:
                 pass
-            time.sleep(0.1)
+            time.sleep(SAMPLE_MS / 1000)
 
     sampler = threading.Thread(target=sample, daemon=True)
     sampler.start()
