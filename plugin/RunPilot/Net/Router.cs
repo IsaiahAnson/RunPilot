@@ -38,6 +38,11 @@ namespace RunPilot
             try
             {
                 body = Answer(ctx.Request, out status);
+                if (body == null)
+                {
+                    SendCapture(ctx.Response, capture.Value);
+                    return;
+                }
             }
             catch (ApiException e)
             {
@@ -97,7 +102,9 @@ namespace RunPilot
                     status = 202;
                     return Ok(w => { w.BeginObject(); w.EndObject(); });
                 case RouteId.Logs: return LogsAnswer(query);
-                case RouteId.Capture: throw new ApiException(ErrorKind.NotFound, "this build has no /v1/capture yet");
+                case RouteId.Capture:
+                    capture.Value = CaptureAnswer(query);
+                    return null;
                 default: throw new ApiException(ErrorKind.NotFound, "no such endpoint");
             }
         }
@@ -411,6 +418,63 @@ namespace RunPilot
             string message = e.Message ?? "";
             int nl = message.IndexOfAny(new[] { '\r', '\n' });
             return new ApiException(ErrorKind.Internal, e.GetType().Name + ": " + (nl < 0 ? message : message.Substring(0, nl)));
+        }
+
+        // --- capture ---
+
+        const int CaptureWaitMs = 10000;
+
+        sealed class Picture
+        {
+            public byte[] Jpg;
+            public CaptureInfo Info;
+        }
+
+        /// <summary>The picture a request thread's Answer made, for its Handle.</summary>
+        static readonly System.Threading.ThreadLocal<Picture> capture = new System.Threading.ThreadLocal<Picture>();
+
+        static Picture CaptureAnswer(Dictionary<string, string> query)
+        {
+            var args = CaptureArgs.FromQuery(query);
+            var gate = new System.Threading.ManualResetEventSlim(false);
+            byte[] jpg = null;
+            CaptureInfo info = null;
+            Exception error = null;
+            Capturer.Request(args.Size, args.Quality, args.Hud, (j, i, e) =>
+            {
+                jpg = j; info = i; error = e;
+                gate.Set();
+            });
+            if (!gate.Wait(CaptureWaitMs)) throw new ApiException(ErrorKind.Timeout, "no picture within 10 s (is the game drawing frames?)", true);
+            if (error is ApiException api) throw api;
+            if (error != null) throw Internal(error);
+            if (jpg == null || info == null) throw new ApiException(ErrorKind.Internal, "the capture made no picture");
+            return new Picture { Jpg = jpg, Info = info };
+        }
+
+        static void SendCapture(HttpListenerResponse res, Picture p)
+        {
+            try
+            {
+                res.StatusCode = 200;
+                res.ContentType = "image/jpeg";
+                res.AddHeader("Cache-Control", "no-store");
+                res.AddHeader("X-Content-Type-Options", "nosniff");
+                res.AddHeader("X-Frame", p.Info.Frame.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                res.AddHeader("X-Game-Time", p.Info.GameTime.HasValue ? p.Info.GameTime.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "");
+                res.AddHeader("X-Capture-Path", p.Info.Path);
+                res.ContentLength64 = p.Jpg.Length;
+                res.OutputStream.Write(p.Jpg, 0, p.Jpg.Length);
+            }
+            catch (Exception)
+            {
+                // the client went away; nothing to tell it.
+            }
+            finally
+            {
+                try { res.Close(); }
+                catch (Exception) { }
+            }
         }
 
         static void Send(HttpListenerResponse res, int status, string body)

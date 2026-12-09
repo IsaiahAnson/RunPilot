@@ -49,6 +49,7 @@ namespace RunPilot
             var go = new GameObject("RunPilot");
             DontDestroyOnLoad(go);
             go.hideFlags = HideFlags.HideAndDontSave;
+            Capturer.Create(go);
             return go.AddComponent<Pump>();
         }
 

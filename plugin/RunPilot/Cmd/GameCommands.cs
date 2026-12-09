@@ -10,10 +10,57 @@ namespace RunPilot
     /// <summary>game.status and console.run (PROTOCOL section 4).</summary>
     internal static class GameCommands
     {
+        static IEnumerator CaptureSave(CaptureArgs a, string path)
+        {
+            byte[] jpg = null;
+            CaptureInfo info = null;
+            Exception error = null;
+            int done = 0;
+            Capturer.Request(a.Size, a.Quality, a.Hud, (j, i, e) =>
+            {
+                jpg = j; info = i; error = e;
+                System.Threading.Volatile.Write(ref done, 1);
+            });
+            while (System.Threading.Volatile.Read(ref done) == 0) yield return null;
+            if (error is ApiException api) throw api;
+            if (error != null) throw new ApiException(ErrorKind.Internal, "the capture failed: " + error.GetType().Name + ": " + error.Message);
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+            System.IO.File.WriteAllBytes(path, jpg);
+            var r = new JsonObject();
+            r["path"] = new JsonString(path);
+            r["frame"] = new JsonNumber(info.Frame);
+            r["gameTime"] = info.GameTime.HasValue ? (JsonValue)new JsonNumber(Math.Round(info.GameTime.Value, 3)) : JsonNull.Instance;
+            r["hud"] = a.Hud ? JsonBool.True : JsonBool.False;
+            r["capturePath"] = new JsonString(info.Path);
+            r["bytes"] = new JsonNumber(jpg.Length);
+            yield return r;
+        }
+
         const int MaxLines = 200, MaxLineChars = 2000, MaxCommandChars = 4096;
 
         public static void Register()
         {
+            CommandRegistry.Register(new CommandDescriptor
+            {
+                Name = "capture.save",
+                Summary = "saves a picture of the game's frame as runs\\<id>\\frames\\<HHMMSS>-<name>.jpg; size s, m (default) or l; the HUD is off unless hud is true",
+                Mutates = false,
+                Needs = Needs.None,
+                Args = new[]
+                {
+                    new ArgSpec { Name = "name", Type = "string", Required = true },
+                    new ArgSpec { Name = "size", Type = "string", Required = false },
+                    new ArgSpec { Name = "hud", Type = "boolean", Required = false },
+                },
+            }, args =>
+            {
+                var a = CaptureArgs.Parse(args);
+                args.Done();
+                // The path is checked here, on the request thread, so a bad name answers 400 before anything runs.
+                string path = CaptureArgs.FramePath(RunPilotState.Session.RunDir, DateTime.Now.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture), a.Name);
+                return CaptureSave(a, path);
+            });
+
             CommandRegistry.Register(new CommandDescriptor
             {
                 Name = "game.status",

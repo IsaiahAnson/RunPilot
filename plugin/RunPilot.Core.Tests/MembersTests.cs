@@ -138,6 +138,7 @@ namespace RunPilot.Core.Tests
                 string.Join(", ", task21.Where(m => m == null || !GameMembers.All.Contains(m)).Select(m => m == null ? "null" : m.Name)));
             T.Equal("members_camera_params_ref_return", "RoR2.CharacterCameraParamsData&", MemberType(PluginRows.TargetParamsCurrentData));
             T.Equal("members_rig_mode_context_type", "RoR2.CameraModes.CameraModeBase/CameraModeContext", MemberType(PluginRows.CameraRigModeContext));
+            T.Equal("members_hud_event_type", "RoR2.UI.HUD/ShouldHudDisplayDelegate", MemberType(PluginRows.HudShouldDisplay));
             T.Equal("members_rig_lerp_time_type", "System.Single", MemberType(PluginRows.CameraRigLerpTime));
             T.Check("members_early_update_private", PluginRows.CameraRigEarlyUpdate.Params.Length == 0 && PluginRows.CameraRigEarlyUpdate.Name == "EarlyUpdate"
                 && PluginRows.PlayerGetButton.Assembly == "Rewired_Core.dll");

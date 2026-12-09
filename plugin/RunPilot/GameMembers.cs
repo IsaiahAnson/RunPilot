@@ -266,6 +266,7 @@ namespace RunPilot
         // events (Task 17): every PROTOCOL §5 source, subscribed through these rows
         const string Gem = "RoR2.GlobalEventManager", Tp = "RoR2.TeleporterInteraction", Inv = "RoR2.Inventory", Body = "RoR2.CharacterBody";
         static GameMember Ev(string type, string name, string why) { return new GameMember("event", R, type, name, null, why); }
+        public static readonly GameMember HudShouldDisplay = new GameMember("event", R, "RoR2.UI.HUD", "shouldHudDisplay", null, "capture: hides the HUD for a HUD-off picture");
         public static readonly GameMember CharacterDeathServer = Ev(Gem, "onCharacterDeathServer", "events: character.death");
         public static readonly GameMember ServerDamageDealt = Ev(Gem, "onServerDamageDealt", "events: damage.player and damage.summary");
         public static readonly GameMember CharacterLevelUp = Ev(Gem, "onCharacterLevelUp", "events: player.levelup");
@@ -399,7 +400,7 @@ namespace RunPilot
             DirectorCombatDisable, PrePopulateScene, InteractableCredit, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
             TeamSetLevel, TakeDamage,
             PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
-            CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime,
+            CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,
             CameraModeApplyLookInput, TargetParamsPivot, TargetParamsCurrentData,
         }, LobbyBlock);
 
