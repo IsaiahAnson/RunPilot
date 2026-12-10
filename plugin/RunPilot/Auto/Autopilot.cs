@@ -200,6 +200,25 @@ namespace RunPilot
                         sight.NextSense = 0f;
                     }
 
+                    // The teleporter is never skipped, but half a minute without getting closer is worth a line.
+                    if (use != null && use.Info.Id == "teleporter" && use.Object && body != null)
+                    {
+                        double tpDist = Vector3.Distance(body.footPosition, use.Object.transform.position);
+                        if (patience.Spend("teleporter", Time.deltaTime, tpDist))
+                        {
+                            patience.Reset("teleporter");
+                            run.Stucks++;
+                            bool agent = nav.HasAgent, reach = nav.LastReachable;
+                            double gap = Math.Round(nav.LastHeightGap, 1), d = Math.Round(tpDist, 1);
+                            Events.Emit("autopilot.stuck", w =>
+                            {
+                                w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value("teleporter");
+                                w.Name("why"); w.Value("no closer in 30 s"); w.Name("dist"); w.Value(d);
+                                w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
+                            });
+                        }
+                    }
+
                     var buttons = VirtualInput.Buttons;
                     if (fire) buttons.Hold(Btn.Primary); else buttons.Release(Btn.Primary);
                     if (fire && body != null && now >= nextTap)

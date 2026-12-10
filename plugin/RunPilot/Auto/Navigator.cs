@@ -28,6 +28,11 @@ namespace RunPilot
         /// <summary>How many times the walk has been stuck since it last moved on.</summary>
         public int Stucks { get { return stuck.InARow; } }
 
+        /// <summary>For autopilot.stuck: whether a navigation agent is bound, and what it last said.</summary>
+        public bool HasAgent { get { return hasAgent; } }
+        public bool LastReachable { get; private set; }
+        public float LastHeightGap { get; private set; }
+
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM)
@@ -36,6 +41,7 @@ namespace RunPilot
             Vector3 foot = body.footPosition;
             Vector3 flat = goal - foot;
             float dy = Mathf.Abs(flat.y);
+            LastHeightGap = flat.y;
             flat.y = 0f;
             if (flat.magnitude <= withinM && dy <= VerticalReachM)
             {
@@ -56,6 +62,7 @@ namespace RunPilot
                 reachable = o.targetReachable;
                 jump = o.desiredJumpVelocity;
             }
+            LastReachable = reachable;
             Vector3 dir = next - foot;
             dir.y = 0f;
             if (dir.sqrMagnitude < 0.04f) { dir = goal - foot; dir.y = 0f; }
