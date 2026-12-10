@@ -70,3 +70,10 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **Level L1 has no chests.** `run.start` turns the director's interactables off at L1, so `nearest_chest` finds nothing. A scenario that loots or runs the autopilot uses `level: L0`.
 - **`nearest_chest` means a chest that costs money.** On Titanic Plains the nearest object with "Chest" in its name was `HollowChestFree`, a free plant chest that drops no normal item. It can still be named directly.
 - **A walk step's `timeout_s` is real seconds.** The bridge adds it to the `act` call's deadline as it is; before, an `act` holding only walk steps got 30 s.
+
+## Autopilot (LIVE D2, 2026-12-09)
+
+- **The autopilot clears stage 1 alone.** Round 3 of `scenarios/autopilot-stage1.yaml` (set `20261209-232103-autopilot-stage1`, 11 of 11 rows): Commando, Easy, seed 7, Titanic Plains. In about 10 minutes it bought 5 chests, took 6 items, charged the teleporter, beat the boss and left; stage 2 started; saves unchanged.
+- **Round 1 lost 630 s to one pickup.** It kept walking at an item it never got and never stood still, so the stuck detector said nothing. Now any chest or item chased for 30 s in total is dropped (`autopilot.stuck` with `why: out of patience`), and each repeat on the same target doubles how long it stays dropped, up to 10 minutes.
+- **`until: {stage: N}` ends when stage N has started.** Round 2 ended at `stage.complete` of stage 1, because the game's cleared-stage count goes up before the next scene loads. The autopilot now moves its stage number on only at `stage.start`.
+- **Some chests stay out of reach.** In rounds 2 and 3 a `Chest1` ran out of patience several times while others opened fine. It costs time, not the run. Tracked in the issue list.

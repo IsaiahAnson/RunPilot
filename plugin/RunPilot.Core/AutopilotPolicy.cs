@@ -75,7 +75,31 @@ namespace RunPilot.Core
         }
     }
 
-    /// <summary>Targets the autopilot gave up on for a while, so an unreachable one isn't chosen again at once.</summary>
+    /// <summary>How long the autopilot has been after each target, added up across interruptions, so one it walks
+    /// at but never gets is dropped even when it never stands still.</summary>
+    public sealed class Patience
+    {
+        readonly double maxS;
+        readonly Dictionary<string, double> spent = new Dictionary<string, double>(StringComparer.Ordinal);
+
+        public Patience(double maxS) { this.maxS = maxS; }
+
+        /// <summary>Adds seconds spent on a target. True once the total passes the limit.</summary>
+        public bool Spend(string id, double seconds)
+        {
+            if (id == null) return false;
+            double total;
+            spent.TryGetValue(id, out total);
+            total += seconds;
+            spent[id] = total;
+            return total > maxS;
+        }
+
+        public void Reset(string id) { if (id != null) spent.Remove(id); }
+    }
+
+    /// <summary>Targets the autopilot gave up on for a while, so an unreachable one isn't chosen again at once. Each
+    /// new failure on the same target doubles the wait, up to ten minutes.</summary>
     public sealed class SkipList
     {
         readonly double forS;
@@ -83,7 +107,17 @@ namespace RunPilot.Core
 
         public SkipList(double forS = 20) { this.forS = forS; }
 
-        public void Skip(string id, double now) { if (id != null) until[id] = now + forS; }
+        public const double MaxS = 600;
+        readonly Dictionary<string, int> times = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        public void Skip(string id, double now)
+        {
+            if (id == null) return;
+            int n;
+            times.TryGetValue(id, out n);
+            times[id] = n + 1;
+            until[id] = now + Math.Min(MaxS, forS * Math.Pow(2, Math.Min(n, 30)));
+        }
 
         public bool IsSkipped(string id, double now)
         {

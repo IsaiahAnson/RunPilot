@@ -15,6 +15,7 @@ namespace RunPilot
     internal static class Autopilot
     {
         const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, FightAtM = 18f;
+        const double TargetPatienceS = 30;
         const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
 
@@ -39,11 +40,14 @@ namespace RunPilot
             var run = AutopilotRun.Begin(until, Time.time);
             var nav = new Navigator();
             var skip = new SkipList();
+            var patience = new Patience(TargetPatienceS);
             var sight = new Sight();
             object aimed = null;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f;
             string usingId = null;
             long cursor = Events.Ring.LastSeq;
+            // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
+            int stage = Stage();
             ApEnd end = ApEnd.None;
             VirtualInput.Take();
             VirtualInput.Owner = InputOwner.Autopilot;
@@ -57,11 +61,12 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
+                        if (e.Kind == "stage.start") stage = Stage();
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
-                        end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, Stage(), e.Kind);
+                        end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
                     }
-                    if (end == ApEnd.None) end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, Stage(), lastEvent);
+                    if (end == ApEnd.None) end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, lastEvent);
                     if (end != ApEnd.None) break;
 
                     var body = GameReads.PlayerBody();
@@ -152,9 +157,10 @@ namespace RunPilot
                     {
                         var res = nav.Step(body, walkTo.Value, within);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
-                        if (res == NavResult.Arrived && use != null)
+                        if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
                         {
-                            // Next to it, but the interact button still doesn't pick it: give it a few seconds, then move on.
+                            // Next to it, but the interact button still doesn't pick it, or standing on a pickup the
+                            // game doesn't grant: give it a few seconds, then move on.
                             if (arrivedAt < 0f) arrivedAt = now;
                             else if (now - arrivedAt > ArrivedNoUseS) gaveUp = true;
                         }
@@ -167,6 +173,19 @@ namespace RunPilot
                             arrivedAt = -1f;
                             sight.NextSense = 0f;
                         }
+                    }
+
+                    string after = goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id
+                        : use != null && use.Info.Id != "teleporter" ? use.Info.Id : null;
+                    if (patience.Spend(after, Time.deltaTime))
+                    {
+                        // Half a minute after one chest or item without getting it: leave it for a while.
+                        run.Stucks++;
+                        string name = goal == Goal.Pickup ? sight.Pickup.Info.Name : use.Info.Name;
+                        Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(name); w.Name("why"); w.Value("out of patience"); });
+                        skip.Skip(after, now);
+                        patience.Reset(after);
+                        sight.NextSense = 0f;
                     }
 
                     var buttons = VirtualInput.Buttons;
@@ -318,8 +337,8 @@ namespace RunPilot
             var tp = s.Teleporter;
             if (tp)
             {
-                v.tpState = tp.isCharged ? TpState.Charged : tp.isCharging || tp.isIdleToCharging ? TpState.Charging
-                    : tp.isIdle ? TpState.Idle : tp.isInFinalSequence ? TpState.Finished : TpState.Unknown;
+                v.tpState = tp.isInFinalSequence ? TpState.Finished : tp.isCharged ? TpState.Charged
+                    : tp.isCharging || tp.isIdleToCharging ? TpState.Charging : tp.isIdle ? TpState.Idle : TpState.Unknown;
                 double d = Vector3.Distance(foot, tp.transform.position);
                 // Within reach of the interact button counts as there, however wide the teleporter's base is.
                 v.tpDist = Walks.InReach(body, tp.gameObject) ? Math.Min(d, 1) : Math.Max(d, AutopilotPolicy.StartRangeM + 0.5);

@@ -374,6 +374,8 @@ class Runner:
     def _call(self, a, step, *_):
         self.results[step["id"]] = self.call(a["command"], a.get("args") or {}, timeout_s=a.get("timeout_s", CALL_S))
 
-    def _autopilot(self, a, *_):
-        self.call("autopilot.start", {k: a[k] for k in ("until", "goals", "seed") if k in a},
-                  timeout_s=a["timeout_s"])
+    def _autopilot(self, a, step, *_):
+        """Waits for the autopilot job; its summary is kept under the step's id. A cancelled or failed job fails
+        the step with the job's message."""
+        self.results[step["id"]] = self.call("autopilot.start", {k: a[k] for k in ("until", "goals", "seed") if k in a},
+                                             timeout_s=a["timeout_s"])

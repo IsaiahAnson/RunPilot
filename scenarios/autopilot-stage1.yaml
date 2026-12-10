@@ -1,0 +1,27 @@
+name: autopilot-stage1
+issue: IsaiahAnson/RunPilot#2
+profile:
+  name: smoke
+  kind: minimal
+  source: Default
+  packages: []
+run: {survivor: CommandoBody, seed: 7, stage: golemplains, pod: false, difficulty: Easy, level: L0}
+phases:
+  clear-stage-1:     # the autopilot plays alone: loot, teleporter, boss, leave
+    - wait: {seconds: 2}
+    - mark: start
+    - autopilot: {until: {stage: 2}, timeout_s: 900}
+    - capture: {name: stage-2}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: input.owner, match: {owner: Autopilot}, min: 1}
+    - event: {kind: stage.start, min: 2}
+    - event: {kind: stage.complete, min: 1}
+    - event: {kind: purchase, after: start, min: 1}
+    - event: {kind: teleporter.state, match: {state: charged}, min: 1}
+    - event: {kind: boss.defeated, min: 1}
+    - event: {kind: autopilot.goal, match: {goal: Leave}, min: 1}
+    - event: {kind: run.gameover, max: 0}

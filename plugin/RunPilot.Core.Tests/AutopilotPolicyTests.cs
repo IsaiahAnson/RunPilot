@@ -44,6 +44,19 @@ namespace RunPilot.Core.Tests
             T.Check("skip_holds", skip.IsSkipped("chest#4", 29.9) && !skip.IsSkipped("chest#5", 11));
             T.Check("skip_expires_after_20s", !skip.IsSkipped("chest#4", 30.1));
             T.Check("skip_null_is_not_skipped", !skip.IsSkipped(null, 11));
+            var patience = new Patience(30);
+            T.Check("patience_holds_under_the_limit", !patience.Spend("item#1", 29));
+            T.Check("patience_other_target_has_its_own_clock", !patience.Spend("item#2", 29));
+            T.Check("patience_adds_up_across_interruptions", patience.Spend("item#1", 2));
+            patience.Reset("item#1");
+            T.Check("patience_reset_starts_over", !patience.Spend("item#1", 29));
+            T.Check("patience_null_never_runs_out", !patience.Spend(null, 999));
+            skip.Skip("chest#4", 31);
+            T.Check("skip_second_time_lasts_twice_as_long", skip.IsSkipped("chest#4", 70.9) && !skip.IsSkipped("chest#4", 71.1));
+            skip.Skip("chest#4", 72);
+            T.Check("skip_third_time_lasts_four_times", skip.IsSkipped("chest#4", 151.9) && !skip.IsSkipped("chest#4", 152.1));
+            for (int n = 0; n < 20; n++) skip.Skip("far", 0);
+            T.Check("skip_is_capped_at_ten_minutes", skip.IsSkipped("far", 599) && !skip.IsSkipped("far", 601));
 
             var secs = new UntilClock(5, null, null);
             T.Check("until_seconds_starts_at_first_call", !secs.Done(100, 1, null) && !secs.Done(104.9, 1, null));
