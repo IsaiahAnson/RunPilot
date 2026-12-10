@@ -47,6 +47,7 @@ namespace RunPilot.Core
             "remove_all_local_users_menu",             // signs the user out
             "test_splitscreen",                        // signs in guest users
             "print_local_users",                       // prints user and profile names
+            "print_connections",                       // prints the names of connected players (build 27247517)
             "morgue_history_limit",                    // deletes old run reports
             "dump_content_indices",                    // writes files
             "csv_export_*",                            // writes CSV files

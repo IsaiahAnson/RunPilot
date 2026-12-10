@@ -8,7 +8,7 @@ Status: v0.1. The first end-to-end round on a real mod issue has run; the autopi
 
 - Your saves, Steam Cloud files, game config, run history, display settings and Thunderstore Mod Manager profiles are never written. The game's cloud storage is redirected to a lab folder, the remaining save paths are blocked, and everything is hashed before and after every run.
 - Offline single player only. No lobbies, no network play.
-- Input is injected inside the game. RunPilot never takes the mouse, keyboard or focus, and refuses to launch while Risk of Rain 2 is already running.
+- Input is injected inside the game. RunPilot never takes the mouse or keyboard, the real mouse doesn't steer the lab game, and a launch is refused while Risk of Rain 2 is already running. The game's window comes to the front for a moment when it boots.
 - Every check in a report carries its evidence. Missing data is a failure, never a pass.
 - Nothing is posted anywhere. Test rounds and issue updates are drafts.
 
