@@ -433,6 +433,8 @@ namespace RunPilot
         public static readonly GameMember CameraRigModeContext = Fld(Rig, "cameraModeContext", "look: the context EarlyUpdate just made (private)");
         public static readonly GameMember CameraRigMode = Prop(R, Rig, "cameraMode", "look: applies the turn");
         public static readonly GameMember CameraRigLerpTime = Fld(Rig, "lerpCameraTime", "look: below 1 the rig is blending camera states (private)");
+        public static readonly GameMember CameraModeCollectLookInput = M(R, "RoR2.CameraModes.CameraModeBase", "CollectLookInput",
+            new[] { "RoR2.CameraModes.CameraModeBase/CameraModeContext&", "RoR2.CameraModes.CameraModeBase/CollectLookInputResult&" }, "look: the real mouse and stick are dropped while Claude or the autopilot plays");
         public static readonly GameMember CameraModeApplyLookInput = M(R, "RoR2.CameraModes.CameraModeBase", "ApplyLookInput",
             new[] { "RoR2.CameraModes.CameraModeBase/CameraModeContext&", "RoR2.CameraModes.CameraModeBase/ApplyLookInputArgs&" }, "look: turns the camera as the mouse would");
         public static readonly GameMember TargetParamsPivot = Fld("RoR2.CameraTargetParams", "cameraPivotTransform", "look: the pivot");
@@ -468,7 +470,7 @@ namespace RunPilot
             TeamSetLevel, TakeDamage,
             PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,
-            CameraModeApplyLookInput, TargetParamsPivot, TargetParamsCurrentData,
+            CameraModeApplyLookInput, CameraModeCollectLookInput, TargetParamsPivot, TargetParamsCurrentData,
             NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
