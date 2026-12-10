@@ -52,3 +52,13 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **The proof round's numbers (set `20261209-193317-ancientscepter-flower`).** With the patch off: three `NullReferenceException` lines naming `On_TreebotFlower2RootPulse` after the respawn, no Entangle and no damage on either group (8 of 8 rows). With it on: both groups rooted and damaged (group A 56 to 32, group B 80 to 56), the patch's two "logged once" lines, no flower errors (15 of 15 rows). Same seed, build and mod list; saves unchanged after both runs.
 - **The MCP server isn't registered by RunPilot.** Registering edits Claude's own config, so it waits for Mentalize's yes; the command is in the README. Until then use the CLI.
 - **An MCP tool error reads `kind: message`.** `launch:` is a refused launch or no live run, `held:` is a run waiting for Mentalize, `busy:` is a job or a live run in the way, `failed:` is a CLI command's own failure line, and a game error keeps the game's kind (`not_in_run`, `unavailable`, `timeout`).
+
+## Final review (2026-12-09)
+
+- **A report lost its mod list.** Cause: the email pattern in `redact.py` matched every plugin entry of the form `guid@1.2.3`. Fix: an email's last label must be letters. Reports written before this fix (the first copy of the proof report) need `rp report <set>` again.
+- **Redact first, then cut.** A cut at 160 or 300 characters could leave half of a name or token that the redaction no longer recognises. Log lines are now stored whole and cut only after redaction, in the report and in MCP listings.
+- **A dirty save check fails a variant even when the scenario has no `saves_unchanged` check,** and `rp scenario run` prints one `<variant> saves:` line per game.
+- **A variant that didn't run makes the whole set INCONCLUSIVE,** not PASS. Running one variant with `--variant` gives that on purpose.
+- **Two `wait_for` steps in a row need two events.** Before, the second one matched the event the first had already used.
+- **`rp report --ring` never overwrites a ring page:** a second export of the same set is written as `<slug>-2`. Move it over the old page by hand when it replaces your own earlier export.
+- **MCP: while a launch or scenario job runs, other tools answer `busy:`** and `status` reports the job without touching its game. A held run keeps its lease when the server exits.

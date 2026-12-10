@@ -30,6 +30,21 @@ class DraftTests(unittest.TestCase):
                 self.assertIn(want, d)
             self.assertNotIn("scepter", d.casefold())
 
+    def test_comment_does_not_contradict_the_data(self):
+        ok = {"mod-off": "PASS", "mod-on": "PASS"}
+        c = drafts.issue_comment(dict(self.RS, comparable=False, diffs=["seed 1 vs 2"], verdicts=ok), 3)
+        self.assertNotIn("at least one check failed", c)
+        self.assertIn("can't be compared", c)
+        rows = {"mod-off": [{"name": "a", "kind": "log", "status": "PASS", "expect": "", "evidence": ["x"], "data": {}}],
+                "mod-on": [{"name": "a", "kind": "log", "status": "PASS", "expect": "", "evidence": ["x"], "data": {}},
+                           {"name": "f", "kind": "screen", "status": "LOOK", "expect": "", "evidence": ["f.jpg"], "data": {}}]}
+        c = drafts.issue_comment(dict(self.RS, comparable=True, verdicts=ok, rows=rows), 3)
+        self.assertNotIn("every check passed", c)
+        self.assertIn("1 frame still needs a look", c)
+        c = drafts.issue_comment(dict(self.RS, comparable=None, verdicts={"mod-off": "SKIP", "mod-on": "PASS"}), 3)
+        self.assertIn("mod-off didn't run", c)
+        self.assertNotIn("didn't reach the condition", c)
+
     def test_round_layout(self):
         d = drafts.testing_round(self.RS).splitlines()
         self.assertEqual(d[0], "## 2026-12-09: RunPilot bot round (isolated profile) for v2.1.0")

@@ -199,6 +199,28 @@ class ReportTests(unittest.TestCase):
         rs["comparable"], rs["verdicts"] = True, {"mod-off": "PASS", "mod-on": "INCONCLUSIVE"}
         self.assertEqual(report.overall(rs)[0], "INCONCLUSIVE")
 
+    def test_a_variant_that_did_not_run_is_not_a_pass(self):
+        rs = make_rs(self.P, self.home)
+        rs["comparable"], rs["verdicts"] = None, {"mod-off": "SKIP", "mod-on": "PASS"}
+        word, sentence = report.overall(rs)
+        self.assertEqual(word, "INCONCLUSIVE")
+        self.assertIn("mod-off didn't run", sentence)
+
+    def test_report_says_bot_round(self):
+        _, md, page = self.build()
+        for text in (md, page):
+            self.assertIn("RunPilot bot round (isolated profile)", text)
+
+    def test_a_cut_never_splits_a_personal_value(self):
+        rs = make_rs(self.P, self.home)
+        rs["variants"][0]["logs"].append({"seq": 9, "level": "error", "source": "s", "plugin": None, "sig": "cut1",
+                                          "text": "y" * 154 + " Night Owl said hi", "stack": "", "repeat": 9})
+        rs["rows"]["mod-off"][0]["evidence"] = ["z" * (report.EVIDENCE_CHARS - 5) + " Night Owl " + "q" * 900]
+        md, page = report.write(self.P, rs, redact.Context.load(self.P, self.env))
+        for text in (md.read_text(encoding="utf-8"), page.read_text(encoding="utf-8")):
+            self.assertNotIn("Night", text)
+            self.assertNotIn("q" * 600, text)
+
     def test_load_refuses_names_outside_results(self):
         for bad in ("..", "../runs/x", "a/b", ""):
             with self.assertRaises(ValueError, msg=bad):

@@ -41,6 +41,7 @@ SETUP = frozenset(("items.give", "items.remove", "equipment.give", "money.set", 
                    "stage.set", "time.scale", "config.get", "config.set", "harness.mark", "events.watch",
                    "state.sample", "skills.ready"))
 HELD_TEXT = "held for your decision"
+OWNING_JOBS = ("launch", "scenario_run")       # jobs that start games themselves
 KINDS = ((launcher.LaunchError, "launch"), (profiles.ProfileError, "profile"), (lab.LabError, "lab"),
          (baseline.BaselineError, "baseline"), (config.ConfigError, "config"), (config.UnsafePathError, "config"),
          (scenario.ScenarioError, "scenario"), (steps.Died, "game_ended"), (steps.StepFailed, "step"),
@@ -53,6 +54,21 @@ class ToolFail(Exception):
     def __init__(self, kind, message):
         super().__init__("%s: %s" % (kind, message))
         self.kind, self.message = kind, message
+
+
+def setup_deadline(command, args):
+    """How long the bridge waits for one setup command: the slow ones run past the usual call deadline."""
+    args = args if isinstance(args, dict) else {}
+    def number(key):
+        value = args.get(key)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
+    if command == "events.watch":
+        return scenario.WATCH_S
+    if command == "state.sample":
+        return 3 * number("forS") + steps.CALL_S
+    if command == "skills.ready":
+        return number("wait_s") + steps.CALL_S
+    return steps.CALL_S
 
 
 def wait_cap(seconds):
@@ -106,6 +122,10 @@ class Server:
     def run(self, lease=False):
         """The attached run, attaching to the live one when there is none. With lease, a held run is refused."""
         with self._lock:
+            job = self.owner()
+            if job is not None and job.thread is not threading.current_thread():
+                raise ToolFail("busy", "job %s (%s) is running and owns the game; status with job=%s follows it"
+                               % (job.id, job.kind, job.id))
             if self.handle is not None and self.handle.proc.wait(0):
                 self.drop()
             if self.handle is None:
@@ -121,6 +141,11 @@ class Server:
                                % (self.handle.run_id, HELD_TEXT, self.handle.run_id))
             return self.handle
 
+    def owner(self):
+        """The running job that launches games itself, if there is one: nothing else may attach meanwhile."""
+        return next((j for j in self.jobs.values() if j.kind in OWNING_JOBS and j.thread is not None
+                     and j.thread.is_alive()), None)
+
     def keep(self, handle, held=False):
         with self._lock:
             self.handle, self.held = handle, held
@@ -130,7 +155,8 @@ class Server:
 
     def drop(self, release=True):
         with self._lock:
-            handle, self.handle, self.held = self.handle, None, False
+            handle, held, self.handle, self.held = self.handle, self.held, None, False
+        release = release and not held       # a held run keeps its lease: the watcher renews it for the hold
         if handle is not None:
             try:
                 handle.close(release=release)
@@ -246,19 +272,20 @@ class Server:
         info = lab.lock_info(self.paths)
         lines.append("the lab is unlocked" if info is None else "the lab is locked by run %s (%s)"
                      % (info.get("runId"), "watcher running" if info.get("alive") else "its holder is gone"))
-        try:
-            handle = self.run()
-        except launcher.LaunchError as e:
-            ended = launcher.ended_report(self.paths, None)
-            lines.append(ended[0] if ended is not None else str(e))
-        else:
+        if self.owner() is None:                 # a launch or scenario job owns its game: say so and don't touch it
             try:
-                health = handle.client.health()
-                lines.append("game pid %d, frame %s, owner %s, %s%s" % (
-                    handle.pid, health.get("frame"), health.get("owner"), "ready" if health.get("ready") else "not ready",
-                    ", stalled" if health.get("stalled") else ""))
-            except client.RunPilotError as e:
-                lines.append("the game didn't answer: %s" % e.kind)
+                handle = self.run()
+            except launcher.LaunchError as e:
+                ended = launcher.ended_report(self.paths, None)
+                lines.append(ended[0] if ended is not None else str(e))
+            else:
+                try:
+                    health = handle.client.health()
+                    lines.append("game pid %d, frame %s, owner %s, %s%s" % (
+                        handle.pid, health.get("frame"), health.get("owner"),
+                        "ready" if health.get("ready") else "not ready", ", stalled" if health.get("stalled") else ""))
+                except client.RunPilotError as e:
+                    lines.append("the game didn't answer: %s" % e.kind)
         for j in self.jobs.values():
             if j.thread.is_alive():
                 lines.append("job %s (%s) is running, %d s so far" % (j.id, j.kind, time.monotonic() - j.started))
@@ -292,8 +319,12 @@ class Server:
                 why = ("the Steam check failed (%s), so the run is held as if Steam's cloud copy changed"
                        % result["steam_error"] if result.get("steam_error") else
                        "Steam's cloud copy changed during the run: %s" % ", ".join(result.get("steam_changed") or []))
-                return self.reply([why, "the game is %s. STOP and tell Mentalize: only rp stop %s --yes, on his yes, ends it"
-                                   % ("paused" if result.get("paused") else "not paused", handle.run_id)])
+                lines = [why, "the game is %s. STOP and tell Mentalize: only rp stop %s --yes, on his yes, ends it"
+                         % ("paused" if result.get("paused") else "not paused", handle.run_id)]
+                if result.get("unwatched"):
+                    lines.append("its watcher is gone, so nothing keeps the hold: the game ends itself once its lease "
+                                 "lapses, and Steam uploads then. Decide now")
+                return self.reply(lines)
             ended = result.get("exit")
             lines = ["the game ended: %s" % (ended.get("reason") if isinstance(ended, dict) else ended),
                      launcher.failure_text(result.get("failure") or "run %s is collected" % handle.run_id, result,
@@ -321,7 +352,7 @@ class Server:
     def setup(self, command, args=None):
         if command not in SETUP:
             raise ToolFail("invalid_request", "setup takes %s" % ", ".join(sorted(SETUP)))
-        return self.reply(["%s: %s" % (command, compact(self.game(command, args)))])
+        return self.reply(["%s: %s" % (command, compact(self.game(command, args, setup_deadline(command, args))))])
 
     def act(self, steps_, wait_s=60):
         if not isinstance(steps_, list) or not steps_:
@@ -383,7 +414,7 @@ class Server:
     def events(self, after=0, kinds=None, wait_s=0):
         got, nxt, dropped = self.run().client.events(after=after, wait_ms=int(wait_cap(wait_s) * 1000),
                                                      kinds=list(kinds) if kinds else None)
-        rows = [(e.get("seq"), "%s %s %s" % (e.get("seq"), e.get("kind"), compact(e.get("data") or {})[:160]))
+        rows = [(e.get("seq"), "%s %s %s" % (e.get("seq"), e.get("kind"), self.clean(compact(e.get("data") or {}))[:160]))
                 for e in got]
         return self._listing(rows, nxt, dropped)
 
@@ -391,10 +422,10 @@ class Server:
         got, nxt, dropped, summary = self.run().client.logs(after=after, min=min_level or None, sig=sig or None,
                                                             plugin=plugin or None)
         rows = [(r.get("seq"), "%s [%s] %s: %s%s" % (r.get("seq"), r.get("level"), r.get("source"),
-                                                     " ".join(str(r.get("text") or "").split())[:200],
+                                                     self.clean(" ".join(str(r.get("text") or "").split()))[:200],
                                                      " x%s" % r["repeat"] if (r.get("repeat") or 1) > 1 else ""))
                 for r in got]
-        return self._listing(rows, nxt, dropped, extra=["errors: %s" % compact(summary)[:300]])
+        return self._listing(rows, nxt, dropped, extra=["errors: %s" % self.clean(compact(summary))[:300]])
 
     def check(self, file="", set_id=""):
         if file:

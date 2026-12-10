@@ -127,6 +127,13 @@ class TextTests(unittest.TestCase):
         self.assertEqual(redact.find("Fake Player", self.ctx, allow={"fake player"}), [])
 
 
+    def test_a_plugin_guid_at_version_is_not_an_email(self):
+        out = self.r("plugins com.x.Mod@1.2.3, com.Other.Thing@0.10.0-beta; mail someone@example.com")
+        self.assertIn("com.x.Mod@1.2.3", out)
+        self.assertIn("com.Other.Thing@0.10.0-beta", out)
+        self.assertNotIn("example.com", out)
+
+
 class CheckToolTests(unittest.TestCase):
     def setUp(self):
         self.tmp, self.home, self.env, self.paths = make(self)

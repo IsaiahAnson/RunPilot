@@ -71,7 +71,7 @@ def _entry(rec):
 
 
 def _log_line(rec):
-    line = "[%s] %s: %s" % (rec.get("level"), rec.get("source"), (rec.get("text") or "")[:300])
+    line = "[%s] %s: %s" % (rec.get("level"), rec.get("source"), rec.get("text") or "")          # whole: the report cuts it after redaction
     repeat = rec.get("repeat") or 1
     where = "startup" if rec.get("startup") else "t=%s" % rec.get("t")
     return "%s%s (%s)" % (line, " x%d" % repeat if repeat > 1 else "", where)
@@ -405,13 +405,16 @@ def compare(a, b, toggled):
     return not diffs, diffs
 
 
+SAVES_CHECK = {"kind": "saves_unchanged", "args": {}}
+
+
 def _verdict(rows):
     statuses = [r["status"] for r in rows]
     if "FAIL" in statuses:
         return "FAIL"
     if "INCONCLUSIVE" in statuses:
         return "INCONCLUSIVE"
-    return "SKIP" if statuses and all(s == "SKIP" for s in statuses) else "PASS"
+    return "SKIP" if all(s == "SKIP" for s in statuses) else "PASS"     # no rows at all: nothing was checked
 
 
 def grade(sc, rs):
@@ -432,6 +435,11 @@ def grade(sc, rs):
                        ["attempt %s" % vr.get("attempt")], {"evidence": p.get("evidence")})
                    for pname, p in (vr.get("phases") or {}).items() if p.get("status") == "inconclusive"]
             rows[name] = [asdict(r) for r in out] + [dict(asdict(evaluate(c, vr)), kind=c["kind"]) for c in wanted]
+            if not any(c["kind"] == "saves_unchanged" for c in wanted):
+                saves = SAVES_CHECK                  # a dirty save check fails the variant whatever the scenario asks
+                row = evaluate(saves, vr)
+                if row.status != "PASS":
+                    rows[name].append(dict(asdict(row), kind=saves["kind"]))
     rs["rows"] = rows
     rs["verdicts"] = {name: _verdict(r) for name, r in rows.items()}
 

@@ -21,6 +21,8 @@ MAX_FRAME_BYTES = 2 * 1024 * 1024
 MAX_EVENTS = 60
 MAX_LOGS = 40
 KEY_EVENT_PREFIXES = ("harness.", "run.", "stage.", "character.death", "projectile.", "state.")
+ROUND = "RunPilot bot round (isolated profile)"
+EVIDENCE_CHARS = 400            # how much of one evidence line a report shows
 EVIDENCE = {"minimal": "Isolated: minimal lab profile", "mirror": "Seen: mirror of the full profile"}
 
 CSS = """
@@ -119,6 +121,10 @@ def overall(rs):
             return word, "%s: %s" % (word, parts)
     if values and all(v == "SKIP" for v in values):
         return "SKIP", "SKIP: %s" % parts
+    skipped = [k for k, v in verdicts.items() if v == "SKIP"]
+    if skipped:
+        return "INCONCLUSIVE", "INCONCLUSIVE: %s didn't run, so the variants aren't compared. %s" % (
+            ", ".join(skipped), parts)
     return "PASS", "PASS: %s" % parts
 
 
@@ -230,10 +236,11 @@ def write(paths, rs, ctx=None):
 
 def _markdown(rs, ctx):
     r = lambda s: redact.text(s, ctx).replace("|", "\\|").replace("\n", " ")
+    cut = lambda s: _cut(redact.text(s, ctx)).replace("|", "\\|").replace("\n", " ")
     variants = [v["variant"] for v in rs.get("variants") or []]
     word, sentence = overall(rs)
     out = ["# RunPilot: %s" % r(rs.get("scenario")), "", r(sentence), "",
-           "Evidence level: %s. Ran %s." % (evidence_level(rs), day(rs.get("created"))), ""]
+           "%s. Evidence level: %s. Ran %s." % (ROUND, evidence_level(rs), day(rs.get("created"))), ""]
     names = _row_names(rs, variants)
     if names:
         out += ["| Check | Expectation | " + " | ".join(r(v) for v in variants) + " |",
@@ -243,7 +250,7 @@ def _markdown(rs, ctx):
             for variant in variants:
                 row = _row(rs, variant, name)
                 expect = expect or (row or {}).get("expect", "")
-                cells.append("%s: %s" % (row["status"], "; ".join(r(x) for x in row.get("evidence") or []))
+                cells.append("%s: %s" % (row["status"], "; ".join(cut(x) for x in row.get("evidence") or []))
                              if row else "")
             out.append("| %s | %s | %s |" % (r(name), r(expect), " | ".join(cells)))
         out.append("")
@@ -253,6 +260,11 @@ def _markdown(rs, ctx):
         for what, plugin, n in guard_blocks(v):
             out.append("  - blocked %s from %s (%d)" % (r(what), r(plugin), n))
     return "\n".join(out) + "\n"
+
+
+def _cut(s):
+    """An evidence line at report length. s is already redacted, so the cut can't split a personal value."""
+    return s if len(s) <= EVIDENCE_CHARS else s[:EVIDENCE_CHARS] + " ... (%d more characters)" % (len(s) - EVIDENCE_CHARS)
 
 
 def _row_names(rs, variants):
@@ -290,7 +302,7 @@ def _page(paths, rs, ctx):
          '<section class="verdict" aria-label="Verdict">',
          '<p><strong><span class="chip %s">%s</span></strong> %s</p>' % (
              word, "Held for your decision" if word == "HELD" else word, e(sentence)),
-         "<p>Evidence level: %s</p>" % e(evidence_level(rs)), "</section>"]
+         "<p>%s. Evidence level: %s</p>" % (e(ROUND), e(evidence_level(rs))), "</section>"]
 
     b.append('<h2 id="checks">Checks</h2>')
     rows = _row_names(rs, names)
@@ -306,7 +318,7 @@ def _page(paths, rs, ctx):
             if row is None:
                 cells.append('<td data-label="%s"><span class="dim">not checked</span></td>' % e(n))
                 continue
-            evidence = "".join("<li>%s</li>" % e(x) for x in row.get("evidence") or [])
+            evidence = "".join("<li>%s</li>" % e(_cut(redact.text(x, ctx))) for x in row.get("evidence") or [])
             cells.append('<td data-label="%s"><span class="chip %s">%s</span>%s</td>' % (
                 e(n), e(row["status"]), e(row["status"]), "<ul>%s</ul>" % evidence if evidence else ""))
         b.append('<tr><th scope="row">%s</th><td data-label="Expectation">%s</td>%s</tr>'
@@ -344,7 +356,7 @@ def _page(paths, rs, ctx):
         for count, rec in groups:
             stack = "\n".join(str(rec.get("stack") or "").splitlines()[:6])
             b.append("<details><summary>%s &times;%d: %s</summary><pre>%s</pre><p class=\"dim\">%s</p></details>" % (
-                e(str(rec.get("level", "")).lower()), count, e(str(rec.get("text") or "")[:160]),
+                e(str(rec.get("level", "")).lower()), count, e(redact.text(rec.get("text") or "", ctx)[:160]),
                 e("%s\n%s" % (rec.get("text") or "", stack)),
                 e("plugin %s, source %s, signature %s" % (rec.get("plugin") or "unknown", rec.get("source") or "unknown",
                                                          rec.get("sig") or "none"))))

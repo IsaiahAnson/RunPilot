@@ -441,6 +441,13 @@ def cmd_scenario(ns, out, stdin):
         phases = ", ".join("%s %s" % (name, p["status"]) for name, p in v["phases"].items())
         out.say("%s (run %s, attempt %d): %s%s" % (v["variant"], v["run_id"] or "none", v["attempt"], phases,
                                                    "; " + v["error"] if v["error"] else ""))
+        stop = v.get("stop")
+        diff = stop.get("diff") if isinstance(stop, dict) else None
+        if isinstance(diff, dict):               # the save check of every game that ran, whatever the scenario checks
+            out.say("%s saves: %s" % (v["variant"], "the save check failed: %s" % diff["error"] if "error" in diff
+                                      else baseline.describe(diff, v["run_id"])))
+        elif v["run_id"]:
+            out.say("%s saves: no save check was recorded for run %s" % (v["variant"], v["run_id"]))
     if rs["held"]:
         out.say("Steam's cloud copy changed during the run, so the set stops here")
         out.say("run %s is held for your decision; rp stop %s --yes ends it" % (rs["held"]["run_id"], rs["held"]["run_id"]))

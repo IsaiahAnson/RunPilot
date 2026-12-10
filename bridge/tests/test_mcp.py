@@ -329,6 +329,67 @@ class JobTests(McpTestCase):
         stopper.assert_not_called()
 
 
+class ReviewFixTests(McpTestCase):
+    def test_a_held_run_keeps_its_lease_when_the_server_closes(self):
+        self.call("status")
+
+        def stop(paths, handle, **kw):
+            handle.keeper.stop(release=False)
+            return {"held": True, "paused": True, "steam_changed": ["a.xml"]}
+        with mock.patch.object(launcher, "stop", stop):
+            self.call("quit")
+        self.server.close()
+        self.assertIsNotNone(self.game._live_lease())
+
+    def test_quit_says_when_nothing_keeps_the_hold(self):
+        self.call("status")
+        held = {"held": True, "paused": True, "steam_changed": ["a.xml"], "unwatched": True}
+        with mock.patch.object(launcher, "stop", return_value=held):
+            is_error, text, _ = self.call("quit")
+        self.assertFalse(is_error, text)
+        self.assertIn("watcher is gone", text)
+        self.assertIn("Decide now", text)
+
+    def test_setup_gives_slow_commands_their_own_deadline(self):
+        seen = {}
+
+        def call(runner, command, args=None, timeout_s=None, **kw):
+            seen[command] = timeout_s
+            return {}
+        with mock.patch.object(mcp_server.steps.Runner, "call", call):
+            self.calls(("setup", {"command": "events.watch", "args": {"states": ["A"]}}),
+                       ("setup", {"command": "state.sample", "args": {"targets": ["player"], "fields": ["hp"], "forS": 40}}),
+                       ("setup", {"command": "skills.ready", "args": {"skill": "special", "wait_s": 45}}),
+                       ("setup", {"command": "spawn", "args": {}}))
+        self.assertEqual(seen["events.watch"], mcp_server.scenario.WATCH_S)
+        self.assertEqual(seen["state.sample"], 3 * 40 + mcp_server.steps.CALL_S)
+        self.assertEqual(seen["skills.ready"], 45 + mcp_server.steps.CALL_S)
+        self.assertEqual(seen["spawn"], mcp_server.steps.CALL_S)
+
+    def test_tools_leave_the_game_alone_while_a_launch_job_runs(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.attach_error = "no run is live"
+        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(10) and None):
+            self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
+            before = len(self.attaches)
+            status, observe, events = self.calls(("status", {}), ("observe", {}), ("events", {}))
+        self.assertEqual(len(self.attaches), before)
+        self.assertFalse(status[0], status[1])
+        self.assertIn("job j1 (launch) is running", status[1])
+        for is_error, text, _ in (observe, events):
+            self.assertTrue(is_error)
+            self.assertTrue(text.startswith("busy: job j1"), text)
+
+    def test_a_listing_is_redacted_before_it_is_cut(self):
+        self.call("status")
+        self.game.push_event("chat.message", {"text": "a" * 136 + TOKEN})
+        self.game.push_log({"level": "error", "source": "s", "text": "b" * 190 + TOKEN, "sig": "x"})
+        for is_error, text, _ in self.calls(("events", {}), ("logs", {})):
+            self.assertFalse(is_error, text)
+            self.assertNotIn("kkkk", text)
+
+
 class CliBackedTests(McpTestCase):
     def test_check_reports_a_broken_scenario_file(self):
         f = self.tmp / "s.yaml"

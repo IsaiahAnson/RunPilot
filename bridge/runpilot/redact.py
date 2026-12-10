@@ -16,7 +16,8 @@ GUID_AUTHOR = "Mentalize"          # com.Mentalize.RunPilot: public by construct
 STEAM64_BASE = 76561197960265728
 MIN_NAME = 4
 KINDS = ("home path", "user name", "steam id", "steam name", "profile name", "run token")
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+# The last label must be letters: a plugin entry reads guid@1.2.3 and has to stay in reports.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![A-Za-z0-9-])(?!\.[A-Za-z0-9-])")
 
 
 def _word(value):

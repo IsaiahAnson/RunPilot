@@ -312,6 +312,8 @@ class Runner:
             for e in got:
                 data = e.get("data") or {}
                 if all(k in data and matches(data[k], v) for k, v in want.items()):
+                    # The next step starts after this event, so a second wait_for needs a second event.
+                    self._prev_cursor = max(self._prev_cursor, e.get("seq") or 0)
                     return
             cursor = max(cursor, nxt)
             if _clock().monotonic() >= deadline:

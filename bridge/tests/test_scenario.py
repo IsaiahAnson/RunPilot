@@ -78,6 +78,7 @@ class ScenarioTestCase(unittest.TestCase):
         self.games, self.handles, self.launches, self.toggles, self.stops = [], [], [], [], []
         self.fail_launch = set()            # variants whose launch raises
         self.stop_answers = {}              # run id -> what stop returns
+        self.late_state_s = 0               # state.entered comes this long after the tap answers
         self.setup_game = lambda game, variant: None
         self.projectile_at = [0.0, 0.0, 0.0]
         for target, fn in ((scenario.launcher, "launch"), (scenario.launcher, "stop"), (scenario.launcher, "collect")):
@@ -133,7 +134,11 @@ class ScenarioTestCase(unittest.TestCase):
 
         def tap(args):
             game.push_event("projectile.spawned", {"prefab": "Flower", "position": self.projectile_at})
-            game.push_event("state.entered", {"state": "EntityStates.X.Y.Z"})
+            entered = lambda: game.push_event("state.entered", {"state": "EntityStates.X.Y.Z"})
+            if self.late_state_s:
+                threading.Timer(self.late_state_s, entered).start()
+            else:
+                entered()
             return {"steps": []}
 
         game.on_call.update({
@@ -346,6 +351,15 @@ steps:
         rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
         self.assertEqual(rs["variants"][0]["phases"]["main"]["status"], "ok", rs["variants"][0])
 
+    def test_two_wait_fors_need_two_events(self):
+        self.late_state_s = 0.4
+        text = BASE + ("steps:\n  - tap: special\n  - wait_for: {event: state.entered, state: Z, timeout_s: 3}\n"
+                       "  - wait_for: {event: state.entered, state: Z, timeout_s: 0.5}\n")
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        v = rs["variants"][0]
+        self.assertNotEqual(v["phases"]["main"]["status"], "ok", v)
+        self.assertIn("no state.entered event", v["error"])
+
     def test_wait_for_times_out_as_an_error(self):
         text = BASE + "steps:\n  - tap: special\n  - wait_for: {event: state.entered, state: Other, timeout_s: 0.3}\n"
         rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
@@ -516,6 +530,12 @@ class CliTests(ScenarioTestCase):
         self.assertEqual(code, 3, text)
         self.assertRegex(text, r"result set \d{8}-\d{6}-demo")
         self.assertIn("run 20261209-101500-demo is held for your decision; rp stop 20261209-101500-demo --yes ends it", text)
+
+    def test_scenario_run_prints_each_save_check(self):
+        code, text = self.run_cli("scenario", "run", str(self.write(ONE_PHASE)))
+        for name in ("mod-off", "mod-on"):
+            self.assertIn("%s saves: " % name, text)
+        self.assertEqual(text.count("saves: Your saves and settings didn't change"), 2, text)
 
     def test_scenario_run_one_variant(self):
         code, text = self.run_cli("scenario", "run", str(self.write(ONE_PHASE)), "--variant", "mod-off")

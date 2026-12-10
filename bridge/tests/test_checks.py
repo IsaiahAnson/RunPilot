@@ -363,6 +363,26 @@ class GradeTests(unittest.TestCase):
         return {"set_id": "s", "scenario": "demo", "variants": list(variants), "rows": {}, "comparable": None,
                 "diffs": [], "held": None}
 
+    def test_a_dirty_save_check_fails_even_without_that_check(self):
+        f = Path(tempfile.mkdtemp(prefix="rp-checks-")) / "bare.yaml"
+        self.addCleanup(lambda: __import__("shutil").rmtree(f.parent, ignore_errors=True))
+        f.write_text(SCENARIO.replace("  all:" + chr(10) + "    - saves_unchanged: {}" + chr(10), ""), encoding="utf-8")
+        sc = scenario.Scenario.load(f)
+        rs = checks.grade(sc, self.rs(self.off, self.on))
+        self.assertEqual([len(rs["rows"][n]) for n in ("patch-off", "patch-on")], [1, 2], "a clean check adds no row")
+        self.on["stop"]["diff"]["changed"] = ["LocalLow/UserProfiles/x.xml"]
+        del self.off["stop"]["diff"]
+        rs = checks.grade(sc, self.rs(self.off, self.on))
+        self.assertEqual(rs["verdicts"], {"patch-off": "FAIL", "patch-on": "FAIL"})
+        for name in ("patch-off", "patch-on"):
+            self.assertEqual(rs["rows"][name][-1]["name"], "saves unchanged")
+
+    def test_no_rows_is_not_a_pass(self):
+        self.assertEqual(checks._verdict([]), "SKIP")
+
+    def test_log_evidence_keeps_the_whole_line(self):
+        self.assertIn("the end", checks._log_line(L("y" * 400 + " the end")))
+
     def test_grade_fills_rows_and_verdicts(self):
         rs = checks.grade(self.sc, self.rs(self.off, self.on))
         self.assertEqual([r["status"] for r in rs["rows"]["patch-off"]], ["PASS", "PASS"])

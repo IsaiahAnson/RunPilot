@@ -9,7 +9,7 @@ survivor and the skill.
 
 from runpilot import redact, report
 
-ROUND = "RunPilot bot round (isolated profile)"
+ROUND = report.ROUND
 
 
 def _clean(s, ctx):
@@ -140,6 +140,16 @@ def issue_comment(rs, issue, ctx=None):
     result = {"PASS": "every check passed", "FAIL": "at least one check failed", "HELD": "the round was held before it finished",
               "INCONCLUSIVE": "the setup didn't reach the condition, so it is inconclusive",
               "SKIP": "nothing was checked"}[word]
+    verdicts = rs.get("verdicts") or {}
+    skipped = [k for k, v in verdicts.items() if v == "SKIP"]
+    looks = sum(r.get("status") == "LOOK" for rows in (rs.get("rows") or {}).values() for r in rows)
+    if word == "FAIL" and rs.get("comparable") is False and "FAIL" not in verdicts.values():
+        result = "the variants differ in more than the toggle, so they can't be compared"
+    elif word == "INCONCLUSIVE" and skipped and "INCONCLUSIVE" not in verdicts.values():
+        result = "%s didn't run, so it is inconclusive" % ", ".join(skipped)
+    elif word == "PASS" and looks:
+        result = "every graded check passed and %d frame%s still need%s a look" % (
+            looks, "" if looks == 1 else "s", "s" if looks == 1 else "")
     lines = [
         "%s on #%s, evidence level %s." % (ROUND, str(issue).lstrip("#"), report.evidence_level(rs)),
         "",
