@@ -1,0 +1,15 @@
+{
+ "nothing_left": false,
+ "questions": [
+  {
+   "rank": 1,
+   "question": "Which issue should the v0.1 proof target? The design (sections 1 and 15, and call 1 in section 18) assumes AncientScepterUnofficialPatch #2/#1 haven't been tested in game, but that's out of date. #1 already has `tested-in-game`: the comment on #1 records your manual round 2 on 2026-12-06 as a pass, with 0.1.0, md5 dd330d96…, session 2026-12-06_17-32-45_Default. #2's 'Done when' is met except for the TESTING.md entry. The only patch code not yet run in game is 0.2.0's start change (#3, label `not-tested-yet`, PR #9 on branch flower-start, not merged; installed on Default with md5 4574d223…). Its bug has only been seen when TinkersSatchel's Timelost Rum fired delayed flower copies after `respawn`. Should the proof be #3, a re-run of #1 to check RunPilot against your manual result, or both?",
+   "why_it_matters": "The answer changes the lab profile, the setup, the checks and what counts as success. For #3, the profile needs ThinkInvis-TinkersSatchel and its dependencies plus Timelost Rum given at a deterministic stack count. The other way to reproduce it is to respawn while the seed is still in flight. Its checks are the 'a flower started with no owner body' line and no SetState IL_018D or RootPulse IL_0075 errors. For #1, success would only confirm a result you already have. The scenario's checks in section 11 need rewriting either way. In RoR2.dll, TreebotFlower2Projectile.RootPulse adds Entangle and deals damage only inside `if (!rootedBodies.Contains(body))`, and Entangle comes off only in OnExit. So `series lemurians.hp expect decreasing after respawn` fails on a working patch, and `Entangle present` passes in both variants. As written, the A/B can't tell patch-on from patch-off. Your round-2 comment says the same thing: held enemies take no new hits."
+  },
+  {
+   "rank": 2,
+   "question": "Does a bot round on a minimal lab profile count as the round for an issue, or must rounds run on a mirror of Default? Issue #2's 'What's needed' asks for one single-player run on Default with CompatShield off, and #3's bug was only seen in Default. The design builds the proof on a minimal profile (section 15) and treats the mirror as secondary.",
+   "why_it_matters": "If rounds must match the real Default pack, a reliable Default mirror becomes part of v0.1's critical path. That means about 1.9 GB per copy and 2-4 minute boots. The MethodReplacer counts (10+2 and 4) would have to hold up under the IL hooks of 189 plugins. Mods in Default that break determinism would be present: StartInBazaar, ProperSave, LobbyVotesSave and AutoSprint. Mods that write outside the profile would need redirecting: RiskOfWaitingReduxData in the game root and ProperSave in LocalLow. The A/B would also include your own patchers (GameGuards, HangLimits, PackTracer, TinkersSatchel patch), which may hide or change the NullReferenceException loops being graded. If a minimal profile counts, mirror support can stay best-effort in v0.1, and rounds report 'Isolated' evidence instead of reproducing in your pack."
+  }
+ ]
+}

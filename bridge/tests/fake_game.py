@@ -1,0 +1,368 @@
+"""A fake RunPilot plugin API for the bridge tests: PROTOCOL sections 2-4 and 9 on 127.0.0.1, in a thread.
+Nothing here talks to the real game."""
+
+import hmac
+import json
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+JSON = "application/json; charset=utf-8"
+MAX_BODY = 1_048_576
+MAX_WAIT_MS = 25_000
+LEVELS = ("debug", "info", "message", "warning", "error", "fatal")
+# how a job that ends in each state answers; done answers 200 with its result
+ENDINGS = {"failed": ("internal", 500, "the command threw"), "cancelled": ("cancelled", 200, "the job was cancelled"),
+           "timeout": ("timeout", 504, "the job passed its deadline")}
+DEFAULT_MUTATING = frozenset({
+    "run.start", "console.run", "input.set", "input.release", "look.at", "act", "items.give", "items.remove",
+    "equipment.give", "money.set", "level.set", "spawn", "enemies.kill_all", "director.set", "player.god",
+    "player.respawn", "player.teleport", "stage.set", "time.scale", "config.set", "autopilot.start",
+    "autopilot.stop", "debug.hang", "debug.app_quit"})
+ROUTES = {"/v1/hello": "GET", "/v1/health": "GET", "/v1/commands": "GET", "/v1/call": "POST", "/v1/events": "GET",
+          "/v1/logs": "GET", "/v1/lease": "POST", "/v1/capture": "GET", "/v1/quit": "POST"}
+
+
+class GameError(Exception):
+    """Raise it from an on_call function, and the fake answers with this error envelope."""
+
+    def __init__(self, kind, status, message="", retryable=False, data=None):
+        super().__init__(message)
+        self.kind, self.status, self.message, self.retryable, self.data = kind, status, message, retryable, data or {}
+
+
+def _error(kind, message="", retryable=False, data=None):
+    return {"ok": False, "error": {"kind": kind, "message": message, "retryable": retryable, "data": data or {}}}
+
+
+def _ok(result, status=200, **extra):
+    return status, dict({"ok": True, "result": result}, **extra), JSON, {}
+
+
+def _int(query, name, default):
+    value = query.get(name)
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        raise GameError("invalid_request", 400, "%s must be a number" % name) from None
+
+
+def _route(path):
+    """(route, job id, action) for a known path, else (None, None, None)."""
+    if path in ROUTES:
+        return path, None, None
+    parts = path.split("/")
+    if len(parts) in (4, 5) and parts[:3] == ["", "v1", "jobs"] and parts[3] and (len(parts) == 4 or parts[4] == "cancel"):
+        return "/v1/jobs", urllib.parse.unquote(parts[3]), "cancel" if len(parts) == 5 else None
+    return None, None, None
+
+
+class FakeGame:
+    """The plugin's HTTP API, faked, on a free port of 127.0.0.1.
+
+    on_call[command] = fn(args) returns a result, or ("job", [states...], result) for a job: the call answers 202
+    and each GET /v1/jobs/{id} takes the next state (the last one stays). fn may raise GameError. calls records
+    every request, answered or not, as {method, path, query, headers, body, status}."""
+
+    def __init__(self, token, lease_ttl_ms=5000, mutating=DEFAULT_MUTATING):
+        self.token = token
+        self.lease_ttl_ms = lease_ttl_ms
+        self.mutating = set(mutating)
+        self.on_call = {}
+        self.calls = []
+        self.quit_requested = False
+        self.hello = {"protocol": 1, "runId": "20261209-101500-fake", "ready": True, "why": None, "stage": "title"}
+        self.health = {"frame": 100, "frameAgeMs": 16, "stalled": False, "ready": True, "owner": "Human"}
+        self.capture_bytes = b"\xff\xd8\xff\xe0fake jpeg\xff\xd9"
+        self.capture_delay_s = 0.0
+        self.job_poll_ms = 20          # how long GET /v1/jobs/{id} holds a running job, at most its waitMs
+        self.event_ring = 8192
+        self.log_ring = 8192
+        self._lock = threading.Condition()
+        self._events, self._logs = [], []
+        self._event_seq = self._log_seq = 0
+        self._jobs = {}
+        self._job_seq = 0
+        self._lease = None
+        self._lease_seq = 0
+        self._started = time.monotonic()
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), type("Handler", (_Handler,), {"game": self}))
+        self._server.daemon_threads = True
+        self._server.block_on_close = False
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, name="fake-game", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+    def push_event(self, kind, data=None):
+        with self._lock:
+            self._event_seq += 1
+            self._events.append({"seq": self._event_seq, "t": round(time.monotonic() - self._started, 3),
+                                 "wall": "2026-12-09T10:15:00.000-05:00", "frame": 100 + self._event_seq,
+                                 "gt": None, "kind": kind, "data": data or {}})
+            del self._events[:max(0, len(self._events) - self.event_ring)]
+            self._lock.notify_all()
+
+    def push_log(self, rec):
+        if rec.get("level", "info") not in LEVELS:
+            raise ValueError("not a log level: %r" % (rec.get("level"),))
+        with self._lock:
+            self._log_seq += 1
+            entry = {"t": round(time.monotonic() - self._started, 3), "frame": 100 + self._log_seq, "level": "info",
+                     "source": "Fake", "plugin": None, "sig": "00000000", "text": "", "stack": None, "repeat": 1}
+            entry.update(rec)
+            entry["seq"] = self._log_seq
+            self._logs.append(entry)
+            del self._logs[:max(0, len(self._logs) - self.log_ring)]
+            self._lock.notify_all()
+
+    # --- answers; each returns (status, payload, content type, extra headers) ---
+
+    def _dispatch(self, route, job_id, action, query, body):
+        if route == "/v1/hello":
+            return _ok(self.hello)
+        if route == "/v1/health":
+            return _ok(self.health)
+        if route == "/v1/commands":
+            return _ok([{"name": n, "mutates": n in self.mutating} for n in sorted(self.on_call)])
+        if route == "/v1/call":
+            return self._call(body)
+        if route == "/v1/jobs":
+            return self._cancel(job_id, body) if action == "cancel" else self._job(job_id, query)
+        if route == "/v1/events":
+            return self._events_answer(query)
+        if route == "/v1/logs":
+            return self._logs_answer(query)
+        if route == "/v1/lease":
+            return self._lease_answer(body)
+        if route == "/v1/capture":
+            return self._capture(query)
+        return self._quit(body)
+
+    def _live_lease(self):
+        if self._lease is not None and time.monotonic() >= self._lease["expires"]:
+            self._lease = None
+        return self._lease
+
+    def _need_lease(self, lease_id):
+        lease = self._live_lease()
+        if lease is None or lease_id != lease["id"]:
+            raise GameError("conflict", 409, "the session lease is held by someone else")
+
+    def _call(self, body):
+        command, args = body.get("command"), body.get("args") or {}
+        if not isinstance(command, str) or not command or not isinstance(args, dict):
+            raise GameError("invalid_request", 400, "a call needs a command and args as an object")
+        if command in self.mutating:
+            with self._lock:
+                self._need_lease(body.get("leaseId"))
+        fn = self.on_call.get(command)
+        if fn is None:
+            raise GameError("not_found", 404, "unknown command: %s" % command)
+        out = fn(args)
+        with self._lock:
+            self._job_seq += 1
+            job_id = "j%d" % self._job_seq
+            if isinstance(out, tuple) and len(out) == 3 and out[0] == "job":
+                self._jobs[job_id] = {"states": list(out[1]) or ["done"], "result": out[2]}
+                return 202, {"ok": True, "job": {"id": job_id, "state": "running", "progress": None}}, JSON, {}
+        return _ok(out, job={"id": job_id, "state": "done", "ms": 1})
+
+    def _job(self, job_id, query):
+        wait_ms = min(_int(query, "waitMs", 0), MAX_WAIT_MS)
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise GameError("not_found", 404, "no such job: %s" % job_id)
+            state = job["states"].pop(0) if len(job["states"]) > 1 else job["states"][0]
+        info = {"id": job_id, "state": state}
+        if state == "done":
+            return _ok(job["result"], job=info)
+        if state in ENDINGS:
+            kind, status, message = ENDINGS[state]
+            return status, dict(_error(kind, message), job=info), JSON, {}
+        time.sleep(min(wait_ms, self.job_poll_ms) / 1000)
+        return 202, {"ok": True, "job": dict(info, progress=None)}, JSON, {}
+
+    def _cancel(self, job_id, body):
+        with self._lock:
+            self._need_lease(body.get("leaseId"))
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise GameError("not_found", 404, "no such job: %s" % job_id)
+            job["states"] = ["cancelled"]
+        return _ok({"cancelled": job_id})
+
+    def _since(self, ring, seq, after):
+        """(the records after `after`, how many of those the ring already dropped)."""
+        first = ring[0]["seq"] if ring else seq + 1
+        return [r for r in ring if r["seq"] > after], max(0, first - 1 - after)
+
+    def _page(self, matching, after, seq, limit):
+        out = matching[:max(0, limit)]
+        if len(matching) > len(out):                  # cut by the limit: resume after the last one returned
+            return out, out[-1]["seq"] if out else after
+        return out, max(after, seq)
+
+    def _events_answer(self, query):
+        after, limit = _int(query, "after", 0), _int(query, "limit", 500)
+        wait_ms = min(_int(query, "waitMs", 0), MAX_WAIT_MS)
+        kinds = {k for k in query.get("kinds", "").split(",") if k} or None
+        deadline = time.monotonic() + wait_ms / 1000
+        with self._lock:
+            while True:
+                newer, dropped = self._since(self._events, self._event_seq, after)
+                matching = [e for e in newer if kinds is None or e["kind"] in kinds]
+                left = deadline - time.monotonic()
+                if matching or left <= 0:
+                    break
+                self._lock.wait(left)
+            out, nxt = self._page(matching, after, self._event_seq, limit)
+        return _ok({"events": out, "next": nxt, "dropped": dropped})
+
+    def _logs_answer(self, query):
+        after, limit = _int(query, "after", 0), _int(query, "limit", 500)
+        floor = query.get("min")
+        if floor is not None and floor not in LEVELS:
+            raise GameError("invalid_request", 400, "min must be a log level")
+        with self._lock:
+            newer, dropped = self._since(self._logs, self._log_seq, after)
+            matching = [r for r in newer if LEVELS.index(r["level"]) >= LEVELS.index(floor or "debug")
+                        and query.get("sig") in (None, r["sig"]) and query.get("plugin") in (None, r["plugin"])]
+            out, nxt = self._page(matching, after, self._log_seq, limit)
+            by_sig, counts = {}, {}
+            for r in self._logs:
+                counts[r["level"]] = counts.get(r["level"], 0) + 1
+                s = by_sig.setdefault(r["sig"], {"sig": r["sig"], "level": r["level"], "plugin": r["plugin"],
+                                                 "count": 0, "first": r["seq"], "last": r["seq"], "text": r["text"]})
+                s["count"] += 1
+                s["last"] = r["seq"]
+        summary = {"bySig": sorted(by_sig.values(), key=lambda s: (-s["count"], s["sig"])), "counts": counts}
+        return _ok({"logs": out, "next": nxt, "dropped": dropped, "summary": summary})
+
+    def _lease_answer(self, body):
+        op, owner, lease_id = body.get("op"), body.get("owner"), body.get("leaseId")
+        if op not in ("acquire", "renew", "release") or not isinstance(owner, str) or not owner:
+            raise GameError("invalid_request", 400, "a lease call needs op and owner")
+        with self._lock:
+            lease = self._live_lease()
+            if op == "acquire":
+                if lease is not None:
+                    raise GameError("conflict", 409, "the session lease is held by someone else", True)
+                self._lease_seq += 1
+                lease = self._lease = {"id": "L%d" % self._lease_seq, "owner": owner, "expires": 0.0}
+            elif lease is None or lease_id != lease["id"]:
+                raise GameError("conflict", 409, "that lease isn't live")
+            if op == "release":
+                self._lease = None
+                return _ok({"lease": {"id": lease["id"], "owner": lease["owner"], "expiresInMs": 0}})
+            lease["expires"] = time.monotonic() + self.lease_ttl_ms / 1000
+            return _ok({"lease": {"id": lease["id"], "owner": lease["owner"], "expiresInMs": self.lease_ttl_ms}})
+
+    def _capture(self, query):
+        size, q, hud = query.get("size", "m"), _int(query, "q", 80), query.get("hud", "0")
+        if size not in ("s", "m", "l") or not 1 <= q <= 100 or hud not in ("0", "1"):
+            raise GameError("invalid_request", 400, "size is s, m or l; q is 1..100; hud is 0 or 1")
+        if self.capture_delay_s:
+            time.sleep(self.capture_delay_s)
+        return 200, self.capture_bytes, "image/jpeg", {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "async"}
+
+    def _quit(self, body):
+        with self._lock:
+            self._need_lease(body.get("leaseId"))
+            self.quit_requested = True
+        return _ok({}, status=202)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    game = None                    # the FakeGame, set on a subclass per game
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def do_PUT(self):
+        self._handle("PUT")
+
+    def do_DELETE(self):
+        self._handle("DELETE")
+
+    def do_PATCH(self):
+        self._handle("PATCH")
+
+    def do_OPTIONS(self):
+        self._handle("OPTIONS")
+
+    def _handle(self, method):
+        url = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
+        record = {"method": method, "path": url.path, "query": query, "headers": dict(self.headers.items()),
+                  "body": None, "status": None}
+        with self.game._lock:
+            self.game.calls.append(record)
+        try:
+            status, payload, ctype, extra = self._answer(method, url.path, query, record)
+        except GameError as e:
+            status, payload, ctype, extra = e.status, _error(e.kind, e.message, e.retryable, e.data), JSON, {}
+        record["status"] = status
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for name, value in extra.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass                   # the client stopped waiting, as a timed-out capture does
+
+    def _answer(self, method, path, query, record):
+        game = self.game
+        if self.headers.get("Host") != "127.0.0.1:%d" % game.port:
+            raise GameError("invalid_request", 400, "the Host header must be 127.0.0.1:%d" % game.port)
+        if self.headers.get("Origin") is not None or any(k.lower().startswith("sec-fetch-") for k in self.headers.keys()):
+            raise GameError("forbidden", 403, "browser requests are refused")
+        given = (self.headers.get("Authorization") or "").encode("utf-8")
+        if not hmac.compare_digest(given, ("Bearer " + game.token).encode("utf-8")):
+            raise GameError("unauthorized", 401)
+        route, job_id, action = _route(path)
+        if route is None:
+            raise GameError("not_found", 404, "no such path")
+        want = "POST" if action == "cancel" else "GET" if job_id is not None else ROUTES[route]
+        if method != want:
+            raise GameError("method_not_allowed", 405, "use %s" % want)
+        if route in ("/v1/call", "/v1/capture") and game.health.get("stalled"):
+            raise GameError("unavailable", 503, "the game is stalled: no frame for 3 s", True)
+        body = None
+        if method == "POST":
+            length = self.headers.get("Content-Length")
+            raw = self.rfile.read(min(int(length), 4 * MAX_BODY)) if length and length.isdigit() else b""
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                raise GameError("unsupported_media", 415, "send JSON")
+            if length is None:
+                raise GameError("too_large", 411, "no Content-Length")
+            if not length.isdigit() or int(length) > MAX_BODY:
+                raise GameError("too_large", 413, "the body is over 1 MiB")
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                raise GameError("invalid_request", 400, "the body isn't UTF-8 JSON") from None
+            if not isinstance(body, dict):
+                raise GameError("invalid_request", 400, "the body isn't a JSON object")
+            record["body"] = body
+        return game._dispatch(route, job_id, action, query, body)

@@ -1,0 +1,26 @@
+name: Bug
+description: Something doesn't work as it should
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The version of this project, and of the game or system it runs on.
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshots, clips or logs

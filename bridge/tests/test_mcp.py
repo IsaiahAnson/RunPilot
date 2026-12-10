@@ -1,0 +1,446 @@
+"""The MCP server (plan Task 30): the tool list, the result rules (short, state first, next tools last, no token,
+errors as kind: message), attaching to a run the CLI launched, and a real stdio session."""
+
+import json
+import logging
+import os
+import re
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import anyio
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from runpilot import client, launcher, mcp_server
+from tests import fake_game, fixtures
+
+logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request" line per call
+
+TOKEN = "k" * 43
+RUN = "20261209-101500-smoke"
+NAMES = ["status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
+         "observe", "events", "logs", "check", "scenario_run", "report"]
+
+
+class Proc:
+    def wait(self, ms):
+        return False
+
+
+class Handle:
+    def __init__(self, run_dir, api, keeper):
+        self.run_id, self.run_dir, self.pid = RUN, run_dir, 4242
+        self.proc, self.client, self.keeper, self.expect = Proc(), api, keeper, None
+
+    def close(self, release=True):
+        if self.keeper is not None:
+            self.keeper.stop(release=release)
+
+
+class McpTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rp-mcp-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        self.P = fixtures.make_world(self.tmp)
+        self.game = fake_game.FakeGame(TOKEN)
+        self.addCleanup(self.game.stop)
+        self.attaches = []
+        self.attach_error = None
+        patcher = mock.patch.object(launcher, "attach", self.fake_attach)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.server = mcp_server.Server(self.P)
+        self.addCleanup(self.server.close)
+        self.app = mcp_server.build(self.server)
+
+    def make_handle(self, lease=True):
+        api = client.Client(self.game.port, TOKEN)
+        keeper = None
+        if lease:
+            keeper = client.LeaseKeeper(api, "mcp")
+            keeper.start()
+        return Handle(self.tmp / "run", api, keeper)
+
+    def fake_attach(self, paths, run_id=None, lease=True):
+        self.attaches.append(lease)
+        if self.attach_error:
+            raise launcher.LaunchError(self.attach_error)
+        return self.make_handle(lease)
+
+    def calls(self, *requests):
+        """Each (tool, args) through one in-memory session: [(is_error, text, content)]."""
+        async def go():
+            out = []
+            async with create_connected_server_and_client_session(self.app._mcp_server) as session:
+                for name, args in requests:
+                    r = await session.call_tool(name, args)
+                    text = "\n".join(c.text for c in r.content if c.type == "text")
+                    out.append((bool(r.isError), text, r.content))
+            return out
+        return anyio.run(go)
+
+    def call(self, name, args=None):
+        return self.calls((name, args or {}))[0]
+
+
+class ListTests(McpTestCase):
+    def test_the_fifteen_tools(self):
+        async def go():
+            async with create_connected_server_and_client_session(self.app._mcp_server) as session:
+                return [t.name for t in (await session.list_tools()).tools]
+        self.assertEqual(sorted(anyio.run(go)), sorted(NAMES))
+
+
+class ResultRuleTests(McpTestCase):
+    def test_every_result_is_short_with_state_first_and_next_last(self):
+        for i in range(400):
+            self.game.push_log({"level": "warning", "source": "Some Mod", "text": "a long line " * 20 + str(i)})
+            self.game.push_event("kill", {"victim": "LemurianBody", "n": i, "pad": "x" * 80})
+        self.game.on_call["state.get"] = lambda a: {"big": ["value %d" % i for i in range(2000)]}
+        self.game.on_call["spawn"] = lambda a: [{"name": "LemurianBody", "netId": i} for i in range(900)]
+        results = self.calls(("status", {}), ("logs", {}), ("events", {}), ("observe", {}),
+                             ("setup", {"command": "spawn", "args": {"master": "LemurianMaster", "count": 900}}))
+        for is_error, text, _ in results:
+            self.assertFalse(is_error, text)
+            self.assertLessEqual(len(text), 2000)
+            self.assertIn(RUN, text.splitlines()[0])
+            self.assertRegex(text.splitlines()[-1], r"^next: \w+(, \w+)*$")
+
+    def test_a_cut_result_says_so(self):
+        self.game.on_call["state.get"] = lambda a: {"big": ["value %d" % i for i in range(2000)]}
+        _, text, _ = self.call("observe")
+        self.assertIn("cut", text)
+
+    def test_next_names_only_real_tools(self):
+        _, text, _ = self.call("status")
+        for name in text.splitlines()[-1][len("next: "):].split(", "):
+            self.assertIn(name, NAMES)
+
+    def test_no_image_unless_asked(self):
+        self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
+        self.game.on_call["capture.save"] = lambda a: {"path": str(self.tmp / "run" / "frames" / "x.jpg"), "frame": 7}
+        plain, asked = self.calls(("observe", {}), ("observe", {"image": True}))
+        self.assertEqual([c.type for c in plain[2]], ["text"])
+        self.assertEqual([c.type for c in asked[2]], ["text", "image"])
+        self.assertEqual(asked[2][1].mimeType, "image/jpeg")
+        self.assertIn("x.jpg", asked[1])
+
+
+class ErrorTests(McpTestCase):
+    def test_a_game_error_reads_kind_then_message(self):
+        def boom(args):
+            raise fake_game.GameError("not_in_run", 409, "there is no run to spawn into")
+        self.game.on_call["spawn"] = boom
+        is_error, text, _ = self.call("setup", {"command": "spawn", "args": {}})
+        self.assertTrue(is_error)
+        self.assertEqual(text, "not_in_run: there is no run to spawn into")
+
+    def test_an_unexpected_error_has_no_stack(self):
+        with mock.patch.object(self.server, "state_line", side_effect=RuntimeError("something odd")):
+            is_error, text, _ = self.call("status")
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^internal: RuntimeError: something odd$")
+        self.assertNotIn("Traceback", text)
+        self.assertNotIn("File ", text)
+
+    def test_launch_without_a_reason_is_refused(self):
+        with mock.patch.object(launcher, "launch") as launch:
+            for args in ({"profile": "smoke"}, {"profile": "smoke", "reason": "  "}):
+                is_error, text, _ = self.call("launch", args)
+                self.assertTrue(is_error)
+                self.assertRegex(text, r"^invalid_request: .*reason")
+        launch.assert_not_called()
+
+    def test_no_live_run_is_an_error_for_a_game_tool(self):
+        self.attach_error = "no run is live"
+        is_error, text, _ = self.call("observe")
+        self.assertTrue(is_error)
+        self.assertEqual(text, "launch: no run is live")
+
+    def test_a_setup_command_outside_the_list_is_refused_before_the_game(self):
+        for command in ("act", "console.run", "run.start", "autopilot.start"):
+            is_error, text, _ = self.call("setup", {"command": command, "args": {}})
+            self.assertTrue(is_error)
+            self.assertRegex(text, r"^invalid_request: ")
+        self.assertEqual([c for c in self.game.calls if c["path"] == "/v1/call"], [])
+
+
+class AttachTests(McpTestCase):
+    def test_status_attaches_to_cli_run(self):
+        is_error, text, _ = self.call("status")
+        self.assertFalse(is_error, text)
+        self.assertIn(RUN, text)
+        self.assertEqual(self.attaches, [True])
+        self.assertIsNotNone(self.server.handle)
+        self.assertEqual(self.game._live_lease()["owner"], "mcp")
+        self.assertEqual(self.game._live_lease()["id"], self.server.handle.keeper.lease_id)
+
+    def test_one_attach_serves_later_tools(self):
+        self.game.on_call["state.get"] = lambda a: {"scene": "title"}
+        self.calls(("status", {}), ("observe", {}), ("events", {}), ("status", {}))
+        self.assertEqual(self.attaches, [True])
+
+    def test_mutating_tools_send_the_lease(self):
+        self.game.on_call["spawn"] = lambda a: []
+        self.call("setup", {"command": "spawn", "args": {"master": "LemurianMaster"}})
+        body = next(c["body"] for c in self.game.calls if c["path"] == "/v1/call")
+        self.assertEqual(body["leaseId"], self.server.handle.keeper.lease_id)
+
+    def test_a_held_run_is_reported_without_the_lease(self):
+        def attach(paths, run_id=None, lease=True):
+            self.attaches.append(lease)
+            if lease:
+                raise launcher.LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (RUN, RUN))
+            return self.make_handle(lease)
+        with mock.patch.object(launcher, "attach", attach):
+            status, setup, quit_ = self.calls(("status", {}), ("setup", {"command": "spawn", "args": {}}),
+                                              ("quit", {}))
+        self.assertFalse(status[0], status[1])
+        self.assertIn("held", status[1].splitlines()[0])
+        self.assertEqual(self.attaches, [True, False])
+        self.assertIsNone(self.game._live_lease())
+        for is_error, text, _ in (setup, quit_):
+            self.assertTrue(is_error)
+            self.assertRegex(text, r"^held: .*rp stop %s --yes" % RUN)
+        self.assertEqual([c for c in self.game.calls if c["path"] in ("/v1/call", "/v1/quit")], [])
+
+    def test_close_releases_the_lease(self):
+        self.call("status")
+        self.assertIsNotNone(self.game._live_lease())
+        self.server.close()
+        self.assertIsNone(self.game._live_lease())
+
+    def test_a_run_that_ended_is_dropped(self):
+        self.call("status")
+        self.server.handle.proc.wait = lambda ms: True
+        self.attach_error = "no run is live"
+        is_error, text, _ = self.call("status")
+        self.assertFalse(is_error, text)
+        self.assertIn("no run is live", text.splitlines()[0])
+        self.assertIsNone(self.server.handle)
+
+
+class TokenTests(McpTestCase):
+    def test_results_never_contain_token(self):
+        def echo(args):
+            raise fake_game.GameError("invalid_request", 400, "bad header X-RunPilot-Token: %s" % TOKEN)
+        self.game.on_call["spawn"] = echo
+        self.game.on_call["state.get"] = lambda a: {"note": "token %s here" % TOKEN}
+        self.game.push_log({"level": "error", "source": "Some Mod", "text": "leaked %s in a log line" % TOKEN})
+        self.game.push_event("chat", {"text": "say %s" % TOKEN})
+        results = self.calls(("status", {}), ("setup", {"command": "spawn", "args": {}}), ("observe", {}),
+                             ("logs", {}), ("events", {}), ("logs", {"min": "error"}))
+        self.assertTrue(results[1][0])
+        for _, text, _ in results:
+            self.assertNotIn(TOKEN, text)
+        self.assertIn("<token>", results[1][1])
+        self.assertIn("<token>", results[3][1])
+
+
+class JobTests(McpTestCase):
+    def test_launch_keeps_the_handle_it_gets(self):
+        self.attach_error = "no run is live"
+        handle = self.make_handle()
+        seen = {}
+
+        def launch(paths, profile, label="", reason="", **kw):
+            seen.update(profile=profile, label=label, reason=reason)
+            return handle
+        with mock.patch.object(launcher, "launch", launch):
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "check the flower", "label": "x"})
+        self.assertFalse(is_error, text)
+        self.assertEqual(seen, {"profile": "smoke", "label": "x", "reason": "check the flower"})
+        self.assertIs(self.server.handle, handle)
+        self.assertIn(RUN, text)
+
+    def test_launch_is_refused_while_a_run_is_attached(self):
+        self.call("status")
+        with mock.patch.object(launcher, "launch") as launch:
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "again"})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^busy: ")
+        launch.assert_not_called()
+
+    def test_long_work_returns_a_job_id_and_status_polls_it(self):
+        gate = threading.Event()
+        self.attach_error = "no run is live"
+
+        def launch(paths, profile, **kw):
+            gate.wait(10)
+            raise launcher.LaunchError("Steam isn't running")
+        with mock.patch.object(launcher, "launch", launch):
+            first = self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
+            self.assertFalse(first[0], first[1])
+            job = re.search(r"job (j\d+)", first[1]).group(1)
+            self.assertRegex(first[1].splitlines()[-1], r"^next: status$")
+            still = self.call("status", {"job": job, "wait_s": 0})
+            self.assertIn("running", still[1])
+            gate.set()
+            done = self.call("status", {"job": job, "wait_s": 10})
+        self.assertTrue(done[0])
+        self.assertEqual(done[1], "launch: Steam isn't running")
+
+    def test_a_second_long_job_is_refused_while_one_runs(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.attach_error = "no run is live"
+        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(10) and None):
+            self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "again", "wait_s": 0})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^busy: job j1")
+
+    def test_a_wait_is_capped_at_ninety_seconds(self):
+        self.assertEqual(mcp_server.wait_cap(600), 90)
+        self.assertEqual(mcp_server.wait_cap(-5), 0)
+        self.assertEqual(mcp_server.wait_cap(12), 12)
+
+    def test_quit_reports_the_save_check_and_lets_go(self):
+        self.call("status")
+        stop = {"exit": {"reason": "quit-requested", "code": 0},
+                "diff": {"changed": [], "added": [], "removed": [], "steam": [], "guard": [], "registry": None}}
+        with mock.patch.object(launcher, "stop", return_value=stop) as stopper, \
+                mock.patch.object(launcher, "failure_text",
+                                  return_value="run is collected. Your saves and settings didn't change"):
+            is_error, text, _ = self.call("quit")
+        self.assertFalse(is_error, text)
+        self.assertFalse(stopper.call_args.kwargs.get("yes", False))
+        self.assertEqual(len(stopper.call_args.args), 2, "yes is never passed by position either")
+        self.assertIn("quit-requested", text)
+        self.assertIn("didn't change", text)
+        self.assertIsNone(self.server.handle)
+
+    def test_quit_on_a_steam_change_holds_and_says_whose_call_it_is(self):
+        self.call("status")
+        with mock.patch.object(launcher, "stop", return_value={"held": True, "paused": True, "steam_changed": ["a.xml"]}):
+            is_error, text, _ = self.call("quit")
+        self.assertFalse(is_error, text)
+        self.assertIn("held", text.splitlines()[0])
+        self.assertIn("rp stop %s --yes" % RUN, text)
+        with mock.patch.object(launcher, "stop") as stopper:
+            again = self.call("quit")
+        self.assertTrue(again[0])
+        stopper.assert_not_called()
+
+
+class ReviewFixTests(McpTestCase):
+    def test_a_held_run_keeps_its_lease_when_the_server_closes(self):
+        self.call("status")
+
+        def stop(paths, handle, **kw):
+            handle.keeper.stop(release=False)
+            return {"held": True, "paused": True, "steam_changed": ["a.xml"]}
+        with mock.patch.object(launcher, "stop", stop):
+            self.call("quit")
+        self.server.close()
+        self.assertIsNotNone(self.game._live_lease())
+
+    def test_quit_says_when_nothing_keeps_the_hold(self):
+        self.call("status")
+        held = {"held": True, "paused": True, "steam_changed": ["a.xml"], "unwatched": True}
+        with mock.patch.object(launcher, "stop", return_value=held):
+            is_error, text, _ = self.call("quit")
+        self.assertFalse(is_error, text)
+        self.assertIn("watcher is gone", text)
+        self.assertIn("Decide now", text)
+
+    def test_setup_gives_slow_commands_their_own_deadline(self):
+        seen = {}
+
+        def call(runner, command, args=None, timeout_s=None, **kw):
+            seen[command] = timeout_s
+            return {}
+        with mock.patch.object(mcp_server.steps.Runner, "call", call):
+            self.calls(("setup", {"command": "events.watch", "args": {"states": ["A"]}}),
+                       ("setup", {"command": "state.sample", "args": {"targets": ["player"], "fields": ["hp"], "forS": 40}}),
+                       ("setup", {"command": "skills.ready", "args": {"skill": "special", "wait_s": 45}}),
+                       ("setup", {"command": "spawn", "args": {}}))
+        self.assertEqual(seen["events.watch"], mcp_server.scenario.WATCH_S)
+        self.assertEqual(seen["state.sample"], 3 * 40 + mcp_server.steps.CALL_S)
+        self.assertEqual(seen["skills.ready"], 45 + mcp_server.steps.CALL_S)
+        self.assertEqual(seen["spawn"], mcp_server.steps.CALL_S)
+
+    def test_tools_leave_the_game_alone_while_a_launch_job_runs(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.attach_error = "no run is live"
+        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(10) and None):
+            self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
+            before = len(self.attaches)
+            status, observe, events = self.calls(("status", {}), ("observe", {}), ("events", {}))
+        self.assertEqual(len(self.attaches), before)
+        self.assertFalse(status[0], status[1])
+        self.assertIn("job j1 (launch) is running", status[1])
+        for is_error, text, _ in (observe, events):
+            self.assertTrue(is_error)
+            self.assertTrue(text.startswith("busy: job j1"), text)
+
+    def test_a_listing_is_redacted_before_it_is_cut(self):
+        self.call("status")
+        self.game.push_event("chat.message", {"text": "a" * 136 + TOKEN})
+        self.game.push_log({"level": "error", "source": "s", "text": "b" * 190 + TOKEN, "sig": "x"})
+        for is_error, text, _ in self.calls(("events", {}), ("logs", {})):
+            self.assertFalse(is_error, text)
+            self.assertNotIn("kkkk", text)
+
+
+class CliBackedTests(McpTestCase):
+    def test_check_reports_a_broken_scenario_file(self):
+        f = self.tmp / "s.yaml"
+        f.write_text("name: [broken", encoding="utf-8")
+        is_error, text, _ = self.call("check", {"file": str(f)})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^scenario: ")
+
+    def test_check_needs_a_file_or_a_set(self):
+        is_error, text, _ = self.call("check")
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^invalid_request: ")
+
+    def test_report_of_a_missing_set_fails_cleanly(self):
+        is_error, text, _ = self.call("report", {"set_id": "20261209-000000-none"})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^failed: ")
+
+    def test_profile_toggle_goes_through_the_profile_code(self):
+        with mock.patch.object(mcp_server.cli.profiles, "toggle") as toggle:
+            is_error, text, _ = self.call("profile_toggle", {"name": "smoke", "file": "plugins/X/X.dll", "on": False})
+        self.assertFalse(is_error, text)
+        self.assertEqual(toggle.call_args.args[1:], ("smoke", "plugins/X/X.dll", False))
+        self.assertIn("off", text)
+
+
+class StdioTests(unittest.TestCase):
+    def test_status_through_a_fresh_stdio_session(self):
+        """From a temp folder, with -I: proves the entry script finds its own package."""
+        tmp = Path(tempfile.mkdtemp(prefix="rp-mcp-stdio-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        fixtures.make_world(tmp)
+        env = dict(os.environ)
+        env.update({k: str(v) for k, v in fixtures.world_env(tmp).items()})
+        entry = Path(__file__).resolve().parents[1] / "rp_mcp.py"
+        params = StdioServerParameters(command=sys.executable, args=["-B", "-I", str(entry)], env=env, cwd=str(tmp))
+
+        async def go():
+            async with stdio_client(params) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    names = [t.name for t in (await session.list_tools()).tools]
+                    r = await session.call_tool("status", {})
+                    return names, bool(r.isError), r.content[0].text
+        names, is_error, text = anyio.run(go)
+        self.assertEqual(sorted(names), sorted(NAMES))
+        self.assertFalse(is_error, text)
+        self.assertIn("no run is live", text.splitlines()[0])
+        self.assertRegex(text.splitlines()[-1], r"^next: ")
+        json.dumps(text)
+
+
+if __name__ == "__main__":
+    unittest.main()

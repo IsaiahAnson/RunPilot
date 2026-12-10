@@ -1,0 +1,593 @@
+"""RunPilot's MCP server (design section 10): 15 coarse tools over stdio.
+
+Every result is at most 2,000 characters of text, starts with a one-line state and ends with `next:` and the
+tools that make sense now. Every string passes through redact.text, which also replaces a run's token. An error
+reads `<kind>: <message>` with no stack. Long work runs as a job: the tool waits up to wait_s (90 s at most)
+and then hands back the job's id for `status` to follow.
+
+The server attaches to the live run once and holds its lease until the run stops or the server exits. A run
+held for Mentalize's decision is attached without the lease: the tools only report it."""
+
+import atexit
+import base64
+import dataclasses
+import functools
+import io
+import json
+import re
+import threading
+import time
+from typing import Optional
+
+import anyio
+from mcp.server.fastmcp import FastMCP
+from mcp.types import CallToolResult, ImageContent, TextContent
+
+from . import baseline, cli, client, config, lab, launcher, procs, profiles, redact, report, scenario, steps
+
+MAX_CHARS = 2000
+MAX_WAIT_S = 90
+ACT_S = 600                      # an act list's own deadline in the game
+LIST_CHARS = 1400                # how much of a result an event or log listing may fill
+NAMES = ("status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
+         "observe", "events", "logs", "check", "scenario_run", "report")
+NEXT_NONE = ("launch", "profile_create", "profile_toggle", "scenario_run", "check", "report", "status")
+NEXT_RUN = ("run_start", "setup", "act", "observe", "events", "logs", "quit")
+NEXT_HELD = ("status", "observe", "events", "logs")
+# What `setup` may send: the run-setup commands of PROTOCOL section 4. Control, console and debug commands have
+# their own tools or none.
+SETUP = frozenset(("items.give", "items.remove", "equipment.give", "money.set", "level.set", "spawn",
+                   "enemies.kill_all", "director.set", "player.god", "player.respawn", "player.teleport",
+                   "stage.set", "time.scale", "config.get", "config.set", "harness.mark", "events.watch",
+                   "state.sample", "skills.ready"))
+HELD_TEXT = "held for your decision"
+OWNING_JOBS = ("launch", "scenario_run")       # jobs that start games themselves
+KINDS = ((launcher.LaunchError, "launch"), (profiles.ProfileError, "profile"), (lab.LabError, "lab"),
+         (baseline.BaselineError, "baseline"), (config.ConfigError, "config"), (config.UnsafePathError, "config"),
+         (scenario.ScenarioError, "scenario"), (steps.Died, "game_ended"), (steps.StepFailed, "step"),
+         (steps.StepError, "step"), (steps.Inconclusive, "step"), (procs.ProcError, "process"),
+         (FileNotFoundError, "invalid_request"), (ValueError, "invalid_request"))
+_STAMP = re.compile(r"^\d{1,2}:\d\d:\d\d [AP]M ")
+
+
+class ToolFail(Exception):
+    def __init__(self, kind, message):
+        super().__init__("%s: %s" % (kind, message))
+        self.kind, self.message = kind, message
+
+
+def setup_deadline(command, args):
+    """How long the bridge waits for one setup command: the slow ones run past the usual call deadline."""
+    args = args if isinstance(args, dict) else {}
+    def number(key):
+        value = args.get(key)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
+    if command == "events.watch":
+        return scenario.WATCH_S
+    if command == "state.sample":
+        return 3 * number("forS") + steps.CALL_S
+    if command == "skills.ready":
+        return number("wait_s") + steps.CALL_S
+    return steps.CALL_S
+
+
+def wait_cap(seconds):
+    return max(0, min(MAX_WAIT_S, seconds))
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def kind_of(e):
+    if isinstance(e, ToolFail):
+        return e.kind, e.message
+    if isinstance(e, steps.StepFailed) and isinstance(e.__cause__, client.RunPilotError):
+        e = e.__cause__                      # the step runner's wrapper around what the game answered
+    if isinstance(e, client.RunPilotError):
+        return e.kind, e.message or str(e)
+    for cls, kind in KINDS:
+        if isinstance(e, cls):
+            return kind, str(e)
+    return "internal", "%s: %s" % (type(e).__name__, e)
+
+
+class Job:
+    def __init__(self, job_id, kind):
+        self.id, self.kind, self.started = job_id, kind, time.monotonic()
+        self.result = self.error = self.thread = None
+
+
+class Server:
+    """The state behind the tools: the attached run, its lease and the jobs."""
+
+    def __init__(self, paths=None):
+        self._paths = paths
+        self.handle = None
+        self.held = False
+        self.jobs = {}
+        self._seq = 0
+        self._lock = threading.RLock()
+        self._ctx = None
+        self._tokens = []
+
+    @property
+    def paths(self):
+        if self._paths is None:
+            self._paths = config.load()
+        return self._paths
+
+    # --- the run ---
+
+    def run(self, lease=False):
+        """The attached run, attaching to the live one when there is none. With lease, a held run is refused."""
+        with self._lock:
+            job = self.owner()
+            if job is not None and job.thread is not threading.current_thread():
+                raise ToolFail("busy", "job %s (%s) is running and owns the game; status with job=%s follows it"
+                               % (job.id, job.kind, job.id))
+            if self.handle is not None and self.handle.proc.wait(0):
+                self.drop()
+            if self.handle is None:
+                try:
+                    handle, held = launcher.attach(self.paths), False
+                except launcher.LaunchError as e:
+                    if HELD_TEXT not in str(e):
+                        raise
+                    handle, held = launcher.attach(self.paths, lease=False), True
+                self.keep(handle, held)
+            if lease and self.held:
+                raise ToolFail("held", "run %s is %s; rp stop %s --yes ends it, and that is Mentalize's call"
+                               % (self.handle.run_id, HELD_TEXT, self.handle.run_id))
+            return self.handle
+
+    def owner(self):
+        """The running job that launches games itself, if there is one: nothing else may attach meanwhile."""
+        return next((j for j in self.jobs.values() if j.kind in OWNING_JOBS and j.thread is not None
+                     and j.thread.is_alive()), None)
+
+    def keep(self, handle, held=False):
+        with self._lock:
+            self.handle, self.held = handle, held
+            token = getattr(handle.client, "_token", None)
+            if isinstance(token, str) and token and token not in self._tokens:
+                self._tokens.append(token)
+
+    def drop(self, release=True):
+        with self._lock:
+            handle, held, self.handle, self.held = self.handle, self.held, None, False
+        release = release and not held       # a held run keeps its lease: the watcher renews it for the hold
+        if handle is not None:
+            try:
+                handle.close(release=release)
+            except (client.RunPilotError, OSError):
+                pass                         # the game is gone, and its lease with it
+
+    def close(self):
+        """A clean exit gives the lease back, which ends the act and autopilot jobs started under it."""
+        self.drop(release=True)
+
+    def state_line(self):
+        if self.handle is None:
+            return "no run is live"
+        if self.held:
+            return "run %s is %s (rp stop %s --yes ends it)" % (self.handle.run_id, HELD_TEXT, self.handle.run_id)
+        return "run %s is attached, lease held" % self.handle.run_id
+
+    def game(self, command, args=None, timeout_s=steps.CALL_S):
+        """One mutating call through the step runner, which waits out a stalled game."""
+        return steps.Runner(self.run(lease=True)).call(command, args or {}, timeout_s=timeout_s)
+
+    # --- results ---
+
+    def clean(self, text):
+        if self._ctx is None:
+            self._ctx = redact.Context.load(self.paths)
+        ctx = dataclasses.replace(self._ctx, tokens=tuple(dict.fromkeys(self._ctx.tokens + tuple(self._tokens))))
+        return redact.text(text, ctx)
+
+    def reply(self, lines, nxt=None, image=None):
+        if nxt is None:
+            nxt = NEXT_NONE if self.handle is None else NEXT_HELD if self.held else NEXT_RUN
+        head = self.clean(self.state_line())
+        tail = "next: " + ", ".join(nxt)
+        body = self.clean("\n".join(str(line) for line in lines))
+        room = MAX_CHARS - len(head) - len(tail) - 2
+        if len(body) > room:
+            note = "\n... cut: %d more characters; ask for less at a time"
+            keep = max(0, room - len(note) - 8)
+            body = body[:keep] + note % (len(body) - keep)
+        text = "\n".join(part for part in (head, body, tail) if part)
+        content = [TextContent(type="text", text=text[:MAX_CHARS])]
+        if image is not None:
+            content.append(ImageContent(type="image", data=base64.b64encode(image).decode("ascii"),
+                                        mimeType="image/jpeg"))
+        return CallToolResult(content=content, isError=False)
+
+    def error(self, e):
+        kind, message = kind_of(e)
+        text = self.clean("%s: %s" % (kind, " ".join(str(message).split())))
+        return CallToolResult(content=[TextContent(type="text", text=text[:MAX_CHARS])], isError=True)
+
+    def guard(self, fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:               # a tool answers every failure as text; nothing reaches the transport
+            try:
+                return self.error(e)
+            except Exception as again:
+                return CallToolResult(content=[TextContent(type="text", text="internal: %s" % type(again).__name__)],
+                                      isError=True)
+
+    # --- jobs ---
+
+    def start(self, kind, work, wait_s):
+        with self._lock:
+            running = next((j for j in self.jobs.values() if j.thread.is_alive()), None)
+            if running is not None:
+                raise ToolFail("busy", "job %s (%s) is still running; status with job=%s follows it"
+                               % (running.id, running.kind, running.id))
+            self._seq += 1
+            job = Job("j%d" % self._seq, kind)
+
+            def body():
+                try:
+                    job.result = work()
+                except Exception as e:       # kept for the tool call that reads the job
+                    job.error = e
+            job.thread = threading.Thread(target=body, name="rp-mcp-%s" % job.id, daemon=True)
+            self.jobs[job.id] = job
+            job.thread.start()
+        return self.follow(job, wait_s)
+
+    def follow(self, job, wait_s):
+        job.thread.join(wait_cap(wait_s))
+        if job.thread.is_alive():
+            return self.reply(["job %s (%s) is running, %d s so far" % (job.id, job.kind, time.monotonic() - job.started),
+                               "follow it with status: job=%s, wait_s up to %d" % (job.id, MAX_WAIT_S)], nxt=("status",))
+        if job.error is not None:
+            raise job.error
+        return job.result
+
+    def cli(self, argv):
+        """A CLI command's lines, without their time stamps. A `failed:` line becomes the tool's error."""
+        out = io.StringIO()
+        code = cli.main(argv, out=out, stdin=io.StringIO())
+        lines = [_STAMP.sub("", line) for line in out.getvalue().splitlines()]
+        for line in lines:
+            if line.startswith("failed: "):
+                raise ToolFail("failed", line[len("failed: "):])
+        if code == 2 and not lines:
+            raise ToolFail("invalid_request", "the arguments were refused")
+        return code, lines
+
+    # --- the tools ---
+
+    def status(self, job="", wait_s=0):
+        if job:
+            if job not in self.jobs:
+                raise ToolFail("invalid_request", "no job %s; this server has %s" % (job, ", ".join(self.jobs) or "none"))
+            return self.follow(self.jobs[job], wait_s)
+        lines = []
+        info = lab.lock_info(self.paths)
+        lines.append("the lab is unlocked" if info is None else "the lab is locked by run %s (%s)"
+                     % (info.get("runId"), "watcher running" if info.get("alive") else "its holder is gone"))
+        if self.owner() is None:                 # a launch or scenario job owns its game: say so and don't touch it
+            try:
+                handle = self.run()
+            except launcher.LaunchError as e:
+                ended = launcher.ended_report(self.paths, None)
+                lines.append(ended[0] if ended is not None else str(e))
+            else:
+                try:
+                    health = handle.client.health()
+                    lines.append("game pid %d, frame %s, owner %s, %s%s" % (
+                        handle.pid, health.get("frame"), health.get("owner"),
+                        "ready" if health.get("ready") else "not ready", ", stalled" if health.get("stalled") else ""))
+                except client.RunPilotError as e:
+                    lines.append("the game didn't answer: %s" % e.kind)
+        for j in self.jobs.values():
+            if j.thread.is_alive():
+                lines.append("job %s (%s) is running, %d s so far" % (j.id, j.kind, time.monotonic() - j.started))
+        return self.reply(lines)
+
+    def launch(self, profile, reason="", label="", wait_s=60):
+        if not isinstance(reason, str) or not reason.strip():
+            raise ToolFail("invalid_request", "launch needs a reason: one line on why this run is needed (it is logged)")
+        try:
+            live = self.run()
+        except launcher.LaunchError:
+            live = None
+        if live is not None:
+            raise ToolFail("busy", "run %s is live; quit it first" % live.run_id)
+
+        def work():
+            warning = launcher.settle_warning(self.paths)
+            handle = launcher.launch(self.paths, profile, label=label, reason=reason.strip())
+            self.keep(handle)
+            return self.reply([warning] * bool(warning) + ["run %s is ready (game pid %d)" % (handle.run_id, handle.pid)])
+        return self.start("launch", work, wait_s)
+
+    def quit(self, wait_s=60):
+        handle = self.run(lease=True)
+
+        def work():
+            result = launcher.stop(self.paths, handle)          # never yes: answering a hold is Mentalize's call
+            if result.get("held"):
+                with self._lock:
+                    self.held = True
+                why = ("the Steam check failed (%s), so the run is held as if Steam's cloud copy changed"
+                       % result["steam_error"] if result.get("steam_error") else
+                       "Steam's cloud copy changed during the run: %s" % ", ".join(result.get("steam_changed") or []))
+                lines = [why, "the game is %s. STOP and tell Mentalize: only rp stop %s --yes, on his yes, ends it"
+                         % ("paused" if result.get("paused") else "not paused", handle.run_id)]
+                if result.get("unwatched"):
+                    lines.append("its watcher is gone, so nothing keeps the hold: the game ends itself once its lease "
+                                 "lapses, and Steam uploads then. Decide now")
+                return self.reply(lines)
+            ended = result.get("exit")
+            lines = ["the game ended: %s" % (ended.get("reason") if isinstance(ended, dict) else ended),
+                     launcher.failure_text(result.get("failure") or "run %s is collected" % handle.run_id, result,
+                                           handle.run_id)]
+            if not launcher.unchanged(result.get("diff")):
+                lines.append("STOP and tell Mentalize: the save check did not come back clean")
+            self.drop(release=False)                              # the run is over; its lease went with the game
+            return self.reply(lines)
+        return self.start("quit", work, wait_s)
+
+    def run_start(self, survivor, seed=None, stage=None, options=None, wait_s=60):
+        args = dict(options or {})
+        for name, value in (("survivor", survivor), ("seed", seed), ("stage", stage)):
+            if value is not None:
+                args[name] = value
+        handle = self.run(lease=True)
+
+        def work():
+            runner = steps.Runner(handle)
+            manifest = runner.call("run.start", args, timeout_s=scenario.RUN_START_S)
+            runner.settle()
+            return self.reply(["the run started and frames are steady", compact(manifest)])
+        return self.start("run_start", work, wait_s)
+
+    def setup(self, command, args=None):
+        if command not in SETUP:
+            raise ToolFail("invalid_request", "setup takes %s" % ", ".join(sorted(SETUP)))
+        return self.reply(["%s: %s" % (command, compact(self.game(command, args, setup_deadline(command, args))))])
+
+    def act(self, steps_, wait_s=60):
+        if not isinstance(steps_, list) or not steps_:
+            raise ToolFail("invalid_request", "act takes a list of steps (PROTOCOL section 4.1)")
+        self.run(lease=True)
+        return self.start("act", lambda: self.reply(["act: %s" % compact(self.game("act", {"steps": steps_}, ACT_S))]),
+                          wait_s)
+
+    def autopilot(self, action="status", options=None):
+        if action not in ("start", "status", "stop"):
+            raise ToolFail("invalid_request", "autopilot takes start, status or stop")
+        if action == "status":
+            return self.reply(["autopilot: %s" % compact(self.run().client.call("autopilot.status", {}))])
+        handle = self.run(lease=True)
+        result = handle.client.call("autopilot.%s" % action, options or {}, lease_id=handle.keeper.lease_id,
+                                    follow=False)
+        return self.reply(["autopilot %s: %s" % (action, compact(result))])
+
+    def observe(self, sections=None, detail="brief", image=False):
+        handle = self.run()
+        args = {"detail": detail}
+        if sections:
+            args["sections"] = list(sections)
+        lines, data = [], None
+        if image:
+            lease = handle.keeper.lease_id if handle.keeper is not None else None
+            try:
+                saved = handle.client.call("capture.save", {"name": "observe"}, lease_id=lease)
+                lines.append("frame saved: %s" % (saved or {}).get("path"))
+            except client.RunPilotError as e:
+                lines.append("the frame wasn't saved: %s" % e.kind)
+            data = handle.client.capture()
+        lines.append(compact(handle.client.call("state.get", args)))
+        return self.reply(lines, image=data)
+
+    @staticmethod
+    def _page(rows):
+        """The (seq, line) rows that fit a listing: (lines shown, the last seq shown, how many were left out)."""
+        shown, used, last = [], 0, None
+        for seq, line in rows:
+            if used + len(line) + 1 > LIST_CHARS:
+                break
+            shown.append(line)
+            used += len(line) + 1
+            last = seq
+        return shown, last, len(rows) - len(shown)
+
+    def _listing(self, rows, nxt, dropped, extra=()):
+        shown, last, left = self._page(rows)
+        lines = shown + list(extra)
+        if left:
+            lines.append("showed %d of %d; ask again with after=%s" % (len(shown), len(rows), last if last is not None else nxt))
+        else:
+            lines.append("cursor: %s" % nxt)
+        if dropped:
+            lines.append("%d older ones were dropped by the game" % dropped)
+        return self.reply(lines)
+
+    def events(self, after=0, kinds=None, wait_s=0):
+        got, nxt, dropped = self.run().client.events(after=after, wait_ms=int(wait_cap(wait_s) * 1000),
+                                                     kinds=list(kinds) if kinds else None)
+        rows = [(e.get("seq"), "%s %s %s" % (e.get("seq"), e.get("kind"), self.clean(compact(e.get("data") or {}))[:160]))
+                for e in got]
+        return self._listing(rows, nxt, dropped)
+
+    def logs(self, after=0, min_level="", sig="", plugin=""):
+        got, nxt, dropped, summary = self.run().client.logs(after=after, min=min_level or None, sig=sig or None,
+                                                            plugin=plugin or None)
+        rows = [(r.get("seq"), "%s [%s] %s: %s%s" % (r.get("seq"), r.get("level"), r.get("source"),
+                                                     self.clean(" ".join(str(r.get("text") or "").split()))[:200],
+                                                     " x%s" % r["repeat"] if (r.get("repeat") or 1) > 1 else ""))
+                for r in got]
+        return self._listing(rows, nxt, dropped, extra=["errors: %s" % self.clean(compact(summary))[:300]])
+
+    def check(self, file="", set_id=""):
+        if file:
+            sc = scenario.Scenario.load(file)
+            return self.reply(["valid: %d variants, %d phases, %d checks" % (len(sc.variant_names), len(sc.phases),
+                                                                           sc.check_count)])
+        if not set_id:
+            raise ToolFail("invalid_request", "check takes a scenario file to validate or a result set to read")
+        rs = report.load(self.paths, set_id)
+        word, sentence = report.overall(rs)
+        lines = ["%s: %s" % (word, sentence)]
+        for name, rows in (rs.get("rows") or {}).items():
+            for r in rows:
+                if r.get("status") in ("FAIL", "INCONCLUSIVE"):
+                    lines.append("%s %s %s: %s" % (name, r["status"], r.get("name"), "; ".join((r.get("evidence") or [])[:1])))
+        return self.reply(lines)
+
+    def scenario_run(self, file, variants=None, wait_s=60):
+        try:
+            live = self.run()
+        except launcher.LaunchError:
+            live = None
+        if live is not None:
+            raise ToolFail("busy", "run %s is live; quit it first, because a scenario launches its own games" % live.run_id)
+        scenario.Scenario.load(file)                              # a broken file fails here, not in a job
+        argv = ["scenario", "run", file]
+        for name in variants or []:
+            argv += ["--variant", name]
+
+        def work():
+            code, lines = self.cli(argv)
+            if code == 3:
+                lines.append("STOP and tell Mentalize: a run is held, and only his rp stop --yes ends it")
+            return self.reply(lines, nxt=("report", "check", "status"))
+        return self.start("scenario_run", work, wait_s)
+
+    def report(self, set_id, ring=False, title="", note="", keep=False):
+        argv = ["report", set_id] + ["--ring"] * bool(ring) + ["--keep"] * bool(keep)
+        for flag, value in (("--title", title), ("--note", note)):
+            if value:
+                argv += [flag, value]
+        return self.reply(self.cli(argv)[1])
+
+    def profile_create(self, name, source="Default", kind="minimal", packages=None, sideloads=None, replace=False,
+                       wait_s=60):
+        argv = ["profile", "create", name, "--kind", kind, "--source", source]
+        if packages:
+            argv += ["--packages"] + list(packages)
+        if sideloads:
+            argv += ["--sideloads"] + list(sideloads)
+        argv += ["--replace"] * bool(replace)
+        return self.start("profile_create", lambda: self.reply(self.cli(argv)[1]), wait_s)
+
+    def profile_toggle(self, name, file, on):
+        return self.reply(self.cli(["profile", "toggle", name, "--file", file, "--on" if on else "--off"])[1])
+
+
+def build(server):
+    """The FastMCP app over server. A tool's body runs on a worker thread, so a long wait doesn't stop the loop."""
+    app = FastMCP("runpilot", instructions=(
+        "RunPilot drives modded Risk of Rain 2 on a separate lab profile, offline and single-player. Launch only for "
+        "a task Mentalize gave that needs an in-game check. After every quit, the save line must say nothing "
+        "changed; if it doesn't, or a run is held, stop and tell him."))
+
+    def tool(fn):
+        @functools.wraps(fn)
+        async def run(*args, **kwargs):
+            return await anyio.to_thread.run_sync(functools.partial(server.guard, fn, *args, **kwargs))
+        app.add_tool(run, name=fn.__name__, description=" ".join((fn.__doc__ or "").split()))
+        return fn
+
+    @tool
+    def status(job: str = "", wait_s: float = 0) -> CallToolResult:
+        """Lab, game, run and lease state. With job, waits up to wait_s (90 at most) for that job and gives its result."""
+        return server.status(job, wait_s)
+
+    @tool
+    def profile_create(name: str, source: str = "Default", kind: str = "minimal", packages: Optional[list[str]] = None,
+                       sideloads: Optional[list[str]] = None, replace: bool = False, wait_s: float = 60) -> CallToolResult:
+        """Build a minimal or mirror lab profile from a mod-manager profile. packages are package folder names;
+        each sideload is 'src|dest under the profile|md5'."""
+        return server.profile_create(name, source, kind, packages, sideloads, replace, wait_s)
+
+    @tool
+    def profile_toggle(name: str, file: str, on: bool) -> CallToolResult:
+        """Turn a mod or patcher of a lab profile on or off; file is its folder or DLL under the profile."""
+        return server.profile_toggle(name, file, on)
+
+    @tool
+    def launch(profile: str, reason: str = "", label: str = "", wait_s: float = 60) -> CallToolResult:
+        """Launch a lab profile and attach. reason is required and logged. Takes a few minutes: follow the job with status."""
+        return server.launch(profile, reason, label, wait_s)
+
+    @tool
+    def quit(wait_s: float = 60) -> CallToolResult:
+        """Stop the game, check the saves and report. A run that gets held stays for Mentalize to decide."""
+        return server.quit(wait_s)
+
+    @tool
+    def run_start(survivor: str, seed: Optional[int] = None, stage: Optional[str] = None, options: Optional[dict] = None,
+                  wait_s: float = 60) -> CallToolResult:
+        """Start a single-player run. options takes the other run.start arguments: pod, difficulty, loadout,
+        artifacts, rules, level, god."""
+        return server.run_start(survivor, seed, stage, options, wait_s)
+
+    @tool
+    def setup(command: str, args: Optional[dict] = None) -> CallToolResult:
+        """One setup command with its arguments: items.give, spawn, player.god, director.set, money.set, stage.set,
+        time.scale, config.set, player.respawn, player.teleport and the like."""
+        return server.setup(command, args)
+
+    @tool
+    def act(steps: list[dict], wait_s: float = 60) -> CallToolResult:
+        """A list of direct-control steps: hold, tap, release, move, move_to, look, interact, choose, wait,
+        wait_for, key_item_cycle."""
+        return server.act(steps, wait_s)
+
+    @tool
+    def autopilot(action: str = "status", options: Optional[dict] = None) -> CallToolResult:
+        """Autopilot start, status or stop. options for start: goals, until, seed."""
+        return server.autopilot(action, options)
+
+    @tool
+    def observe(sections: Optional[list[str]] = None, detail: str = "brief", image: bool = False) -> CallToolResult:
+        """State sections of the game. image=true also saves a frame and returns it as a JPEG."""
+        return server.observe(sections, detail, image)
+
+    @tool
+    def events(after: int = 0, kinds: Optional[list[str]] = None, wait_s: float = 0) -> CallToolResult:
+        """Events since a cursor, optionally only some kinds, waiting up to wait_s for one."""
+        return server.events(after, kinds, wait_s)
+
+    @tool
+    def logs(after: int = 0, min: str = "", sig: str = "", plugin: str = "") -> CallToolResult:
+        """Log records since a cursor, filtered by lowest level, signature or plugin, with the error table."""
+        return server.logs(after, min, sig, plugin)
+
+    @tool
+    def check(file: str = "", set_id: str = "") -> CallToolResult:
+        """Validate a scenario file, or read a result set's verdict and failing rows."""
+        return server.check(file, set_id)
+
+    @tool
+    def scenario_run(file: str, variants: Optional[list[str]] = None, wait_s: float = 60) -> CallToolResult:
+        """Run a scenario file (all variants, or the ones named). It launches its own games and takes minutes:
+        follow the job with status, then call report."""
+        return server.scenario_run(file, variants, wait_s)
+
+    @tool
+    def report(set_id: str, ring: bool = False, title: str = "", note: str = "", keep: bool = False) -> CallToolResult:
+        """Write a result set's report and its TESTING.md and issue-comment drafts; ring=true also puts the page
+        on the Agentic OS ring. Drafts are never posted."""
+        return server.report(set_id, ring, title, note, keep)
+
+    return app
+
+
+def main():
+    server = Server()
+    atexit.register(server.close)
+    try:
+        build(server).run()
+    finally:
+        server.close()
+    return 0

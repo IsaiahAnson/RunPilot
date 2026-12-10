@@ -1,0 +1,855 @@
+r"""rp watch: the process, focus and Steam watcher of one lab run (design section 8).
+
+launch starts it through WMI right after the game and hands it the lab lock. It reads every path from the run's
+run.json, finds the game, holds the guard and hello deadlines, ends any RoR2 that isn't the run's own (never his
+own game), demotes a stolen focus, and renews a held run's lease. Once the game has exited it ends the game's
+children, collects the run (launcher.collect) and releases the lock. After a failure it keeps the lock until
+Steam has settled: StateFlags 4 and no RoR2 start for 5 minutes, then it verifies the saves again.
+
+Watcher is one 250 ms look at the processes; Run is the whole flow, one step at a time, so tests can drive it
+on a fake clock.
+"""
+
+import os
+import re
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+from . import baseline, client, config, fsutil, jsonio, lab, launcher, procs
+
+clock = time
+TICK_S = 0.25
+CRASH_EXE = "unitycrashhandler64.exe"
+GUI_EXE = "bepinex_gui.exe"
+USER_INPUT_MS = 1000          # a focus switch this soon after his own input is his
+# exit.json reasons that are an ordinary end of a run. Any other reason after hello (signin-not-lab, lobby, a
+# guard reason) is a safety exit: it is a failure and gets the settle hold, whichever tick sees it first.
+CLEAN_EXITS = ("quit-requested", "orphan", "quit-intercepted")
+STOP_MARKERS = ("stopping.json", "terminated.json")
+WINDOW_RECTS = 4              # how many of the game window's places the cursor check remembers
+HEALTH_EVERY_S = 1.0
+RENEW_EVERY_S = 2.0
+ADOPT_WAIT_S = 30.0           # how long the watcher waits for launch to hand it the lock
+LOG_READ_MAX = 1 << 20
+FILETIME_EPOCH_S = 11644473600
+_ATTACH = re.compile(r"--attach\s+(\d+)", re.IGNORECASE)
+
+
+def _clock():
+    return globals()["clock"]
+
+
+def _unix(filetime_ticks):
+    return filetime_ticks / 10_000_000 - FILETIME_EPOCH_S
+
+
+# ---- the command line ----------------------------------------------------------------------------------
+
+def split_cmdline(line):
+    """The arguments of a Windows command line, split the way CommandLineToArgvW and the C runtime split them."""
+    args, i, n = [], 0, len(line)
+    while i < n and line[i] in " \t":
+        i += 1
+    if i >= n:
+        return args
+    if line[i] == '"':                     # the program name: no escapes, up to the next quote
+        j = line.find('"', i + 1)
+        j = n if j < 0 else j
+        args.append(line[i + 1:j])
+        i = j + 1
+    else:
+        j = i
+        while j < n and line[j] not in " \t":
+            j += 1
+        args.append(line[i:j])
+        i = j
+    while True:
+        while i < n and line[i] in " \t":
+            i += 1
+        if i >= n:
+            return args
+        cur, quoted = [], False
+        while i < n and (quoted or line[i] not in " \t"):
+            c = line[i]
+            if c == "\\":
+                k = i
+                while k < n and line[k] == "\\":
+                    k += 1
+                count = k - i
+                if k < n and line[k] == '"':
+                    cur.append("\\" * (count // 2))
+                    if count % 2:
+                        cur.append('"')
+                        i = k + 1
+                    else:
+                        i = k                # the quote opens or closes a quoted part
+                else:
+                    cur.append("\\" * count)
+                    i = k
+                continue
+            if c == '"':
+                if quoted and i + 1 < n and line[i + 1] == '"':
+                    cur.append('"')
+                    i += 2
+                    continue
+                quoted = not quoted
+                i += 1
+                continue
+            cur.append(c)
+            i += 1
+        args.append("".join(cur))
+
+
+def _value_after(args, *names):
+    wanted = {n.lower() for n in names}
+    for k in range(1, len(args) - 1):
+        if args[k].lower() in wanted:
+            return args[k + 1]
+    return None
+
+
+def _norm(path):
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _inside(path, root):
+    return _norm(path).startswith(_norm(root).rstrip("\\/") + os.sep)
+
+
+def classify(cmdline, run_id, paths):
+    """ours (it carries this run's --runpilot session), his (its Doorstop target is in the mod manager's
+    profiles), lab (its target is in the lab's profiles) or foreign. his is checked first: a game booting his
+    own profile is never ours, whatever else its command line holds."""
+    args = split_cmdline(cmdline or "")
+    target = _value_after(args, "--doorstop-target-assembly", "--doorstop-target")
+    if target and _inside(target, paths.tmm_profiles):
+        return "his"
+    session = _value_after(args, "--runpilot")
+    if session and _norm(session) == _norm(paths.lab_root / "runs" / run_id / "session.json"):
+        return "ours"
+    if target and _inside(target, paths.lab_root / "profiles"):
+        return "lab"
+    return "foreign"
+
+
+def attached_to(cmdline):
+    """The pid in a crash handler's --attach <pid>, or None."""
+    m = _ATTACH.search(cmdline or "")
+    return int(m.group(1)) if m else None
+
+
+# ---- one look at the processes -------------------------------------------------------------------------
+
+class Seen:
+    """A RoR2 process, opened by handle when first seen."""
+
+    def __init__(self, pid, handle, kind, expect):
+        self.pid, self.handle, self.kind, self.expect = pid, handle, kind, expect
+        self.start = _unix(expect.created)
+        self.ended = False
+        self.by_us = False
+        self.lab_kill = False
+
+
+class Child:
+    def __init__(self, pid, name, handle, expect):
+        self.pid, self.name, self.handle, self.expect = pid, name, handle, expect
+
+
+class Watcher:
+    """Each tick(): opens and classifies every new Risk of Rain 2.exe, tracks the game's children, demotes a
+    focus the game took without his input, frees a cursor clip it holds, and logs every observation to
+    watch.jsonl.
+
+    - his: raises LaunchError("your own game started") and never touches it;
+    - a second ours, or any other RoR2 next to the game: raises LaunchError("another launcher raced");
+    - lab and foreign before the game: ended through their handle (unguarded). With expect "lab" (the
+      selftest's fail-dead cases) a lab-profile game gets the guard deadline first; a foreign one never does;
+    - quiet (after a failed run): anything but his is ended."""
+
+    def __init__(self, paths, run_id, own_handle=None, expect="ours", clock=None):
+        if expect not in ("ours", "lab"):
+            raise ValueError("expect is ours or lab")
+        self.paths, self.run_id, self.expect_kind = paths, run_id, expect
+        self.clock = clock if clock is not None else _clock()
+        self.run_dir = paths.lab_root / "runs" / run_id
+        self.log_path = self.run_dir / "watch.jsonl"
+        config.assert_writable(paths, self.log_path)
+        self.seen = {}
+        self.game = None
+        self.children = {}
+        self.skipped = set()
+        self.unguarded = False
+        self.quiet = False
+        self.last_start = None
+        self.kill_after_s = launcher.GUARD_DEADLINE_S
+        self.owner = None
+        self.port = None
+        self.token = None
+        self._client = None
+        self._next_health = 0.0
+        self._fg = None
+        self._fg_user = None
+        self._stolen = None           # (hwnd, monotonic) of a foreground the game took and hasn't given back yet
+        self.booting = True           # until hello: Unity's new window takes the foreground, and never by his choice
+        self._clip = None
+        self._windows = []
+        if own_handle is not None:
+            kind = classify(own_handle.cmdline(), run_id, paths)
+            rec = Seen(own_handle.pid, own_handle, kind, own_handle.expect(run_id=run_id if kind == "ours" else None))
+            self.seen[rec.pid] = rec
+            self.game = rec
+
+    # -- the log --
+    def log(self, kind, data=None):
+        when = datetime.fromtimestamp(self.clock.time()).astimezone().isoformat(timespec="milliseconds")
+        jsonio.append_jsonl(self.log_path, {"t": when, "kind": kind, "data": data or {}})
+
+    # -- a tick --
+    def tick(self):
+        entries = procs.snapshot()
+        fresh = []
+        for e in entries:
+            if e.exe.lower() == procs.GAME_EXE.lower() and e.pid not in self.seen:
+                rec = self._open_game(e.pid)
+                if rec is not None:
+                    fresh.append(rec)
+        self._mark_exits()
+        now = self.clock.monotonic()
+        for rec in fresh:
+            self.last_start = now
+            self.log("game_seen", {"pid": rec.pid, "kind": rec.kind})
+        if any(r.kind == "his" for r in fresh) and not self.quiet:
+            raise launcher.LaunchError("your own game started")
+        for rec in fresh:
+            self._place(rec)
+        if self.game is not None and not self.quiet:
+            if any(r is not self.game and r.kind != "his" and not r.ended and not r.lab_kill
+                   for r in self.seen.values()):
+                raise launcher.LaunchError("another launcher raced")
+        self._lab_kills()
+        if self.game is not None and not self.game.ended:
+            self._track_children(entries)
+            self._focus()
+            self._cursor()
+
+    def _open_game(self, pid):
+        handle = procs.open_process(pid)
+        if handle is None:
+            return None
+        try:
+            kind = classify(handle.cmdline(), self.run_id, self.paths)
+            expect = handle.expect(run_id=self.run_id if kind == "ours" else None)
+        except procs.ProcError:
+            handle.close()
+            return None                       # mid-exit or unreadable: the next tick looks again
+        rec = Seen(pid, handle, kind, expect)
+        self.seen[pid] = rec
+        return rec
+
+    def _place(self, rec):
+        if rec.kind == "his":
+            return
+        if self.quiet:
+            self._end(rec, "started after the run")
+            return
+        is_game = rec.kind == "ours" or (self.expect_kind == "lab" and rec.kind == "lab")
+        if self.game is None and is_game:
+            self.game = rec
+            if self.expect_kind == "lab":
+                rec.lab_kill = True           # a fail-dead case must end itself; it gets the guard deadline
+            return
+        if self.game is not None and rec.kind == "ours":
+            raise launcher.LaunchError("another launcher raced")
+        if self.expect_kind == "lab" and rec.kind == "lab":
+            rec.lab_kill = True               # the guard runs in a lab-profile boot: it waits out the guard deadline
+            return
+        # foreign has no Doorstop target: a vanilla game on his real profile with no guard in it. It gets no
+        # deadline in either mode: before the game it is ended at once, next to the game tick() calls it a race.
+        if self.game is None:
+            self._end(rec, "started without this run's arguments")
+            self.unguarded = True
+
+    def _mark_exits(self):
+        for rec in self.seen.values():
+            if not rec.ended and rec.handle.wait(0):
+                rec.ended = True
+                code = None
+                try:
+                    code = rec.handle.exit_code()
+                except procs.ProcError:
+                    pass
+                self.log("game_exited", {"pid": rec.pid, "kind": rec.kind, "code": code})
+
+    def _lab_kills(self):
+        now = self.clock.time()
+        for rec in list(self.seen.values()):
+            if rec.lab_kill and not rec.ended and now >= rec.start + self.kill_after_s:
+                self._end(rec, "the guard deadline passed")
+
+    def _end(self, rec, why):
+        try:
+            ended = rec.handle.terminate(rec.expect)
+        except procs.ProcError as e:
+            self.log("end_failed", {"pid": rec.pid, "why": str(e)})
+            return False
+        rec.ended = True
+        rec.by_us = rec.by_us or ended
+        self.log("game_ended" if ended else "game_gone", {"pid": rec.pid, "kind": rec.kind, "why": why})
+        return ended
+
+    def end_game(self, why):
+        if self.game is not None and not self.game.ended:
+            self._end(self.game, why)
+
+    def game_exited(self):
+        if self.game is None:
+            return False
+        if not self.game.ended and self.game.handle.wait(0):
+            self._mark_exits()
+        return self.game.ended
+
+    # -- children --
+    def _track_children(self, entries):
+        for e in entries:
+            name = e.exe.lower()
+            if name not in (CRASH_EXE, GUI_EXE) or e.pid in self.children or e.pid in self.skipped:
+                continue
+            handle = procs.open_process(e.pid)
+            if handle is None:
+                continue
+            try:
+                if name == CRASH_EXE:
+                    ours = attached_to(handle.cmdline()) == self.game.pid
+                    expect = handle.expect() if ours else None
+                else:
+                    ours = handle.parent_pid() == self.game.pid
+                    expect = handle.expect(parent_pid=self.game.pid) if ours else None
+            except procs.ProcError:
+                handle.close()
+                continue
+            if not ours:
+                self.skipped.add(e.pid)
+                handle.close()
+                continue
+            self.children[e.pid] = Child(e.pid, name, handle, expect)
+            self.log("child_seen", {"pid": e.pid, "exe": e.exe})
+
+    def children_running(self):
+        return [c for c in self.children.values() if not c.handle.wait(0)]
+
+    def end_children(self):
+        """Ends every tracked child still running, after re-reading that it still belongs to the game."""
+        for child in self.children_running():
+            try:
+                if child.name == CRASH_EXE:
+                    if attached_to(child.handle.cmdline()) != self.game.pid:
+                        self.log("child_left", {"pid": child.pid, "why": "no longer attached to the game"})
+                        continue
+                elif child.handle.parent_pid() != self.game.pid:
+                    self.log("child_left", {"pid": child.pid, "why": "another parent"})
+                    continue
+                child.handle.terminate(child.expect)
+                self.log("child_ended", {"pid": child.pid, "exe": child.name})
+            except procs.ProcError as e:
+                self.log("end_failed", {"pid": child.pid, "why": str(e)})
+
+    # -- his PC --
+    def _human(self):
+        """The input owner is Human. Until hello it counts as not Human; after hello it comes from /v1/health,
+        at most once a second, and only once the API listener is the game's."""
+        now = self.clock.monotonic()
+        if self.port is not None and now >= self._next_health:
+            self._next_health = now + HEALTH_EVERY_S
+            if procs.listener_pid(self.port) == self.game.pid and self.token:
+                try:
+                    if self._client is None:
+                        self._client = client.Client(self.port, self.token, timeout_s=2)
+                    owner = self._client.health().get("owner")
+                    if isinstance(owner, str):
+                        self.owner = owner
+                except client.RunPilotError:
+                    pass
+        return self.owner == "Human"
+
+    def _focus(self):
+        """Gives back a foreground the game took. Whoever owns input, the game keeps the foreground only when
+        he gave it: his own input came within a second before the switch. The plugin's owner is Human by
+        default, so the owner can't be what turns this net off (M2 review)."""
+        hwnd = procs.foreground_hwnd()
+        newly = hwnd != self._fg
+        self._fg = hwnd
+        tree = {self.game.pid} | set(self.children)
+        owner_pid = procs.window_pid(hwnd) if hwnd else 0
+        if not hwnd or owner_pid not in tree:
+            self._fg_user = None
+            if self._stolen is not None:
+                taken, since = self._stolen
+                self._stolen = None
+                self.log("harness.focus_returned", {"hwnd": taken,
+                                                    "heldMs": int((self.clock.monotonic() - since) * 1000)})
+            return
+        if newly:
+            # During boot his input proves nothing: he can't have picked a window that has only just appeared.
+            if not self.booting and procs.idle_ms() < USER_INPUT_MS:
+                self._fg_user = hwnd
+                self.log("focus_user", {"pid": owner_pid, "hwnd": hwnd})
+                return
+            self._fg_user = None
+            if self._stolen is None:
+                self._stolen = (hwnd, self.clock.monotonic())
+            self.log("harness.focus_stolen", {"pid": owner_pid, "hwnd": hwnd})
+        if hwnd == self._fg_user:
+            return
+        procs.demote_window(hwnd)
+
+    def _cursor(self, after_exit=False):
+        """Logs a cursor clip, and frees one that is the lab game's own. Unity locks the cursor for a window
+        that never had the foreground, and the clip outlives the process (LIVE A), so he could come back to a
+        mouse stuck on one point. Only a clip that matches the game's window is touched, and never while he
+        plays the lab game himself: the owner is Human and he put its window in front (_focus runs first)."""
+        tree = {self.game.pid} | set(self.children)
+        try:
+            rect, full = tuple(procs.clip_rect()), tuple(procs.virtual_screen())
+            if not after_exit:
+                for client in procs.client_rects(tree):
+                    if client not in self._windows:
+                        self._windows = (self._windows + [client])[-WINDOW_RECTS:]
+        except procs.ProcError:
+            return
+        if rect == full:
+            self._clip = None
+            return
+        front = procs.foreground_hwnd()
+        he_plays = (not after_exit and bool(front) and front == self._fg_user
+                    and procs.window_pid(front) in tree and self._human())
+        if rect != self._clip and not he_plays:
+            self.log("harness.cursor_clipped", {"rect": list(rect)})
+        self._clip = rect
+        if he_plays or not any(clip_is_games(rect, client, full) for client in self._windows):
+            return
+        if procs.release_clip():
+            self.log("harness.cursor_released", {"rect": list(rect), "afterExit": after_exit})
+            self._clip = None
+
+    def cursor_after_exit(self):
+        """Once the game has ended: frees a clip it left behind, whoever owned input."""
+        if self.game is not None:
+            self._cursor(after_exit=True)
+
+
+def clip_is_games(clip, client, full):
+    """True when the cursor clip is one the game's window set: its client rect (as Windows clamps it to the
+    screen) for a confined cursor, or a single point inside or on the edge of it for a locked one. A free
+    cursor, a smaller rect and another window's rect are not the game's. The plugin's CursorRules.ClipIsGames
+    is the same rule. Rects are (left, top, right, bottom)."""
+    def is_rect(r):
+        return (isinstance(r, (tuple, list)) and len(r) == 4 and all(isinstance(v, int) for v in r)
+                and r[2] >= r[0] and r[3] >= r[1])
+
+    if not is_rect(clip) or not is_rect(client) or not is_rect(full):
+        return False
+    clip, client, full = tuple(clip), tuple(client), tuple(full)
+    if clip == full:
+        return False
+    if clip[0] == clip[2] and clip[1] == clip[3]:
+        return client[0] <= clip[0] <= client[2] and client[1] <= clip[1] <= client[3]
+    return clip == (max(client[0], full[0]), max(client[1], full[1]), min(client[2], full[2]), min(client[3], full[3]))
+
+
+# ---- the whole flow ------------------------------------------------------------------------------------
+
+class WatchError(Exception):
+    pass
+
+
+class Run:
+    """rp watch --run-dir <run>, one step at a time: start, find, guard, hello, running, ending, collect, then
+    quiet after a failure, then done."""
+
+    def __init__(self, run_dir, clock=None, lock=None, failure=None):
+        run_dir = Path(run_dir)
+        if not run_dir.is_absolute():
+            raise WatchError("rp watch needs the run folder as an absolute path")
+        self.clock = clock if clock is not None else _clock()
+        self.run_dir = run_dir
+        record = jsonio.read(run_dir / "run.json")
+        if not isinstance(record, dict) or not isinstance(record.get("paths"), dict):
+            raise WatchError("the run folder holds no readable run.json")
+        self.record = record
+        self.paths = config.from_json(record["paths"])
+        self.run_id = record.get("runId")
+        if not isinstance(self.run_id, str) or _norm(self.paths.lab_root / "runs" / self.run_id) != _norm(run_dir):
+            raise WatchError("run.json doesn't name this run folder")
+        self.profile = record.get("profile")
+        self.expect_kind = record.get("expect", "ours")
+        self.lock = lock
+        self.failure = failure
+        self.phase = "start"
+        self.done = False
+        self.watcher = None
+        self.exit_mono = None
+        self.quiet_mono = None
+        self._next_renew = 0.0
+        self._renew_client = None
+        self.t0 = self.clock.monotonic()
+        self.mmhook_was_empty = None      # at attach: an empty MMHOOK means HookGenerator builds it this boot
+        self.hookgen_seen = False         # LogOutput.log of this boot shows HookGenerator starting
+        self.hookgen_done = None          # when the watcher first saw its Done. line
+        self.quiet_error_since = None
+
+    # -- helpers --
+    def log(self, kind, data=None):
+        if self.watcher is not None:
+            self.watcher.log(kind, data)
+        else:
+            when = datetime.fromtimestamp(self.clock.time()).astimezone().isoformat(timespec="milliseconds")
+            path = self.run_dir / "watch.jsonl"
+            config.assert_writable(self.paths, path)
+            jsonio.append_jsonl(path, {"t": when, "kind": kind, "data": data or {}})
+
+    def _write_run(self):
+        path = self.run_dir / "run.json"
+        config.assert_writable(self.paths, path)
+        jsonio.write_atomic(path, self.record)
+
+    def _bepinex(self):
+        return self.paths.lab_root / "profiles" / self.profile / "BepInEx"
+
+    def _read(self, name):
+        try:
+            return jsonio.read(self.run_dir / name)
+        except (ValueError, OSError):
+            return None
+
+    # -- a step --
+    def step(self):
+        if self.done:
+            return
+        try:
+            if self.phase not in ("ending", "collect", "quiet") and self.failure is None:
+                launch_failure = self._read("failed.json")
+                if isinstance(launch_failure, dict):
+                    raise launcher.LaunchError(str(launch_failure.get("reason") or "the launch failed"))
+            getattr(self, "_" + self.phase)()
+            self.quiet_error_since = None
+        except launcher.LaunchError as e:
+            if self._holding():                     # only rp stop --yes, on his word, ends a held run
+                self.log("held_error", {"error": str(e)})
+                return
+            self._fail(str(e))
+        except Exception as e:                      # keep watching: a broken step must not strand the game
+            self.log("error", {"phase": self.phase, "error": "%s: %s" % (type(e).__name__, e),
+                               "where": traceback.format_exc(limit=3)[-600:]})
+            if self._holding():
+                return
+            if self.phase == "collect":
+                self._after_collect()
+            elif self.phase == "quiet":
+                self._quiet_error(e)
+            else:
+                self._fail("the watcher hit an error in %s: %s" % (self.phase, type(e).__name__))
+
+    def _holding(self):
+        """True while the run is held for his decision and its game still runs."""
+        return self.phase == "running" and os.path.lexists(self.run_dir / "held.json")
+
+    def _quiet_error(self, e):
+        """One error in the quiet hold is retried on the next tick. An error that lasts QUIET_S releases the
+        lock, but the run is kept and stop.json says the settle check didn't run."""
+        now = self.clock.monotonic()
+        if self.quiet_error_since is None:
+            self.quiet_error_since = now
+        if now - self.quiet_error_since < launcher.QUIET_S:
+            return
+        try:
+            stop = self._read("stop.json") or {}
+            stop["diffAfterSettle"] = {"error": "the settle check didn't run: %s: %s" % (type(e).__name__, e)}
+            path = self.run_dir / "stop.json"
+            config.assert_writable(self.paths, path)
+            jsonio.write_atomic(path, stop)
+            launcher.mark_keep(self.paths, self.run_dir)
+        except Exception as e2:
+            self.log("error", {"phase": "quiet", "error": "%s: %s" % (type(e2).__name__, e2)})
+        self._release()
+
+    def _fail(self, reason):
+        if self.failure is None:
+            self.failure = reason
+            self.log("failure", {"reason": reason})
+        if self.watcher is not None:
+            self.watcher.end_game("the run failed")
+        if self.phase in ("start", "find", "guard", "hello", "running"):
+            self.phase = "ending"
+
+    def _exited(self):
+        if self.watcher.game_exited():
+            if self.failure is None:
+                launch_failure = self._read("failed.json")
+                if isinstance(launch_failure, dict):
+                    self.failure = str(launch_failure.get("reason") or "the launch failed")
+                elif self.expect_kind == "ours":
+                    ended = self._read("exit.json")
+                    why = ended.get("reason") if isinstance(ended, dict) else None
+                    if self.phase in ("guard", "hello"):
+                        self.failure = "the game exited before hello: %s" % (why or "it left no exit.json")
+                    elif why is None:
+                        # no exit record: a crash or a kill, unless rp stop is ending it (it writes
+                        # stopping.json before it asks the game to quit).
+                        if not any(os.path.lexists(self.run_dir / name) for name in STOP_MARKERS):
+                            self.failure = "the game ended without an exit record (a crash or a kill)"
+                    elif why not in CLEAN_EXITS:
+                        self.failure = "the game ended itself: %s" % why
+                if self.failure is not None:
+                    self.log("failure", {"reason": self.failure})
+            self.phase = "ending"
+            self._ending()
+            return True
+        return False
+
+    # -- phases --
+    def _start(self):
+        if os.path.lexists(self.run_dir / "stop.json"):
+            self.log("already_collected", {})      # a finished run is never watched again
+            self.phase, self.done = "done", True
+            return
+        if self.lock is None:
+            try:
+                self.lock = lab.Lock.adopt(self.paths, self.run_id)
+            except lab.LabError:
+                if self.clock.monotonic() - self.t0 < ADOPT_WAIT_S:
+                    return
+                self.log("lock_not_held", {})      # without the lock this watcher ends nothing: it leaves
+                self.phase, self.done = "done", True
+                return
+        procs.keep_awake(True)
+        self.watcher = Watcher(self.paths, self.run_id, expect=self.expect_kind, clock=self.clock)
+        self.watcher.token = self.record.get("token")
+        self.log("watching", {"expect": self.expect_kind})
+        self.phase = "find"
+
+    def _find(self):
+        w = self.watcher
+        w.tick()
+        if w.unguarded:
+            raise launcher.LaunchError("the game started without RunPilot's arguments; it was ended")
+        if w.game is None:
+            if self.clock.monotonic() - self.t0 >= launcher.FIND_DEADLINE_S:
+                raise launcher.LaunchError("the game didn't start within %d s" % launcher.FIND_DEADLINE_S)
+            return
+        game = w.game
+        mmhook = self._bepinex() / "plugins" / "MMHOOK"
+        self.mmhook_was_empty = not (fsutil.plain_dir(mmhook) and any(mmhook.iterdir()))
+        self.record.update(pid=game.pid, pidCreated=game.expect.created)
+        self._write_run()
+        self.log("attached", {"pid": game.pid, "pidCreated": game.expect.created})
+        argv = [str(self.paths.python_exe), "-B", "-I", str(self.paths.repo_root / "bridge" / "regwatch.py"), "watch",
+                str(game.pid), str(game.expect.created), str(self.run_dir)]
+        try:
+            rw = procs.wmi_create(argv, str(self.run_dir))
+            handle = procs.open_process(rw)
+            if handle is not None:
+                with handle:
+                    self.record["regwatch"] = {"pid": rw, "created": handle.created()}
+                self._write_run()
+        except procs.ProcError as e:
+            self.log("regwatch_failed", {"why": str(e)})
+        try:
+            baseline.capture(self.paths, self.run_dir, "steam-live")
+        except Exception as e:
+            self.log("steam_live_failed", {"why": "%s: %s" % (type(e).__name__, e)})
+        if self.failure is not None:
+            self._fail(self.failure)
+            return
+        self.phase = "guard"
+
+    def _guard(self):
+        w = self.watcher
+        w.tick()
+        if self._exited():
+            return
+        game = w.game
+        log = self._bepinex() / "LogOutput.log"
+        started = _mtime(log) >= game.start - 1.0
+        text = _read_text(log) if started else ""
+        hookgen = False
+        if "Starting HookGenerator" in text:
+            self.hookgen_seen = True
+            hookgen = "Done." not in text.split("Starting HookGenerator", 1)[1]
+            if not hookgen and self.hookgen_done is None:
+                self.hookgen_done = self.clock.time()
+        # After HookGenerator's Done. the guard still has to patch and finish, so it gets the base deadline
+        # again from the moment Done. was seen; falling back to 30 s from the process start would end every
+        # first boot of a new profile (M2 review).
+        if hookgen:
+            limit = launcher.HOOKGEN_LIMIT_S
+        elif self.hookgen_done is not None:
+            limit = max(launcher.GUARD_DEADLINE_S, self.hookgen_done - game.start + launcher.GUARD_DEADLINE_S)
+        else:
+            limit = launcher.GUARD_DEADLINE_S
+        w.kill_after_s = limit
+        if self.expect_kind == "lab":
+            return                                  # the game should end itself; the watcher ends it at the limit
+        guard = self._read("guard.json")
+        names_game = isinstance(guard, dict) and guard.get("pid") == game.pid
+        if names_game and guard.get("finished") is True:
+            self.log("guard_ok", {"seconds": round(self.clock.time() - game.start, 1)})
+            self.phase = "hello"
+            return
+        if self.clock.time() - game.start >= limit:
+            what = "the guard didn't finish" if names_game else "the guard didn't run"
+            raise launcher.LaunchError("%s; %s" % (what, "BepInEx started from the lab profile" if started
+                                                   else "BepInEx didn't start"))
+
+    def _hello(self):
+        w = self.watcher
+        w.tick()
+        if self._exited():
+            return
+        hello = self._read("hello.json")
+        if isinstance(hello, dict) and hello.get("pid") == w.game.pid:
+            port = hello.get("port")
+            if hello.get("protocol") == launcher.PROTOCOL and isinstance(port, int) and 0 < port < 65536:
+                w.port = port
+            w.booting = False
+            self.record["port"] = port
+            self._write_run()
+            self.log("hello", {"port": port, "protocol": hello.get("protocol")})
+            self.phase = "running"
+            return
+        if not self.hookgen_seen:
+            log = self._bepinex() / "LogOutput.log"
+            self.hookgen_seen = _mtime(log) >= w.game.start - 1.0 and "Starting HookGenerator" in _read_text(log)
+        slow = self.mmhook_was_empty is not False or self.hookgen_seen
+        limit = launcher.HELLO_NO_MMHOOK_S if slow else launcher.HELLO_DEADLINE_S
+        if self.clock.time() - w.game.start >= limit:
+            raise launcher.LaunchError("the game didn't say hello within %d s" % limit)
+
+    def _running(self):
+        w = self.watcher
+        w.tick()
+        if self._exited():
+            return
+        held = self._read("held.json")
+        now = self.clock.monotonic()
+        # a hold made without a lease (rp stop --yes on a run nobody held) has nothing to renew
+        if isinstance(held, dict) and held.get("leaseId") is not None and now >= self._next_renew:
+            self._next_renew = now + RENEW_EVERY_S
+            self._renew(held)
+
+    def _renew(self, held):
+        w = self.watcher
+        try:
+            listener = procs.listener_pid(w.port) if w.port is not None else None
+        except procs.ProcError as e:
+            self.log("renew_skipped", {"why": str(e)})
+            return
+        if listener is None or listener != w.game.pid:
+            self.log("renew_skipped", {"why": "the API listener isn't the game's"})
+            return
+        try:
+            if self._renew_client is None:
+                self._renew_client = client.Client(w.port, self.record.get("token"), timeout_s=2)
+            self._renew_client.lease("renew", held.get("owner", launcher.OWNER), held.get("leaseId"))
+        except client.RunPilotError as e:
+            self.log("renew_failed", {"kind": e.kind})
+
+    def _ending(self):
+        w = self.watcher
+        now = self.clock.monotonic()
+        if self.exit_mono is None:
+            self.exit_mono = now
+            if w is not None and w.game is not None and not w.game.ended:
+                w.end_game("the run failed")
+        if w is not None:
+            if w.game_exited():
+                w.cursor_after_exit()         # before the wait for its helpers: a stuck mouse can't wait 10 s
+            if w.children_running() and now - self.exit_mono < launcher.CHILD_GRACE_S:
+                return
+            w.end_children()
+        self.phase = "collect"
+        self._collect()
+
+    def _collect(self):
+        w = self.watcher
+        terminated = bool(w is not None and w.game is not None and w.game.by_us)
+        launcher.collect(self.paths, self.run_id, terminated=terminated, failure=self.failure)
+        self._after_collect()
+
+    def _after_collect(self):
+        held = self.run_dir / "held.json"
+        if os.path.lexists(held):
+            config.assert_writable(self.paths, held)
+            fsutil.unlink(held)
+        if self.failure is None:
+            self._release()
+            return
+        self.phase = "quiet"
+        self.quiet_mono = self.clock.monotonic()
+        if self.watcher is not None:
+            self.watcher.quiet = True
+        procs.keep_awake(False)              # the game is gone; waiting for Steam needn't keep the PC awake
+        self.log("settling", {"reason": self.failure})
+
+    def _quiet(self):
+        w = self.watcher
+        if w is None:
+            w = self.watcher = Watcher(self.paths, self.run_id, expect=self.expect_kind, clock=self.clock)
+            w.quiet = True
+        w.tick()
+        last = max(self.quiet_mono, w.last_start or 0.0)
+        now = self.clock.monotonic()
+        # Steam that never settles (an update that hangs, a manifest that never reads 4, a game that keeps
+        # starting) doesn't hold the lab for ever: after QUIET_MAX_S the check runs anyway and says so.
+        timed_out = now - self.quiet_mono >= launcher.QUIET_MAX_S
+        if not timed_out and (launcher.state_flags(self.paths) != "4" or now - last < launcher.QUIET_S):
+            return
+        diff = baseline.verify(self.paths, self.run_dir)
+        stop = self._read("stop.json") or {}
+        stop["diffAfterSettle"] = diff
+        if timed_out:
+            stop["settleTimedOut"] = True
+            self.log("settle_timed_out", {"afterS": int(now - self.quiet_mono)})
+        path = self.run_dir / "stop.json"
+        config.assert_writable(self.paths, path)
+        jsonio.write_atomic(path, stop)
+        if timed_out or not launcher.unchanged(diff):
+            launcher.mark_keep(self.paths, self.run_dir)
+        self._release()
+
+    def _release(self):
+        if self.lock is not None:
+            try:
+                self.lock.release()
+            except lab.LabError as e:
+                self.log("release_failed", {"why": str(e)})
+        procs.keep_awake(False)
+        self.log("released", {"failure": self.failure})
+        self.phase = "done"
+        self.done = True
+
+
+def _mtime(path):
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return 0.0
+
+
+def _read_text(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(LOG_READ_MAX).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def run(run_dir):
+    """rp watch: runs the flow until the run is collected and the lock released. Returns 0."""
+    flow = Run(run_dir)
+    while not flow.done:
+        flow.step()
+        flow.clock.sleep(TICK_S)
+    return 0

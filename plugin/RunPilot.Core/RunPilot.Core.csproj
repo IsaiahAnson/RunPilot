@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Pure logic, tested offline. No references, so the guard can link its files as source. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>RunPilot.Core</AssemblyName>
+    <RootNamespace>RunPilot.Core</RootNamespace>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+</Project>

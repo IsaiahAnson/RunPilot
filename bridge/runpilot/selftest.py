@@ -1,0 +1,662 @@
+r"""rp selftest <profile>: design section 14, items 1-6 (plan Task 15). It launches the game several times on
+the given lab profile, so it runs live only (LIVE A, Task 16). Each check prints PASS, FAIL or NOT PROVEN, and
+the last line is RESULT selftest pass=N fail=M unproven=K.
+
+Launches: boot (items 1, 3 and 6 in one run), five fail-dead cases (item 2), three exit paths (item 4) and
+his PC (item 5). Everything it changes in the lab profile for a case (extra-members.txt, the throwing patcher,
+RunPilot.dll renamed away) is put back in a finally once that case's game has exited.
+"""
+
+import collections
+import ctypes
+import http.client
+import json
+import os
+import re
+import shutil
+import threading
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+from . import baseline, jsonio, lab, launcher, procs
+
+PASS, FAIL, UNPROVEN = "PASS", "FAIL", "NOT PROVEN"
+IDLE_NEEDED_MS = 200_000
+IDLE_WAIT_S = 600
+UNLOCK_WAIT_S = launcher.QUIET_S + 120
+DEAD_WAIT_S = launcher.HOOKGEN_LIMIT_S + 60
+MISSING_MEMBER = "method|UnityEngine.CoreModule.dll|UnityEngine.Application|RunPilotSelfTestMissingMember|"
+STEAMWORKS_LINE = "Facepunch.Steamworks"
+
+
+class Rows:
+    def __init__(self, say):
+        self.say, self.rows = say, []
+
+    def add(self, name, status, detail=""):
+        self.rows.append((name, status, detail))
+        self.say("%-10s %s%s" % (status, name, " (%s)" % detail if detail else ""))
+
+    def check(self, name, ok, detail=""):
+        self.add(name, PASS if ok else FAIL, detail)
+
+    def count(self, status):
+        return sum(1 for r in self.rows if r[1] == status)
+
+
+class Held(Exception):
+    """A run is held for his decision (Steam's cloud copy changed). The selftest stops at once and leaves that
+    game paused: only rp stop <run> --yes, on his word, ends it (design section 8, stop step 1)."""
+
+    def __init__(self, run_id):
+        super().__init__("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
+        self.run_id = run_id
+
+
+def run(paths, profile, say, only=None):
+    """Runs every item, or with only just the one of that name (boot, fail_dead, exit_paths, his_pc) for a quick
+    live recheck. A partial run says so and never returns 0."""
+    items = ITEMS
+    if only is not None:
+        items = tuple(item for item in ITEMS if item.__name__ == only)
+        if not items:
+            say("no selftest item is named %s; the items are %s" % (only, ", ".join(i.__name__ for i in ITEMS)))
+            return 2
+    rows = Rows(say)
+    for item in items:
+        try:
+            item(paths, profile, rows)
+        except Held as e:                             # no further launches: preflight refuses while it's held
+            rows.add(item.__name__, FAIL, str(e))
+            break
+        except Exception as e:                        # one broken item must not hide the others' rows
+            rows.add(item.__name__, FAIL, "%s: %s" % (type(e).__name__, e))
+    passed, failed, unproven = rows.count(PASS), rows.count(FAIL), rows.count(UNPROVEN)
+    if only is not None:
+        say("RESULT selftest PARTIAL (%s only) pass=%d fail=%d unproven=%d" % (only, passed, failed, unproven))
+        return 1
+    say("RESULT selftest pass=%d fail=%d unproven=%d" % (passed, failed, unproven))
+    return 0 if failed == 0 and unproven == 0 else 1
+
+
+# ---- helpers -----------------------------------------------------------------------------------------------
+
+def _wait_unlocked(paths):
+    deadline = time.monotonic() + UNLOCK_WAIT_S
+    while True:
+        info = lab.lock_info(paths)
+        if info is None or not info.get("alive"):
+            return
+        if time.monotonic() >= deadline:
+            raise launcher.LaunchError("the lab stayed locked by run %s" % info.get("runId"))
+        time.sleep(2)
+
+
+def _wait_stop(run_dir, timeout_s=DEAD_WAIT_S):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        stop = launcher._read(Path(run_dir) / "stop.json")
+        if isinstance(stop, dict):
+            return stop
+        time.sleep(0.5)
+    return None
+
+
+def _watch_kinds(run_dir):
+    path = Path(run_dir) / "watch.jsonl"
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def _exit_reason(stop):
+    ended = (stop or {}).get("exit")
+    return ended.get("reason") if isinstance(ended, dict) else ended
+
+
+def _diff_detail(stop):
+    diff = (stop or {}).get("diff")
+    if not isinstance(diff, dict):
+        return "no save check"
+    if "error" in diff:
+        return diff["error"]
+    return baseline.describe(diff).splitlines()[-1] if not launcher.unchanged(diff) else ""
+
+
+def _ensure_stopped(paths, handle, stop=None):
+    """Ends a launched run that a failed check left running, through stop's Steam check (never --yes). stop is
+    a result already in hand, which is not stopped again. A held result raises Held and leaves the game paused."""
+    if stop is None and handle is not None and not handle.proc.wait(0):
+        try:
+            stop = launcher.stop(paths, handle)
+        except Exception:
+            stop = None
+    if isinstance(stop, dict) and stop.get("held"):
+        raise Held(handle.run_id)
+
+
+def _start_hang(handle, s):
+    """debug.hang for s seconds, answered with its job id at once (wait_ms 0) so the caller can probe the
+    game while its main thread is blocked."""
+    return handle.client.call("debug.hang", {"s": s}, lease_id=handle.keeper.lease_id, follow=False, wait_ms=0)
+
+
+def _convar(text, name):
+    m = re.search(re.escape(name) + r"""\W*?"?(-?[0-9][0-9.]*)"?""", text or "")
+    return m.group(1) if m else None
+
+
+def _same_number(a, b):
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return False
+
+
+# ---- item 1 (with 3 and 6): boot, isolation, API ------------------------------------------------------------
+
+def boot(paths, profile, rows):
+    _wait_unlocked(paths)
+    handle = launcher.launch(paths, profile, label="selftest-boot", reason="selftest: boot and exit", selftest=True)
+    stop = None
+    try:
+        args = handle.proc.cmdline() or ""
+        rows.check("1 boot: -silent-crashes is in the game's own command line", "-silent-crashes" in args.split())
+        guard = launcher._read(handle.run_dir / "guard.json") or {}
+        rows.check("1 boot: guard.json finished in time", guard.get("finished") is True and guard.get("pid") == handle.pid)
+        hello = handle.client.hello()
+        rows.check("1 boot: hello is armed", hello.get("armed") is True)
+        blocked = (hello.get("guard") or {}).get("blockedRegistryWrites")
+        rows.check("1 boot: blockedRegistryWrites is recorded", isinstance(blocked, int), "%s" % blocked)
+        pins = hello.get("pins") or {}
+        for name in ("volume_master", "audio_focused_only"):
+            out = handle.client.call("console.run", {"line": name}, lease_id=handle.keeper.lease_id)
+            text = "\n".join((out or {}).get("lines", []))
+            value = _convar(text, name)
+            rows.check("1 boot: %s reads back as hello's pin" % name, _same_number(value, pins.get(name)),
+                       "read %s, pin %s" % (value, pins.get(name)))
+        test = hello.get("testProfile") or {}
+        rows.check("3 isolation: only RunPilot Test loads", test.get("name") == lab.TEST_PROFILE_NAME
+                   and test.get("fileSystem") == "lab", "%s" % test)
+        api(paths, handle, rows)
+        stop = launcher.stop(paths, handle)
+    finally:
+        try:
+            _ensure_stopped(paths, handle, stop)
+        finally:
+            handle.close(release=False)
+    if stop is None:
+        rows.add("1 boot: exit and save check", FAIL, "rp stop returned nothing")
+        return
+    rows.check("1 boot: exit goes through LabExit", _exit_reason(stop) == "quit-requested", "%s" % _exit_reason(stop))
+    rows.check("1 boot: every baseline matches", launcher.unchanged(stop.get("diff")), _diff_detail(stop))
+    rows.check("1 boot: the Hopoo key matches from outside, LastWriteTime included",
+               baseline.registry_unchanged(stop.get("registry")), "%s" % stop.get("registry"))
+    rows.check("3 isolation: no guard kill fired", not str(_exit_reason(stop)).startswith("guard:"))
+    run = launcher._read(handle.run_dir / "run.json") or {}
+    since = launcher._parse_iso(run.get("created")) or 0
+    ups = handle.run_dir / "cloud" / "UserProfiles"
+    wrote = [p for p in (ups.iterdir() if ups.is_dir() else []) if p.stat().st_mtime > since]
+    if wrote:
+        rows.add("3 isolation: the test profile's writes land in the run's cloud copy", PASS, wrote[0].name)
+    else:
+        rows.add("3 isolation: the test profile's writes land in the run's cloud copy", UNPROVEN,
+                 "the game saved nothing during this run")
+
+
+def _request(port, token, method, path, body=None, headers=None, host=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        hdrs = {"Host": host or "127.0.0.1:%d" % port}
+        if token is not None:
+            hdrs["Authorization"] = "Bearer " + token
+        if body is not None:
+            hdrs["Content-Type"] = "application/json; charset=utf-8"
+        hdrs.update(headers or {})
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        data = resp.read()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
+    finally:
+        conn.close()
+
+
+def _standard_headers(headers):
+    return (headers.get("cache-control", "").lower() == "no-store" and headers.get("x-content-type-options",
+                                                                                 "").lower() == "nosniff"
+            and not any(k.startswith("access-control-") for k in headers))
+
+
+def api(paths, handle, rows):
+    port, pid = handle.client.port, handle.pid
+    token = (launcher._read(handle.run_dir / "run.json") or {}).get("token")
+    lease = handle.keeper.lease_id
+    call = json.dumps({"command": "console.run", "args": {"line": "echo selftest"}}).encode("utf-8")
+    cases = [("wrong token answers 401", _request(port, "x" * 43, "GET", "/v1/health"), 401, True),
+             ("an Origin header answers 403", _request(port, token, "GET", "/v1/health",
+                                                       headers={"Origin": "http://example.invalid"}), 403, True),
+             ("Host: localhost answers 400", _request(port, token, "GET", "/v1/health",
+                                                      host="localhost:%d" % port), 400, False),
+             ("a call without the lease answers 409", _request(port, token, "POST", "/v1/call", body=call), 409, True),
+             ("a body that isn't JSON answers 400", _request(port, token, "POST", "/v1/call", body=b"not json"), 400,
+              True),
+             ("health answers 200", _request(port, token, "GET", "/v1/health"), 200, True)]
+    bad_headers = []
+    for name, (status, headers, _data), want, ours in cases:
+        rows.check("6 api: %s" % name, status == want, "got %d" % status)
+        if ours and not _standard_headers(headers):
+            bad_headers.append(name)
+    rows.check("6 api: no-store, nosniff and no Access-Control-* on every response", not bad_headers,
+               ", ".join(bad_headers) + (" (Mono answers a foreign Host itself)" if not bad_headers else ""))
+    rows.check("6 api: the API listener is the game's", procs.listener_pid(port) == pid)
+    found = procs.listeners(pid)
+    rows.check("6 api: the game listens on 127.0.0.1 only", bool(found) and all(ip == "127.0.0.1" for ip, _ in found),
+               ", ".join("%s:%d" % f for f in found))
+    _start_hang(handle, 10)
+    time.sleep(4)
+    held = json.dumps({"command": "console.run", "args": {"line": "echo selftest"}, "leaseId": lease}).encode("utf-8")
+    status, _h, _d = _request(port, token, "POST", "/v1/call", body=held)
+    health, _h, _d = _request(port, token, "GET", "/v1/health")
+    rows.check("6 api: a call during a hang answers 503 while health answers", status == 503 and health == 200,
+               "call %d, health %d" % (status, health))
+    time.sleep(7)
+    _frames_while_covered(handle, rows)
+    _long_polls(handle, rows)
+
+
+def _long_polls(handle, rows):
+    _events, nxt, _dropped = handle.client.events(after=0, wait_ms=0)
+    results, threads = [], []
+
+    def poll():
+        t0 = time.monotonic()
+        try:
+            handle.client.events(after=nxt + 10 ** 6, wait_ms=1000)
+            results.append(time.monotonic() - t0)
+        except Exception as e:
+            results.append(e)
+
+    for _ in range(5):
+        t = threading.Thread(target=poll, daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join(10)
+    ok = len(results) == 5 and all(isinstance(r, float) and r < 5 for r in results)
+    rows.check("6 api: 5 concurrent 1 s event long-polls return", ok, ", ".join(
+        "%.1f s" % r if isinstance(r, float) else type(r).__name__ for r in results))
+
+
+# ---- a window over the game, without activating ------------------------------------------------------------
+
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+_ENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+
+class _WNDCLASSW(ctypes.Structure):
+    _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", _WNDPROC), ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH), ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR)]
+
+
+_user32.DefWindowProcW.restype = ctypes.c_ssize_t
+_user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+_user32.CreateWindowExW.restype = wintypes.HWND
+_user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU,
+                                    wintypes.HINSTANCE, wintypes.LPVOID]
+_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+_user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+_user32.IsWindowVisible.argtypes = [wintypes.HWND]
+_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.DestroyWindow.argtypes = [wintypes.HWND]
+_user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+_user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+_user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+_user32.EnumWindows.argtypes = [_ENUMPROC, wintypes.LPARAM]
+_user32.RegisterClassW.argtypes = [ctypes.POINTER(_WNDCLASSW)]
+_kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+_kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+
+_WS_POPUP, _WS_EX_TOPMOST, _WS_EX_NOACTIVATE, _WS_EX_TOOLWINDOW = 0x80000000, 0x8, 0x08000000, 0x80
+_SW_SHOWNOACTIVATE, _WM_QUIT = 4, 0x12
+_PROC = _WNDPROC(lambda h, m, w, l: _user32.DefWindowProcW(h, m, w, l))
+
+
+def game_window_rect(pid):
+    """The rectangle of pid's largest visible top-level window, or None."""
+    best = []
+
+    def each(hwnd, _):
+        owner = wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and _user32.IsWindowVisible(hwnd):
+            r = wintypes.RECT()
+            if _user32.GetWindowRect(hwnd, ctypes.byref(r)):
+                best.append(((r.right - r.left) * (r.bottom - r.top), (r.left, r.top, r.right, r.bottom)))
+        return True
+
+    _user32.EnumWindows(_ENUMPROC(each), 0)
+    return max(best)[1] if best else None
+
+
+class Cover:
+    """A topmost, no-activate popup over rect, on its own thread with its own message loop."""
+
+    def __init__(self, rect):
+        self.rect, self.hwnd, self.tid, self.error = rect, None, None, None
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        self._ready.wait(5)
+        if self.hwnd is None:
+            raise OSError(self.error or "the cover window didn't open")
+        return self
+
+    def __exit__(self, *exc):
+        if self.tid is not None:
+            _user32.PostThreadMessageW(self.tid, _WM_QUIT, 0, 0)
+        self._thread.join(5)
+
+    def _run(self):
+        try:
+            self.tid = _kernel32.GetCurrentThreadId()
+            inst = _kernel32.GetModuleHandleW(None)
+            wc = _WNDCLASSW(lpfnWndProc=_PROC, hInstance=inst, lpszClassName="RunPilotSelfTestCover")
+            _user32.RegisterClassW(ctypes.byref(wc))
+            left, top, right, bottom = self.rect
+            self.hwnd = _user32.CreateWindowExW(_WS_EX_TOPMOST | _WS_EX_NOACTIVATE | _WS_EX_TOOLWINDOW,
+                                                "RunPilotSelfTestCover", "RunPilot selftest", _WS_POPUP, left, top,
+                                                right - left, bottom - top, None, None, inst, None)
+            if not self.hwnd:
+                self.error = "CreateWindowExW failed: %d" % ctypes.get_last_error()
+                return
+            _user32.ShowWindow(self.hwnd, _SW_SHOWNOACTIVATE)
+        finally:
+            self._ready.set()
+        msg = wintypes.MSG()
+        while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            _user32.DispatchMessageW(ctypes.byref(msg))
+        _user32.DestroyWindow(self.hwnd)
+
+
+def _frames_while_covered(handle, rows):
+    name = "6 api: frames advance >= 30 in 2 s while unfocused and covered"
+    rect = game_window_rect(handle.pid)
+    if rect is None:
+        rows.add(name, UNPROVEN, "the game's window wasn't found")
+        return
+    try:
+        with Cover(rect):
+            time.sleep(0.5)
+            unfocused = procs.foreground_pid() != handle.pid
+            f0 = handle.client.health().get("frame")
+            time.sleep(2)
+            f1 = handle.client.health().get("frame")
+    except OSError as e:
+        rows.add(name, UNPROVEN, str(e))
+        return
+    advanced = (f1 - f0) if isinstance(f0, int) and isinstance(f1, int) else None
+    rows.check(name, unfocused and advanced is not None and advanced >= 30,
+               "%s frames%s" % (advanced, "" if unfocused else ", but the game had the focus"))
+
+
+# ---- item 2: fail dead -------------------------------------------------------------------------------------
+
+def _fail_dead_verdict(run_dir, stop):
+    """(status, detail) for "the game ends itself before Steamworks". PASS needs evidence the case ran: the
+    watcher attached a game, ended nothing, and the game's Player.log exists without the Steamworks line."""
+    if stop is None:
+        return FAIL, "no stop.json"
+    kinds = [r.get("kind") for r in _watch_kinds(run_dir)]
+    if "game_ended" in kinds:
+        return FAIL, "the watcher had to end it"
+    if "attached" not in kinds:
+        return UNPROVEN, "the game never started: %s" % (stop.get("failure") or "no attached record")
+    try:
+        text = (Path(run_dir) / "Player.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return UNPROVEN, "no Player.log to check"
+    if STEAMWORKS_LINE in text:
+        return FAIL, "Player.log shows %s" % STEAMWORKS_LINE
+    if stop.get("failure"):
+        return FAIL, stop["failure"]
+    return PASS, ""
+
+
+def fail_dead(paths, profile, rows):
+    prof = launcher.profile_dir(paths, profile) / "BepInEx"
+    patcher_src = paths.repo_root / "plugin" / "out" / "RunPilot.SelfTest.dll"
+
+    def stale(run_dir, undo):
+        session = jsonio.read(run_dir / "session.json")
+        session["created"] = launcher._iso(time.time() - 600)
+        jsonio.write_atomic(run_dir / "session.json", session)
+
+    def missing_member(run_dir, undo):
+        target = prof / "patchers" / "RunPilot" / "extra-members.txt"
+        target.write_text(MISSING_MEMBER + "\n", encoding="utf-8")
+        undo.append(lambda: target.unlink(missing_ok=True))
+
+    def throwing_patcher(run_dir, undo):
+        folder = prof / "patchers" / "RunPilotSelfTest"
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(patcher_src, folder / patcher_src.name)
+        undo.append(lambda: shutil.rmtree(folder, ignore_errors=True))
+
+    cases = [("without --runpilot", dict(runpilot=False), None), ("with a stale session", {}, stale),
+             ("with the member check failing", {}, missing_member),
+             ("with a throwing patcher", {}, throwing_patcher)]
+    for name, kw, hook in cases:
+        if hook is throwing_patcher and not patcher_src.is_file():
+            rows.add("2 fail dead: %s" % name, UNPROVEN, "plugin\\out\\RunPilot.SelfTest.dll isn't built")
+            continue
+        _wait_unlocked(paths)
+        undo = []
+        try:
+            started = launcher.start(paths, profile, label="selftest-dead", reason="selftest: fail dead %s" % name,
+                                     selftest=True, expect="lab", before_start=(lambda d, h=hook: h(d, undo)) if hook
+                                     else None, **kw)
+            stop = _wait_stop(started.run_dir)
+            started.close()
+        finally:
+            for fn in undo:
+                fn()
+        status, detail = _fail_dead_verdict(started.run_dir, stop)
+        rows.add("2 fail dead: %s, the game ends itself before Steamworks" % name, status, detail)
+        rows.check("2 fail dead: %s, the saves are unchanged" % name, launcher.unchanged((stop or {}).get("diff")),
+                   _diff_detail(stop))
+    dll = prof / "plugins" / "RunPilot" / "RunPilot.dll"
+    off = dll.with_name("RunPilot.dll.selftest-off")
+    _wait_unlocked(paths)
+
+    def rename(run_dir):
+        os.rename(dll, off)
+
+    try:
+        started = launcher.start(paths, profile, label="selftest-unarmed", reason="selftest: RunPilot.dll missing",
+                                 selftest=True, before_start=rename)
+        stop = _wait_stop(started.run_dir)
+        started.close()
+    finally:
+        if off.exists() and not dll.exists():
+            os.rename(off, dll)
+    rows.check("2 fail dead: without RunPilot.dll, exit.json reads guard:LoadUserProfiles: not armed",
+               _exit_reason(stop) == "guard:LoadUserProfiles: not armed", "%s" % _exit_reason(stop))
+    rows.check("2 fail dead: without RunPilot.dll, the saves are unchanged", launcher.unchanged((stop or {}).get("diff")),
+               _diff_detail(stop))
+    # Nothing shims the game's cursor writes in this case, and a clip outlives the game: the watcher frees it.
+    free, clip = _cursor_free()
+    rows.check("2 fail dead: without RunPilot.dll, the cursor is free afterwards", free, clip)
+
+
+def _cursor_free():
+    """(free, detail): whether the cursor clip is the whole virtual screen right now."""
+    try:
+        clip, full = tuple(procs.clip_rect()), tuple(procs.virtual_screen())
+    except procs.ProcError as e:
+        return False, "can't read the cursor clip: %s" % e
+    return clip == full, "free" if clip == full else "clipped to %s" % (list(clip),)
+
+
+# ---- item 4: exit paths ------------------------------------------------------------------------------------
+
+def _launch(paths, profile, label, reason, **kw):
+    _wait_unlocked(paths)
+    return launcher.launch(paths, profile, label=label, reason=reason, selftest=True, **kw)
+
+
+def exit_paths(paths, profile, rows):
+    handle = _launch(paths, profile, "selftest-quit", "selftest: quit during a hang")
+    try:
+        _start_hang(handle, 30)
+        time.sleep(2)
+        t0 = time.monotonic()
+        handle.client.quit(handle.keeper.lease_id)
+        exited = handle.proc.wait(5000)
+        took = time.monotonic() - t0
+    finally:
+        _ensure_stopped(paths, handle)
+        handle.close(release=False)
+    stop = _wait_stop(handle.run_dir, 120)
+    rows.check("4 exit: /v1/quit during a hang exits in under 1 s", exited and took < 1.0, "%.2f s" % took)
+    rows.check("4 exit: quit during a hang leaves the saves unchanged", launcher.unchanged((stop or {}).get("diff")),
+               _diff_detail(stop))
+
+    handle = _launch(paths, profile, "selftest-orphan", "selftest: orphan exit during a hang", orphan_minutes=0.25)
+    try:
+        _start_hang(handle, 60)
+        handle.keeper.stop(release=False)
+        deadline = time.monotonic() + 30
+        reason = None
+        while time.monotonic() < deadline and reason is None:
+            reason = (launcher._read(handle.run_dir / "exit.json") or {}).get("reason")
+            time.sleep(0.5)
+    finally:
+        _ensure_stopped(paths, handle)
+    stop = _wait_stop(handle.run_dir, 120)
+    rows.check("4 exit: orphanExitMinutes 0.25 during a hang ends with orphan within 30 s", reason == "orphan",
+               "%s" % reason)
+
+    handle = _launch(paths, profile, "selftest-appquit", "selftest: Application.Quit")
+    try:
+        try:
+            handle.client.call("debug.app_quit", {}, lease_id=handle.keeper.lease_id, timeout_ms=5000, wait_ms=5000)
+        except Exception:
+            pass                                       # the game may end before it answers
+        handle.proc.wait(15000)
+    finally:
+        _ensure_stopped(paths, handle)
+        handle.close(release=False)
+    stop = _wait_stop(handle.run_dir, 120)
+    rows.check("4 exit: debug.app_quit leaves exit.json quit-intercepted", _exit_reason(stop) == "quit-intercepted",
+               "%s" % _exit_reason(stop))
+    rows.check("4 exit: debug.app_quit leaves the config unchanged", launcher.unchanged((stop or {}).get("diff")),
+               _diff_detail(stop))
+
+
+# ---- item 5: his PC ----------------------------------------------------------------------------------------
+
+FOCUS_BACK_MS = 1000
+SAMPLE_MS = 100
+
+
+def focus_row(records, in_front_samples):
+    """(ok, detail) for item 5's foreground row, from the watcher's records and the number of 0.1 s samples that
+    saw the game tree in front. Unity's new window takes the foreground when it is created, before the plugin
+    is up (LIVE A), so "never" can't be had; what is proven is that every time was given back within
+    FOCUS_BACK_MS, and that none was counted as his (nobody was at the PC)."""
+    stolen = [r for r in records if r.get("kind") == "harness.focus_stolen"]
+    back = [r["data"].get("heldMs") for r in records if r.get("kind") == "harness.focus_returned"]
+    his = [r for r in records if r.get("kind") == "focus_user"]
+    if his:
+        return False, "%d focus switch(es) were counted as his, with nobody at the PC" % len(his)
+    if not stolen:
+        if in_front_samples:
+            # the guard's boot focus thread gave it back before the watcher's 0.25 s tick could see it; n
+            # samples 0.1 s apart bound the time at (n + 1) * 100 ms.
+            bound = (in_front_samples + 1) * SAMPLE_MS
+            return bound <= FOCUS_BACK_MS, ("in front in %d of the 0.1 s samples (under %d ms), too short for the "
+                                            "watcher to record" % (in_front_samples, bound))
+        return True, "never in front"
+    if len(back) < len(stolen):
+        return False, "in front %d time(s), not given back %d time(s)" % (len(stolen), len(stolen) - len(back))
+    worst = max(ms if isinstance(ms, int) else FOCUS_BACK_MS + 1 for ms in back)
+    times = "in front %d time%s, given back within %d ms" % (len(stolen), "" if len(stolen) == 1 else "s", worst)
+    return worst <= FOCUS_BACK_MS, times
+
+
+def his_pc(paths, profile, rows):
+    name = "5 his PC"
+    deadline = time.monotonic() + IDLE_WAIT_S
+    while procs.idle_ms() < IDLE_NEEDED_MS and time.monotonic() < deadline:
+        time.sleep(5)
+    idle = procs.idle_ms()
+    if idle < IDLE_NEEDED_MS:
+        rows.add(name, UNPROVEN, "idle %d s at launch; it needs 200 s" % (idle // 1000))
+        return
+    samples, done = [], threading.Event()
+    full = tuple(procs.virtual_screen())
+    before_free, before = _cursor_free()
+
+    def sample():
+        while not done.is_set():
+            try:
+                samples.append((procs.foreground_pid(), tuple(procs.clip_rect())))
+            except procs.ProcError:
+                pass
+            time.sleep(SAMPLE_MS / 1000)
+
+    sampler = threading.Thread(target=sample, daemon=True)
+    sampler.start()
+    handle = stop = None
+    try:
+        handle = _launch(paths, profile, "selftest-pc", "selftest: his PC")
+        time.sleep(10)
+        stop = launcher.stop(paths, handle)
+    finally:
+        done.set()
+        sampler.join(5)
+        if handle is not None:
+            try:
+                _ensure_stopped(paths, handle, stop)
+            finally:
+                handle.close(release=False)
+    tree = {handle.pid}
+    run = launcher._read(handle.run_dir / "run.json") or {}
+    if isinstance(run.get("regwatch"), dict):
+        tree.add(run["regwatch"].get("pid"))
+    records = _watch_kinds(handle.run_dir)
+    tree |= {r["data"].get("pid") for r in records if r.get("kind") == "child_seen"}
+    info = lab.lock_info(paths)
+    if isinstance(info, dict) and info.get("runId") == handle.run_id:
+        tree.add(info.get("pid"))
+    took = [pid for pid, _clip in samples if pid in tree]
+    clipped = [clip for _pid, clip in samples if clip != full]
+    detail = "idle %d s at launch; title and exit only until run.start exists" % (idle // 1000)
+    focus_ok, focus_detail = focus_row(records, len(took))
+    rows.check("5 his PC: the game tree never kept the foreground (given back within 1 s)", focus_ok,
+               "%s; %s" % (focus_detail, detail))
+    seen = collections.Counter(clipped).most_common(3)
+    clip_detail = detail + "".join("; clipped to %s in %d of %d samples" % (list(c), n, len(samples)) for c, n in seen)
+    if not before_free:
+        clip_detail += "; before the launch it was already %s" % before
+    rows.check("5 his PC: the cursor clip stayed the virtual screen", not clipped, clip_detail)
+    free, after = _cursor_free()
+    rows.check("5 his PC: the cursor is free after the exit", free, after)
+    rows.check("5 his PC: the saves are unchanged", launcher.unchanged((stop or {}).get("diff")), _diff_detail(stop))
+
+
+ITEMS = (boot, fail_dead, exit_paths, his_pc)

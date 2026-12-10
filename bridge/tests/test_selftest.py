@@ -1,0 +1,231 @@
+"""rp selftest's pure parts (Task 15 review fixes): it never ends a held run, its hangs return at once, and a
+fail-dead row needs evidence that the case ran before it reads PASS."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from runpilot import launcher, selftest
+
+
+class FakeProc:
+    def __init__(self, alive=True):
+        self.alive = alive
+
+    def wait(self, ms):
+        return not self.alive
+
+
+class FakeHandle:
+    def __init__(self, alive=True):
+        self.proc = FakeProc(alive)
+        self.run_id = "20261209-1200-selftest-boot"
+
+
+def rec(kind, **data):
+    return {"kind": kind, "data": data}
+
+
+class FocusRowTests(unittest.TestCase):
+    """LIVE A: Unity's new window takes the foreground for a moment. The row proves it was given back fast."""
+
+    def test_no_steal_passes(self):
+        ok, detail = selftest.focus_row([], 0)
+        self.assertTrue(ok)
+        self.assertIn("never in front", detail)
+
+    def test_a_steal_given_back_within_a_second_passes_and_says_how_long(self):
+        ok, detail = selftest.focus_row([rec("harness.focus_stolen", hwnd=1), rec("harness.focus_returned", hwnd=1, heldMs=260)], 3)
+        self.assertTrue(ok, detail)
+        self.assertIn("in front 1 time", detail)
+        self.assertIn("260 ms", detail)
+
+    def test_a_steal_never_given_back_fails(self):
+        ok, detail = selftest.focus_row([rec("harness.focus_stolen", hwnd=1)], 40)
+        self.assertFalse(ok)
+        self.assertIn("not given back", detail)
+
+    def test_a_slow_give_back_fails(self):
+        ok, _ = selftest.focus_row([rec("harness.focus_stolen", hwnd=1), rec("harness.focus_returned", hwnd=1, heldMs=1500)], 15)
+        self.assertFalse(ok)
+
+    def test_a_focus_counted_as_his_fails_because_nobody_was_there(self):
+        ok, detail = selftest.focus_row([rec("focus_user", hwnd=1)], 20)
+        self.assertFalse(ok)
+        self.assertIn("counted as his", detail)
+
+    # The guard hands the foreground back within its 15 ms look, faster than the watcher's 0.25 s tick can
+    # record. A 0.1 s sample can still catch that instant; the samples then bound how long it lasted.
+    def test_a_moment_only_the_samples_saw_passes_with_its_bound(self):
+        ok, detail = selftest.focus_row([], 1)
+        self.assertTrue(ok, detail)
+        self.assertIn("1 of the 0.1 s samples", detail)
+        self.assertIn("under 200 ms", detail)
+
+    def test_many_samples_in_front_with_no_steal_on_record_fail(self):
+        ok, detail = selftest.focus_row([], 9)
+        self.assertTrue(ok, detail)                       # under 1000 ms
+        ok, detail = selftest.focus_row([], 10)
+        self.assertFalse(ok)
+        self.assertIn("10 of the 0.1 s samples", detail)
+
+
+class OnlyTests(unittest.TestCase):
+    """rp selftest --only: one item for a quick live recheck. A partial run can never read as the whole proof."""
+
+    def run_with(self, only):
+        said = []
+        ran = []
+        items = tuple(self.item(name, ran) for name in ("boot", "fail_dead", "exit_paths", "his_pc"))
+        with mock.patch.object(selftest, "ITEMS", items):
+            code = selftest.run(None, "smoke", said.append, only=only)
+        return code, ran, said
+
+    @staticmethod
+    def item(name, ran):
+        def run(paths, profile, rows):
+            ran.append(name)
+            rows.add(name, selftest.PASS, "")
+        run.__name__ = name
+        return run
+
+    def test_all_items_by_default(self):
+        code, ran, said = self.run_with(None)
+        self.assertEqual((code, ran), (0, ["boot", "fail_dead", "exit_paths", "his_pc"]))
+        self.assertIn("RESULT selftest pass=4 fail=0 unproven=0", said[-1])
+
+    def test_only_runs_the_named_item_and_never_exits_0(self):
+        code, ran, said = self.run_with("his_pc")
+        self.assertEqual(ran, ["his_pc"])
+        self.assertEqual(code, 1)
+        self.assertIn("PARTIAL (his_pc only)", said[-1])
+
+    def test_an_unknown_item_runs_nothing(self):
+        code, ran, said = self.run_with("nope")
+        self.assertEqual((code, ran), (2, []))
+        self.assertIn("boot, fail_dead, exit_paths, his_pc", said[-1])
+
+
+class EnsureStoppedTests(unittest.TestCase):
+    def test_never_passes_yes(self):
+        calls = []
+
+        def stop(paths, handle, **kw):
+            calls.append(kw)
+            return {"exit": "quit-requested"}
+
+        with mock.patch.object(launcher, "stop", stop):
+            selftest._ensure_stopped(None, FakeHandle())
+        self.assertEqual(calls, [{}], "the selftest must let stop run its Steam check")
+
+    def test_a_held_result_raises_held_and_leaves_the_game(self):
+        with mock.patch.object(launcher, "stop", lambda paths, handle, **kw: {"held": True}):
+            with self.assertRaises(selftest.Held) as cm:
+                selftest._ensure_stopped(None, FakeHandle())
+        self.assertIn("rp stop 20261209-1200-selftest-boot --yes", str(cm.exception))
+
+    def test_a_result_already_in_hand_is_not_stopped_again(self):
+        calls = []
+        with mock.patch.object(launcher, "stop", lambda paths, handle, **kw: calls.append(kw)):
+            selftest._ensure_stopped(None, FakeHandle(), stop={"exit": "quit-requested"})
+            with self.assertRaises(selftest.Held):
+                selftest._ensure_stopped(None, FakeHandle(), stop={"held": True})
+        self.assertEqual(calls, [])
+
+    def test_a_dead_game_needs_no_stop(self):
+        calls = []
+        with mock.patch.object(launcher, "stop", lambda paths, handle, **kw: calls.append(kw)):
+            selftest._ensure_stopped(None, FakeHandle(alive=False))
+        self.assertEqual(calls, [])
+
+
+class RunTests(unittest.TestCase):
+    def test_a_held_run_stops_the_selftest(self):
+        ran, lines = [], []
+
+        def held_item(paths, profile, rows):
+            ran.append("held")
+            raise selftest.Held("20261209-1200-selftest-boot")
+
+        def later(paths, profile, rows):
+            ran.append("later")
+
+        with mock.patch.object(selftest, "ITEMS", (held_item, later)):
+            code = selftest.run(None, "smoke", lines.append)
+        self.assertEqual(ran, ["held"])
+        self.assertEqual(code, 1)
+        self.assertTrue(any(selftest.FAIL in l and "--yes" in l for l in lines), lines)
+        self.assertIn("RESULT selftest pass=0 fail=1 unproven=0", lines[-1])
+
+
+class HangTests(unittest.TestCase):
+    def test_hang_returns_at_once(self):
+        calls = []
+
+        class Client:
+            def call(self, command, args=None, **kw):
+                calls.append((command, args, kw))
+                return {"jobId": 7}
+
+        class Keeper:
+            lease_id = "lease-1"
+
+        handle = FakeHandle()
+        handle.client, handle.keeper = Client(), Keeper()
+        selftest._start_hang(handle, 10)
+        self.assertEqual(calls, [("debug.hang", {"s": 10}, {"lease_id": "lease-1", "follow": False, "wait_ms": 0})])
+
+
+class FailDeadVerdictTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run_dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def records(self, *kinds):
+        with open(self.run_dir / "watch.jsonl", "w", encoding="utf-8") as f:
+            for kind in kinds:
+                f.write(json.dumps({"kind": kind, "data": {}}) + "\n")
+
+    def player_log(self, text="Mono path[0]\n"):
+        (self.run_dir / "Player.log").write_text(text, encoding="utf-8")
+
+    def verdict(self, stop):
+        return selftest._fail_dead_verdict(self.run_dir, stop)[0]
+
+    def test_pass_needs_an_attached_game_and_a_clean_log(self):
+        self.records("watching", "attached", "game_exited")
+        self.player_log()
+        self.assertEqual(self.verdict({"exit": "guard:no-runpilot"}), selftest.PASS)
+
+    def test_a_game_that_never_started_is_not_proven(self):
+        self.records("watching", "failure")
+        self.assertEqual(self.verdict({"failure": "the game didn't start within 60 s", "exit": "gone"}),
+                         selftest.UNPROVEN)
+
+    def test_a_missing_player_log_is_not_proven(self):
+        self.records("watching", "attached", "game_exited")
+        self.assertEqual(self.verdict({"exit": "guard:no-runpilot"}), selftest.UNPROVEN)
+
+    def test_steamworks_in_the_log_fails(self):
+        self.records("watching", "attached", "game_exited")
+        self.player_log("Facepunch.Steamworks init\n")
+        self.assertEqual(self.verdict({"exit": "gone"}), selftest.FAIL)
+
+    def test_the_watcher_ending_it_fails(self):
+        self.records("watching", "attached", "game_ended")
+        self.player_log()
+        self.assertEqual(self.verdict({"exit": "gone"}), selftest.FAIL)
+
+    def test_no_stop_json_fails(self):
+        self.records("watching", "attached")
+        self.player_log()
+        self.assertEqual(self.verdict(None), selftest.FAIL)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,240 @@
+"""The rp command line (plan Task 15): doctor, call's argument sources, and rp.py from any folder."""
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from runpilot import baseline, cli, config, jsonio, launcher
+from tests.fake_host import HostTestCase, world_env
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class DoctorTests(HostTestCase):
+    def run_cli(self, *argv, stdin=None):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, world_env(self.root)), mock.patch.object(cli, "hopoo_views", lambda paths: None):
+            code = cli.main(list(argv), out=out, stdin=stdin)
+        return code, out.getvalue().splitlines()
+
+    def test_doctor_prints_ready(self):
+        code, lines = self.run_cli("doctor", "smoke")
+        self.assertEqual(code, 0)
+        self.assertTrue(lines[-1].endswith("ready to launch"), lines)
+        self.assertRegex(lines[-1], r"^\d{1,2}:\d{2}:\d{2} [AP]M ")
+
+    def test_doctor_lists_problems(self):
+        self.fake.steam = False
+        code, lines = self.run_cli("doctor", "smoke")
+        self.assertEqual(code, 1)
+        self.assertTrue(any(line.endswith("Steam isn't running") for line in lines), lines)
+        self.assertNotIn("ready to launch", lines[-1])
+
+    def test_doctor_warns_about_stale_registry_shadow(self):
+        out = io.StringIO()
+        views = {"inside": {"a": 1}, "outside": {"a": 2}}
+        with mock.patch.dict(os.environ, world_env(self.root)), mock.patch.object(cli, "hopoo_views", lambda paths: views):
+            cli.main(["doctor", "smoke"], out=out)
+        self.assertIn("stale copy", out.getvalue())
+
+    def test_hopoo_views_paths_pass_regwatch(self):          # review #15: regwatch's own argument check
+        import regwatch
+        checked = []
+
+        def run(argv, **kw):
+            regwatch._parse(argv[4:])
+            checked.append("inside")
+            jsonio.write_atomic(Path(argv[-1]), {"values": {"a": 1}})
+            return subprocess.CompletedProcess(argv, 0)
+
+        def outside(paths, run_dir, args, result, key):
+            regwatch._parse(args)
+            checked.append("outside")
+            return {"values": {"a": 1}}
+
+        with mock.patch.object(subprocess, "run", run), mock.patch.object(baseline, "_regwatch", outside):
+            views = cli.hopoo_views(self.P)
+        self.assertEqual(checked, ["inside", "outside"])
+        self.assertEqual(views, {"inside": {"a": 1}, "outside": {"a": 1}})
+        self.assertEqual([p.name for p in (self.P.lab_root / "tmp").iterdir()], [], "the doctor's folder is removed")
+
+
+class CallTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        test = self
+
+        class Client:
+            def call(self, command, args=None, **kw):
+                test.calls.append((command, args, kw.get("lease_id")))
+                return {"ok": command}
+
+        class Keeper:
+            lease_id = "lease-1"
+
+            def stop(self, release=True):
+                test.stopped = release
+
+        self.handle = mock.Mock(run_id="20261209-101500-smoke", client=Client(), keeper=Keeper())
+        tmp = tempfile.mkdtemp(prefix="rp-cli-")
+        self.addCleanup(__import__("shutil").rmtree, tmp, True)
+        self.tmp = Path(tmp)
+        patcher = mock.patch.object(launcher, "attach", lambda paths, run_id=None, lease=True: self.handle)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(config, "load", lambda env=None: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_call_reads_json_file_and_stdin(self):
+        args_file = self.tmp / "args.json"
+        args_file.write_text('{"value": 0, "name": "caf\\u00e9"}', encoding="utf-8")
+        out = io.StringIO()
+        self.assertEqual(cli.main(["call", "time.scale", "--json-file", str(args_file)], out=out), 0)
+        self.assertEqual(cli.main(["call", "time.scale", "--json-file", "-"], out=out,
+                                  stdin=io.StringIO('{"value": 0, "name": "caf\\u00e9"}')), 0)
+        self.assertEqual(cli.main(["call", "time.scale", '{"value": 0, "name": "caf\\u00e9"}'], out=out), 0)
+        expected = ("time.scale", {"value": 0, "name": "café"}, "lease-1")
+        self.assertEqual(self.calls, [expected] * 3)
+        self.assertEqual(json.loads(out.getvalue().splitlines()[-1]), {"ok": "time.scale"})
+
+    def test_call_refuses_bad_json(self):
+        out = io.StringIO()
+        self.assertEqual(cli.main(["call", "time.scale", "{value: 0}"], out=out), 2)
+        self.assertEqual(self.calls, [])
+
+
+class StopTests(unittest.TestCase):
+    def setUp(self):
+        for name, value in (("load", lambda env=None: None),):
+            patcher = mock.patch.object(config, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.handle = mock.Mock(run_id="20261209-101500-smoke")
+
+    def stop_with(self, result=None, attach_error=None, orphaned=False, collected=None, report=None, argv=None):
+        calls = {}
+
+        def ended_report(paths, run_id=None):
+            calls["report"] = run_id
+            return report
+
+        def attach(paths, run_id=None, lease=True):
+            if attach_error:
+                raise launcher.LaunchError(attach_error)
+            return self.handle
+
+        def collect(paths, run_id, terminated=False, failure=None):
+            calls["collect"] = (run_id, failure)
+            return collected
+
+        out = io.StringIO()
+        with mock.patch.object(launcher, "attach", attach), \
+                mock.patch.object(launcher, "stop", lambda paths, handle, yes=False: result), \
+                mock.patch.object(launcher, "orphaned_run", lambda paths, run_id: orphaned), \
+                mock.patch.object(launcher, "live_run", lambda paths: None), \
+                mock.patch.object(launcher, "ended_report", ended_report), \
+                mock.patch.object(launcher, "collect", collect):
+            code = cli.main(argv or ["stop", "20261209-101500-smoke"], out=out)
+        return code, out.getvalue(), calls
+
+    # M2 review (saves-files-2): a run that ended by itself was collected with nobody reading the output.
+    def test_stop_on_a_run_that_ended_by_itself_prints_its_save_check(self):
+        code, text, calls = self.stop_with(attach_error="run 20261209-101500-smoke's game isn't running",
+                                           report=("run 20261209-101500-smoke ended: orphan. Your saves and "
+                                                   "settings didn't change", True))
+        self.assertEqual(code, 0)
+        self.assertEqual(calls["report"], "20261209-101500-smoke")
+        self.assertIn("ended: orphan. Your saves and settings didn't change", text)
+        self.assertNotIn("isn't running", text)
+
+    def test_stop_on_an_ended_run_whose_saves_changed_exits_1(self):
+        code, text, _ = self.stop_with(attach_error="run 20261209-101500-smoke's game isn't running",
+                                       report=("run 20261209-101500-smoke ended: gone. Your saves and settings "
+                                               "changed:\n- Changed: x", False))
+        self.assertEqual(code, 1)
+        self.assertIn("- Changed: x", text)
+
+    def test_status_shows_the_newest_ended_runs_checks_when_nothing_is_live(self):     # saves-files-3
+        out = io.StringIO()
+        report = ("run 20261209-101500-smoke ended: gone (the guard didn't run). Your saves and settings didn't "
+                  "change\nAfter Steam settled: Your saves and settings changed:\n- Changed: remote/a", False)
+        with mock.patch.object(cli.lab, "lock_info", lambda paths: None), \
+                mock.patch.object(launcher, "live_run", lambda paths: None), \
+                mock.patch.object(launcher, "ended_report", lambda paths, run_id=None: report):
+            code = cli.main(["status"], out=out)
+        self.assertEqual(code, 0)
+        self.assertIn("no run is live", out.getvalue())
+        self.assertIn("After Steam settled: Your saves and settings changed:", out.getvalue())
+        self.assertIn("- Changed: remote/a", out.getvalue())
+
+    def test_launch_says_first_what_changed_after_the_last_run_settled(self):
+        out = io.StringIO()
+        handle = mock.Mock(run_id="20261209-111500-smoke", pid=77)
+        with mock.patch.object(launcher, "settle_warning", lambda paths: "after run X ended and Steam settled: "
+                               "Your saves and settings changed:\n- Changed: remote/a"), \
+                mock.patch.object(launcher, "launch", lambda paths, profile, **kw: handle):
+            code = cli.main(["launch", "smoke", "--reason", "test"], out=out)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(code, 0)
+        self.assertIn("after run X ended and Steam settled", lines[0])
+        self.assertTrue(any("checking the PC" in line for line in lines[1:]), lines)
+
+    def test_stop_without_a_run_reports_the_newest_ended_run(self):
+        code, text, calls = self.stop_with(attach_error="no run is live", argv=["stop"],
+                                           report=("run 20261209-101500-smoke ended: quit-intercepted. ok", True))
+        self.assertEqual(code, 0)
+        self.assertIsNone(calls["report"])
+        self.assertIn("ended: quit-intercepted", text)
+
+    def test_held_by_a_failed_steam_check_says_so(self):
+        code, text, _ = self.stop_with({"held": True, "paused": False, "steam_changed": [],
+                                        "steam_error": "PermissionError: remotecache.vdf"})
+        self.assertEqual(code, 3)
+        self.assertIn("the Steam check failed", text)
+        self.assertIn("PermissionError: remotecache.vdf", text)
+        self.assertIn("rp stop 20261209-101500-smoke --yes", text)
+
+    def test_an_unwatched_hold_warns_that_it_wont_last(self):          # M2 review: protocol-seams-2
+        code, text, _ = self.stop_with({"held": True, "paused": True, "steam_changed": ["a"], "unwatched": True})
+        self.assertEqual(code, 3)
+        self.assertIn("its watcher is gone", text)
+        code, text, _ = self.stop_with({"held": True, "paused": True, "steam_changed": ["a"], "unwatched": False})
+        self.assertNotIn("its watcher is gone", text)
+
+    def test_stop_collects_a_run_whose_watcher_and_game_are_gone(self):     # review #17
+        clean = {"exit": "gone", "failure": "the watcher and the game were gone",
+                 "diff": {"changed": [], "added": [], "removed": [], "registry": {"ok": True}}}
+        with mock.patch.object(launcher, "unchanged", lambda diff: True), \
+                mock.patch.object(launcher, "failure_text", lambda reason, stop, run_id: reason + ". collected"):
+            code, text, calls = self.stop_with(attach_error="run 20261209-101500-smoke's game isn't running",
+                                               orphaned=True, collected=clean)
+        self.assertEqual(calls["collect"], ("20261209-101500-smoke", "the watcher and the game were gone"))
+        self.assertEqual(code, 0)
+        self.assertIn("collected", text)
+
+    def test_stop_still_fails_when_the_run_is_not_orphaned(self):
+        code, text, calls = self.stop_with(attach_error="run 20261209-101500-smoke's game hasn't said hello")
+        self.assertEqual(code, 1)
+        self.assertNotIn("collect", calls)
+        self.assertIn("hasn't said hello", text)
+
+
+class EntryTests(unittest.TestCase):
+    def test_rp_runs_from_another_folder(self):
+        with tempfile.TemporaryDirectory() as other:
+            result = subprocess.run([sys.executable, "-B", "-I", str(REPO / "bridge" / "rp.py"), "--help"], cwd=other,
+                                    capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for word in ("launch", "stop", "status", "doctor", "call", "selftest", "registry"):
+            self.assertIn(word, result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

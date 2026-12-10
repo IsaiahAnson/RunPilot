@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A preloader patcher that throws on RoR2.dll. Only rp selftest's fail-dead case copies it into a lab profile
+       (BepInEx\patchers\RunPilotSelfTest\) and removes it once that game has exited; it never ships. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>RunPilot.SelfTest</AssemblyName>
+    <RootNamespace>RunPilot.SelfTest</RootNamespace>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="Mono.Cecil">
+      <HintPath>$(BepInExCore)\Mono.Cecil.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

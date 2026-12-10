@@ -1,0 +1,348 @@
+"""The bridge's API client and lease keeper, against the fake game (PROTOCOL sections 2-4 and 9)."""
+
+import json
+import re
+import socket
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+from runpilot import client
+from tests import fake_game
+
+TOKEN = "t0k3n-" + "a" * 32
+
+
+class ClientTestCase(unittest.TestCase):
+    def setUp(self):
+        self.fake = self.make_fake()
+        self.c = client.Client(self.fake.port, TOKEN)
+
+    def make_fake(self, **kw):
+        fake = fake_game.FakeGame(TOKEN, **kw)
+        self.addCleanup(fake.stop)
+        return fake
+
+    def lease(self):
+        return self.c.lease("acquire")["lease"]["id"]
+
+    def calls_to(self, prefix):
+        return [c for c in self.fake.calls if c["path"].startswith(prefix)]
+
+    def raises(self, fn, kind, status):
+        with self.assertRaises(client.RunPilotError) as cm:
+            fn()
+        self.assertEqual((cm.exception.kind, cm.exception.status), (kind, status))
+        return cm.exception
+
+
+class CallTests(ClientTestCase):
+    def test_call_200_result(self):
+        self.fake.on_call["game.status"] = lambda args: {"scene": "title", "args": args}
+        self.assertEqual(self.c.call("game.status"), {"scene": "title", "args": {}})
+        self.assertEqual(self.calls_to("/v1/call")[0]["body"],
+                         {"command": "game.status", "args": {}, "timeoutMs": 30000, "waitMs": 20000})
+        self.assertEqual(self.c.call("game.status", {"x": 1}, timeout_ms=5000, wait_ms=1000)["args"], {"x": 1})
+        self.assertEqual(self.calls_to("/v1/call")[1]["body"]["timeoutMs"], 5000)
+
+    def test_call_202_follows_job(self):
+        L = self.lease()
+        self.fake.on_call["autopilot.start"] = lambda args: ("job", ["running", "running", "done"], {"kills": 3})
+        self.assertEqual(self.c.call("autopilot.start", {}, lease_id=L), {"kills": 3})
+        self.assertEqual(len(self.calls_to("/v1/jobs/")), 3)
+        self.fake.on_call["act"] = lambda args: ("job", ["running", "failed"], None)
+        self.raises(lambda: self.c.call("act", {"steps": []}, lease_id=L), "internal", 500)
+        self.fake.on_call["state.sample"] = lambda args: ("job", ["running"], None)          # never ends
+        t0 = time.monotonic()
+        e = self.raises(lambda: self.c.call("state.sample", {}, wait_ms=100, overall_s=0.5), "timeout", None)
+        self.assertLess(time.monotonic() - t0, 3)
+        self.assertEqual(e.data["jobId"], "j3")
+
+    def test_call_no_follow_returns_job_id(self):
+        L = self.lease()
+        self.fake.on_call["autopilot.start"] = lambda args: ("job", ["running", "done"], {"summary": "ok"})
+        self.assertEqual(self.c.call("autopilot.start", {}, lease_id=L, follow=False), {"jobId": "j1"})
+        self.assertEqual(self.calls_to("/v1/jobs/"), [])
+        self.assertEqual(self.c.job("j1", wait_ms=0)["job"]["state"], "running")
+        self.assertEqual(self.c.job("j1")["result"], {"summary": "ok"})
+        self.assertEqual(self.calls_to("/v1/jobs/")[0]["query"]["waitMs"], "0")
+        self.assertEqual(self.c.cancel("j1", L), {"cancelled": "j1"})
+        self.raises(lambda: self.c.job("j1"), "cancelled", 200)
+        self.raises(lambda: self.c.job("j99"), "not_found", 404)
+        self.raises(lambda: self.c.cancel("j1", None), "conflict", 409)
+
+    def test_error_envelope_raises_kind(self):
+        L = self.lease()
+
+        def refuse(args):
+            raise fake_game.GameError("precondition_failed", 412, "no title screen", True, {"stage": "run"})
+
+        self.fake.on_call["run.start"] = refuse
+        with self.assertRaises(client.RunPilotError) as cm:
+            self.c.call("run.start", {"survivor": "X"}, lease_id=L)
+        e = cm.exception
+        self.assertEqual((e.kind, e.status, e.message, e.retryable, e.data),
+                         ("precondition_failed", 412, "no title screen", True, {"stage": "run"}))
+
+    def test_mutation_without_lease_is_409(self):
+        ran = []
+        self.fake.on_call["money.set"] = lambda args: ran.append(args) or {"money": args["amount"]}
+        for lease_id in (None, "L99"):
+            with self.subTest(lease_id=lease_id):
+                self.raises(lambda: self.c.call("money.set", {"amount": 5}, lease_id=lease_id), "conflict", 409)
+        self.assertEqual(ran, [])
+        self.assertEqual(self.c.call("money.set", {"amount": 5}, lease_id=self.lease()), {"money": 5})
+        self.fake.on_call["state.get"] = lambda args: {"player": {}}
+        self.assertEqual(self.c.call("state.get"), {"player": {}})          # read only: no lease needed
+
+    def test_quit_is_202_with_lease(self):
+        self.raises(lambda: self.c.quit(None), "conflict", 409)
+        self.assertFalse(self.fake.quit_requested)
+        self.assertEqual(self.c.quit(self.lease()), {})
+        self.assertTrue(self.fake.quit_requested)
+        self.assertEqual(self.calls_to("/v1/quit")[-1]["status"], 202)
+
+    def test_unknown_command_is_not_found(self):
+        self.raises(lambda: self.c.call("no.such.command"), "not_found", 404)
+        self.assertEqual(self.calls_to("/v1/call")[-1]["body"]["command"], "no.such.command")
+
+    def test_unauthorized_on_bad_token(self):
+        bad = client.Client(self.fake.port, "wrong-token")
+        for name, fn in (("hello", bad.hello), ("health", bad.health), ("call", lambda: bad.call("game.status")),
+                         ("capture", bad.capture), ("events", bad.events)):
+            with self.subTest(name=name):
+                self.raises(fn, "unauthorized", 401)
+        self.assertEqual(self.c.hello()["protocol"], 1)
+        self.assertEqual(self.c.health()["frame"], 100)
+
+    def test_unreachable_is_unavailable(self):
+        self.fake.stop()
+        e = self.raises(self.c.hello, "unavailable", None)
+        self.assertTrue(e.retryable)
+
+
+class StreamTests(ClientTestCase):
+    def test_events_longpoll_cursor(self):
+        self.fake.push_event("stage.start", {"scene": "golemplains"})
+        self.fake.push_event("character.death", {"victim": "Beetle"})
+        events, nxt, dropped = self.c.events()
+        self.assertEqual(([e["kind"] for e in events], nxt, dropped), (["stage.start", "character.death"], 2, 0))
+        timer = threading.Timer(0.3, self.fake.push_event, ("item.pickup", {"item": "Syringe"}))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        t0 = time.monotonic()
+        events, nxt, _ = self.c.events(after=nxt, wait_ms=5000)
+        self.assertLess(time.monotonic() - t0, 3)
+        self.assertEqual(([e["kind"] for e in events], nxt), (["item.pickup"], 3))
+        t0 = time.monotonic()
+        self.assertEqual(self.c.events(after=nxt, wait_ms=200), ([], 3, 0))
+        self.assertGreaterEqual(time.monotonic() - t0, 0.15)
+        self.assertEqual([e["seq"] for e in self.c.events(kinds=["item.pickup", "stage.start"])[0]], [1, 3])
+        self.assertEqual(self.c.events(limit=1)[1], 1)
+        self.fake.event_ring = 2
+        self.fake.push_event("run.end")
+        events, nxt, dropped = self.c.events()
+        self.assertEqual(([e["seq"] for e in events], nxt, dropped), ([3, 4], 4, 2))
+
+    def test_logs_filters_and_summary(self):
+        for rec in ({"level": "info", "text": "loaded", "sig": "11111111"},
+                    {"level": "error", "text": "NullReferenceException", "plugin": "com.x.mod", "sig": "9f2c1a07",
+                     "stack": "X.Y.Z()"},
+                    {"level": "error", "text": "NullReferenceException", "plugin": "com.x.mod", "sig": "9f2c1a07"},
+                    {"level": "warning", "text": "slow", "plugin": "com.y.mod", "sig": "22222222"}):
+            self.fake.push_log(rec)
+        logs, nxt, dropped, summary = self.c.logs()
+        self.assertEqual(([r["seq"] for r in logs], nxt, dropped), ([1, 2, 3, 4], 4, 0))
+        self.assertEqual(logs[1]["stack"], "X.Y.Z()")
+        self.assertEqual([r["seq"] for r in self.c.logs(min="error")[0]], [2, 3])
+        self.assertEqual([r["seq"] for r in self.c.logs(min="warning")[0]], [2, 3, 4])
+        self.assertEqual([r["seq"] for r in self.c.logs(after=2, sig="9f2c1a07")[0]], [3])
+        self.assertEqual([r["seq"] for r in self.c.logs(plugin="com.y.mod")[0]], [4])
+        self.assertEqual(summary["counts"], {"info": 1, "error": 2, "warning": 1})
+        self.assertEqual((summary["bySig"][0]["sig"], summary["bySig"][0]["count"]), ("9f2c1a07", 2))
+        self.assertEqual(self.calls_to("/v1/logs")[1]["query"]["min"], "error")
+
+    def test_capture_bytes(self):
+        self.fake.capture_bytes = b"\xff\xd8 a frame \xff\xd9"
+        self.assertEqual(self.c.capture(), b"\xff\xd8 a frame \xff\xd9")
+        self.assertEqual(self.c.capture(size="s", q=50, hud=True), b"\xff\xd8 a frame \xff\xd9")
+        self.assertEqual([c["query"] for c in self.calls_to("/v1/capture")],
+                         [{"size": "m", "q": "80", "hud": "0"}, {"size": "s", "q": "50", "hud": "1"}])
+        self.raises(lambda: self.c.capture(size="xl"), "invalid_request", 400)
+
+    def test_capture_times_out_unavailable(self):
+        self.fake.capture_delay_s = 3
+        t0 = time.monotonic()
+        e = self.raises(lambda: self.c.capture(timeout_s=1.5), "unavailable", 503)
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertTrue(e.retryable)
+
+    def test_no_browser_headers_sent(self):
+        L = self.lease()
+        self.fake.on_call["game.status"] = lambda args: {}
+        self.c.hello(), self.c.health(), self.c.commands(), self.c.call("game.status"), self.c.events()
+        self.c.logs(), self.c.capture(), self.c.quit(L)
+        self.assertEqual(len(self.fake.calls), 9)
+        for rec in self.fake.calls:
+            headers = {k.lower(): v for k, v in rec["headers"].items()}
+            with self.subTest(path=rec["path"]):
+                self.assertEqual(headers["host"], "127.0.0.1:%d" % self.fake.port)
+                self.assertEqual(headers["authorization"], "Bearer " + TOKEN)
+                self.assertNotIn("origin", headers)
+                self.assertEqual([k for k in headers if k.startswith("sec-fetch-")], [])
+                if rec["method"] == "POST":
+                    self.assertTrue(headers["content-type"].startswith("application/json"))
+                self.assertLess(rec["status"], 300)
+
+    def raw(self, method, path, headers=None, body=None, token=TOKEN, host=None):
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.fake.port, path), data=body, method=method)
+        req.add_header("Host", host or "127.0.0.1:%d" % self.fake.port)
+        if token:
+            req.add_header("Authorization", "Bearer " + token)
+        for name, value in (headers or {}).items():
+            req.add_header(name, value)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=10) as r:
+                return r.status, json.loads(r.read()), r.headers
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read()), e.headers
+
+    def test_fake_enforces_transport_rules(self):
+        port = self.fake.port
+        as_json = {"Content-Type": "application/json"}
+        cases = (("GET", "/v1/hello", {"host": "localhost:%d" % port}, 400, "invalid_request"),
+                 ("GET", "/v1/hello", {"headers": {"Origin": "http://example.com"}}, 403, "forbidden"),
+                 ("GET", "/v1/hello", {"headers": {"Sec-Fetch-Site": "cross-site"}}, 403, "forbidden"),
+                 ("GET", "/v1/hello", {"token": "wrong"}, 401, "unauthorized"),
+                 ("GET", "/v1/nope", {}, 404, "not_found"),
+                 ("POST", "/v1/hello", {"headers": as_json, "body": b"{}"}, 405, "method_not_allowed"),
+                 ("OPTIONS", "/v1/hello", {}, 405, "method_not_allowed"),
+                 ("POST", "/v1/call", {"headers": {"Content-Type": "text/plain"}, "body": b"{}"}, 415,
+                  "unsupported_media"),
+                 ("POST", "/v1/call", {"headers": as_json, "body": b"{"}, 400, "invalid_request"),
+                 ("POST", "/v1/call", {"headers": as_json, "body": b" " * (1_048_577)}, 413, "too_large"))
+        for method, path, kw, status, kind in cases:
+            with self.subTest(method=method, path=path, kind=kind):
+                got, env, headers = self.raw(method, path, **kw)
+                self.assertEqual((got, env["ok"], env["error"]["kind"]), (status, False, kind))
+                self.assertEqual((headers["Cache-Control"], headers["X-Content-Type-Options"]), ("no-store", "nosniff"))
+        self.assertEqual(self.raw("GET", "/v1/hello")[0], 200)
+        self.assertEqual(len(self.fake.calls), len(cases) + 1)      # refused requests are recorded too
+        self.fake.health["stalled"] = True                           # a hang: main-thread endpoints refuse, quit still works
+        self.fake.on_call["game.status"] = lambda args: {}
+        e = self.raises(lambda: self.c.call("game.status"), "unavailable", 503)
+        self.assertTrue(e.retryable)
+        self.raises(self.c.capture, "unavailable", 503)
+        self.assertEqual(self.c.quit(self.lease()), {})
+
+
+class LeaseTests(ClientTestCase):
+    def test_lease_keeper_renews_and_releases(self):
+        keeper = client.LeaseKeeper(self.c, "rp", period_s=0.2)
+        lease_id = keeper.start()
+        self.assertEqual(keeper.lease_id, lease_id)
+        time.sleep(1.0)
+        renews = [c["body"] for c in self.calls_to("/v1/lease") if c["body"]["op"] == "renew"]
+        self.assertGreaterEqual(len(renews), 3)
+        self.assertEqual({(b["owner"], b["leaseId"]) for b in renews}, {("rp", lease_id)})
+        keeper.stop()
+        self.assertEqual(self.calls_to("/v1/lease")[-1]["body"], {"op": "release", "owner": "rp", "leaseId": lease_id})
+        count = len(self.calls_to("/v1/lease"))
+        time.sleep(0.5)
+        self.assertEqual(len(self.calls_to("/v1/lease")), count)      # nothing renews after stop
+        self.assertIsNone(keeper.error)
+        held = client.LeaseKeeper(self.c, "rp", period_s=0.2)
+        held_id = held.start()
+        held.stop(release=False)
+        self.assertEqual([c["body"]["op"] for c in self.calls_to("/v1/lease") if c["body"].get("leaseId") == held_id
+                          and c["body"]["op"] == "release"], [])
+        self.raises(lambda: self.c.lease("acquire"), "conflict", 409)  # the held lease is still live
+
+    def test_lapsed_lease_can_be_taken_over(self):
+        fake = self.make_fake(lease_ttl_ms=300)
+        c = client.Client(fake.port, TOKEN)
+        a = client.LeaseKeeper(c, "rp", period_s=0.1)
+        a.start()
+        a.stop(release=False)                    # its holder died: the lease lapses 300 ms after the last renew
+        b = client.LeaseKeeper(c, "mcp", period_s=0.1)
+        self.raises(lambda: b.start(wait_s=0), "conflict", 409)
+        t0 = time.monotonic()
+        b_id = b.start(wait_s=2)
+        self.assertLess(time.monotonic() - t0, 1.5)
+        self.assertNotEqual(b_id, a.lease_id)
+        d = client.LeaseKeeper(c, "cli", period_s=0.1)
+        t0 = time.monotonic()
+        self.raises(lambda: d.start(wait_s=1), "conflict", 409)   # b renews, so its lease never lapses
+        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.assertIsNone(b.error)
+        b.stop()
+        self.assertTrue(d.start(wait_s=1))
+        d.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+def cut_off_server(test):
+    """A server that answers 200 with a Content-Length it never sends, then closes: the game ending mid-answer."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    test.addCleanup(srv.close)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            with conn:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                head, _, body = data.partition(b"\r\n\r\n")
+                m = re.search(rb"(?i)content-length:\s*(\d+)", head)
+                while m and len(body) < int(m.group(1)):
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    body += chunk
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{\"ok\":")
+                conn.shutdown(socket.SHUT_WR)      # a clean close (FIN), not a reset
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+class CutOffTests(unittest.TestCase):
+    def test_cut_off_answer_is_unavailable(self):
+        # The game can end partway through an answer: that is "unavailable", like a refused connection.
+        c = client.Client(cut_off_server(self), TOKEN, timeout_s=5)
+        with self.assertRaises(client.RunPilotError) as cm:
+            c.lease("acquire")
+        self.assertEqual((cm.exception.kind, cm.exception.retryable), ("unavailable", True))
+
+    def test_lease_keeper_keeps_an_unexpected_renew_failure(self):
+        class Odd:
+            def lease(self, op, owner="rp", lease_id=None):
+                if op == "renew":
+                    raise ValueError("not an envelope")
+                return {"lease": {"id": "L1"}}
+
+        keeper = client.LeaseKeeper(Odd(), "rp", period_s=0.05)
+        keeper.start()
+        deadline = time.monotonic() + 3
+        while keeper.error is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsInstance(keeper.error, client.RunPilotError)
+        self.assertEqual(keeper.error.kind, "internal")
+        self.assertIn("ValueError", str(keeper.error))
+        keeper.stop()

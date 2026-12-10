@@ -1,0 +1,86 @@
+"""Drafts (plan Task 26): what a TESTING.md round and an issue comment say, and what they never say."""
+
+import unittest
+
+from runpilot import drafts, redact
+from tests import test_redact, test_report
+
+
+class DraftTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp, self.home, self.env, self.P = test_redact.make(self)
+        self.RS = test_report.make_rs(self.P, self.home)
+        self.ctx = redact.Context.load(self.P, self.env)
+
+    def test_drafts_say_bot_round_and_no_label_claim(self):
+        d = drafts.testing_round(self.RS)
+        self.assertIn("RunPilot bot round (isolated profile)", d)
+        self.assertNotIn("tested-in-game", d)
+        self.assertNotIn("Generated with", d)
+        c = drafts.issue_comment(self.RS, 3)
+        self.assertIn("RunPilot bot round (isolated profile)", c)
+        self.assertIn("Isolated: minimal lab profile", c)
+        self.assertNotIn("Generated with", c)
+        self.assertNotIn('"', c)
+        self.assertLess(len(c), 900)
+
+    def test_drafts_refer_to_issue_survivor_and_skill(self):
+        for d in (drafts.testing_round(self.RS), drafts.issue_comment(self.RS, 3)):
+            for want in ("#3", "TreebotBody", "TreebotBodyFireFlower2"):
+                self.assertIn(want, d)
+            self.assertNotIn("scepter", d.casefold())
+
+    def test_comment_does_not_contradict_the_data(self):
+        ok = {"mod-off": "PASS", "mod-on": "PASS"}
+        c = drafts.issue_comment(dict(self.RS, comparable=False, diffs=["seed 1 vs 2"], verdicts=ok), 3)
+        self.assertNotIn("at least one check failed", c)
+        self.assertIn("can't be compared", c)
+        rows = {"mod-off": [{"name": "a", "kind": "log", "status": "PASS", "expect": "", "evidence": ["x"], "data": {}}],
+                "mod-on": [{"name": "a", "kind": "log", "status": "PASS", "expect": "", "evidence": ["x"], "data": {}},
+                           {"name": "f", "kind": "screen", "status": "LOOK", "expect": "", "evidence": ["f.jpg"], "data": {}}]}
+        c = drafts.issue_comment(dict(self.RS, comparable=True, verdicts=ok, rows=rows), 3)
+        self.assertNotIn("every check passed", c)
+        self.assertIn("1 frame still needs a look", c)
+        c = drafts.issue_comment(dict(self.RS, comparable=None, verdicts={"mod-off": "SKIP", "mod-on": "PASS"}), 3)
+        self.assertIn("mod-off didn't run", c)
+        self.assertNotIn("didn't reach the condition", c)
+
+    def test_round_layout(self):
+        d = drafts.testing_round(self.RS).splitlines()
+        self.assertEqual(d[0], "## 2026-12-09: RunPilot bot round (isolated profile) for v2.1.0")
+        text = "\n".join(d)
+        for want in ("Game 1.5.1 (build 26929763)", "minimal lab profile", "md5 `4574d223c03d97f1751321bdc1763d5e`",
+                     "Evidence level: Isolated: minimal lab profile", "re-checks #1",
+                     "| Check | mod-off | mod-on |", "| log | FAIL | PASS |", "| state | FAIL | FAIL |",
+                     "- **Seen** (bot round)", "- **Narrowed** (bot round)", "- **Isolated** (bot round)",
+                     "- **Not proven**"):
+            self.assertIn(want, text)
+
+    def test_round_names_no_check_text_guid_or_profile(self):
+        d = drafts.testing_round(self.RS)
+        for bad in ("com.Some", "group-a", "rooted", "Unity Log", "demo", "pluginsHash", "abc123", ".dll"):
+            self.assertNotIn(bad, d, bad)
+
+    def test_version_falls_back_to_the_build_md5(self):
+        for v in self.RS["variants"]:
+            v["toggled_plugins"] = []
+        self.assertIn("for build 4574d223", drafts.testing_round(self.RS).splitlines()[0])
+        self.RS["sideload_md5"] = []
+        self.assertIn("for this build", drafts.testing_round(self.RS).splitlines()[0])
+
+    def test_not_comparable_and_held_are_said(self):
+        self.RS["comparable"] = False
+        self.assertIn("not comparable", drafts.testing_round(self.RS))
+        held = test_report.make_rs(self.P, self.home, held=True)
+        self.assertIn("held before", drafts.testing_round(held))
+        self.assertIn("held before it finished", drafts.issue_comment(held, 3))
+
+    def test_drafts_go_through_redaction(self):
+        self.RS["variants"][0]["manifest"]["survivor"] = "Fake Player"
+        self.assertIn("Fake Player", drafts.testing_round(self.RS))
+        self.assertNotIn("Fake Player", drafts.testing_round(self.RS, self.ctx))
+        self.assertIn("<profile name>", drafts.issue_comment(self.RS, 3, self.ctx))
+
+
+if __name__ == "__main__":
+    unittest.main()

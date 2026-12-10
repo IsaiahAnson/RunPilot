@@ -1,0 +1,307 @@
+{
+ "topic": "Running automated Risk of Rain 2 tests safely on Mentalize's PC: an isolated mod profile, protection for saves and settings, single player only, launching that avoids the Claude MSIX trap, and a check that refuses to launch while he is playing (RoR2 buildid 26929763, updated Dec 8 2026; BepInEx 5.4.21; TMM)",
+ "options": [
+  {
+   "name": "A. Lab mod profile outside AppData (recommended)",
+   "how_it_works": "Keep a full copy of a source TMM profile's BepInEx {core, patchers, plugins, config} at %USERPROFILE%\\RoR2TestLab\\profiles\\<source>-lab\\BepInEx. Skip cache and LogOutput.log. Refresh it with robocopy /MIR run through WMI, and add the harness plugin only to this copy. Doorstop 4 is pointed at this copy's BepInEx.Preloader.dll. BepInEx derives its whole root (config, plugins, patchers, cache, LogOutput) from that path, so nothing in TMM's profiles is read or written.",
+   "pros": [
+    "TMM never lists it: r2modman lists every folder under profiles\\ as a profile, and this folder is elsewhere. Mentalize can't launch or edit it by accident, and a TMM update can't change it mid-run.",
+    "It is not under %APPDATA%, so the Claude MSIX file redirect can't split it into a private copy.",
+    "It has the same core and patchers as Default (the custom Sep 6 BepInEx pack and CompatShield), so results match his real setup.",
+    "Runs are reproducible: each run records the source mods.yml SHA-256, the plugin manifest versions and the RoR2 buildid."
+   ],
+   "cons": [
+    "About 1.9 GB per source profile (Default plugins: 1.8 GB, 189 folders, 1766 files). C: has about 140 GB free.",
+    "Mods are installed in TMM first and then re-synced, so the lab lags until the next sync.",
+    "Mods that write outside BepInEx (LocalLow, game folder) still need their own config redirects, for example ProperSave SavesDirectory."
+   ],
+   "evidence": [
+    "verified: Doorstop 4 CLI --doorstop-enabled / --doorstop-target-assembly take a path string (github.com/NeighTools/UnityDoorstop README)",
+    "verified: BepInEx v5-lts Entrypoint.cs bepinPath = ParentDirectory(DOORSTOP_INVOKE_DLL_PATH, 2); Paths.cs puts config/plugins/patchers/cache under BepInExRootPath",
+    "verified: TMM DataFolder\\log.txt launch line passes an absolute --doorstop-target-assembly into profiles\\ItemConcepts Test",
+    "verified: r2modman ProfilesModule.updateProfileList reads the profiles root and treats every directory as a profile; inferred: TMM shares this code",
+    "verified: du of Default\\BepInEx: core 2.1M, patchers 9.3M, config 2.2M, cache 124K, plugins 1.8G",
+    "verified: MS Learn 'behind the scenes': the new-file redirect covers only AppData roots (Local, Roaming and their Microsoft subfolders)",
+    "inferred: a doorstop target outside AppData works on this PC (not yet run)"
+   ]
+  },
+  {
+   "name": "B. Test profile inside TMM's profiles folder",
+   "how_it_works": "Make the test profile a TMM profile and launch it with TMM's doorstop arguments. Candidates already exist: 'Revived Test' is a 1.9 GB clone of Default, and 'ItemConcepts Test' and 'Displays Test' also exist.",
+   "pros": [
+    "He can manage the test profile's mods in the TMM GUI.",
+    "It uses exactly the launch path TMM ran on this PC today."
+   ],
+   "cons": [
+    "He can select or launch it from TMM, and TMM can rewrite mods.yml or _state, or update mods, while a run is going.",
+    "It is under %APPDATA%. New folders created from Claude's shell risk the MSIX redirect, so every copy has to run through WMI.",
+    "The Wildborn sessions are actively using ItemConcepts Test (TMM launched it from 6:33 AM to 6:17 PM on Dec 8), so sharing it would collide."
+   ],
+   "evidence": [
+    "verified: TMM profiles: Default 1.9G, Revived Test 1.9G, ItemConcepts Test 298M, Displays Test 115M",
+    "verified: TMM log.txt shows every Dec 8 launch used ItemConcepts Test",
+    "verified: Claude AppxManifest virtualization:FileSystemWriteVirtualization excludes only Office WEF and Claude folders",
+    "inferred: files created deep under an existing real AppData folder go to the real folder (Wildborn bot files under ItemConcepts Test\\BepInEx\\wildborn-bot are visible from outside the package)"
+   ]
+  },
+  {
+   "name": "C. Junction or symlink 'lite' clone of Default (rejected)",
+   "how_it_works": "Point the lab's plugins and patchers at Default's folders with directory junctions, copying only config.",
+   "pros": [
+    "No 1.8 GB copy."
+   ],
+   "cons": [
+    "A TMM update or uninstall in Default changes the lab mid-run, so runs aren't reproducible.",
+    "Mods that write next to their DLLs would write into Default.",
+    "A recursive delete of the lab can follow a junction into Default."
+   ],
+   "evidence": [
+    "inferred: standard NTFS junction behavior applied to Default's 1766 TMM-managed plugin files"
+   ]
+  },
+  {
+   "name": "D. Redirect RoR2 cloud storage to a lab folder and sign in a test profile (recommended)",
+   "how_it_works": "The harness plugin is active only when --runpilot is passed and its BepInEx root is in the lab. In Awake it subscribes to SteamworksClientManager.onLoaded and replaces RoR2Application.cloudStorage with SubFileSystem(PhysicalFileSystem, %USERPROFILE%\\RoR2TestLab\\cloud). SaveSystem.LoadUserProfiles then reads only lab\\cloud\\UserProfiles, which holds two files. One is a copy of his main profile XML with its name changed to 'RunPilot Test' and a new guid, which keeps his unlocks and bindings. The other is config.cfg with user_profile_main <testguid> plus the test settings. LoadUserConfigFile runs after the game-folder 'exec config', so its user_profile_main wins and LogInWithPreviousSessionUser signs in the test profile. SaveSystemSteam writes through each profile's own fileSystem and filePath, so profile saves land in the lab.",
+   "pros": [
+    "His 5 real profiles and UserProfiles/config.cfg in Steam Cloud are never opened for writing, so Steam has nothing to upload.",
+    "Mod saves keyed by profile guid (Faithful ModdedSaves, LobbyVotesSave, ProperSave) go to new test-guid files instead of his.",
+    "Stats and unlocks earned in tests stay in a throwaway profile that a fresh copy resets.",
+    "Mods that read cloudStorage late (RiskUI, ProperSave with UseCloudStorage) follow the redirect."
+   ],
+   "cons": [
+    "Steam achievements are account-wide, so AchievementSystemSteam.AddAchievement and Facepunch Trigger must still be blocked. UserProfile.OnLogin pushes the whole achievementsList.",
+    "Game-folder files are outside cloudStorage: config.cfg (written by SaveArchiveConVars) and RunReports/History (written by MorgueManager) still need blocks.",
+    "A mod that kept the original FileSystem object from before onLoaded would bypass the swap. The write/delete guard on SteamworksRemoteStorageFileSystem covers this.",
+    "If the lab config.cfg is missing, lastReceivedValue stays his main guid, AddMainUser fails and nobody signs in. That fails safe, but the run stalls."
+   ],
+   "evidence": [
+    "verified: RoR2.dll SteamworksClientManager ctor sets RoR2Application.cloudStorage = new SteamworksRemoteStorageFileSystem(); public static event Action onLoaded",
+    "verified: RoR2.dll RoR2Application.InitializeGameRoutine order: Steam client, exec config, LocalUserManager.Init(), PlatformSystems.saveSystem.LoadUserProfiles()",
+    "verified: Player.log (Dec 8): 'Chainloader startup complete' (line 384) comes before Facepunch.Steamworks init (399) and before profile loading (526+)",
+    "verified: RoR2.dll SaveSystem.LoadUserProfiles(): enumerates cloudStorage /UserProfiles (*.xml loaded as profiles, *.cfg passed to Console.LoadUserConfigFile), then raises onAvailableUserProfilesChanged",
+    "verified: RoR2.dll LocalUserManager.LogInWithPreviousSessionUser: uses UserProfileMainConVar.lastReceivedValue when set, otherwise the first loaded profile",
+    "verified: RoR2.dll SaveSystemSteam.WriteToDisk opens fileOutput.fileReference.fileSystem with FileMode.Create",
+    "verified: RoR2.dll UserProfile.OnLogin pushes every achievementsList entry to PlatformSystems.achievementSystem",
+    "verified: ProperSavePlugin.cs reads RoR2Application.cloudStorage in RoR2Application.onLoad; SavesDirectory falls back to persistentDataPath when the folder doesn't exist (github.com/KingEnderBrine/-RoR2-ProperSave)",
+    "verified: the profile XML holds achievementsList, viewedUnlockablesList, stats and loadout",
+    "inferred: no Default mod writes Steam Cloud before onLoaded"
+   ]
+  },
+  {
+   "name": "E. Sign in his main profile with writes blocked (current Wildborn bot)",
+   "how_it_works": "Bot.cs uses Harmony to skip SaveSystem.Save, RunReport.Save, MorgueManager.OnClientGameOverGlobal, Console.SaveArchiveConVars and AchievementSystemSteam.AddAchievement. It then plays as whichever profile signs in automatically, which today is his main profile (user_profile_main).",
+   "pros": [
+    "Already built and proven, and it fails closed: it throws if a patch target is missing.",
+    "Full unlocks without any setup."
+   ],
+   "cons": [
+    "His real profile is live in memory. Any write path not on the deny list (a mod, a new game update) writes his real save, and Steam Cloud uploads it after the game exits.",
+    "Mods write saves keyed to his profile guid in LocalLow (Faithful, LobbyVotesSave, ProperSave), and the bot doesn't hash them.",
+    "start() backs up only Steam remote. config.cfg, RunReports, LocalLow and the registry are never copied."
+   ],
+   "evidence": [
+    "verified: Bot.cs patch list and the '--wildborn-bot' gate in Awake (%USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\mod\\WildbornBot\\Bot.cs)",
+    "verified: wildborn_bot.py saves() hashes remote, Config and RunReports; start() copies only remote",
+    "verified: game Config\\config.cfg user_profile_main = main profile guid",
+    "verified: LocalLow ModdedSaves\\Faithful\\<main guid>.dat, LobbyVotesSave\\<main guid> and ProperSave\\Saves\\*.bin exist; Default contains ProperSave, LobbyVotesSave and Faithful",
+    "verified: Steam Cloud 'will synchronize ... before and after every session' (partner.steamgames.com/doc/features/cloud)",
+    "inferred: the bot signs in his main profile"
+   ]
+  },
+  {
+   "name": "F. Extra in-game profile inside his real Steam Cloud",
+   "how_it_works": "Create a profile from the profile screen or with SaveSystem.CreateProfile(RoR2Application.cloudStorage, name), then select it with user_profile_main.",
+   "pros": [
+    "No redirect code.",
+    "He already has old 'Test', '0' and 'ff' profiles."
+   ],
+   "cons": [
+    "It writes a new file into his Steam Cloud and changes user_profile_main, which SaveArchiveConVars saves, so his next normal launch could open the test profile.",
+    "It adds clutter to his profile picker.",
+    "Achievements are still account-wide."
+   ],
+   "evidence": [
+    "verified: RoR2.dll ProfileMainMenuScreen.OnAddProfilePressed calls saveSystem.CreateProfile(RoR2Application.cloudStorage, text, 0)",
+    "verified: Steam remote UserProfiles holds 5 profiles, including 'Test' (2024)",
+    "verified: RoR2.dll Console.SaveArchiveConVars writes game-folder /Config/config.cfg and the profile-folder config.cfg in cloudStorage"
+   ]
+  },
+  {
+   "name": "G. Launch through Steam via WMI (recommended), not Popen or the exe directly",
+   "how_it_works": "Run steam.exe -applaunch 632360 with the doorstop arguments for the lab preloader, a --runpilot session file, -logFile into the lab run folder, and windowed -screen-* arguments. Start it with Invoke-CimMethod Win32_Process Create, only while Steam is already running. Then find the game PID by the run id in its command line.",
+   "pros": [
+    "Processes created through WMI run outside the Claude MSIX package, so neither Steam nor the game inherits file or registry virtualization.",
+    "It is the same path TMM uses on this PC: the arguments are forwarded to the running Steam.",
+    "A marker in the command line lets the gate, the Mod Watcher and stop() recognize harness runs."
+   ],
+   "cons": [
+    "If Steam isn't running, steam.exe started from Claude's shell would become the main Steam inside the package context. The harness must refuse instead.",
+    "Launching 'Risk of Rain 2.exe' directly fails: RoR2 deletes steam_appid.txt and calls RestartIfNecessary(632360), which relaunches through steam://run without our arguments.",
+    "Steam allows one RoR2 instance, so he can't start his own game while a test runs."
+   ],
+   "evidence": [
+    "verified: TMM log.txt exact command: steam.exe -applaunch 632360 \"--doorstop-enabled\" \"true\" \"--doorstop-target-assembly\" \"<profile>/BepInEx/core/BepInEx.Preloader.dll\"",
+    "verified: r2modman BepInExGameInstructions.ts doorstop v4 arguments; vanilla launches pass --doorstop-enable false",
+    "verified: RoR2.dll SteamworksClientManager ctor deletes steam_appid.txt, then Client.RestartIfNecessary(632360u)",
+    "verified: Steamworks steam_api docs: RestartAppIfNecessary 'runs steam://run/<AppId> so it may not relaunch the exact executable'",
+    "verified: memory note claude-desktop-appdata-virtualization.md: processes started from Claude's shell inherit virtualization; WMI Win32_Process.Create escapes it",
+    "inferred: -logFile and custom flags survive Steam forwarding, since the Wildborn '--wildborn-bot' flag does"
+   ]
+  },
+  {
+   "name": "H. Settings isolation: override in memory, never save, snapshot the registry",
+   "how_it_works": "Test settings come from two places: the lab cloud config.cfg (window_mode Window, resolution 1280x720x60, fps_max 60, volume_master 0), and plugin prefixes on WindowModeConVar/ResolutionConVar.SetString that force the test values. That way his Fullscreen 2560x1440x165 from 'exec config' never applies. Console.SaveArchiveConVars is skipped, so nothing reaches the game-folder or cloud config.cfg. Unity's own HKCU keys (Screenmanager resolution and fullscreen mode, UnitySelectMonitor, Window Position) are exported before the run and compared after. Any difference is restored with reg import run through WMI. -logFile leaves his LocalLow Player.log (which the Mod Watcher reads) untouched. For sound capture, use AkSoundEngine.Suspend(true) with StartOutputCapture instead of turning the volume down.",
+   "pros": [
+    "No lasting change to his window, monitor, volume or graphics.",
+    "Lower GPU load while he works (60 fps cap, small window).",
+    "The registry snapshot catches Unity writes that can't be hooked."
+   ],
+   "cons": [
+    "Unity's exit-time PlayerPrefs writes can't be hooked from RoR2 code, so the harness relies on the restore.",
+    "HKCU writes from Claude's shell are probably virtualized, so the restore has to run through WMI.",
+    "-monitor N saves UnitySelectMonitor, which is not a RoR2 convar, so avoid it unless the restore is wired in."
+   ],
+   "evidence": [
+    "verified: RoR2.dll SettingsConVars: WindowModeConVar 'window_mode' (Fullscreen|Window|FullscreenExclusive), ResolutionConVar 'resolution' WxHxR passed to Screen.SetResolution, FpsMaxConVar 'fps_max', VSyncCountConVar 'vsync_count'",
+    "verified: RoR2.dll Console.SaveArchiveConVars is called by RoR2Application.OnApplicationQuit and UI.SettingsPanelController.OnDisable",
+    "verified: RoR2.dll AudioManager: VolumeConVar 'volume_master' drives RTPC 'Volume_Master'; AudioFocusedOnlyConVar 'audio_focused_only' is Archive",
+    "verified: AK.Wwise.Unity.API.dll AkSoundEngine.Suspend(bool in_bRenderAnyway) and StartOutputCapture(string)",
+    "verified: HKCU\\Software\\Hopoo Games, LLC\\Risk of Rain 2 holds Screenmanager Resolution 2560x1440, Fullscreen mode 1, UnitySelectMonitor 0, Window Position X/Y",
+    "verified: Unity 2021.3 player arguments -screen-width, -screen-height, -screen-fullscreen, -monitor and -logFile (docs.unity3d.com); the page doesn't say whether they persist",
+    "verified: MS Learn flexible virtualization: on Win11 the new virtualization: declarations take precedence; the Claude manifest declares RegistryWriteVirtualization ExcludedKeys",
+    "inferred: Unity writes the Screenmanager keys at exit"
+   ]
+  },
+  {
+   "name": "I. Single player with no lobby",
+   "how_it_works": "Start runs only with transition_command \"gamemode ClassicRun; host 0;\", the same command the title screen's Singleplayer button sends, which sets NetworkServer.dontListen. Never open the Multiplayer menu or quickplay. Assert RoR2Application.isInSinglePlayer after the run starts. Optionally skip SteamworksRichPresenceManager.SetKeyValue so friends don't see run details.",
+   "pros": [
+    "No Steam lobby is created, so nobody can join.",
+    "It matches the Wildborn bot's proven start path."
+   ],
+   "cons": [
+    "Steam itself can't be avoided: RoR2 needs the Steam client for the ownership check, the achievement and cloud APIs, and the 'In-Game' status.",
+    "Steam offline mode or turning off Steam Cloud would change his Steam settings."
+   ],
+   "evidence": [
+    "verified: RoR2.dll TitleMenuController.OnSinglePlayerButtonPressed sends transition_command \"gamemode ClassicRun; host 0;\"",
+    "verified: RoR2.dll NetworkSession.UpdateSteamworksLobbyPersistence returns early when NetworkServer.dontListen",
+    "verified: RoR2.dll LobbyManager.OnMultiplayerMenuEnabled creates a lobby; SteamLobbyFinder quickplay uses host 1",
+    "verified: RoR2.dll RoR2Application.isInSinglePlayer = NetworkServer.active && dontListen && !isInLocalMultiPlayer",
+    "verified: RoR2.dll SteamworksClientManager ctor checks IsSubscribed",
+    "verified: RoR2.dll SteamworksRichPresenceManager.SetKeyValue calls Client.Instance.User.SetRichPresence"
+   ]
+  },
+  {
+   "name": "J. 'Is he playing?' check before launch",
+   "how_it_works": "Refuse with a plain reason if any of these is true: a 'Risk of Rain 2.exe' process exists (read its WMI CommandLine to name the profile); HKCU\\Software\\Valve\\Steam RunningAppID is 632360, or Apps\\632360 has Running or Updating set to 1; steam.exe isn't running; TMM is running and its log.txt has a 'Running command' or install line from the last 10 minutes; or a lab or Wildborn run.json names a live PID. While a test runs, show a toast with a Stop action and stop automatically after a time limit.",
+   "pros": [
+    "RunningAppID covers the gap between Steam starting the game and the process appearing.",
+    "All checks are read-only. Reads from Claude's shell see the real values for keys it never wrote.",
+    "It uses the same WMI command-line read the Mod Watcher already uses."
+   ],
+   "cons": [
+    "It can't see intent: he may be about to play. His consent in chat for each run is still the main gate.",
+    "TMM log heuristics can go stale."
+   ],
+   "evidence": [
+    "verified: HKCU\\Software\\Valve\\Steam RunningAppID is a REG_DWORD (0x0 now); Apps\\632360 has Installed, Updating and Running",
+    "verified: RoR2 Mod Watcher winapi.command_line() reads Win32_Process CommandLine; paths.profile_from_cmdline parses --doorstop-target-assembly",
+    "verified: TMM DataFolder\\log.txt logs every launch command with its time",
+    "verified: wildborn_bot.py own_game() checks the run.json pid",
+    "verified: MCP tools spec: there 'SHOULD always be a human in the loop with the ability to deny tool invocations' (modelcontextprotocol.io 2025-06-18)"
+   ]
+  }
+ ],
+ "recommendation": "Build A + D + G + H + I + J together. Keep the Wildborn bot's core and replace its plumbing.\n1) Consent: launch only when Mentalize asks for that run in chat. The MCP start tool's description says so and the tool requires a confirm argument.\n2) Gate (J): take a lab lock (%USERPROFILE%\\RoR2TestLab\\lock) and respect Wildborn's run.json, because only one RoR2 can run per Steam account.\n3) Baseline (read-only; copy plus SHA-256 into %USERPROFILE%\\RoR2TestLab\\runs\\<id>\\baseline):\n- Steam userdata\\<steamid3>\\632360\\remote\\** and remotecache.vdf\n- In the game folder: Risk of Rain 2_Data\\Config\\{config.cfg, autoexec.cfg} and RunReports\\History\n- In LocalLow\\Hopoo Games, LLC\\Risk of Rain 2: {ProperSave, ModdedSaves, LobbyVotesSave, RebindablesInfo, Player.log, Player-prev.log}\n- reg export of HKCU\\Software\\Hopoo Games, LLC\\Risk of Rain 2\n- the mtime of Steam\\appcache\\stats\\UserGameStats_*_632360.bin\n- the buildid from appmanifest_632360.acf\n4) Lab profile (A):\n- robocopy /MIR TMM profiles\\<source>\\BepInEx\\{core, patchers, plugins, config} into %USERPROFILE%\\RoR2TestLab\\profiles\\<source>-lab\\BepInEx, skipping cache and LogOutput.log. Run it through WMI and refuse while TMM is running.\n- Never use junctions, and never write into TMM folders.\n- Add the RunPilot plugin only here.\n- In the lab config, set ProperSave SavesDirectory to %USERPROFILE%\\RoR2TestLab\\persist (create the folder first).\n- Record the source mods.yml SHA-256 and the plugin versions.\n5) Lab cloud (D): %USERPROFILE%\\RoR2TestLab\\cloud\\UserProfiles\\ holds:\n- <testguid>.xml: his main profile XML copied read-only, with its name changed to \"RunPilot Test\"\n- config.cfg: his cloud config.cfg without its user_profile_main line, followed by: user_profile_main <testguid>; window_mode Window; resolution 1280x720x60; fps_max 60; volume_master 0\n- optionally RiskUI.cfg and the RiskUI\\ folder from his remote, for the same HUD\n6) Launch (G) with Invoke-CimMethod Win32_Process Create:\n\"C:\\Program Files (x86)\\Steam\\steam.exe\" -applaunch 632360 --doorstop-enabled true --doorstop-target-assembly \"%USERPROFILE%\\RoR2TestLab\\profiles\\<source>-lab\\BepInEx\\core\\BepInEx.Preloader.dll\" --runpilot \"%USERPROFILE%\\RoR2TestLab\\runs\\<id>\\session.json\" -logFile \"%USERPROFILE%\\RoR2TestLab\\runs\\<id>\\Player.log\" -screen-fullscreen 0 -screen-width 1280 -screen-height 720\n- Never pass --enableCrossplay or --disableCrossplay (they save egsToggle to PlayerPrefs).\n- Don't use -monitor unless the registry restore is wired in.\n- Find the PID by the run id in the command line and write run.json.\n7) Plugin, failing closed (quit before the title screen if any target is missing or any check fails):\n- Activate only if --runpilot is present AND BepInEx.Paths.BepInExRootPath is under %USERPROFILE%\\RoR2TestLab.\n- In Awake, hook SteamworksClientManager.onLoaded and set RoR2Application.cloudStorage = new SubFileSystem(pfs, pfs.ConvertPathFromInternal(lab cloud)).\n- Harmony guards:\n  - SteamworksRemoteStorageFileSystem.OpenFileImpl (write modes) and DeleteFileImpl: throw\n  - AchievementSystemSteam.AddAchievement, Facepunch Achievements.Trigger(string, bool) and Achievement.Trigger(bool): skip\n  - WeeklyRun.ClientSubmitLeaderboardScore: skip\n  - MorgueManager.OnClientGameOverGlobal: skip\n  - RunReport.Save: return false\n  - Console.SaveArchiveConVars: skip\n  - SaveSystem.Save: allow only when data.fileSystem is the lab FS\n  - WindowModeConVar.SetString and ResolutionConVar.SetString: force the test values\n  - SteamworksRichPresenceManager.SetKeyValue: skip\n- After sign-in, assert that GetFirstLocalUser().userProfile.fileSystem is the lab FS.\n- Start runs only with transition_command \"gamemode ClassicRun; host 0;\" and assert RoR2Application.isInSinglePlayer.\n- Serve the control API on 127.0.0.1 with the token from session.json.\n8) Stop: send the console command quit, wait 30 s, then run taskkill /PID <own pid> /F, using only the PID in run.json.\n9) Verify:\n- Re-hash the baseline set.\n- If the registry changed, reg import the baseline through WMI.\n- Report any other change and ask him. Don't restore Steam remote files automatically: Steam syncs after exit, and a restore can trigger a cloud conflict.\n- Delete only lab files and LocalLow files whose names contain the test guid.\n10) Report: an HTML report built from the lab Player.log and the lab BepInEx\\LogOutput.log, ending with \"Your saves and settings didn't change\" or a list of what changed.\nWildborn bot, keep: the flag gate, the fail-closed patch list, PID ownership, quit-then-kill, the single-player start, the input, screenshot and audio code, and the plain-English verdict.\nWildborn bot, change:\n- ItemConcepts Test and the %APPDATA% paths move to the lab.\n- Popen from Claude's shell is replaced by WMI.\n- The tasklist-only check becomes the full gate.\n- The run signs in the lab test profile instead of his main profile.\n- The remote-only backup becomes the full baseline, including LocalLow and the registry.\n- Calling Screen.SetResolution every 0.1 s becomes a one-time convar override.\n- Add the new guards.\n- The file bridge becomes 127.0.0.1 plus a token, with the file bridge kept as a fallback.",
+ "key_members": [
+  "RoR2.RoR2Application.cloudStorage: public static Zio.FileSystem cloudStorage (field) [verified RoR2.dll]",
+  "RoR2.RoR2Application.fileSystem: public static FileSystem fileSystem { get; private set; } (game Risk of Rain 2_Data folder) [verified]",
+  "RoR2.RoR2Application.isInSinglePlayer: public static bool (NetworkServer.active && dontListen && !isInLocalMultiPlayer) [verified]",
+  "RoR2.RoR2Application.OnApplicationQuit(): private void, calls Console.SaveArchiveConVars, then onShutDown [verified]",
+  "RoR2.SteamworksClientManager.onLoaded: public static event Action (raised right after the ctor sets cloudStorage) [verified]",
+  "RoR2.SaveSystem.LoadUserProfiles(): public override void (cloudStorage /UserProfiles: *.xml loaded as profiles, *.cfg passed to Console.LoadUserConfigFile, then onAvailableUserProfilesChanged) [verified]",
+  "RoR2.SaveSystem.onAvailableUserProfilesChanged: public static event Action; loadedUserProfiles: public readonly Dictionary<string, UserProfile> [verified]",
+  "RoR2.SaveSystem.Save(UserProfile data, bool blocking): public bool [verified]",
+  "RoR2.SaveSystem.RequestSave(UserProfile profile, bool immediate = false): public void (only when profile.canSave) [verified]",
+  "RoR2.SaveSystem.CreateProfile(IFileSystem fileSystem, string name, ulong platformUserID = 0uL): public virtual UserProfile [verified]",
+  "RoR2.SaveSystemSteam.StartSave(UserProfile userProfile, bool blocking): protected override void [verified]",
+  "RoR2.SteamworksRemoteStorageFileSystem.OpenFileImpl(UPath path, FileMode mode, FileAccess access, FileShare share): protected override Stream (writes go to remoteStorage.CreateFile(...).OpenWrite()) [verified]",
+  "RoR2.SteamworksRemoteStorageFileSystem.DeleteFileImpl(UPath path): protected override void [verified]",
+  "RoR2.UserProfile fields: public bool canSave; public string fileName; public IFileSystem fileSystem; public UPath filePath [verified]",
+  "RoR2.UserProfile.AddAchievement(string achievementName, bool isExternal): public void; OnLogin(): public void (pushes all of achievementsList to Steam); OnLogout(): public void (blocking save when canSave) [verified]",
+  "RoR2.AchievementSystemSteam.AddAchievement(string achievementName): public override void, calls Client.Instance.Achievements.Trigger [verified]",
+  "Facepunch.Steamworks.Achievements.Trigger(string identifier, bool apply = true): public bool; Facepunch.Steamworks.Achievement.Trigger(bool apply = true): public bool [verified Facepunch.Steamworks.dll]",
+  "RoR2.WeeklyRun.ClientSubmitLeaderboardScore(RunReport runReport): protected void, called from public override void OnClientGameOver(RunReport) [verified]",
+  "RoR2.MorgueManager.OnClientGameOverGlobal(Run run, RunReport runReport): private static void (prunes RunReports/History past morgue_history_limit 30, then writes) [verified]",
+  "RoR2.RunReport.Save([NotNull] RunReport runReport, [NotNull] string fileName): public static bool [verified]",
+  "RoR2.Console.SaveArchiveConVars(): public void (writes game /Config/config.cfg and <profile dir>/config.cfg in cloudStorage) [verified]",
+  "RoR2.Console.LoadUserConfigFile(string path): public static void (reads cloudStorage, SubmitCmd for each line) [verified]",
+  "RoR2.LocalUserManager nested convar UserProfileMainConVar 'user_profile_main' (Archive): SetString stores lastReceivedValue; LogInWithPreviousSessionUser has no fallback once it is set [verified]",
+  "RoR2.LocalUserManager: public static bool IsUserChangeSafe(); public static void SetLocalUsers(LocalUserInitializationInfo[] initializationInfo); public static void ClearUsers(); public static LocalUser GetFirstLocalUser() [verified]",
+  "RoR2.SteamworksRichPresenceManager.SetKeyValue([NotNull] string key, [CanBeNull] string value): private static void (internal static class) [verified]",
+  "RoR2.SettingsConVars nested private WindowModeConVar 'window_mode', ResolutionConVar 'resolution' (WxHxR), FpsMaxConVar 'fps_max', VSyncCountConVar 'vsync_count': public override void SetString(string newValue) [verified]",
+  "RoR2.AudioManager nested private VolumeConVar 'volume_master' (RTPC Volume_Master) and AudioFocusedOnlyConVar 'audio_focused_only': public override void SetString(string newValue) [verified]",
+  "RoR2.PlatformSystems.Init(): reads --enableCrossplay / --disableCrossplay and saves PlayerPrefs 'egsToggle' [verified]",
+  "Console commands: transition_command \"gamemode ClassicRun; host 0;\" (TitleMenuController single player); 'host <listen>' and 'sv_listen' (RoR2.Networking.NetworkManagerSystem); 'quit' (RoR2Application CCQuit) [verified]",
+  "Zio.FileSystems.SubFileSystem(IFileSystem fileSystem, UPath subPath, bool owned = true): public ctor; Zio.FileSystems.PhysicalFileSystem.ConvertPathFromInternal(string) [verified Zio.dll]",
+  "AkSoundEngine (AK.Wwise.Unity.API.dll): public static AKRESULT SetRTPCValue(string in_pszRtpcName, float in_value); Suspend(bool in_bRenderAnyway); WakeupFromSuspend(); StartOutputCapture(string in_CaptureFileName); StopOutputCapture() [verified]",
+  "BepInEx.Paths.BepInExRootPath (BepInEx 5.4.21): root = ParentDirectory(DOORSTOP_INVOKE_DLL_PATH, 2) [verified from v5-lts source; installed version from LogOutput]",
+  "Doorstop 4 CLI: --doorstop-enabled true --doorstop-target-assembly <absolute path> [verified README; matches the TMM log]",
+  "Unity 2021.3 player arguments: -logFile <path>, -screen-width, -screen-height, -screen-fullscreen 0|1, -monitor N (1-based) [verified docs]",
+  "Registry: HKCU\\Software\\Valve\\Steam RunningAppID (REG_DWORD); HKCU\\Software\\Valve\\Steam\\Apps\\632360 Running/Updating; HKCU\\Software\\Hopoo Games, LLC\\Risk of Rain 2 Screenmanager*/UnitySelectMonitor [verified present]",
+  "WMI Win32_Process.Create(CommandLine) and Win32_Process.CommandLine [verified in use by the Mod Watcher and the compatshield-release skill]"
+ ],
+ "risks": [
+  "Steam achievements are account-wide and he can't undo them. A missed path (a mod calling Facepunch directly, or the OnLogin push) would award real achievements. Guard both the RoR2 and Facepunch Trigger methods, and use the mtime of UserGameStats_*_632360.bin (unchanged since Dec 4 22:30) as a canary.",
+  "A mod that kept the Steam FileSystem object, or wrote cloud files before onLoaded, would bypass the redirect. The OpenFileImpl/DeleteFileImpl throw turns that into a logged error instead of a write.",
+  "Steam Cloud uploads right after the game exits, so a leak reaches the cloud before the verify step runs. Restoring local files afterwards can trigger a Steam sync-conflict prompt, so prevention is the real protection, not the restore.",
+  "Every mod profile shares the game-folder files: config.cfg (archived convars, including user_profile_main) and RunReports\\History (31 files with a limit of 30, so the oldest is deleted on each game over). Both blocks must stay.",
+  "MSIX: the MCP bridge is a child of Claude desktop, so anything it writes to new AppData folders or HKCU is virtualized. Keep bridge state in the lab and run launches, robocopy and reg import through WMI.",
+  "Concurrency: Steam allows one RoR2 per account, and the Wildborn sessions launched ItemConcepts Test all day Dec 8. Without a shared lock, the harness and the Wildborn bot can kill or drive each other's game.",
+  "The RoR2 Mod Watcher starts automatically, attaches to every 'Risk of Rain 2.exe', reads the doorstop path from the command line and shows toasts. Harness runs will create Watcher sessions and alerts unless it skips or labels --runpilot runs (a change to his other tool; needs his OK).",
+  "RoR2 updated Dec 8 (buildid 26929763) and Default has about 190 mods. Patch targets can move with any update, so the fail-closed check must run on every launch, and boot is slow.",
+  "Unity may save the -screen-* or -monitor values and the window position to HKCU at exit. RoR2 re-applies his window_mode and resolution from config.cfg on the next launch, but UnitySelectMonitor would stick.",
+  "Mods that write to LocalLow by profile id (Faithful, LobbyVotesSave) will create test-guid files there. ProperSave falls back to LocalLow if its SavesDirectory folder doesn't exist.",
+  "A hard kill skips OnApplicationQuit, which is good for his files, but it can leave lab files half-written. Re-copy the lab profile if loading fails.",
+  "The 'cheats 1' line in his autoexec gives no protection: CheatsConVar never assigns its value in release builds, and sessionCheatsEnabled has no readers."
+ ],
+ "open_questions": [
+  "Does the onLoaded swap fully isolate the run? Check that LoadUserProfiles lists only the lab profile, that 'RunPilot Test' signs in, and that the Steam remote hashes and remotecache.vdf are unchanged afterwards.",
+  "Do any of the ~190 Default mods touch cloudStorage, Steam remote or achievements before onLoaded, or through Facepunch directly? Look for the guard's thrown errors in the lab LogOutput.log.",
+  "Do -logFile and --runpilot pass through steam -applaunch when steam.exe is started by WMI, with no Steam 'launch with arguments' prompt? Does -logFile stop the LocalLow Player.log -> Player-prev.log rotation?",
+  "After a windowed 1280x720 run, does Unity write the Screenmanager, UnitySelectMonitor or Window Position keys at exit? Does his next normal launch come back fullscreen at 2560x1440, 165 Hz, on the right monitor?",
+  "Does forcing window_mode and resolution in SetString prevent a fullscreen flash while exec config runs?",
+  "Does a copied profile XML (renamed, new guid) load cleanly with all unlocks? Does UserProfile.OnLogin do anything besides the blocked achievement pushes and the Steam avatar load?",
+  "Does Steam's post-session sync change remotecache.vdf even when no cloud file changed? That decides which differences the verify step treats as normal.",
+  "Does UserGameStats_*_632360.bin change every time a Steam achievement or stat is set, so it can serve as an after-run canary?",
+  "How long does the Default lab profile take to reach the title screen on this PC? That sets the start timeout.",
+  "With Suspend(true) and audio_focused_only, does sound stay off when the game window gains focus?",
+  "Does the Mod Watcher attribute a lab-path profile correctly, and does it need to suppress toasts for --runpilot runs?"
+ ],
+ "sources": [
+  "https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes",
+  "https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization",
+  "https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html",
+  "https://partner.steamgames.com/doc/features/cloud",
+  "https://partner.steamgames.com/doc/api/steam_api",
+  "https://github.com/NeighTools/UnityDoorstop",
+  "https://github.com/BepInEx/BepInEx/blob/v5-lts/BepInEx.Preloader/Entrypoint.cs",
+  "https://github.com/BepInEx/BepInEx/blob/v5-lts/BepInEx/Paths.cs",
+  "https://github.com/ebkr/r2modmanPlus/blob/develop/src/r2mm/launching/instructions/instructions/loader/BepInExGameInstructions.ts",
+  "https://github.com/ebkr/r2modmanPlus/blob/develop/src/store/modules/ProfilesModule.ts",
+  "https://github.com/KingEnderBrine/-RoR2-ProperSave/blob/HEAD/ProperSave/ProperSavePlugin.cs",
+  "https://modelcontextprotocol.io/specification/2025-06-18/server/tools",
+  "RoR2.dll (buildid 26929763, Dec 8 2026), one type per decompile: %USERPROFILE%\\AppData\\Local\\Temp\\claude\\s\\567869960821\\scratchpad\\research\\safe-test-runs\\decomp\\ (Console, LocalUserManager, SaveSystem, SaveSystemSteam, UserProfile, RoR2Application, SteamworksClientManager, PlatformSystems, AchievementSystemSteam, MorgueManager, RunReport, WeeklyRun, SettingsConVars, AudioManager, NetworkSession, LobbyManager, Networking.NetworkManagerSystem(+Steam), SteamworksLobbyManager, SteamworksRichPresenceManager, UI.MainMenu.*, AkSoundEngine); Zio.dll SubFileSystem; Facepunch.Steamworks.dll Achievements/Achievement",
+  "Cecil IL scanner (read-only): %USERPROFILE%\\AppData\\Local\\Temp\\claude\\s\\567869960821\\scratchpad\\research\\safe-test-runs\\scan.ps1",
+  "Wildborn bot: %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_bot.py, wildborn_mcp.py in the same folder, %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\mod\\WildbornBot\\Bot.cs, Wildborn TESTING.md",
+  "RoR2 Mod Watcher: %USERPROFILE%\\OneDrive\\Desktop\\RoR2 Mod Watcher\\ror2-mod-watcher\\ror2watch\\{paths.py, winapi.py, watcher.py}",
+  "TMM: %USERPROFILE%\\AppData\\Roaming\\Thunderstore Mod Manager\\DataFolder\\log.txt and profiles\\*\\BepInEx (sizes, BepInEx.cfg, LogOutput.log)",
+  "Game folder: C:\\Program Files (x86)\\Steam\\steamapps\\common\\Risk of Rain 2 (Risk of Rain 2_Data\\Config\\config.cfg, autoexec.cfg, RunReports\\History, doorstop_config.ini, RiskOfWaitingReduxData); steamapps\\appmanifest_632360.acf",
+  "Steam: userdata\\<steamid3>\\632360\\{remote\\UserProfiles, remotecache.vdf}; appcache\\stats\\UserGameStats_*_632360.bin",
+  "%USERPROFILE%\\AppData\\LocalLow\\Hopoo Games, LLC\\Risk of Rain 2 (Player.log startup order; ProperSave, ModdedSaves, LobbyVotesSave)",
+  "Registry: HKCU\\Software\\Hopoo Games, LLC\\Risk of Rain 2; HKCU\\Software\\Valve\\Steam",
+  "C:\\Program Files\\WindowsApps\\Claude_18.35363.2.0_x64__pzs8sxrjxfjjc\\AppxManifest.xml",
+  "%USERPROFILE%\\.claude\\projects\\C--Users-<user>-OneDrive-Desktop-RoR2-Mod-Watcher\\memory\\claude-desktop-appdata-virtualization.md; %USERPROFILE%\\.claude\\skills\\compatshield-release\\SKILL.md"
+ ]
+}

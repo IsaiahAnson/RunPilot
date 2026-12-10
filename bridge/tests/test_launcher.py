@@ -1,0 +1,612 @@
+"""The launcher: preflight, launch, attach, stop and collect (design section 8, plan Task 15), on the fake host
+with the fake game's API on a real 127.0.0.1 port."""
+
+import os
+import socket
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from runpilot import baseline, jsonio, lab, launcher, procs, watch
+from tests import fixtures
+from tests.fake_game import GameError
+from tests.fake_host import (BUILD_ID, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline, mark_members_ok,
+                             profile_dir, set_launch_options, set_manifest)
+
+
+def expected_cmdline(P, run_dir, runpilot=True):
+    prof = profile_dir(P)
+    line = '"%s" -applaunch 632360 --doorstop-enabled true --doorstop-target-assembly "%s"' % (
+        P.steam_exe, prof / "BepInEx" / "core" / "BepInEx.Preloader.dll")
+    if runpilot:
+        line += ' --runpilot "%s"' % (run_dir / "session.json")
+    return line + (' -logFile "%s" -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -silent-crashes'
+                   % (run_dir / "Player.log"))
+
+
+class LaunchTests(HostTestCase):
+    def steam_creates(self):
+        return [c for c in self.fake.created if os.path.normcase(c["argv"][0]) == os.path.normcase(str(self.P.steam_exe))]
+
+    def test_cmdline_exact_and_tokenless(self):
+        handle = self.launch()
+        token = jsonio.read(handle.run_dir / "run.json")["token"]
+        self.assertRegex(token, r"^[A-Za-z0-9_-]{43}$")
+        [steam] = self.steam_creates()
+        self.assertEqual(steam["line"], expected_cmdline(self.P, handle.run_dir))
+        self.assertFalse(steam["hidden"])
+        for created in self.fake.created:
+            self.assertNotIn(token, created["line"])
+        self.assertIsNotNone(handle.keeper.lease_id)
+        self.assertEqual(handle.pid, self.game_pid())
+
+    def test_session_json_per_protocol(self):
+        self.fake.fg_hwnd = 657442
+        handle = self.launch()
+        session = jsonio.read(handle.run_dir / "session.json")
+        run = jsonio.read(handle.run_dir / "run.json")
+        self.assertEqual(session["protocol"], 1)
+        self.assertEqual(session["runId"], handle.run_id)
+        self.assertEqual(session["token"], run["token"])
+        self.assertRegex(session["nonce"], r"^[A-Za-z0-9_-]{22}$")
+        self.assertEqual(session["bepinexRoot"], str(profile_dir(self.P) / "BepInEx"))
+        self.assertEqual(session["runDir"], str(handle.run_dir))
+        self.assertEqual(session["cloudDir"], str(handle.run_dir / "cloud"))
+        self.assertEqual(session["testProfileGuid"], jsonio.read(self.P.lab_root / "cloud-template" / "template.json")["testGuid"])
+        self.assertEqual((session["port"], session["leaseTtlMs"], session["orphanExitMinutes"]), (17630, 5000, 10))
+        self.assertEqual((session["selftest"], session["consoleAllow"]), (False, []))
+        self.assertEqual(session["returnFocusHwnd"], 657442)
+        self.assertEqual(session["window"], {"width": 1280, "height": 720})
+        self.assertEqual(session["expectPlugins"], [{"guid": "com.Mentalize.RunPilot", "version": "0.1.0"}])
+        self.assertEqual(run["expect"], "ours")
+        self.assertEqual(run["reason"], "test")
+        self.assertEqual(run["paths"]["lab_root"], str(self.P.lab_root))
+        self.assertEqual(len(run["doorstopIniSha256"]), 64)
+
+    def test_faildead_cmdline_drops_only_runpilot(self):
+        run_dir = self.P.lab_root / "runs" / "20261209-101500-smoke"
+        argv = launcher.game_argv(self.P, "smoke", run_dir, runpilot=False)
+        import subprocess
+        self.assertEqual(subprocess.list2cmdline(argv), expected_cmdline(self.P, run_dir, runpilot=False))
+        self.assertEqual(subprocess.list2cmdline(launcher.game_argv(self.P, "smoke", run_dir)),
+                         expected_cmdline(self.P, run_dir))
+
+    def test_watch_started_with_run_dir_only(self):
+        handle = self.launch()
+        steam = self.fake.created.index(self.steam_creates()[0])
+        nxt = self.fake.created[steam + 1]
+        self.assertEqual(nxt["argv"], [str(self.P.python_exe), "-B", "-I", str(self.P.repo_root / "bridge" / "rp.py"),
+                                       "watch", "--run-dir", str(handle.run_dir)])
+        self.assertTrue(nxt["hidden"])
+        with mock.patch.dict(os.environ, {"RUNPILOT_LAB": str(self.root / "elsewhere")}):
+            run = watch.Run(str(handle.run_dir), clock=self.clock)
+        self.assertEqual(run.paths, self.P)
+
+    def test_hello_wrong_protocol_refused(self):
+        self.script.hello = {"protocol": 2}
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("protocol", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
+        self.assertEqual(self.api.calls, [])
+
+    def test_listener_pid_mismatch_refuses_token(self):
+        self.script.listener = 999
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("another program holds the API port", str(cm.exception))
+        self.assertEqual(self.api.calls, [])
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
+
+    def test_steam_init_failed_fails_at_once(self):
+        self.script.hello = {"ready": False, "why": "steam init failed"}
+        start = self.clock.time()
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("steam init failed", str(cm.exception))
+        self.assertLess(self.clock.time() - start, 90)
+
+    def test_launch_refuses_crossplay_on(self):
+        self.reg_values = {"egsToggle_h2742141734": {"type": "REG_DWORD", "data": 1}}
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("crossplay (EOS) is on", str(cm.exception))
+        self.assertEqual(self.steam_creates(), [])
+        self.assertIsNone(lab.lock_info(self.P))
+
+    def test_watcher_create_failure_fails_and_holds(self):
+        from tests.fake_host import install_host
+        install_host(self, self.P, self.fake, self.clock, self.script, watcher=False)
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the watcher didn't start", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
+        self.assertIsNone(lab.lock_info(self.P))          # held through the quiet period in-process, then released
+        self.assertGreaterEqual(self.verify.call_count, 2)
+
+
+class PreflightTests(HostTestCase):
+    def test_ready(self):
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
+
+    def test_preflight_refuses_steam_off(self):
+        self.fake.steam = False
+        self.assertIn("Steam isn't running", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_pending_update(self):
+        set_manifest(self.P, state="6")
+        self.assertIn("a game update is pending", launcher.preflight(self.P, "smoke"))
+        set_manifest(self.P, target="1")
+        self.assertIn("a game update is pending", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_launch_options(self):
+        set_launch_options(self.P, "-console")
+        self.assertIn("RoR2 has Steam launch options set", launcher.preflight(self.P, "smoke"))
+        set_launch_options(self.P, "")
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
+
+    def test_preflight_refuses_unchecked_build(self):
+        msg = "the member check hasn't run for build %s; run rp doctor --members" % BUILD_ID
+        os.unlink(self.P.lab_root / "members-ok.json")
+        self.assertIn(msg, launcher.preflight(self.P, "smoke"))
+        mark_members_ok(self.P, build="1")
+        self.assertIn(msg, launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_running_game(self):
+        self.add_game(20, [])
+        self.assertIn("Risk of Rain 2 is already running", launcher.preflight(self.P, "smoke"))
+        self.assertEqual(self.fake.terminated, [])
+
+    def test_preflight_refuses_gui_and_game_crash_handler(self):
+        self.fake.spawn("bepinex_gui.exe", self.root / "gui" / "bepinex_gui.exe")
+        self.assertIn("Risk of Rain 2 is already running", launcher.preflight(self.P, "smoke"))
+
+    def test_crash_handler_elsewhere_is_ignored(self):
+        self.fake.spawn("UnityCrashHandler64.exe", self.root / "other game" / "UnityCrashHandler64.exe")
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
+        self.fake.spawn("UnityCrashHandler64.exe", self.P.game_dir / "UnityCrashHandler64.exe")
+        self.assertIn("Risk of Rain 2 is already running", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_doorstop_drift(self):
+        fixtures.put(self.P.game_dir / "winhttp.dll", b"MZ other doorstop")
+        self.assertIn("the game folder's Doorstop files differ from the profile's", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_full_screen(self):
+        self.fake.notification = 3
+        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_presentation(self):
+        self.fake.notification = 4
+        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+
+    def _front(self, exe):
+        proc = self.fake.spawn(exe, self.root / "apps" / exe)
+        self.fake.fg_hwnd = 0x5150
+        self.fake.hwnd_pid[0x5150] = proc.pid
+
+    def test_preflight_refuses_busy_full_screen_app(self):
+        self.fake.notification = 2
+        self._front("SomeGame.exe")
+        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_busy_with_no_foreground(self):
+        self.fake.notification = 2
+        self.fake.fg_hwnd = 0
+        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_allows_full_screen_claude(self):
+        # The Claude app driving RunPilot, maximized to full screen, also reads as busy (state 2).
+        self.fake.notification = 2
+        self._front("Claude.exe")
+        self.assertNotIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_reports_profile_problems(self):
+        self.profile_problems = ["file changed: BepInEx/plugins/X.dll"]
+        self.assertIn("file changed: BepInEx/plugins/X.dll", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_contaminated_for_l1(self):
+        fixtures.put(profile_dir(self.P) / "runpilot.profile.json",
+                     b'{"name": "smoke", "kind": "mirror", "contaminated": ["ProperSave"]}')
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
+        self.assertIn("profile smoke is contaminated for L1", launcher.preflight(self.P, "smoke", l1=True))
+
+    def test_preflight_refuses_locked_lab(self):
+        with lab.Lock(self.P, "20261209-101500-smoke"):
+            self.assertIn("the lab is locked by run 20261209-101500-smoke", launcher.preflight(self.P, "smoke"))
+
+    def test_preflight_refuses_held_run(self):
+        run_dir = self.new_run()
+        jsonio.write_atomic(run_dir / "held.json", {"leaseId": "l1", "owner": "rp", "steamChanged": ["x"], "since": "t"})
+        self.assertIn("run %s is held for your decision; rp stop %s --yes ends it" % (run_dir.name, run_dir.name),
+                      launcher.preflight(self.P, "smoke"))
+
+    def earlier_run(self, pid=30):
+        run_dir = self.new_run()
+        game = self.add_game(pid, self.ours_args(run_dir))
+        run = jsonio.read(run_dir / "run.json")
+        run.update(pid=pid, pidCreated=game.created, port=self.api.port)
+        jsonio.write_atomic(run_dir / "run.json", run)
+        jsonio.write_atomic(run_dir / "hello.json", {"protocol": 1, "pid": pid, "port": self.api.port, "armed": True})
+        return run_dir, game
+
+    def test_preflight_leaves_live_run_alone(self):
+        run_dir, game = self.earlier_run()
+        with lab.Lock(self.P, run_dir.name):                       # the watcher still holds the lock
+            problems = launcher.preflight(self.P, "smoke")
+        self.assertIn("run %s is live" % run_dir.name, problems)
+        self.assertEqual(self.fake.terminated, [])
+        self.api.token = "t" * 43                                  # lock holder gone, but the API answers
+        self.fake.listener[self.api.port] = game.pid
+        problems = launcher.preflight(self.P, "smoke")
+        self.assertIn("run %s is live" % run_dir.name, problems)
+        self.assertEqual(self.fake.terminated, [])
+
+    def test_preflight_ends_stale_owned_game(self):
+        run_dir, game = self.earlier_run()
+        self.api.stop()                                            # nothing answers on the port
+        problems = launcher.preflight(self.P, "smoke")
+        self.assertEqual(self.fake.terminated, [game.pid])
+        self.assertEqual(self.fake.terminate_expects[0].run_id, run_dir.name)
+        self.assertEqual(self.api.calls, [])
+        # review #5: the ended run is collected (stop.json, save check) before any new baseline, and this
+        # launch waits for the next preflight
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertEqual((stop["exit"], stop["failure"]), ("terminated", "stale game"))
+        self.assertTrue(self.verify.called)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("run %s's game was stale and was ended" % run_dir.name, problems[0])
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [], "the next preflight is clear")
+
+    def test_doctor_never_ends_a_stale_game(self):
+        run_dir, game = self.earlier_run()
+        self.api.stop()
+        self.assertIn("run %s is live" % run_dir.name, launcher.preflight(self.P, "smoke", end_stale=False))
+        self.assertEqual(self.fake.terminated, [])
+
+    def test_stale_rule_refuses_a_mismatched_game(self):
+        run_dir, game = self.earlier_run()
+        self.api.stop()
+        game.created += 1                                          # another start time than run.json's
+        self.assertIn("Risk of Rain 2 is already running", launcher.preflight(self.P, "smoke"))
+        self.assertEqual(self.fake.terminated, [])
+
+
+class AttachStopTests(HostTestCase):
+    def test_attach_rechecks_pid_and_takes_lease(self):
+        handle = self.launch()
+        handle.keeper.stop()
+        calls = len(self.api.calls)
+        real = self.fake.table[handle.pid]
+        self.fake.table[handle.pid] = FakeProc(handle.pid, real.exe, self.root / "other.exe", real.cmdline,
+                                               created=real.created)
+        with self.assertRaises(launcher.LaunchError):
+            launcher.attach(self.P, handle.run_id)
+        self.fake.table[handle.pid] = FakeProc(handle.pid, real.exe, real.image, real.cmdline, created=real.created + 1)
+        with self.assertRaises(launcher.LaunchError):
+            launcher.attach(self.P, handle.run_id)
+        self.assertEqual(len(self.api.calls), calls)
+        self.fake.table[handle.pid] = real
+        again = launcher.attach(self.P, handle.run_id)
+        self.handles.append(again)
+        self.assertIsNotNone(again.keeper.lease_id)
+        self.assertEqual(again.pid, handle.pid)
+        newest = launcher.attach(self.P, lease=False)
+        self.assertEqual((newest.run_id, newest.keeper), (handle.run_id, None))
+
+    def test_stop_quits_and_collects(self):
+        handle = self.launch()
+        result = launcher.stop(self.P, handle)
+        self.assertTrue(self.api.quit_requested)
+        self.assertEqual(result["exit"], {"reason": "quit-requested", "code": 0})
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue((handle.run_dir / "stop.json").exists())
+        self.assertIsNone(lab.lock_info(self.P))
+        # the watcher reads this to tell a game rp stop is ending from a crash (M2 review)
+        self.assertEqual(jsonio.read(handle.run_dir / "stopping.json"), {"by": "rp stop"})
+
+    def change_remote(self):
+        target = self.P.remote_dir / "UserProfiles" / (fixtures.HIS_GUID + ".xml")
+        target.write_bytes(fixtures.HIS_XML + b"<!-- changed -->")
+
+    def test_stop_pauses_on_steam_change(self):
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.api.on_call["time.scale"] = lambda args: {"timeScale": args.get("value")}
+        self.change_remote()
+        result = launcher.stop(self.P, handle)
+        self.assertTrue(result["steam_changed"])
+        self.assertTrue(result["paused"])
+        bodies = [c["body"] for c in self.api.calls if c["path"] == "/v1/call"]
+        self.assertEqual([(b["command"], b["args"]) for b in bodies], [("input.release", {}), ("time.scale", {"value": 0})])
+        self.assertFalse(self.api.quit_requested)
+        self.assertEqual(self.fake.terminated, [])
+        held = jsonio.read(handle.run_dir / "held.json")
+        self.assertEqual(held["leaseId"], handle.keeper.lease_id)
+        self.assertIn("since", held)
+        self.assertIn("run %s is held" % handle.run_id, " ".join(launcher.preflight(self.P, "smoke")))
+        self.assertFalse((handle.run_dir / "stopping.json").exists(), "a held run isn't being ended")
+
+    def test_stop_unpaused_when_time_scale_missing(self):
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.change_remote()
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((bool(result["steam_changed"]), result["paused"]), (True, False))
+
+    def test_stop_holds_when_pausing_fails(self):
+        handle = self.launch()
+
+        def stalled(args):
+            raise GameError("unavailable", 503, "the game is stalled: no frame for over 3 s", retryable=True)
+
+        self.api.on_call["input.release"] = stalled
+        self.api.on_call["time.scale"] = stalled
+        self.change_remote()
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((bool(result["steam_changed"]), result["paused"], result["held"]), (True, False, True))
+        self.assertTrue((handle.run_dir / "held.json").exists())
+        self.assertFalse(self.api.quit_requested)
+        self.assertEqual(self.fake.terminated, [])
+
+    def test_stop_holds_when_the_steam_check_fails(self):
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.api.on_call["time.scale"] = lambda args: {"timeScale": args.get("value")}
+
+        def broken(paths, run_dir):
+            raise PermissionError("remotecache.vdf is being rewritten")
+
+        with mock.patch.object(baseline, "steam_check", broken):
+            result = launcher.stop(self.P, handle)
+        self.assertTrue(result["held"])
+        self.assertIn("remotecache.vdf is being rewritten", result["steam_error"])
+        held = jsonio.read(handle.run_dir / "held.json")
+        self.assertIn("remotecache.vdf is being rewritten", held["steamCheckError"])
+        self.assertFalse(self.api.quit_requested)
+
+    def test_held_run_ends_on_yes(self):
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.change_remote()
+        launcher.stop(self.P, handle)
+        lease_id = jsonio.read(handle.run_dir / "held.json")["leaseId"]
+        self.clock.advance(5)                                       # the watcher renews the held lease meanwhile
+        self.assertTrue(any(c["body"].get("op") == "renew" and c["body"].get("leaseId") == lease_id
+                            for c in self.api.calls if c["path"] == "/v1/lease"))
+        with self.assertRaises(launcher.LaunchError):
+            launcher.attach(self.P, handle.run_id)                 # a held run can't be attached with the lease
+        yes = launcher.attach(self.P, handle.run_id, lease=False)
+        result = launcher.stop(self.P, yes, yes=True)
+        self.assertEqual(result["exit"]["reason"], "quit-requested")
+        self.assertFalse((handle.run_dir / "held.json").exists())
+        self.assertIsNone(lab.lock_info(self.P))
+
+
+    # M2 review (saves-files-4): --yes answers a hold. On a run nobody held it must not skip the Steam check.
+    def test_yes_on_a_run_that_isnt_held_still_checks_steam_first(self):
+        handle = self.launch()
+        handle.close()                                              # the launch's own lease is gone
+        self.change_remote()
+        yes = launcher.attach(self.P, handle.run_id, lease=False)
+        result = launcher.stop(self.P, yes, yes=True)
+        self.assertTrue(result.get("held"), result)
+        self.assertTrue(result["steam_changed"])
+        self.assertFalse(result["paused"], "no lease, so nothing could pause it")
+        self.assertFalse(self.api.quit_requested)
+        self.assertEqual(self.fake.terminated, [])
+        self.assertIsNone(jsonio.read(handle.run_dir / "held.json")["leaseId"])
+        self.clock.advance(5)                                       # the watcher has no lease to renew, and says nothing
+        self.assertNotIn("renew_failed", self.kinds(handle.run_dir))
+        again = launcher.attach(self.P, handle.run_id, lease=False)
+        result = launcher.stop(self.P, again, yes=True)             # now it answers the hold
+        self.assertEqual(result["exit"]["reason"], "quit-requested")
+        self.assertIsNone(lab.lock_info(self.P))
+
+    def test_a_hold_says_when_no_watcher_will_keep_it(self):         # M2 review: protocol-seams-2
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.change_remote()
+        with mock.patch.object(launcher, "_watcher_alive", lambda paths, run_id: False):
+            result = launcher.stop(self.P, handle)
+        self.assertTrue(result["held"])
+        self.assertIs(result["unwatched"], True)
+
+    def test_a_watched_hold_isnt_flagged(self):
+        handle = self.launch()
+        self.api.on_call["input.release"] = lambda args: {}
+        self.change_remote()
+        self.assertIs(launcher.stop(self.P, handle)["unwatched"], False)
+
+    def test_yes_on_a_run_that_isnt_held_quits_when_steam_is_unchanged(self):
+        handle = self.launch()
+        handle.close()
+        yes = launcher.attach(self.P, handle.run_id, lease=False)
+        result = launcher.stop(self.P, yes, yes=True)
+        self.assertEqual(result["exit"]["reason"], "quit-requested")
+        self.assertFalse((handle.run_dir / "held.json").exists())
+
+
+class CollectTests(HostTestCase):
+    def dead_run(self):
+        run_dir = self.new_run()
+        run = jsonio.read(run_dir / "run.json")
+        run.update(pid=4242, pidCreated=filetime(self.clock.time() - 60))
+        jsonio.write_atomic(run_dir / "run.json", run)
+        return run_dir
+
+    def test_stop_when_process_died(self):                  # Review Focus 2
+        run_dir = self.dead_run()
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertEqual(result["exit"], "gone")
+        self.assertTrue(self.verify.called)
+        self.assertEqual(jsonio.read(run_dir / "stop.json")["exit"], "gone")
+
+    # M2 review (saves-files-2 and -3): the save check of a run that ended by itself, and the check after Steam
+    # settled, must reach him.
+    CLEAN = {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
+             "registry": {"changed": [], "added": [], "removed": [], "lastWriteChanged": False,
+                          "unityKeyAppeared": False, "deviceId": "unchanged"}}
+
+    def collected_run(self, **stop):
+        run_dir = self.dead_run()
+        record = {"runId": run_dir.name, "exit": {"reason": "orphan", "code": 0}, "diff": dict(self.CLEAN)}
+        record.update(stop)
+        jsonio.write_atomic(run_dir / "stop.json", record)
+        return run_dir
+
+    def test_ended_report_gives_the_save_check_of_a_run_that_ended_by_itself(self):
+        run_dir = self.collected_run()
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertTrue(ok)
+        self.assertIn("run %s ended: orphan" % run_dir.name, text)
+        self.assertIn(baseline.UNCHANGED, text)
+
+    def test_ended_report_names_a_change_and_isnt_ok(self):
+        run_dir = self.collected_run(exit="gone", failure="the game ended without an exit record (a crash or a kill)",
+                                     diff=dict(self.CLEAN, changed=["cloud/UserProfiles/x.xml"]))
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertFalse(ok)
+        self.assertIn("ended: gone", text)
+        self.assertIn("a crash or a kill", text)
+        self.assertIn("Changed: cloud/UserProfiles/x.xml", text)
+
+    def test_ended_report_shows_a_change_found_after_steam_settled(self):
+        run_dir = self.collected_run(failure="the guard didn't run",
+                                     diffAfterSettle=dict(self.CLEAN, steam=["remote/UserProfiles/x.xml"]))
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertFalse(ok, "the first check was clean, the one after settling wasn't")
+        self.assertIn(baseline.UNCHANGED, text)
+        self.assertIn("After Steam settled", text)
+        self.assertIn("Steam cloud file changed: remote/UserProfiles/x.xml", text)
+
+    def test_ended_report_says_the_settle_check_passed_or_failed(self):
+        run_dir = self.collected_run(failure="the guard didn't run", diffAfterSettle=dict(self.CLEAN))
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertTrue(ok)
+        self.assertIn("After Steam settled: still nothing changed", text)
+        run_dir = self.collected_run(failure="the guard didn't run", diffAfterSettle={"error": "the settle check didn't run: X"})
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertFalse(ok)
+        self.assertIn("the settle check didn't run: X", text)
+
+    def test_ended_report_says_when_the_settle_check_is_still_to_come(self):
+        run_dir = self.collected_run(failure="the guard didn't run")
+        with mock.patch.object(launcher, "_watcher_alive", lambda paths, run_id: True):
+            text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertIn("still to come", text)
+        self.assertFalse(ok, "not proven until the settle check has run")
+        text, ok = launcher.ended_report(self.P, run_dir.name)       # its watcher is gone: the check never ran
+        self.assertIn("never ran", text)
+        self.assertFalse(ok)
+
+    def test_ended_report_without_a_run_id_is_the_newest_collected_run(self):
+        self.assertIsNone(launcher.ended_report(self.P))
+        first = self.collected_run()
+        self.clock.advance(2)
+        second = self.collected_run()
+        self.clock.advance(2)
+        self.dead_run()                                              # newer, but never collected
+        self.assertNotEqual(first.name, second.name)
+        text, _ = launcher.ended_report(self.P)
+        self.assertIn("run %s ended" % second.name, text)
+        self.assertIsNone(launcher.ended_report(self.P, "20200101-000000-none"))
+
+    def test_settle_warning_only_for_a_change_after_settling(self):
+        self.assertIsNone(launcher.settle_warning(self.P))
+        self.collected_run(failure="x", diffAfterSettle=dict(self.CLEAN))
+        self.assertIsNone(launcher.settle_warning(self.P))
+        self.clock.advance(2)
+        run_dir = self.collected_run(failure="x", diffAfterSettle=dict(self.CLEAN, changed=["remote/a"]))
+        warning = launcher.settle_warning(self.P)
+        self.assertIn(run_dir.name, warning)
+        self.assertIn("Changed: remote/a", warning)
+
+    # M2 review (protocol-seams-2): only a live watcher removed held.json, so a hold whose watcher died blocked
+    # every later launch.
+    def test_collect_removes_the_hold_of_a_game_that_is_gone(self):
+        run_dir = self.dead_run()
+        jsonio.write_atomic(run_dir / "held.json", {"leaseId": "L1", "owner": "rp", "steamChanged": ["a"],
+                                                    "since": "2026-12-09T10:00:00-05:00"})
+        self.assertIn("is held for your decision", " ".join(launcher.preflight(self.P, "smoke")))
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertFalse((run_dir / "held.json").exists())
+        self.assertEqual(result["heldWhenEnded"], {"steamChanged": ["a"], "since": "2026-12-09T10:00:00-05:00"})
+        self.assertNotIn("is held for your decision", " ".join(launcher.preflight(self.P, "smoke")))
+
+    def test_ended_names_the_exit(self):                                  # review #9
+        self.assertEqual(str(launcher._Ended({"exit": {"reason": "orphan", "code": 0}})), "the run ended: orphan")
+        self.assertEqual(str(launcher._Ended({"exit": "gone"})), "the run ended: gone")
+        self.assertEqual(str(launcher._Ended({})), "the run ended")
+
+    def test_orphaned_run_is_a_dead_game_with_no_watcher(self):     # review #17
+        run_dir = self.dead_run()
+        self.assertTrue(launcher.orphaned_run(self.P, run_dir.name))
+        jsonio.write_atomic(run_dir / "stop.json", {"exit": "gone"})
+        self.assertFalse(launcher.orphaned_run(self.P, run_dir.name), "a collected run isn't orphaned")
+        self.assertFalse(launcher.orphaned_run(self.P, "20261209-0000-nope"), "no such run")
+
+    def test_collect_reads_exit_json(self):
+        run_dir = self.dead_run()
+        jsonio.write_atomic(run_dir / "exit.json", {"reason": "orphan", "code": 0, "frame": 5, "utc": "x"})
+        self.assertEqual(launcher.collect(self.P, run_dir.name)["exit"], {"reason": "orphan", "code": 0})
+        self.assertEqual(launcher.collect(self.P, run_dir.name, terminated=True)["exit"], "terminated")
+
+    def test_collect_lists_crash_folder(self):
+        run_dir = self.dead_run()
+        created = datetime.fromisoformat(jsonio.read(run_dir / "run.json")["created"]).timestamp()
+        old, new = self.P.crash_dir / "old crash", self.P.crash_dir / "new crash"
+        fixtures.put(old / "error.log", b"old")
+        fixtures.put(new / "error.log", b"new")
+        fixtures.put(new / "crash.dmp", b"MDMP")
+        os.utime(old, (created - 3600, created - 3600))
+        os.utime(new, (created + 30, created + 30))
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertEqual(result["crashes"], ["new crash"])
+        self.assertEqual((run_dir / "crashes" / "new crash" / "error.log").read_bytes(), b"new")
+        self.assertFalse((run_dir / "crashes" / "old crash").exists())
+
+    def test_collect_copies_lab_log_and_reads_steam_log(self):
+        run_dir = self.dead_run()
+        log = profile_dir(self.P) / "BepInEx" / "LogOutput.log"
+        log.write_bytes(b"[Info] this boot\r\n")
+        stamp = (datetime.now() + timedelta(seconds=5)).strftime("%Y-%m-%d %H:%M:%S")
+        with open(self.P.gameprocess_log, "ab") as f:
+            f.write(("[%s] Remove 632360 from running list\r\n" % stamp).encode())
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertEqual((run_dir / "LogOutput.log").read_bytes(), b"[Info] this boot\r\n")
+        self.assertTrue(result["steamRemoved"])
+
+    def test_collect_keeps_changed_run(self):
+        run_dir = self.dead_run()
+        (self.P.game_config_dir / "config.cfg").write_bytes(b"volume_master 1;\r\n")
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertTrue(result["diff"]["changed"])
+        self.assertTrue((run_dir / "keep").exists())
+        start = datetime.now() + timedelta(days=1)
+        for i in range(21):
+            lab.new_run(self.P, "smoke", now=start + timedelta(seconds=i))
+        self.assertTrue(run_dir.exists())
+
+
+class ProcsAdditionsTests(unittest.TestCase):
+    def test_listeners_lists_own_socket(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+            port = s.getsockname()[1]
+            self.assertIn(("127.0.0.1", port), procs.listeners(os.getpid()))
+
+    def test_listeners_include_ipv6(self):
+        with socket.socket(socket.AF_INET6) as s:
+            s.bind(("::1", 0))
+            s.listen()
+            port = s.getsockname()[1]
+            self.assertIn(("::1", port), procs.listeners(os.getpid()))
+
+    def test_foreground_hwnd_is_int(self):
+        self.assertIsInstance(procs.foreground_hwnd(), int)
+
+
+if __name__ == "__main__":
+    unittest.main()

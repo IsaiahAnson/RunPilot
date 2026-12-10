@@ -1,0 +1,315 @@
+{
+ "topic": "Screenshots and frame/video capture of modded RoR2 (Unity 2021.3.45f2, D3D11 11.1, RTX 3060 Ti) on Windows 11, so Claude can see the game through the RunPilot plugin plus MCP bridge",
+ "options": [
+  {
+   "name": "A. In-plugin async GPU capture: CaptureScreenshotIntoRenderTexture, Blit, AsyncGPUReadback, then EncodeArrayToJPG off the main thread (PRIMARY)",
+   "how_it_works": "A CaptureService MonoBehaviour in the plugin queues each request (from the HTTP API or an internal trigger such as Alert).\n1. A coroutine waits for `WaitForEndOfFrame`, then calls `ScreenCapture.CaptureScreenshotIntoRenderTexture(fullRT)`. fullRT is a pooled temp RT sized Screen.width x Screen.height.\n2. `Graphics.Blit(fullRT, outRT, scale, offset)` downscales on the GPU. If the startup self-test says the image is upside down, the same Blit flips it with scale (1,-1) and offset (0,1).\n3. `AsyncGPUReadback.Request(outRT, 0, TextureFormat.RGBA32, cb)` reads the frame back. The callback (main thread, a few frames later) copies `GetData<byte>()` into a pooled byte[].\n4. A worker thread runs `ImageConversion.EncodeArrayToJPG(bytes, GraphicsFormat.R8G8B8A8_UNorm, w, h, 0, q)`.\n5. The reply is image/jpeg plus metadata: frame, unscaled time, scene, run stage, hud flag, size and an optional file path.\n\nVariants on the same pipeline:\n- crop: the region overload of Request on fullRT, at native resolution\n- half or quarter size: GenerateMips on fullRT, then read back mipIndex 1 or 2\n- burst or contact sheet: N small frames tiled into one image\n- flight recorder: 640x360 every 250 ms into a 30 s RAM ring\n- full-res PNG: EncodeArrayToPNG on the worker\n- hud=off: hide the HUD for one frame (see option J)",
+   "pros": [
+    "It sees exactly what Unity renders, whatever the window occlusion, monitor or focus. It also avoids the computer-use gray mask and the WGC border (inferred: no OS capture API is involved).",
+    "Readback has no main-thread stall: \"without any stall (GPU or CPU)\", at the cost of \"a few frames of latency\" (Unity doc, verified). A third-party test of continuous AsyncGPUReadback saw no fps drop (58.01 vs 57.53 baseline), against a 22.89% drop for their earlier approach (dev.to, verified, empty scene).",
+    "Encoding runs off the main thread. EncodeArrayToJPG is documented as thread safe, and the installed DLL binds it with FreeFunction(..., isThreadSafe: true) (verified).",
+    "Small and fast output, measured on this PC with libjpeg-turbo on 5 real 2560x1440 RoR2 frames (verified; a stand-in for Unity's encoder): 1280x720 at q85 takes 4.6 ms and gives 79 KB (105 KB base64); 960x540 at q85 takes 3.5 ms and gives 51 KB. PNG at 1280x720 takes 74-202 ms and gives 0.7-1.1 MB.",
+    "Scaling on the GPU avoids CPU resampling. PIL took 58 ms to resize 2560x1440 to 1280x720 on this CPU (verified measurement).",
+    "Each frame carries game-state metadata. A capture can be triggered by game events (exception, Alert, test assert) with frame accuracy.",
+    "No new dependencies: every Unity member used is in the installed 2021.3.45f2 DLLs (verified)."
+   ],
+   "cons": [
+    "It doesn't work when the main thread is hung, before the plugin loads (preloader or chainloader crash) or when a native crash dialog is up. A fallback outside the game process is still needed (inferred).",
+    "Orientation depends on the platform. Unity closed 'CaptureScreenshotIntoRenderTexture output is flipped' as by design and said to compensate with Graphics.Blit (inferred: search snippet only, the page returned 404). Community code flips the rows after readback (gist, verified). This needs a one-time calibration on RoR2's D3D11.",
+    "The temp RT and the backbuffer may differ in color space, making colors slightly off (inferred). Calibrate against CaptureScreenshotAsTexture.",
+    "The image arrives a few frames after the request (verified doc), so it isn't the exact frame of the call.",
+    "It sees only game pixels: no Steam overlay, OS dialogs or Mod Manager (inferred).",
+    "RT pooling has to handle resolution changes and scene loads. Release RTs in the callback and drop requests with hasError (inferred)."
+   ],
+   "evidence": [
+    "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/ScreenCapture.CaptureScreenshotIntoRenderTexture.html - lets you read pixels with AsyncGPUReadback and use less main-thread time; the example uses WaitForEndOfFrame and an RGBA32 readback (verified)",
+    "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Rendering.AsyncGPUReadback.html - 'a few frames of latency', no GPU/CPU stall (verified)",
+    "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/ImageConversion.EncodeArrayToJPG.html - 'This method is thread safe', default quality 75, no alpha in the output (verified)",
+    "UnityEngine.ImageConversionModule.dll: ImageConversion.EncodeArrayToJPG(Array array, GraphicsFormat format, uint width, uint height, uint rowBytes = 0u, int quality = 75) with [FreeFunction(\"ImageConversionBindings::EncodeArrayToJPG\", true)] (verified)",
+    "UnityEngine.SharedInternalsModule.dll: FreeFunctionAttribute(string name, bool isThreadSafe) (verified)",
+    "https://dev.to/alpenglow/unity-fast-pixel-reading-part-2-asyncgpureadback-4kgn - fps 58.01 with AsyncGPUReadback vs 57.53 baseline vs 44.36 with their earlier approach (verified, third party)",
+    "https://github.com/keijiro/FFmpegOut - Blit with a flip shader (uv.y = 1 - uv.y), a queue of at most 6 AsyncGPUReadback requests, worker threads piping to ffmpeg stdin (verified source)",
+    "https://gist.github.com/unitycoder/9fbd682f7d250c016d6cc0d306290966 - capture into an RT, AsyncGPUReadback RGBA32, rows flipped on the CPU (verified)",
+    "Player.log on this PC: 'Direct3D 11.0 [level 11.1]', 'NVIDIA GeForce RTX 3060 Ti', 'GfxDevice: creating device client; threaded=1' (verified)",
+    "Proxy benchmark script %USERPROFILE%\\AppData\\Local\\Temp\\claude\\s\\567869960821\\scratchpad\\research\\capture\\scripts\\bench_encode.py, i7-10700, PIL 12.1 with libjpeg-turbo (verified measurement)"
+   ]
+  },
+  {
+   "name": "B. In-plugin synchronous capture: CaptureScreenshotAsTexture, ReadPixels, or CaptureScreenshot to a file (Wildborn today); fallback and calibration reference only",
+   "how_it_works": "At WaitForEndOfFrame there are two ways:\n- `Texture2D t = ScreenCapture.CaptureScreenshotAsTexture()`, then `t.EncodeToJPG(q)`, then Destroy(t). ReadPixels into a Texture2D is the same idea.\n- Wildborn's way: `ScreenCapture.CaptureScreenshot(<BepInEx>/wildborn-bot/<name>.png)`, then `WaitForSecondsRealtime(0.5f)`. The MCP server then polls for the file and spawns ffmpeg to make a 960px JPEG.",
+   "pros": [
+    "Simplest code. Unity gets orientation and color right on this path (inferred), so it is the reference for calibrating option A.",
+    "Works even if SystemInfo.supportsAsyncGPUReadback is false (inferred).",
+    "Already proven in this game by Wildborn's shot and Alert steps (verified Bot.cs and the PNGs on disk)."
+   ],
+   "cons": [
+    "ReadPixels 'synchronously downloads GPU data' and won't return until the data is ready, and Unity's encoders are 'not particularly fast' (Unity blog, verified). The game hitches on every shot.",
+    "CaptureScreenshotAsTexture always returns full resolution, so shrinking it means extra work: a CPU resize took 58 ms in the proxy (verified measurement).",
+    "CaptureScreenshot(path) gives no completion signal (the doc is silent; on Android it finishes in the background, verified doc). Wildborn therefore sleeps 0.5 s, polls up to 3 s, then spawns ffmpeg once per look (verified code).",
+    "Proxy: PNG at 2560x1440 takes 346 ms (level 1, 5.5 MB) to 1215 ms (level 6, 3.0 MB) (verified measurement). Wildborn's 2560x1440 PNGs on disk are 3.5-4.0 MB (verified)."
+   ],
+   "evidence": [
+    "https://unity.com/blog/engine-platform/accessing-texture-data-efficiently - ReadPixels is synchronous; the encoders are slow (verified)",
+    "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/ScreenCapture.CaptureScreenshotAsTexture.html - call it once frame rendering has ended, via WaitForEndOfFrame (verified)",
+    "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/ScreenCapture.CaptureScreenshot.html - PNG; relative paths resolve to the exe folder on standalone; on Android it is async with a delayed write (verified)",
+    "%USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\mod\\WildbornBot\\Bot.cs - shot step: CaptureScreenshot then WaitForSecondsRealtime(0.5f); Alert() auto-shots (verified)",
+    "%USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_mcp.py - image() polls up to 3 s for mcp-turn.png, then runs ffmpeg -vf scale=960:-2 -q:v 5 (verified)",
+    "...\\profiles\\ItemConcepts Test\\BepInEx\\wildborn-bot\\: 2560x1440 PNGs at 3.5-4.0 MB, 1280x720 PNGs at 0.9-1.1 MB, mcp-turn.jpg (960x540) at 83.6 KB with the HUD mostly readable (verified)"
+   ]
+  },
+  {
+   "name": "C. Window capture outside the game with WGC via ffmpeg gfxcapture (bridge fallback, clip source)",
+   "how_it_works": "The bridge runs the installed ffmpeg 9.0.1:\n`-f lavfi -i gfxcapture=hwnd=<HWND>:capture_cursor=0:max_framerate=N,hwdownload,format=bgra`\n- One shot: add `-frames:v 1 -c:v mjpeg -q:v 3` and a timeout.\n- Warm mode: one long-lived process writes MJPEG to stdout (`-f image2pipe`) at 1-2 fps, so the latest frame is always ready.\n\nThe HWND comes from the plugin's /status (PID) or from EnumWindows plus GetWindowThreadProcessId in the bridge (pywin32 is installed).",
+   "pros": [
+    "Works when the plugin can't answer: boot, loading screens before the plugin starts, main-thread hangs (inferred).",
+    "Captures the window even behind other windows. The yellow border is off by default: display_border defaults to false, and the source passes it to put_IsBorderRequired (verified).",
+    "Already used for RoR2 clips by Wildborn (verified).",
+    "Nothing to install: this build has gfxcapture, ddagrab, mjpeg and the NVENC/AMF/QSV encoders (verified)."
+   ],
+   "cons": [
+    "Process spawn per shot: a trivial one-frame ffmpeg run from Python took 103-370 ms here (median 178 ms). The first cold runs from Git Bash took 354-3512 ms. WGC session setup comes on top and is unmeasured (verified measurement).",
+    "A minimized (iconic) window has no client area, so no frames (verified source). The ffmpeg docs warn that gfxcapture \"does NOT hold a stable FPS\" and \"a static source may not deliver any frames at all\" (verified). Always use a timeout.",
+    "window_exe picks \"the first matching window\" (verified doc), so target by hwnd instead.",
+    "No game metadata. Shrinking the image happens on the CPU in the filter graph or the bridge (inferred).",
+    "Turning the border off is gated by a capability (IsBorderRequired doc, verified). The ffmpeg source comment says the call \"can return failure but still work\" (verified). Untested on build 26300."
+   ],
+   "evidence": [
+    "https://ffmpeg.org/ffmpeg-filters.html#gfxcapture - outputs d3d11 frames, unstable FPS, first matching window, EOF when the source disappears (verified; filters.texi saved to scratch)",
+    "https://github.com/FFmpeg/FFmpeg/blob/master/libavfilter/vsrc_gfxcapture_winrt.cpp - IsIconic -> 'no client area'; put_IsCursorCaptureEnabled; put_IsBorderRequired(display_border); put_MinUpdateInterval; CreateForWindow/CreateForMonitor (verified source, saved to scratch)",
+    "https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired (verified doc; how unpackaged ffmpeg behaves is inferred)",
+    "https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture - the system draws a yellow border; SystemRelativeTime is QPC (verified)",
+    "Local ffmpeg -filters/-encoders/-devices: gfxcapture options hwnd, window_exe, monitor_idx, capture_cursor (default 1), display_border (default 0), max_framerate (default 60), width/height/resize_mode; h264_nvenc present; no WASAPI device (verified)",
+    "%USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_bot.py clip() - gfxcapture window_exe='Risk of Rain 2.exe', capture_cursor=0, max_framerate=30, setpts=RTCTIME, libx264 ultrafast (verified)"
+   ]
+  },
+  {
+   "name": "D. DXGI Desktop Duplication of the game's monitor (ffmpeg ddagrab or DXcam)",
+   "how_it_works": "Capture the whole monitor the game is on and crop to the window rect.\n- ffmpeg: `-f lavfi -i ddagrab=output_idx=N:framerate=F` (d3d11 frames that can go straight to h264_nvenc)\n- Python: DXcam",
+   "pros": [
+    "Very fast: DXcam's README claims 240+ fps at 1080p (verified README).",
+    "Sees everything on that monitor, including crash dialogs outside the game, the Steam overlay and the Mod Manager (inferred).",
+    "ddagrab is already installed and feeds NVENC without a copy (verified doc example)."
+   ],
+   "cons": [
+    "It captures what is visible on screen, so any window on top of the game hides it (inferred from the API design).",
+    "It also captures his other windows on that monitor, a privacy issue (inferred).",
+    "DXcam and mss are not installed (verified). Which output index matches which of his 3 displays needs checking (inferred)."
+   ],
+   "evidence": [
+    "https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api - per-output desktop image via AcquireNextFrame, B8G8R8A8 (verified)",
+    "ffmpeg filters.texi, ddagrab: 'exclusively returns D3D11 Hardware Frames'; example uses -c:v h264_nvenc (verified)",
+    "https://github.com/ra1nty/DXcam - 240+ fps at 1080p; 239 fps vs 76 for python-mss (verified README)",
+    "Displays on this PC: DISPLAY1 2560x1440 primary at (0,0); DISPLAY2 1920x1080 at (-1920,148); DISPLAY3 1920x1080 at (-3840,531). Names reported: LG ULTRAGEAR, Odyssey G40B, Roku TV (verified; which name is on which DISPLAY is not certain)"
+   ]
+  },
+  {
+   "name": "E. PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT = 2) through pywin32",
+   "how_it_works": "A GDI copy of the game window into a memory bitmap, read with win32gui/win32ui and saved as JPEG with PIL (both installed).",
+   "pros": [
+    "Needs nothing new.",
+    "On this PC it captured an Electron window that was behind other windows (verified memory note)."
+   ],
+   "cons": [
+    "Flag value 2 is undocumented. Results for D3D flip-model swapchains are mixed, and black frames are possible (inferred).",
+    "Slow GDI path. Last resort only (inferred)."
+   ],
+   "evidence": [
+    "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-printwindow - only PW_CLIENTONLY is documented (inferred; not re-fetched this session)",
+    "%USERPROFILE%\\.claude\\projects\\C--Users-<user>-OneDrive-Desktop-RoR2-Mod-Watcher\\memory\\dual-monitor-fullscreen-game.md (verified note)"
+   ]
+  },
+  {
+   "name": "F. ffmpeg gdigrab",
+   "how_it_works": "GDI BitBlt of the desktop, or of a window by its title.",
+   "pros": [
+    "Installed (verified)."
+   ],
+   "cons": [
+    "GDI capture of hardware-accelerated or flip-model windows is often black or stale, it is CPU-bound, and matching by title is fragile (inferred). Skip it."
+   ],
+   "evidence": [
+    "Local ffmpeg -devices lists gdigrab (verified)"
+   ]
+  },
+  {
+   "name": "G. Computer-use screenshots (cua-driver)",
+   "how_it_works": "mcp__computer-use__screenshot of the desktop or one display.",
+   "pros": [
+    "Already available. Fine for UI outside the game (Thunderstore Mod Manager) on a monitor the game isn't using."
+   ],
+   "cons": [
+    "On this PC the cua-driver overlay (Cua.AgentCursorOverlay.default) spans the whole virtual desktop. Unless cua-driver.exe is allowlisted, the privacy mask paints every screenshot solid gray (verified memory note and CLAUDE.md rule).",
+    "While a fullscreen game runs, the primary-monitor screenshot is masked, and clicks and keys are blocked while the game has focus (verified memory note).",
+    "Screenshots are downscaled and not tied to game frames (inferred). Never use this for game frames."
+   ],
+   "evidence": [
+    "...\\memory\\computer-use-gray-screenshots.md (verified)",
+    "...RoR2-Mod-Watcher\\memory\\dual-monitor-fullscreen-game.md (verified)",
+    "%USERPROFILE%\\.claude\\CLAUDE.md 'Computer use' section: include cua-driver.exe in request_access (verified)"
+   ]
+  },
+  {
+   "name": "H. Clips: video plus game-only audio (keep Wildborn's design, tighten it)",
+   "how_it_works": "Video: ffmpeg gfxcapture by hwnd at 30 fps with setpts=RTCTIME, encoded with h264_nvenc straight from the d3d11 frames (libx264 ultrafast as a fallback).\n\nAudio: the plugin calls `AkSoundEngine.Suspend(true)`, which keeps Wwise rendering but silent, then `StartOutputCapture(<file>.wav)`. It adds `AddOutputCaptureMarker(\"start\")` and reports the start time in UTC and QPC. At the end it calls `StopOutputCapture()` and `WakeupFromSuspend()`.\n\nThe bridge muxes with the measured offset (Wildborn's ffprobe start_time vs soundStart), then returns:\n- the mp4 path, for the user\n- a keyframe contact sheet (`fps=2,scale=640:-2,tile=3x3`) and loudness numbers, for Claude\n\nOptional: a frame-perfect silent mode that sets `Time.captureDeltaTime` and pipes readback frames to ffmpeg (FFmpegOut pattern).",
+   "pros": [
+    "Records only game audio, even while muted, and isn't affected by the Windows mixer or his other audio (verified: Wildborn's approach and the Wwise API).",
+    "Proven end to end in Wildborn commit b7ba6b2 (verified).",
+    "NVENC moves encoding off the CPU (encoder present, verified; impact on the game inferred)."
+   ],
+   "cons": [
+    "Wwise output capture runs in real time only, so captureDeltaTime or slow-motion recordings lose audio sync (inferred from an Audiokinetic Q&A snippet).",
+    "This ffmpeg has no WASAPI input (verified). System loopback would record all his audio, a privacy risk (inferred).",
+    "Claude can't watch video. It needs stills and numbers (inferred; MCP has image and audio content types, verified spec).",
+    "audio_focused_only (Wildborn's mute) is an Archive|Engine convar, so it persists unless SaveArchiveConVars stays blocked (verified). The focus handler calls ActivateAudio, which only acts when AkWwiseInitializationSettings.SuspendAudioDuringFocusLoss is set (verified)."
+   ],
+   "evidence": [
+    "AK.Wwise.Unity.API.dll: AkSoundEngine.StartOutputCapture(string in_CaptureFileName), StopOutputCapture(), AddOutputCaptureMarker(string in_MarkerText), Suspend(bool in_bRenderAnyway), WakeupFromSuspend() (verified)",
+    "AK.Wwise.Unity.MonoBehaviour.dll: AkSoundEngineController.ActivateAudio(bool activate, bool renderAnyway = false) -> WakeupFromSuspend()/Suspend(renderAnyway), then RenderAudio(); gated by SuspendAudioDuringFocusLoss (verified)",
+    "RoR2.dll: AudioManager+AudioFocusedOnlyConVar('audio_focused_only', Archive|Engine) calls ActivateAudio(!(unfocused && enabled), true) on focus change (verified)",
+    "https://www.audiokinetic.com/qa/142/capturing-audio-output-from-wwise - StartOutputCapture writes a WAV of the master output (inferred, search snippet)",
+    "https://www.audiokinetic.com/qa/2254/how-can-we-capturing-audio-in-a-different-rate-than-real-time - capture is real time only (inferred, search snippet)",
+    "UnityEngine.CoreModule.dll: Time.captureDeltaTime (float), Time.captureFramerate (int) (verified)",
+    "Bot.cs sound step: WakeupFromSuspend(); Suspend(true); StartOutputCapture(name.wav), records soundStart as a unix time (verified)"
+   ]
+  },
+  {
+   "name": "I. Window size and monitor: Unity command-line args alone vs enforcing them in the plugin after RoR2 loads its config",
+   "how_it_works": "Args alone: add `-monitor N -screen-fullscreen 0 -screen-width 1280 -screen-height 720` (or `-popupwindow`, or `-window-mode borderless`) to the doorstop launch line.\n\nEnforced (recommended): a postfix on RoR2.Console.RunConfigsAfterLoad, or the first main-menu frame, does:\n1. `Screen.SetResolution(W, H, FullScreenMode.Windowed)`\n2. `Screen.GetDisplayLayout(list)`, then pick the DisplayInfo whose name contains 'Odyssey', or a configured index\n3. `Screen.MoveMainWindowTo(display, pos)`\n4. Keep a light guard that re-applies only when the mode or size drifts. Wildborn re-applies every 0.1 s.",
+   "pros": [
+    "The args are documented in Unity 2021.3 and set the first frames, which avoids a flash on his main monitor (verified doc).",
+    "-monitor has no matching RoR2 convar, so it probably survives (inferred).",
+    "Enforcing after config load beats config.cfg and every profile .cfg, given the verified call order (inferred).",
+    "MoveMainWindowTo picks the monitor by name and is async: 'can take multiple frames' (verified doc)."
+   ],
+   "cons": [
+    "RoR2 overrides the size and mode args within seconds:\n- Console.AwakeCoroutine waits for MPEventSystemManager, then LoadStartupConfigs runs 'exec config'.\n- His config.cfg has 'window_mode Fullscreen;' and 'resolution 2560x1440x165;'.\n- SaveSystem.LoadUserProfiles runs every cloud .cfg again.\n- RunConfigsAfterLoad then runs autoexec.\n(all verified)",
+    "RoR2 has no +convar launch args: SetupSystemConsole only handles -console and -console_detach (verified).",
+    "Persistence: the GetString of WindowModeConVar and ResolutionConVar reads the live Screen state. Any SaveArchiveConVars call (on quit, or from the settings panel) would write Windowed 1280x720 into both config.cfg copies, the game folder and Steam cloud (verified). Blocking the save is mandatory.",
+    "Unity's own registry values (the Screenmanager* entries and UnitySelectMonitor) may record the new size and monitor (inferred), which could move his next normal launch.",
+    "Unity's -monitor index may not match the Windows DISPLAY numbers (inferred)."
+   ],
+   "evidence": [
+    "https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html - -monitor N (1-based), -screen-fullscreen, -screen-width/-height, -window-mode exclusive|borderless, -popupwindow (verified)",
+    "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Screen.MoveMainWindowTo.html - position is relative to the display's top-left; async; snaps and resizes in fullscreen (verified)",
+    "RoR2.dll: RoR2.Console.LoadStartupConfigs() -> SubmitCmd(null, \"exec config\"); [InitDuringStartupPhase(GameInitPhase.PostProgressBar, 999)] RunConfigsAfterLoad() -> \"exec autoexec\" (verified)",
+    "RoR2.dll: SettingsConVars+WindowModeConVar('window_mode', Archive|Engine) and +ResolutionConVar('resolution', Archive|Engine) -> Screen.SetResolution(w, h, Screen.fullScreenMode, hz) (verified)",
+    "RoR2.dll: RoR2Application.OnApplicationQuit() -> Console.instance.SaveArchiveConVars(); SaveSystem.LoadUserProfiles() -> Console.LoadUserConfigFile(path) for each cloud .cfg (verified)",
+    "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Risk of Rain 2\\Risk of Rain 2_Data\\Config\\config.cfg - window_mode Fullscreen; resolution 2560x1440x165; hud_scale 75; audio_focused_only 0; identical to Steam userdata ...\\remote\\UserProfiles\\config.cfg (verified)",
+    "HKCU\\Software\\Hopoo Games, LLC\\Risk of Rain 2 - Screenmanager Fullscreen mode, Resolution Width/Height, Resolution Window Width/Height, Window Position X/Y, UnitySelectMonitor (verified values present)",
+    "Bot.cs Serve loop: if (Screen.fullScreenMode != Windowed || Screen.width != 1280) Screen.SetResolution(1280, 720, FullScreenMode.Windowed), every 0.1 s (verified)"
+   ]
+  },
+  {
+   "name": "J. HUD on/off for captures",
+   "how_it_works": "With hud=off, for exactly one frame:\n- set `Canvas.enabled = false` on `hud.mainContainer` for each HUD in HUD.readOnlyInstanceList\n- set `hud.combatHealthBarViewer.enabled = false`\n- `SetActive(false)` on each PingIndicator in `PingIndicator.instancesList`\n- optionally clear the DamageNumberManager particles\nThen capture at WaitForEndOfFrame and restore. This is PhotoMode's method.\n\nAlternative: a handler on `HUD.shouldHudDisplay` that sets shouldDisplay=false. HUD applies it through DelayedUpdateHudVisibility at the end of the frame, so it costs one extra frame.\n\nAvoid the hud_enable, enable_damage_numbers and exp_and_money_effects convars, because they are Archive and persist.",
+   "pros": [
+    "Doesn't persist and can be undone at once. PhotoMode uses this method in RoR2 (verified source).",
+    "The HUD is a ScreenSpaceCamera canvas drawn by uiCam (verified), so the scene pixels underneath stay untouched."
+   ],
+   "cons": [
+    "Overlay canvases from mods in his 190-mod Default profile, world-space prompts and sprint particles may still show (inferred). Extending hud=none to all root canvases is untested.",
+    "The HUD blinks off for one frame on screen (inferred)."
+   ],
+   "evidence": [
+    "https://github.com/RiskOfResources/photomode - PhotoModeController: mainContainer Canvas off, combatHealthBarViewer off, PingIndicator SetActive(false), DamageNumberManager ps.Clear, enableDamageNumbers/cvExpAndMoneyEffects SetBool and restore (verified source)",
+    "RoR2.dll: RoR2.UI.HUD.shouldHudDisplay, cvHudEnable('hud_enable', Archive), mainContainer, mainUIPanel, combatHealthBarViewer, readOnlyInstanceList; Update -> DelayedUpdateHudVisibility (WaitForEndOfFrame) -> mainUIPanel.SetActive(cvHudEnable.value && shouldDisplay); OnUICameraPreRender sets canvas.worldCamera = uiCamera.camera (verified)"
+   ]
+  }
+ ],
+ "recommendation": "Make capture part of the RunPilot plugin (option A), with an ffmpeg WGC path in the bridge as the fallback (option C).\n\n1) Plugin CaptureService\n- Pipeline: WaitForEndOfFrame, then ScreenCapture.CaptureScreenshotIntoRenderTexture(fullRT). Then Graphics.Blit into a pooled outRT; it also flips the image if the startup self-test says to. Then AsyncGPUReadback.Request(outRT, 0, RGBA32, cb). The callback copies GetData<byte>() into a pooled buffer. A worker thread runs EncodeArrayToJPG(q=80). The reply is HTTP image/jpeg plus a JSON header.\n- Sizes:\n  - s = 960x540 (700 tokens)\n  - m = 1280x720, the default (1196 tokens, about 58-79 KB, about 4.6 ms encode in the proxy). Inside a 1280x720 window, m is native, so no scaling is needed.\n  - l = 1920x1080 (2691 tokens)\n- crop=x,y,w,h: reads a region at native resolution, for small text and item stacks. Example: 896x504 costs 576 tokens.\n- png=1: saves a full-res PNG on the worker and returns only its path.\n- hud=off: hides the HUD for one frame using PhotoMode's method, never through hud_enable.\n- burst or sheet: N frames tiled into one image. A 3x3 sheet of 640x360 frames costs 2691 tokens.\n- Flight recorder: a 640x360 q75 frame every 250 ms, kept in a 30 s RAM ring (about 2-3 MB). It is dumped to disk and returned as a sheet when Alert(), an unhandled exception or a test assert fires.\n- If SystemInfo.supportsAsyncGPUReadback is false, fall back to CaptureScreenshotAsTexture plus EncodeToJPG inside the plugin and accept the hitch.\n- Expected cost per look: 2-3 frames of latency plus about 5 ms of worker encode, with no main-thread stall (inferred). Wildborn today takes about 0.7-4 s: a 0.5 s wait, a poll of up to 3 s, then an ffmpeg spawn of 0.1-3.5 s measured.\n\n2) Bridge fallback\nUse it when /health or a capture gets no answer within about 1.5 s, or before the plugin is up.\n- First: ffmpeg gfxcapture=hwnd=<plugin-reported HWND>:capture_cursor=0, one MJPEG frame, 3 s timeout.\n- If the window is gone or iconic: ddagrab of the game's monitor, cropped to the last known window rect.\n- Last resort: PrintWindow flag 2.\n- Never use computer-use for game frames.\n\n3) MCP\nReturn image content (JPEG) plus a text or structuredContent block with frame, scene, stage, time, hud, size and the on-disk path. Keep each call under about 10k image tokens; MAX_MCP_OUTPUT_TOKENS defaults to 25k and image results count against it.\n\n4) Clips\nKeep Wildborn's gfxcapture plus Wwise StartOutputCapture design, with these changes:\n- target the window by hwnd, not window_exe\n- encode with h264_nvenc\n- add AddOutputCaptureMarker and a start timestamp reported by the plugin\n- cap clips at about 30 s\n- return the mp4 path, a keyframe contact sheet and loudness numbers\n\n5) Window and persistence\n- Launch with `-monitor N -screen-fullscreen 0 -screen-width 1280 -screen-height 720` only to avoid a first-frame flash.\n- Enforce the window after RunConfigsAfterLoad: SetResolution(1280, 720, Windowed), then MoveMainWindowTo the DisplayInfo named Odyssey.\n- Keep Wildborn's Harmony blocks: Console.SaveArchiveConVars, SaveSystem.Save, RunReport.Save, MorgueManager.OnClientGameOverGlobal and AchievementSystemSteam.AddAchievement.\n- The bridge snapshots and restores the Screenmanager* and UnitySelectMonitor registry values. It also re-checks md5s of config.cfg (game folder and Steam cloud), RunReports and userdata after each session. Restoring the registry writes to his registry, so flag that to him as a design decision.\n- Keep the game window restored behind other windows (Wildborn's to_back), never minimized.\n\n6) First in-game step\nRun a capture self-test to settle flip, color, latency, ms cost, fps impact and what still shows with hud=off. Record the answers in the RunPilot skill's Gotchas.\n\nWhat to keep from Wildborn:\n- the opt-in launch flag\n- the save, report, morgue and achievement blocks\n- the Alert auto-shots\n- the 1280x720 windowed default\n- to_back\n- the md5 snapshot\n- the clip pipeline and its sync method\n- returning base64 JPEG as MCP image content\n\nWhat to replace:\n- synchronous PNG on the main thread, the 0.5 s sleep and the file polling\n- the ffmpeg spawn per look\n- file-based IPC\n- window_exe matching\n- CPU libx264\n- the 0.1 s resolution polling (make it event-driven, keeping a cheap guard)",
+ "key_members": [
+  "UnityEngine.ScreenCaptureModule.dll: public static extern void ScreenCapture.CaptureScreenshotIntoRenderTexture(RenderTexture renderTexture) (verified)",
+  "UnityEngine.ScreenCaptureModule.dll: public static Texture2D ScreenCapture.CaptureScreenshotAsTexture() / (int superSize) (verified)",
+  "UnityEngine.ScreenCaptureModule.dll: public static void ScreenCapture.CaptureScreenshot(string filename) / (string filename, int superSize) (verified)",
+  "UnityEngine.CoreModule.dll: AsyncGPUReadback.Request(Texture src, int mipIndex, TextureFormat dstFormat, Action<AsyncGPUReadbackRequest> callback = null) (verified)",
+  "UnityEngine.CoreModule.dll: AsyncGPUReadback.Request(Texture src, int mipIndex, int x, int width, int y, int height, int z, int depth, TextureFormat dstFormat, Action<AsyncGPUReadbackRequest> callback) - region readback for crops (verified)",
+  "UnityEngine.CoreModule.dll: AsyncGPUReadbackRequest.done / hasError / width / height / GetData<T>(int layer = 0) / WaitForCompletion() (verified)",
+  "UnityEngine.ImageConversionModule.dll: public static extern byte[] ImageConversion.EncodeArrayToJPG(Array array, GraphicsFormat format, uint width, uint height, uint rowBytes = 0u, int quality = 75) [thread safe] (verified)",
+  "UnityEngine.ImageConversionModule.dll: ImageConversion.EncodeArrayToPNG(Array array, GraphicsFormat format, uint width, uint height, uint rowBytes = 0u) [thread safe] (verified)",
+  "UnityEngine.ImageConversionModule.dll: public static byte[] ImageConversion.EncodeToJPG(this Texture2D tex, int quality) (verified)",
+  "UnityEngine.CoreModule.dll: Graphics.Blit(Texture source, RenderTexture dest, Vector2 scale, Vector2 offset) - scale (1,-1) and offset (0,1) flips (signature verified, flip semantics inferred)",
+  "UnityEngine.CoreModule.dll: RenderTexture.GetTemporary(int width, int height, int depthBuffer, RenderTextureFormat format); RenderTexture.ReleaseTemporary(RenderTexture temp); useMipMap; autoGenerateMips; GenerateMips() (verified)",
+  "UnityEngine.CoreModule.dll: Texture2D.ReadPixels(Rect source, int destX, int destY, bool recalculateMipMaps = true) (verified)",
+  "UnityEngine.CoreModule.dll: SystemInfo.supportsAsyncGPUReadback, SystemInfo.graphicsUVStartsAtTop, SystemInfo.graphicsDeviceType (verified)",
+  "UnityEngine.CoreModule.dll: Screen.SetResolution(int width, int height, FullScreenMode fullscreenMode[, int preferredRefreshRate]); Screen.GetDisplayLayout(List<DisplayInfo>); AsyncOperation Screen.MoveMainWindowTo(in DisplayInfo display, Vector2Int position); Screen.mainWindowDisplayInfo; Screen.mainWindowPosition; DisplayInfo.name/width/height/workArea (verified)",
+  "UnityEngine.CoreModule.dll: Application.runInBackground; Time.captureDeltaTime (float); Time.captureFramerate (int); WaitForEndOfFrame (verified)",
+  "RoR2.dll: public void RoR2.Console.SaveArchiveConVars() - writes /Config/config.cfg and the cloud UserProfiles config.cfg; called from RoR2Application.OnApplicationQuit() and SettingsPanelController (verified)",
+  "RoR2.dll: RoR2.Console.LoadStartupConfigs() -> SubmitCmd(null, \"exec config\"); [InitDuringStartupPhase(GameInitPhase.PostProgressBar, 999)] static RunConfigsAfterLoad() -> \"exec autoexec\"; public void SubmitCmd(NetworkUser sender, string cmd, bool recordSubmit = false); public static void LoadUserConfigFile(string path) (verified)",
+  "RoR2.dll: RoR2.SettingsConVars+WindowModeConVar 'window_mode' and +ResolutionConVar 'resolution', both ConVarFlags.Archive|Engine; GetString reads the live Screen state (verified)",
+  "RoR2.dll: RoR2.UI.HUD - public delegate void ShouldHudDisplayDelegate(HUD hud, ref bool shouldDisplay); public static event ShouldHudDisplayDelegate shouldHudDisplay; public static readonly BoolConVar cvHudEnable ('hud_enable', Archive); public GameObject mainContainer; public GameObject mainUIPanel; public CombatHealthBarViewer combatHealthBarViewer; public static readonly ReadOnlyCollection<HUD> readOnlyInstanceList (verified)",
+  "RoR2.dll: RoR2.CameraRigController - public Camera sceneCam; public Camera uiCam; public HUD hud {get;}; public bool isCutscene; public ParticleSystem sprintingParticleSystem; public static readonly ReadOnlyCollection<CameraRigController> readOnlyInstancesList (verified)",
+  "RoR2.dll: SettingsConVars.enableDamageNumbers (public static BoolConVar, 'enable_damage_numbers', Archive); SettingsConVars.cvExpAndMoneyEffects (public static readonly BoolConVar, Archive); BoolConVar.SetBool(bool); RoR2.UI.PingIndicator.instancesList (public static List<PingIndicator>); DamageNumberManager.instance (verified)",
+  "RoR2.dll: RoR2.UI.HUDScaleController+HUDScaleConVar 'hud_scale' (Archive, default '100'; his config has 75); SettingsConVars+FpsMaxConVar 'fps_max' (Archive) (verified)",
+  "RoR2.dll: RoR2.AudioManager+AudioFocusedOnlyConVar 'audio_focused_only' (Archive|Engine) -> AkSoundEngineController.ActivateAudio(activate, renderAnyway: true) via reflection (verified)",
+  "RoR2.dll: RoR2.Networking.NetworkManagerSystem.Init(NetworkManagerConfiguration) sets base.runInBackground; com.unity.multiplayer-hlapi.Runtime.dll NetworkManager sets Application.runInBackground = true in StartServer/UseExternalClient when m_RunInBackground (verified)",
+  "AK.Wwise.Unity.API.dll: AKRESULT AkSoundEngine.StartOutputCapture(string in_CaptureFileName); StopOutputCapture(); AddOutputCaptureMarker(string in_MarkerText); Suspend(bool in_bRenderAnyway); WakeupFromSuspend() (verified)",
+  "AK.Wwise.Unity.MonoBehaviour.dll: private void AkSoundEngineController.ActivateAudio(bool activate, bool renderAnyway = false), gated by AkWwiseInitializationSettings.Instance.SuspendAudioDuringFocusLoss (verified)",
+  "ffmpeg 9.0.1 (gyan full): gfxcapture options hwnd, window_exe, monitor_idx, capture_cursor (default 1), capture_border, display_border (default 0), max_framerate (default 60), width/height/resize_mode/scale_mode/output_fmt; ddagrab; encoders h264_nvenc, hevc_nvenc, av1_nvenc, mjpeg; no WASAPI input device (verified on this PC)",
+  "user32 via pywin32 (installed): EnumWindows, GetWindowThreadProcessId, IsIconic, ShowWindow(hwnd, 6 then 4), SetWindowPos(HWND_BOTTOM) - Wildborn to_back; PrintWindow(hwnd, hdc, 2) as last resort (Wildborn usage verified; PrintWindow flag inferred)",
+  "MCP tool result content: {type:'image', data:<base64>, mimeType:'image/jpeg'}, plus text and structuredContent (verified spec)"
+ ],
+ "risks": [
+  "Settings leaking into his real config. window_mode and resolution GetString read the live Screen state, and SaveArchiveConVars runs on quit and from the settings panel. It writes both the game-folder and the Steam-cloud config.cfg (verified). Keep Wildborn's SaveArchiveConVars block for every harness session, or his next normal launch comes up windowed at 1280x720 and the change syncs to the cloud.",
+  "Unity's own registry values (the Screenmanager* entries and UnitySelectMonitor under HKCU\\Software\\Hopoo Games, LLC\\Risk of Rain 2) may record the agent's window, size and monitor (inferred). RoR2 has no convar for the monitor, so the game could open on the Odyssey next time. The bridge should snapshot and restore those values, and that writes to his registry: flag it to him.",
+  "hud_enable, enable_damage_numbers, exp_and_money_effects, hud_scale and audio_focused_only are all Archive convars (verified). Toggling them persists unless saves stay blocked. Prefer the Canvas/event HUD method and direct Wwise calls.",
+  "In-process capture can't see hangs, boot failures or native crash dialogs, so the bridge needs a timeout plus the gfxcapture fallback (inferred).",
+  "Wrong orientation or color on the async path (Unity issue, by design; gist flips rows). Without a calibration test, Claude may reason about an upside-down or tinted frame (inferred).",
+  "gfxcapture with window_exe can grab the wrong window, for example a second RoR2 instance or the crash handler. A minimized window gives no frames (verified source and doc). Always target by hwnd and keep the window restored.",
+  "Privacy. ddagrab and computer-use capture his other windows on that monitor, and WASAPI system loopback would record his music and voice chat (inferred). Prefer in-process and per-window paths, and keep captures local under the profile's BepInEx folder.",
+  "Context and token budget. Image results count against MAX_MCP_OUTPUT_TOKENS (25k default) (verified). Bursts and full-res images can crowd out the conversation, so default to 1280x720 and crops.",
+  "Main-thread hitches if anyone falls back to PNG or synchronous encoding at 2560x1440: 346-1215 ms in the proxy (verified measurement). Keep PNG opt-in and run it on the worker.",
+  "Mod interference in the 190-mod Default profile. Other HUD and overlay mods, or mods hooking HUD.shouldHudDisplay, may survive hud=off or fight the toggle (inferred).",
+  "NVENC may be shared with a Parsec host session; a Parsec Virtual Display Adapter is installed (inferred). If h264_nvenc fails to open, fall back to libx264 ultrafast.",
+  "Wwise capture needs a writable path and runs in real time only. If SuspendAudioDuringFocusLoss is off, audio_focused_only does nothing, so mute with Suspend(true) directly (verified gate; real-time-only behavior inferred)."
+ ],
+ "open_questions": [
+  "Is the image from CaptureScreenshotIntoRenderTexture, then Blit, then AsyncGPUReadback, then EncodeArrayToJPG upside down on RoR2's D3D11? Which Blit scale and offset fixes it? Does SystemInfo.graphicsUVStartsAtTop predict it?",
+  "Do colors on the async path match CaptureScreenshotAsTexture (sRGB vs linear RenderTexture)?",
+  "Is SystemInfo.supportsAsyncGPUReadback true in RoR2? How many frames of latency, and how many main-thread ms per capture, at 1280x720 windowed and at 2560x1440? What is the fps impact of the 4 fps flight recorder?",
+  "How fast is Unity's EncodeArrayToJPG compared with the libjpeg-turbo proxy (4.6 ms at 1280x720 q85)?",
+  "Does capture work during scene loads, the loading screen, the pause menu (timeScale 0) and the end-of-run screen?",
+  "Does -monitor N survive RoR2's exec config? Which index and DisplayInfo.name does the Odyssey G40B get in GetDisplayLayout? Does MoveMainWindowTo work on RoR2's window after the window_mode changes?",
+  "Does Unity write the Screenmanager* and UnitySelectMonitor registry values when the plugin changes window or monitor, or on quit? Does a later normal launch open on the wrong monitor?",
+  "Is Application.runInBackground already true at the main menu, before networking starts? Does the game keep rendering at full rate unfocused and behind other windows?",
+  "With hud=off via the mainContainer Canvas, what still shows: ping indicators, damage numbers, combat health bars, crosshair, interaction prompts, mod overlay canvases?",
+  "Is HUD text at hud_scale 75 readable at 1280x720 JPEG q80, or do item counts need native-res crops?",
+  "Does gfxcapture by hwnd show a yellow border on Windows build 26300 when run unpackaged? Does it deliver frames while the 1280x720 window is behind other windows, and how long does WGC setup take per shot?",
+  "Does StartOutputCapture with Suspend(true) record non-silent audio in this build? How far does it drift from the gfxcapture video over 60 s? Can AddOutputCaptureMarker be read from the WAV for sync?",
+  "Can h264_nvenc open while the game runs (and while Parsec, if present, holds an NVENC session)?"
+ ],
+ "sources": [
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/ScreenCapture.CaptureScreenshotIntoRenderTexture.html",
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/ScreenCapture.CaptureScreenshotAsTexture.html",
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/ScreenCapture.CaptureScreenshot.html",
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Rendering.AsyncGPUReadback.html",
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/ImageConversion.EncodeArrayToJPG.html",
+  "https://docs.unity3d.com/2021.3/Documentation/ScriptReference/Screen.MoveMainWindowTo.html",
+  "https://docs.unity3d.com/2021.3/Documentation/Manual/PlayerCommandLineArguments.html",
+  "https://unity.com/blog/engine-platform/accessing-texture-data-efficiently",
+  "https://issuetracker.unity3d.com/issues/graphics-capturescreenshotintorendertexture-output-is-flipped-in-the-editor (search snippet only; page returned 404)",
+  "https://gist.github.com/unitycoder/9fbd682f7d250c016d6cc0d306290966",
+  "https://github.com/keijiro/FFmpegOut",
+  "https://github.com/keijiro/AsyncCaptureTest",
+  "https://dev.to/alpenglow/unity-fast-pixel-reading-part-2-asyncgpureadback-4kgn",
+  "https://github.com/RiskOfResources/photomode",
+  "https://ffmpeg.org/ffmpeg-filters.html#gfxcapture",
+  "https://github.com/FFmpeg/FFmpeg/blob/master/libavfilter/vsrc_gfxcapture_winrt.cpp",
+  "https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired",
+  "https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscaptureaccess.requestaccessasync",
+  "https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture",
+  "https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api",
+  "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-printwindow (not re-fetched; flag 2 semantics inferred)",
+  "https://github.com/ra1nty/DXcam",
+  "https://github.com/NiiightmareXD/windows-capture",
+  "https://platform.claude.com/docs/en/build-with-claude/vision.md",
+  "https://code.claude.com/docs/en/mcp",
+  "https://modelcontextprotocol.io/specification/latest/server/tools",
+  "https://www.audiokinetic.com/qa/142/capturing-audio-output-from-wwise (search snippet)",
+  "https://www.audiokinetic.com/qa/2254/how-can-we-capturing-audio-in-a-different-rate-than-real-time (search snippet)",
+  "Local DLLs decompiled one type at a time with ilspycmd: C:\\Program Files (x86)\\Steam\\steamapps\\common\\Risk of Rain 2\\Risk of Rain 2_Data\\Managed\\ (RoR2.dll, UnityEngine.CoreModule/ImageConversionModule/ScreenCaptureModule/SharedInternalsModule.dll, AK.Wwise.Unity.API.dll, AK.Wwise.Unity.MonoBehaviour.dll, com.unity.multiplayer-hlapi.Runtime.dll)",
+  "Local config and state: ...\\Risk of Rain 2_Data\\Config\\config.cfg; HKCU\\Software\\Hopoo Games, LLC\\Risk of Rain 2; %USERPROFILE%\\AppData\\LocalLow\\Hopoo Games, LLC\\Risk of Rain 2\\Player.log",
+  "Wildborn bot: %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\mod\\WildbornBot\\Bot.cs, %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_bot.py, %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\tools\\wildborn_mcp.py, %USERPROFILE%\\Projects\\wildborn-worktrees\\readme\\mod\\WildbornBot\\WildbornBot.csproj",
+  "Memory notes: %USERPROFILE%\\.claude\\projects\\C--Users-<user>-OneDrive-Desktop-RoR2-Mod-Watcher\\memory\\dual-monitor-fullscreen-game.md; computer-use-gray-screenshots.md (scratch-workspace memory)",
+  "Scratch (decompiled types, filters.texi, gfxcapture source, Claude Code MCP doc, benchmark script): %USERPROFILE%\\AppData\\Local\\Temp\\claude\\s\\567869960821\\scratchpad\\research\\capture\\"
+ ]
+}
