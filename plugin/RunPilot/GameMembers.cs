@@ -428,6 +428,10 @@ namespace RunPilot
         public static readonly GameMember PcmcUpdate = M(R, Pcmc, "Update", None, "input_shim: 4 GetAxis calls go through VInput");
         public static readonly GameMember PlayerGetButton = M(Rw, "Rewired.Player", "GetButton", Int, "input_shim: the call the transpiler replaces");
         public static readonly GameMember PlayerGetAxis = M(Rw, "Rewired.Player", "GetAxis", Int, "input_shim: the call the transpiler replaces");
+        public static readonly GameMember ReInputReady = Prop(Rw, "Rewired.ReInput", "isReady", "input_shield: Rewired is up");
+        public static readonly GameMember ReInputControllers = Prop(Rw, "Rewired.ReInput", "controllers", "input_shield: the real devices");
+        public static readonly GameMember ControllerList = Prop(Rw, "Rewired.ReInput/ControllerHelper", "Controllers", "input_shield: keyboard, mouse and joysticks");
+        public static readonly GameMember ControllerEnabled = Prop(Rw, "Rewired.Controller", "enabled", "input_shield: off while Claude or the autopilot plays");
         public static readonly GameMember LocalUserIsUIFocused = Prop(R, "RoR2.LocalUser", "isUIFocused", "ui_gate: a postfix on the getter");
         public static readonly GameMember LocalUserPauseScreen = Fld("RoR2.LocalUser", "pauseScreenController", "ui_gate: an open pause screen keeps the UI focused");
         public static readonly GameMember LocalUserRig = Prop(R, "RoR2.LocalUser", "cameraRigController", "look and world moves: the first local user's rig");
@@ -472,7 +476,7 @@ namespace RunPilot
             UserSetBodyPreference, UserBodyPreference, BodySkillSlots, SkillVariantIndex, LoadoutSetSkillVariant, LoadoutGetSkillVariant,
             DirectorCombatDisable, PrePopulateScene, InteractableCredit, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
             TeamSetLevel, TakeDamage,
-            PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
+            PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, ReInputReady, ReInputControllers, ControllerList, ControllerEnabled, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,
             CameraModeApplyLookInput, CameraModeCollectLookInput, TargetParamsPivot, TargetParamsCurrentData,
             NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
