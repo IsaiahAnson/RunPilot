@@ -44,6 +44,7 @@ namespace RunPilot
             var mover = new FightMover();
             var skip = new SkipList();
             var patience = new Patience(TargetPatienceS);
+            var tpProgress = new RouteProgress(TargetPatienceS);
             var sight = new Sight();
             object aimed = null;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
@@ -65,7 +66,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); }
+                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -96,6 +97,7 @@ namespace RunPilot
                     bool fire = false;
                     SceneTargets.Found use = null;
                     Vector3? walkTo = null, fightAt = null;
+                    bool chasing = false;
                     HurtBox aimEnemy = null;
                     double within = 2;
                     switch (goal)
@@ -112,6 +114,7 @@ namespace RunPilot
                                 if (goal == Goal.Fight && sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > FightMove.FarM)
                                 {
                                     walkTo = enemy.transform.position;
+                                    chasing = true;
                                     within = FightMove.FarM;
                                 }
                                 else fightAt = enemy.transform.position;
@@ -176,7 +179,7 @@ namespace RunPilot
                     {
                         // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
                         if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
-                        var res = nav.Step(body, walkTo.Value, within);
+                        var res = nav.Step(body, walkTo.Value, within, !chasing);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
                         {
@@ -230,9 +233,14 @@ namespace RunPilot
                     if (use != null && use.Info.Id == "teleporter" && use.Object && body != null)
                     {
                         double tpDist = Vector3.Distance(body.footPosition, use.Object.transform.position);
-                        if (patience.Spend("teleporter", Time.deltaTime, tpDist))
+                        // Progress is path left, when there is a path: the straight line says nothing on a winding
+                        // map. Without one the straight line counts, in a band of its own so the two never mix.
+                        // RouteProgress keeps the three ways of reading the distance apart.
+                        double? onPath = nav.PathLeftTo(use.Object.transform.position);
+                        double left = onPath ?? tpDist;
+                        int kind = onPath == null ? RouteProgress.Line : nav.Bold ? RouteProgress.Bold : RouteProgress.Careful;
+                        if (!nav.PathLeftPending && tpProgress.Spend(now, Time.deltaTime, kind, left))
                         {
-                            patience.Reset("teleporter");
                             run.Stucks++;
                             bool agent = nav.HasAgent, reach = nav.LastReachable;
                             double gap = Math.Round(nav.LastHeightGap, 1), d = Math.Round(tpDist, 1);
@@ -242,7 +250,7 @@ namespace RunPilot
                                 w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value("teleporter");
                                 w.Name("pos"); EventHooks.Vec(w, at);
                                 w.Name("why"); w.Value("no closer in 30 s"); w.Name("dist"); w.Value(d);
-                                w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
+                                w.Name("pathLeft"); if (onPath != null) w.Value(Math.Round(left, 1)); else w.Null(); w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
                             });
                         }
                     }
@@ -268,10 +276,11 @@ namespace RunPilot
                         Vector3 at = body.footPosition;
                         double hp = Math.Round(sight.View.hpFrac, 2);
                         bool walking = walkTo != null, reach = nav.LastReachable, boldPlan = nav.Bold;
+                        double? pathLeft = walking ? nav.PathLeftTo(walkTo.Value) : null;
                         Events.Emit("autopilot.where", w =>
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
-                            if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); }
+                            if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); if (pathLeft != null) { w.Name("pathLeft"); w.Value(Math.Round(pathLeft.Value)); } }
                         });
                     }
 

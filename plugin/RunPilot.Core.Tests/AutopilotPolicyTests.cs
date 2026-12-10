@@ -34,6 +34,18 @@ namespace RunPilot.Core.Tests
             Eq("ap_chest_just_past_near_is_kept_while_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM + 10, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1, looting = true });
             Eq("ap_chest_just_past_near_is_not_started", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM + 10, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_far_chest_is_dropped_even_while_looting", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.KeepLootM + 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1, looting = true });
+            // The detour rule: inside the budget a chest is worth DetourM more walking than the teleporter, no more.
+            // In rounds 6 and 8 it stood 50 m from the teleporter and walked 350 m back to the spawn for a chest.
+            Eq("ap_chest_far_behind_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
+            Eq("ap_chest_within_the_detour_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM - 1, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
+            Eq("ap_chest_just_past_the_detour_is_kept_while_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200, looting = true });
+            Eq("ap_chest_just_past_the_detour_is_not_started", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
+            Eq("ap_chest_past_the_kept_detour_is_dropped", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM + AutopilotPolicy.KeepDetourM + 1, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200, looting = true });
+            Eq("ap_chest_far_behind_is_bought_without_a_teleporter", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 350, stageSeconds = 100 });
+            // The first two minutes of a stage it loots freely: in rounds 13 and 15 the detour rule sent it to the
+            // first boss 73 s in with one item, and it died.
+            Eq("ap_early_in_a_stage_a_far_chest_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS - 1 });
+            Eq("ap_after_the_free_time_a_far_chest_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 1 });
             Eq("ap_no_teleporter_keeps_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_no_body_waits", Goal.Wait, new WorldView { noBody = true, enemiesInRange = 4, hpFrac = 0.1 });
 
@@ -68,6 +80,19 @@ namespace RunPilot.Core.Tests
             patience.Reset("item#1");
             T.Check("patience_reset_starts_over", !patience.Spend("item#1", 29));
             T.Check("patience_null_never_runs_out", !patience.Spend(null, 999));
+            // Coming back to a target from further away: the old nearest point says nothing. In round 19 it left
+            // for chests, came back to the teleporter walk 400 m further out and was called stuck while walking.
+            var back = new Patience(30);
+            back.Spend("tp", 1, 400);
+            back.Spend("tp", 20, 400);
+            back.Rebase("tp", 900);
+            T.Check("patience_rebase_keeps_the_time_spent", back.Spend("tp", 11, 900));
+            back.Reset("tp");
+            back.Spend("tp", 20, 400);
+            back.Rebase("tp", 900);
+            T.Check("patience_progress_after_a_rebase_starts_over", !back.Spend("tp", 11, 890) && !back.Spend("tp", 15, 890));
+            back.Rebase("unknown", 5);
+            T.Check("patience_rebase_of_an_unknown_target_is_nothing", !back.Spend("unknown", 29, 100));
             var far = new Patience(30);
             bool ran = false;
             for (int s = 0; s < 60; s++) ran |= far.Spend("chest", 1, 200 - 3 * s);      // a minute's walk, closer all the time
