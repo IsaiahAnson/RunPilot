@@ -1,0 +1,332 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using RoR2;
+using RunPilot.Core;
+using UnityEngine;
+
+namespace RunPilot
+{
+    /// <summary>The autopilot (design 9.10): every frame it looks at the world, asks AutopilotPolicy for a goal and
+    /// plays that goal through VirtualInput (owner Autopilot) and the look controller. It fights what it can see,
+    /// picks up what lies near, buys chests it can pay for, starts the teleporter, stays in its zone and leaves.
+    /// It calls no game method that changes state: it walks, aims and presses buttons like a player.</summary>
+    internal static class Autopilot
+    {
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, FightAtM = 18f;
+        const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f;
+        static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
+
+        /// <summary>What the loop knows about the world, refreshed a few times a second.</summary>
+        sealed class Sight
+        {
+            public WorldView View;
+            public HurtBox Enemy;
+            public SceneTargets.Found Chest, Pickup;
+            public TeleporterInteraction Teleporter;
+            public float NextSense, NextLoot;
+            public List<SceneTargets.Found> Loot = new List<SceneTargets.Found>();
+        }
+
+        public static IEnumerator Start(UntilClock until)
+        {
+            return Run(until);
+        }
+
+        static IEnumerator Run(UntilClock until)
+        {
+            var run = AutopilotRun.Begin(until, Time.time);
+            var nav = new Navigator();
+            var skip = new SkipList();
+            var sight = new Sight();
+            object aimed = null;
+            float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f;
+            string usingId = null;
+            long cursor = Events.Ring.LastSeq;
+            ApEnd end = ApEnd.None;
+            VirtualInput.Take();
+            VirtualInput.Owner = InputOwner.Autopilot;
+            VirtualInput.Hold();
+            try
+            {
+                while (true)
+                {
+                    string lastEvent = null;
+                    foreach (var e in Events.Ring.Read(cursor, null, 256).Items)
+                    {
+                        cursor = e.Seq;
+                        run.Count(e.Kind);
+                        if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
+                        end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, Stage(), e.Kind);
+                        if (end != ApEnd.None) break;
+                    }
+                    if (end == ApEnd.None) end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, Stage(), lastEvent);
+                    if (end != ApEnd.None) break;
+
+                    var body = GameReads.PlayerBody();
+                    float now = Time.time;
+                    if (Time.timeScale == 0f) { yield return null; continue; }
+                    if (now >= sight.NextSense)
+                    {
+                        sight.NextSense = now + SenseEveryS;
+                        Sense(body, sight, skip, now);
+                    }
+                    var goal = AutopilotPolicy.Choose(sight.View);
+                    if (run.SetGoal(goal, now))
+                    {
+                        Events.Emit("autopilot.goal", w => { w.Name("goal"); w.Value(goal.ToString()); });
+                        arrivedAt = -1f;
+                        usingId = null;
+                    }
+
+                    bool fire = false;
+                    SceneTargets.Found use = null;
+                    Vector3? walkTo = null;
+                    double within = 2;
+                    switch (goal)
+                    {
+                        case Goal.Fight:
+                        case Goal.Retreat:
+                            if (sight.Enemy != null)
+                            {
+                                var enemy = sight.Enemy;
+                                Aim(ref aimed, enemy, () => enemy ? enemy.transform.position : (Vector3?)null, "enemy");
+                                fire = true;
+                                if (goal == Goal.Retreat && body != null)
+                                {
+                                    Vector3 away = body.footPosition - enemy.transform.position;
+                                    away.y = 0f;
+                                    away.Normalize();
+                                    nav.Stop();
+                                    VirtualInput.SetMoveWorld(new V3(away.x, 0, away.z));
+                                }
+                                else if (sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > FightAtM)
+                                {
+                                    walkTo = enemy.transform.position;
+                                    within = FightAtM;
+                                }
+                                else nav.Stop();
+                            }
+                            break;
+                        case Goal.Pickup:
+                            if (sight.Pickup != null && sight.Pickup.Object) { walkTo = sight.Pickup.Object.transform.position; within = 0.4; usingId = sight.Pickup.Info.Id; }
+                            break;
+                        case Goal.Loot:
+                            use = sight.Chest;
+                            break;
+                        case Goal.GoToTeleporter:
+                            if (sight.Teleporter) { walkTo = sight.Teleporter.transform.position; within = 2; }
+                            break;
+                        case Goal.StartTeleporter:
+                        case Goal.Leave:
+                            if (sight.Teleporter) use = new SceneTargets.Found { Object = sight.Teleporter.gameObject, Info = new Candidate { Id = "teleporter", Name = "Teleporter", Kind = "teleporter" } };
+                            break;
+                        case Goal.HoldZone:
+                            if (sight.Teleporter) { walkTo = sight.Teleporter.transform.position; within = 3; }
+                            break;
+                        default:
+                            nav.Stop();
+                            break;
+                    }
+
+                    if (use != null && use.Object && body != null)
+                    {
+                        var go = use.Object;
+                        usingId = use.Info.Id;
+                        Aim(ref aimed, go, () => go ? Walks.Center(go) : (Vector3?)null, use.Info.Name);
+                        if (Walks.InReach(body, go))
+                        {
+                            nav.Stop();
+                            arrivedAt = -1f;
+                            if (now >= nextTap && !VirtualInput.Buttons.Pending(Btn.Interact))
+                            {
+                                VirtualInput.Buttons.Tap(Btn.Interact);
+                                nextTap = now + TapEveryS;
+                            }
+                        }
+                        else { walkTo = go.transform.position; within = 1; }
+                    }
+
+                    if (walkTo != null && body != null)
+                    {
+                        var res = nav.Step(body, walkTo.Value, within);
+                        bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
+                        if (res == NavResult.Arrived && use != null)
+                        {
+                            // Next to it, but the interact button still doesn't pick it: give it a few seconds, then move on.
+                            if (arrivedAt < 0f) arrivedAt = now;
+                            else if (now - arrivedAt > ArrivedNoUseS) gaveUp = true;
+                        }
+                        if (gaveUp)
+                        {
+                            run.Stucks++;
+                            string target = usingId ?? goal.ToString();
+                            Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(target); });
+                            if (usingId != null && usingId != "teleporter") skip.Skip(usingId, now);
+                            arrivedAt = -1f;
+                            sight.NextSense = 0f;
+                        }
+                    }
+
+                    var buttons = VirtualInput.Buttons;
+                    if (fire) buttons.Hold(Btn.Primary); else buttons.Release(Btn.Primary);
+                    if (fire && body != null && now >= nextTap)
+                    {
+                        nextTap = now + TapEveryS;
+                        var skills = body.skillLocator;
+                        if (skills != null)
+                        {
+                            if (skills.secondary != null && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary)) buttons.Tap(Btn.Secondary);
+                            else if (skills.special != null && skills.special.IsReady() && !buttons.Pending(Btn.Special)) buttons.Tap(Btn.Special);
+                            else if (goal == Goal.Retreat && skills.utility != null && skills.utility.IsReady() && !buttons.Pending(Btn.Utility)) buttons.Tap(Btn.Utility);
+                        }
+                    }
+                    if (!fire && use == null && aimed != null) { LookController.Stop(); aimed = null; }
+
+                    if (now >= nextProgress)
+                    {
+                        nextProgress = now + ProgressEveryS;
+                        yield return new JobProgress(Summary(run, sight, null));
+                    }
+                    yield return null;
+                }
+            }
+            finally
+            {
+                run.End();
+                nav.Dispose();
+                LookController.Stop();
+                VirtualInput.ReleaseAll();
+                VirtualInput.Unhold();
+            }
+            if (end == ApEnd.Cancelled)
+                throw new ApiException(ErrorKind.Cancelled, "the autopilot lost the input (a person or a lapsed lease took it)");
+            LastSummary = Summary(run, sight, end == ApEnd.Stopped ? "stopped" : "done");
+            yield return LastSummary;
+        }
+
+        /// <summary>The last finished run's summary, for autopilot.status and autopilot.stop.</summary>
+        public static JsonObject LastSummary;
+
+        public static JsonObject Status()
+        {
+            var run = AutopilotRun.Current;
+            var o = new JsonObject();
+            o["running"] = run != null ? JsonBool.True : JsonBool.False;
+            if (run != null)
+            {
+                o["goal"] = new JsonString(run.Goal.ToString());
+                o["since"] = new JsonNumber(Math.Round(run.Since, 2));
+            }
+            o["summary"] = run != null ? Summary(run, null, null) : (JsonValue)LastSummary ?? JsonNull.Instance;
+            return o;
+        }
+
+        static JsonObject Summary(AutopilotRun run, Sight sight, string ended)
+        {
+            var o = new JsonObject();
+            if (ended != null) o["ended"] = new JsonString(ended);
+            o["goal"] = new JsonString(run.Goal.ToString());
+            o["stage"] = new JsonNumber(Stage());
+            o["kills"] = new JsonNumber(run.Kills);
+            o["items"] = new JsonNumber(run.Items);
+            o["purchases"] = new JsonNumber(run.Purchases);
+            o["stucks"] = new JsonNumber(run.Stucks);
+            o["goalChanges"] = new JsonNumber(run.GoalChanges);
+            o["seconds"] = new JsonNumber(Math.Round(Time.time - run.Began, 1));
+            if (sight != null) o["money"] = new JsonNumber(sight.View.money);
+            return o;
+        }
+
+        /// <summary>The run's stage number, from 1.</summary>
+        static int Stage()
+        {
+            var run = RoR2.Run.instance;
+            return run != null ? run.stageClearCount + 1 : 0;
+        }
+
+        static void Aim(ref object aimed, object key, Func<Vector3?> point, string label)
+        {
+            if (ReferenceEquals(aimed, key) && VirtualInput.Look != null) return;
+            aimed = key;
+            LookController.Aim(new LookTarget { Label = label, Point = point });
+        }
+
+        static void Sense(CharacterBody body, Sight s, SkipList skip, float now)
+        {
+            var v = new WorldView();
+            s.Enemy = null;
+            s.Chest = s.Pickup = null;
+            s.Teleporter = TeleporterInteraction.instance;
+            if (body == null || body.healthComponent == null || !body.healthComponent.alive)
+            {
+                v.noBody = true;
+                s.View = v;
+                return;
+            }
+            v.hpFrac = body.healthComponent.combinedHealthFraction;
+            v.money = body.master != null ? body.master.money : 0;
+
+            var search = new BullseyeSearch
+            {
+                viewer = body,
+                searchOrigin = body.corePosition,
+                searchDirection = Vector3.forward,
+                maxAngleFilter = 180f,
+                maxDistanceFilter = EnemyRangeM,
+                teamMaskFilter = TeamMask.GetEnemyTeams(body.teamComponent.teamIndex),
+                filterByLoS = true,
+                filterByDistinctEntity = true,
+                sortMode = BullseyeSearch.SortMode.Distance,
+            };
+            search.RefreshCandidates();
+            search.FilterOutGameObject(body.gameObject);
+            foreach (var hurt in search.GetResults())
+            {
+                if (hurt == null) continue;
+                if (s.Enemy == null)
+                {
+                    s.Enemy = hurt;
+                    v.nearestEnemyDist = Vector3.Distance(body.corePosition, hurt.transform.position);
+                }
+                v.enemiesInRange++;
+            }
+
+            if (now >= s.NextLoot)
+            {
+                s.NextLoot = now + LootEveryS;
+                s.Loot = SceneTargets.Loot(body);
+            }
+            Vector3 foot = body.footPosition;
+            foreach (var f in s.Loot)
+            {
+                if (!f.Object || skip.IsSkipped(f.Info.Id, now)) continue;
+                double d = Vector3.Distance(foot, f.Object.transform.position);
+                if (f.Info.Kind == "pickup")
+                {
+                    if (d <= PickupRangeM && (s.Pickup == null || d < v.pickupDist)) { s.Pickup = f; v.pickupDist = Math.Max(d, 0.01); }
+                }
+                else if (f.Info.Kind == "purchase" && f.Info.Paid && f.Info.Name.IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    var p = f.Object.GetComponent<PurchaseInteraction>();
+                    if (p == null || !p.available || p.cost > v.money) continue;
+                    if (s.Chest == null || d < v.affordableChestDist) { s.Chest = f; v.affordableChestDist = Math.Max(d, 0.01); }
+                }
+            }
+
+            var tp = s.Teleporter;
+            if (tp)
+            {
+                v.tpState = tp.isCharged ? TpState.Charged : tp.isCharging || tp.isIdleToCharging ? TpState.Charging
+                    : tp.isIdle ? TpState.Idle : tp.isInFinalSequence ? TpState.Finished : TpState.Unknown;
+                double d = Vector3.Distance(foot, tp.transform.position);
+                // Within reach of the interact button counts as there, however wide the teleporter's base is.
+                v.tpDist = Walks.InReach(body, tp.gameObject) ? Math.Min(d, 1) : Math.Max(d, AutopilotPolicy.StartRangeM + 0.5);
+                var zone = tp.holdoutZoneController;
+                v.inZone = zone != null && zone.IsBodyInChargingRadius(body);
+            }
+            s.View = v;
+        }
+    }
+}

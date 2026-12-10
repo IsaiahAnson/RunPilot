@@ -39,6 +39,23 @@ namespace RunPilot
             return found;
         }
 
+        /// <summary>The autopilot's cheaper list, read about once a second: purchases and pickups only.</summary>
+        public static List<Found> Loot(CharacterBody body)
+        {
+            var found = new List<Found>();
+            Vector3 from = body != null ? body.footPosition : Vector3.zero;
+            foreach (var p in Object.FindObjectsOfType<PurchaseInteraction>())
+            {
+                if (p == null) continue;
+                var f = Make(p.gameObject, "purchase", from, p.available);
+                f.Info.Paid = p.costType == CostTypeIndex.Money && p.cost > 0;
+                found.Add(f);
+            }
+            foreach (var g in Object.FindObjectsOfType<GenericPickupController>())
+                if (g != null) found.Add(Make(g.gameObject, "pickup", from, true));
+            return found;
+        }
+
         /// <summary>The object act's target names, or a PreconditionFailed that lists what is near.</summary>
         public static Found Resolve(string target, CharacterBody body)
         {

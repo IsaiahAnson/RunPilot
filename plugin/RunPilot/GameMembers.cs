@@ -292,6 +292,28 @@ namespace RunPilot
         public static readonly GameMember TeleporterInstance = Prop(R, Tp, "instance", "targets: teleporter");
         public static readonly GameMember InstanceList = M(R, "RoR2.InstanceTracker", "GetInstancesList", null, "targets: every chest and pickup in the scene");
 
+        // autopilot (v0.2): what it reads to choose a goal; it writes only VirtualInput
+        const string Bull = "RoR2.BullseyeSearch", Skills = "RoR2.SkillLocator";
+        public static readonly GameMember BullRefresh = M(R, Bull, "RefreshCandidates", None, "autopilot: enemies in sight");
+        public static readonly GameMember BullFilterOut = M(R, Bull, "FilterOutGameObject", null, "autopilot: not the player");
+        public static readonly GameMember BullResults = M(R, Bull, "GetResults", None, "autopilot: enemies, nearest first");
+        public static readonly GameMember BullLoS = Fld(Bull, "filterByLoS", "autopilot: only enemies it can see");
+        public static readonly GameMember BullTeams = Fld(Bull, "teamMaskFilter", "autopilot: enemy teams only");
+        public static readonly GameMember EnemyTeams = M(R, "RoR2.TeamMask", "GetEnemyTeams", null, "autopilot: enemy teams only");
+        public static readonly GameMember HealthFraction = Prop(R, "RoR2.HealthComponent", "combinedHealthFraction", "autopilot: retreat when low");
+        public static readonly GameMember SkillSecondary = Fld(Skills, "secondary", "autopilot: fires when ready");
+        public static readonly GameMember SkillUtility = Fld(Skills, "utility", "autopilot: used to get away");
+        public static readonly GameMember SkillSpecial = Fld(Skills, "special", "autopilot: fires when ready");
+        public static readonly GameMember SkillIsReady = M(R, "RoR2.GenericSkill", "IsReady", None, "autopilot: a skill has a stock");
+        public static readonly GameMember TpIdle = Prop(R, Tp, "isIdle", "autopilot: the teleporter can be started");
+        public static readonly GameMember TpIdleToCharging = Prop(R, Tp, "isIdleToCharging", "autopilot: the teleporter is starting");
+        public static readonly GameMember TpCharging = Prop(R, Tp, "isCharging", "autopilot: stay in the zone");
+        public static readonly GameMember TpCharged = Prop(R, Tp, "isCharged", "autopilot: leave");
+        public static readonly GameMember TpFinal = Prop(R, Tp, "isInFinalSequence", "autopilot: leaving");
+        public static readonly GameMember TpZone = Prop(R, Tp, "holdoutZoneController", "autopilot: the charging zone");
+        public static readonly GameMember ZoneHasBody = M(R, "RoR2.HoldoutZoneController", "IsBodyInChargingRadius", null, "autopilot: in the charging zone");
+        public static readonly GameMember RunStageClears = Fld("RoR2.Run", "stageClearCount", "autopilot: until a stage number");
+
         // events (Task 17): every PROTOCOL §5 source, subscribed through these rows
         const string Gem = "RoR2.GlobalEventManager", Tp = "RoR2.TeleporterInteraction", Inv = "RoR2.Inventory", Body = "RoR2.CharacterBody";
         static GameMember Ev(string type, string name, string why) { return new GameMember("event", R, type, name, null, why); }
@@ -434,6 +456,8 @@ namespace RunPilot
             NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
+            BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
+            TpIdle, TpIdleToCharging, TpCharging, TpCharged, TpFinal, TpZone, ZoneHasBody, RunStageClears,
         }, LobbyBlock);
 
         static GameMember[] Join(GameMember[] a, GameMember[] b)

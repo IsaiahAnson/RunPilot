@@ -154,7 +154,7 @@ namespace RunPilot
         }
 
         /// <summary>True when pressing interact now would use go: the game's own pick, by its camera ray and range.</summary>
-        static bool InReach(CharacterBody body, GameObject go)
+        internal static bool InReach(CharacterBody body, GameObject go)
         {
             var best = Best(body);
             return best != null && (best == go || best.transform.IsChildOf(go.transform) || go.transform.IsChildOf(best.transform));
@@ -172,7 +172,7 @@ namespace RunPilot
             return best != null ? Snapshot.Clean(best.name) : "nothing";
         }
 
-        static Vector3 Center(GameObject go)
+        internal static Vector3 Center(GameObject go)
         {
             var col = go.GetComponentInChildren<Collider>();
             return col != null ? col.bounds.center : go.transform.position + Vector3.up * 0.5f;

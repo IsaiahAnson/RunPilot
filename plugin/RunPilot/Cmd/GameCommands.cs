@@ -118,7 +118,9 @@ namespace RunPilot
             w.Name("timeScale"); w.Value((double)Time.timeScale);
             w.Name("singlePlayer"); w.Value(GameReads.SinglePlayer());
             w.Name("owner"); w.Value(RunPilotState.Owner.ToString());
-            w.Name("autopilot"); w.Null();        // Task 28
+            w.Name("autopilot");
+            var auto = AutopilotRun.Current;
+            if (auto != null) w.Value(auto.Goal.ToString()); else w.Null();
             w.Name("lastProjectile");
             if (WatchSets.LastProjectile is Vector3 last) EventHooks.Vec(w, last); else w.Null();
             w.EndObject();

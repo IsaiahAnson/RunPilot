@@ -133,6 +133,7 @@ namespace RunPilot
             RunStart.Register();
             SetupCommands.Register();
             InputCommands.Register();
+            AutopilotCommands.Register();
             if (session.SelfTest) DebugCommands.Register();
             Pump.Create();
             RunPilotState.Port = HttpServer.Start(session.Port, new Router(session.Token));
