@@ -44,6 +44,14 @@ namespace RunPilot.Core.Tests
             T.Check("skip_holds", skip.IsSkipped("chest#4", 29.9) && !skip.IsSkipped("chest#5", 11));
             T.Check("skip_expires_after_20s", !skip.IsSkipped("chest#4", 30.1));
             T.Check("skip_null_is_not_skipped", !skip.IsSkipped(null, 11));
+            var row = new StuckDetector();
+            row.Update(0, 0, 0, 0);
+            T.Check("stuck_counts_windows_in_a_row", row.Update(0, 0, 0, 1.6) && row.InARow == 1 && row.Update(0, 0, 0, 3.2) && row.InARow == 2);
+            row.Update(5, 0, 0, 3.3);
+            T.Check("stuck_moving_on_ends_the_row", row.InARow == 0);
+            row.Update(5, 0, 0, 5.0);
+            row.Reset();
+            T.Check("stuck_reset_ends_the_row", row.InARow == 0 && !row.Update(5, 0, 0, 99));
             var patience = new Patience(30);
             T.Check("patience_holds_under_the_limit", !patience.Spend("item#1", 29));
             T.Check("patience_other_target_has_its_own_clock", !patience.Spend("item#2", 29));
@@ -51,6 +59,13 @@ namespace RunPilot.Core.Tests
             patience.Reset("item#1");
             T.Check("patience_reset_starts_over", !patience.Spend("item#1", 29));
             T.Check("patience_null_never_runs_out", !patience.Spend(null, 999));
+            var far = new Patience(30);
+            bool ran = false;
+            for (int s = 0; s < 60; s++) ran |= far.Spend("chest", 1, 200 - 3 * s);      // a minute's walk, closer all the time
+            T.Check("patience_getting_closer_is_not_waiting", !ran);
+            for (int s = 0; s < 29; s++) ran |= far.Spend("chest", 1, 23);
+            T.Check("patience_holds_for_30_s_without_getting_closer", !ran);
+            T.Check("patience_runs_out_when_no_closer", far.Spend("chest", 1, 22.5));
             skip.Skip("chest#4", 31);
             T.Check("skip_second_time_lasts_twice_as_long", skip.IsSkipped("chest#4", 70.9) && !skip.IsSkipped("chest#4", 71.1));
             skip.Skip("chest#4", 72);

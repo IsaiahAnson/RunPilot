@@ -156,7 +156,8 @@ namespace RunPilot
             }
             catch (ApiException e)
             {
-                Settle(r, JobState.Failed, null, e);
+                // A job that says it was cancelled (the autopilot losing the input) ends cancelled, not failed.
+                Settle(r, e.Kind == ErrorKind.Cancelled ? JobState.Cancelled : JobState.Failed, null, e);
                 return false;
             }
             catch (Exception e)

@@ -21,19 +21,18 @@ namespace RunPilot
 
         BroadNavigationSystem.Agent agent;
         bool hasAgent;
-        CharacterBody agentBody;
+        CharacterBody agentBody, noAgentFor;
         readonly StuckDetector stuck = new StuckDetector();
-        int stucks;
         bool sprinting;
 
         /// <summary>How many times the walk has been stuck since it last moved on.</summary>
-        public int Stucks { get { return stucks; } }
+        public int Stucks { get { return stuck.InARow; } }
 
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM)
         {
-            if (body == null) { Stop(); return NavResult.Moving; }
+            if (body == null) { Release(); return NavResult.Moving; }
             Vector3 foot = body.footPosition;
             Vector3 flat = goal - foot;
             float dy = Mathf.Abs(flat.y);
@@ -41,8 +40,6 @@ namespace RunPilot
             if (flat.magnitude <= withinM && dy <= VerticalReachM)
             {
                 Stop();
-                stucks = 0;
-                stuck.Reset();
                 return NavResult.Arrived;
             }
 
@@ -77,21 +74,22 @@ namespace RunPilot
 
             if (stuck.Update(foot.x, foot.y, foot.z, Time.time))
             {
-                stucks++;
                 if (hasAgent) agent.InvalidatePath();
                 if (grounded && !VirtualInput.Buttons.Pending(Btn.Jump)) VirtualInput.Buttons.Tap(Btn.Jump);
-                if (stucks >= GiveUpAfter)
+                if (stuck.InARow >= GiveUpAfter)
                 {
-                    stucks = 0;
+                    stuck.Reset();
                     return reachable ? NavResult.Stuck : NavResult.NoPath;
                 }
             }
             return NavResult.Moving;
         }
 
-        /// <summary>No move and no sprint; the agent is kept for the next step.</summary>
+        /// <summary>No move and no sprint, and the stuck count starts over: standing still on purpose isn't being
+        /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
         {
+            stuck.Reset();
             VirtualInput.SetMoveWorld(new V3(0, 0, 0));
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
             sprinting = false;
@@ -100,10 +98,14 @@ namespace RunPilot
         void Bind(CharacterBody body)
         {
             if (hasAgent && agentBody == body) return;
+            // No ground graph for this body: walk the straight line, and don't ask again every frame.
+            if (!hasAgent && noAgentFor == body) return;
             Return();
+            bool asked = false;
             try
             {
                 BaseAI.nodeGraphNavigationSystem.RequestAgent(ref agent);
+                asked = true;
                 agent.ConfigureFromBody(body);
                 agent.enabled = true;
                 hasAgent = true;
@@ -111,9 +113,10 @@ namespace RunPilot
             }
             catch (Exception)
             {
-                // A stage without a ground node graph: walk the straight line.
+                if (asked) { try { BaseAI.nodeGraphNavigationSystem.ReturnAgent(ref agent); } catch (Exception) { } }
                 hasAgent = false;
                 agentBody = null;
+                noAgentFor = body;
             }
         }
 
@@ -125,10 +128,14 @@ namespace RunPilot
             try { BaseAI.nodeGraphNavigationSystem.ReturnAgent(ref agent); } catch (Exception) { }
         }
 
-        public void Dispose()
+        /// <summary>Stops and gives the agent back: the body is gone or the stage is changing.</summary>
+        public void Release(bool letGo = true)
         {
-            Stop();
+            if (letGo) Stop();
             Return();
+            noAgentFor = null;
         }
+
+        public void Dispose() { Release(); }
     }
 }

@@ -37,6 +37,8 @@ namespace RunPilot
 
         static IEnumerator Run(UntilClock until)
         {
+            // Take first: when input control is off it throws, and no run may be left behind to block the next start.
+            VirtualInput.Take();
             var run = AutopilotRun.Begin(until, Time.time);
             var nav = new Navigator();
             var skip = new SkipList();
@@ -49,7 +51,7 @@ namespace RunPilot
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
             int stage = Stage();
             ApEnd end = ApEnd.None;
-            VirtualInput.Take();
+            string lastTarget = null;
             VirtualInput.Owner = InputOwner.Autopilot;
             VirtualInput.Hold();
             try
@@ -61,15 +63,17 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") stage = Stage();
+                        if (e.Kind == "stage.start") { stage = Stage(); nav.Release(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
                     }
                     if (end == ApEnd.None) end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, lastEvent);
+                    if (end == ApEnd.None && RoR2.Run.instance == null) end = ApEnd.RunOver;
                     if (end != ApEnd.None) break;
 
                     var body = GameReads.PlayerBody();
+                    if (body == null) nav.Release();
                     float now = Time.time;
                     if (Time.timeScale == 0f) { yield return null; continue; }
                     if (now >= sight.NextSense)
@@ -120,9 +124,7 @@ namespace RunPilot
                         case Goal.Loot:
                             use = sight.Chest;
                             break;
-                        case Goal.GoToTeleporter:
-                            if (sight.Teleporter) { walkTo = sight.Teleporter.transform.position; within = 2; }
-                            break;
+                        case Goal.GoToTeleporter:       // walks there aiming at it, and taps as soon as it is in reach
                         case Goal.StartTeleporter:
                         case Goal.Leave:
                             if (sight.Teleporter) use = new SceneTargets.Found { Object = sight.Teleporter.gameObject, Info = new Candidate { Id = "teleporter", Name = "Teleporter", Kind = "teleporter" } };
@@ -130,10 +132,8 @@ namespace RunPilot
                         case Goal.HoldZone:
                             if (sight.Teleporter) { walkTo = sight.Teleporter.transform.position; within = 3; }
                             break;
-                        default:
-                            nav.Stop();
-                            break;
                     }
+                    bool retreating = goal == Goal.Retreat && sight.Enemy != null;
 
                     if (use != null && use.Object && body != null)
                     {
@@ -153,6 +153,16 @@ namespace RunPilot
                         else { walkTo = go.transform.position; within = 1; }
                     }
 
+                    // A new chest or item starts with a clean slate, even under the same goal.
+                    string target = use != null ? use.Info.Id : goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id : null;
+                    if (target != lastTarget)
+                    {
+                        lastTarget = target;
+                        arrivedAt = -1f;
+                        if (!retreating) nav.Stop();
+                    }
+                    if (walkTo == null && !retreating) nav.Stop();
+
                     if (walkTo != null && body != null)
                     {
                         var res = nav.Step(body, walkTo.Value, within);
@@ -167,8 +177,8 @@ namespace RunPilot
                         if (gaveUp)
                         {
                             run.Stucks++;
-                            string target = usingId ?? goal.ToString();
-                            Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(target); });
+                            string what = usingId ?? goal.ToString();
+                            Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(what); });
                             if (usingId != null && usingId != "teleporter") skip.Skip(usingId, now);
                             arrivedAt = -1f;
                             sight.NextSense = 0f;
@@ -177,7 +187,9 @@ namespace RunPilot
 
                     string after = goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id
                         : use != null && use.Info.Id != "teleporter" ? use.Info.Id : null;
-                    if (patience.Spend(after, Time.deltaTime))
+                    GameObject afterObject = goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Object : use != null ? use.Object : null;
+                    double afterDist = afterObject && body != null ? Vector3.Distance(body.footPosition, afterObject.transform.position) : double.NaN;
+                    if (patience.Spend(after, Time.deltaTime, afterDist))
                     {
                         // Half a minute after one chest or item without getting it: leave it for a while.
                         run.Stucks++;
@@ -214,14 +226,21 @@ namespace RunPilot
             finally
             {
                 run.End();
-                nav.Dispose();
-                LookController.Stop();
-                VirtualInput.ReleaseAll();
+                nav.Release(letGo: VirtualInput.Owner != InputOwner.Claude);
+                // When another job took the input (owner Claude), its buttons and look are not this run's to let go.
+                if (VirtualInput.Owner != InputOwner.Claude)
+                {
+                    LookController.Stop();
+                    VirtualInput.ReleaseAll();
+                }
                 VirtualInput.Unhold();
             }
             if (end == ApEnd.Cancelled)
+            {
+                LastSummary = Summary(run, sight, "cancelled");
                 throw new ApiException(ErrorKind.Cancelled, "the autopilot lost the input (a person or a lapsed lease took it)");
-            LastSummary = Summary(run, sight, end == ApEnd.Stopped ? "stopped" : "done");
+            }
+            LastSummary = Summary(run, sight, end == ApEnd.Stopped ? "stopped" : end == ApEnd.RunOver ? "run over" : "done");
             yield return LastSummary;
         }
 

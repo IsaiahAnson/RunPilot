@@ -1,7 +1,7 @@
 namespace RunPilot.Core
 {
     /// <summary>How an autopilot job ended, or None while it runs.</summary>
-    public enum ApEnd { None, Done, Stopped, Cancelled }
+    public enum ApEnd { None, Done, Stopped, Cancelled, RunOver }
 
     /// <summary>The one autopilot run: its goal, counters and when it ends. One at a time; a second start is a
     /// Conflict. The plugin's loop drives it every frame.</summary>
@@ -78,14 +78,16 @@ namespace RunPilot.Core
         }
 
         /// <summary>Every frame. Losing the input owner (a person or a lapsed lease took it) cancels; then a stop
-        /// request; then the until clock.</summary>
+        /// request; then the until clock; then the run being over.</summary>
         public ApEnd Check(bool ownerIsAutopilot, double gameTime, int stage, string lastEvent)
         {
             if (!ownerIsAutopilot) return ApEnd.Cancelled;
             bool stopping;
             lock (gate) stopping = stop;
             if (stopping) return ApEnd.Stopped;
-            return until.Done(gameTime, stage, lastEvent) ? ApEnd.Done : ApEnd.None;
+            if (until.Done(gameTime, stage, lastEvent)) return ApEnd.Done;
+            // The run ended under it (the player died for good, or the run was closed): nothing left to play.
+            return lastEvent == "run.gameover" || lastEvent == "run.end" ? ApEnd.RunOver : ApEnd.None;
         }
     }
 }

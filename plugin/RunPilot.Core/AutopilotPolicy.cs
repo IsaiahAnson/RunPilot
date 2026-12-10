@@ -57,7 +57,10 @@ namespace RunPilot.Core
             this.windowS = windowS;
         }
 
-        public void Reset() { has = false; }
+        /// <summary>Stuck windows since the body last moved on or the detector was reset.</summary>
+        public int InARow { get; private set; }
+
+        public void Reset() { has = false; InARow = 0; }
 
         public bool Update(double x, double y, double z, double now)
         {
@@ -65,12 +68,14 @@ namespace RunPilot.Core
             if (!has || dx * dx + dy * dy + dz * dz >= minMove * minMove)
             {
                 has = true;
+                InARow = 0;
                 ax = x; ay = y; az = z; at = now;
                 return false;
             }
             if (now - at < windowS) return false;
             at = now;
             ax = x; ay = y; az = z;
+            InARow++;
             return true;
         }
     }
@@ -81,21 +86,35 @@ namespace RunPilot.Core
     {
         readonly double maxS;
         readonly Dictionary<string, double> spent = new Dictionary<string, double>(StringComparer.Ordinal);
+        readonly Dictionary<string, double> nearest = new Dictionary<string, double>(StringComparer.Ordinal);
+        public const double CloserM = 1;
 
         public Patience(double maxS) { this.maxS = maxS; }
 
         /// <summary>Adds seconds spent on a target. True once the total passes the limit.</summary>
-        public bool Spend(string id, double seconds)
+        public bool Spend(string id, double seconds) { return Spend(id, seconds, double.NaN); }
+
+        /// <summary>The same, knowing how far the target is: getting at least a metre closer than ever before
+        /// starts the count over, so a long walk to a far chest isn't waiting.</summary>
+        public bool Spend(string id, double seconds, double dist)
         {
             if (id == null) return false;
-            double total;
+            double total, best;
             spent.TryGetValue(id, out total);
+            if (!double.IsNaN(dist))
+            {
+                if (!nearest.TryGetValue(id, out best) || dist <= best - CloserM)
+                {
+                    nearest[id] = dist;
+                    total = 0;
+                }
+            }
             total += seconds;
             spent[id] = total;
             return total > maxS;
         }
 
-        public void Reset(string id) { if (id != null) spent.Remove(id); }
+        public void Reset(string id) { if (id != null) { spent.Remove(id); nearest.Remove(id); } }
     }
 
     /// <summary>Targets the autopilot gave up on for a while, so an unreachable one isn't chosen again at once. Each

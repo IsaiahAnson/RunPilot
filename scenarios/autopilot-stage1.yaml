@@ -10,6 +10,8 @@ phases:
   clear-stage-1:     # the autopilot plays alone: loot, teleporter, boss, leave
     - wait: {seconds: 2}
     - mark: start
+    - autopilot: {until: {seconds: 45}, timeout_s: 120}
+    - respawn: {}                 # a new body mid-run: the second start has to pick it up
     - autopilot: {until: {stage: 2}, timeout_s: 900}
     - capture: {name: stage-2}
 checks:

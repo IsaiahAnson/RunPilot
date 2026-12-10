@@ -41,6 +41,13 @@ namespace RunPilot.Core.Tests
             T.Check("ap_counts_events", fifth.Purchases == 1 && fifth.Items == 2 && fifth.Kills == 1);
             fifth.End();
 
+            var sixth = AutopilotRun.Begin(new UntilClock(null, 5, null), 0);
+            T.Check("ap_ends_when_the_run_is_over", sixth.Check(true, 3, 1, "run.gameover") == ApEnd.RunOver && sixth.Check(true, 3, 1, "run.end") == ApEnd.RunOver);
+            sixth.End();
+            var seventh = AutopilotRun.Begin(new UntilClock(null, null, "run.gameover"), 0);
+            T.Check("ap_until_event_wins_over_run_over", seventh.Check(true, 3, 1, "run.gameover") == ApEnd.Done);
+            seventh.End();
+
             // autopilot.start has no policy argument in v0.2: the reader refuses what the command didn't read.
             var args = new JsonObject();
             args["policy"] = new JsonString("greedy");
