@@ -613,7 +613,7 @@ class StallTests(ScenarioTestCase):
 
 
 class BusyTests(ScenarioTestCase):
-    """A launch refused only because a full-screen app is in front waits for the PC to be free."""
+    """A launch refused only because Windows is in presentation mode waits for the PC to be free."""
 
     def refuse(self, times):
         real, left = self.fake_launch, [times]
@@ -638,7 +638,7 @@ class BusyTests(ScenarioTestCase):
         self.refuse(10 ** 6)
         with mock.patch.object(scenario, "BUSY_POLL_S", 0.01), mock.patch.object(scenario, "BUSY_WAIT_S", 0.1):
             rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
-        self.assertIn("full-screen", rs["variants"][0]["error"])
+        self.assertIn("presentation mode", rs["variants"][0]["error"])
         self.assertIn("waited", rs["variants"][0]["error"])
         self.assertEqual(self.launches, [])
 

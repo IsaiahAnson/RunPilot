@@ -14,9 +14,9 @@ namespace RunPilot
     /// It calls no game method that changes state: it walks, aims and presses buttons like a player.</summary>
     internal static class Autopilot
     {
-        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, FightAtM = 18f;
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f;
         const double TargetPatienceS = 30;
-        const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f;
+        const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f, WhereEveryS = 10f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
 
         /// <summary>What the loop knows about the world, refreshed a few times a second.</summary>
@@ -41,15 +41,17 @@ namespace RunPilot
             VirtualInput.Take();
             var run = AutopilotRun.Begin(until, Time.time);
             var nav = new Navigator();
+            var mover = new FightMover();
             var skip = new SkipList();
             var patience = new Patience(TargetPatienceS);
             var sight = new Sight();
             object aimed = null;
-            float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f;
+            float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
             string usingId = null;
             long cursor = Events.Ring.LastSeq;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
             int stage = Stage();
+            float stageBegan = Time.time;
             ApEnd end = ApEnd.None;
             string lastTarget = null;
             VirtualInput.Owner = InputOwner.Autopilot;
@@ -63,7 +65,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") { stage = Stage(); nav.Release(); }
+                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -73,7 +75,7 @@ namespace RunPilot
                     if (end != ApEnd.None) break;
 
                     var body = GameReads.PlayerBody();
-                    if (body == null) nav.Release();
+                    if (body == null) { nav.Release(); mover.Release(); }
                     float now = Time.time;
                     if (Time.timeScale == 0f) { yield return null; continue; }
                     if (now >= sight.NextSense)
@@ -81,6 +83,8 @@ namespace RunPilot
                         sight.NextSense = now + SenseEveryS;
                         Sense(body, sight, skip, now);
                     }
+                    sight.View.stageSeconds = StageSeconds(now - stageBegan);
+                    sight.View.looting = run.Goal == Goal.Loot;
                     var goal = AutopilotPolicy.Choose(sight.View);
                     if (run.SetGoal(goal, now))
                     {
@@ -91,7 +95,8 @@ namespace RunPilot
 
                     bool fire = false;
                     SceneTargets.Found use = null;
-                    Vector3? walkTo = null;
+                    Vector3? walkTo = null, fightAt = null;
+                    HurtBox aimEnemy = null;
                     double within = 2;
                     switch (goal)
                     {
@@ -100,22 +105,16 @@ namespace RunPilot
                             if (sight.Enemy != null)
                             {
                                 var enemy = sight.Enemy;
-                                Aim(ref aimed, enemy, () => enemy ? enemy.transform.position : (Vector3?)null, "enemy");
+                                aimEnemy = enemy;
                                 fire = true;
-                                if (goal == Goal.Retreat && body != null)
-                                {
-                                    Vector3 away = body.footPosition - enemy.transform.position;
-                                    away.y = 0f;
-                                    away.Normalize();
-                                    nav.Stop();
-                                    VirtualInput.SetMoveWorld(new V3(away.x, 0, away.z));
-                                }
-                                else if (sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > FightAtM)
+                                // Far off, it walks the ground graph toward the enemy. In range it never stands
+                                // still: the fight mover circles, backs off, dodges and stays in the zone.
+                                if (goal == Goal.Fight && sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > FightMove.FarM)
                                 {
                                     walkTo = enemy.transform.position;
-                                    within = FightAtM;
+                                    within = FightMove.FarM;
                                 }
-                                else nav.Stop();
+                                else fightAt = enemy.transform.position;
                             }
                             break;
                         case Goal.Pickup:
@@ -131,15 +130,23 @@ namespace RunPilot
                             break;
                         case Goal.HoldZone:
                             if (sight.Teleporter) { walkTo = sight.Teleporter.transform.position; within = 3; }
+                            // On the way back into the zone it still shoots what it can see.
+                            if (sight.Enemy != null)
+                            {
+                                var seen = sight.Enemy;
+                                Aim(ref aimed, seen, () => seen ? seen.transform.position : (Vector3?)null, "enemy");
+                                fire = true;
+                            }
                             break;
                     }
-                    bool retreating = goal == Goal.Retreat && sight.Enemy != null;
 
                     if (use != null && use.Object && body != null)
                     {
                         var go = use.Object;
                         usingId = use.Info.Id;
-                        Aim(ref aimed, go, () => go ? Walks.Center(go) : (Vector3?)null, use.Info.Name);
+                        // The interact button picks by the camera ray, so close up it looks at the thing itself.
+                        if (Vector3.Distance(body.footPosition, go.transform.position) <= LookAtWithinM)
+                            Aim(ref aimed, go, () => go ? Walks.Center(go) : (Vector3?)null, use.Info.Name);
                         if (Walks.InReach(body, go))
                         {
                             nav.Stop();
@@ -159,12 +166,16 @@ namespace RunPilot
                     {
                         lastTarget = target;
                         arrivedAt = -1f;
-                        if (!retreating) nav.Stop();
+                        nav.Stop();
                     }
-                    if (walkTo == null && !retreating) nav.Stop();
+                    if (walkTo == null) nav.Stop();
+                    // Before the walker runs: the two share the sprint button, and the one that lets go last wins.
+                    if (fightAt == null || body == null) mover.Stop();
 
                     if (walkTo != null && body != null)
                     {
+                        // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
+                        if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
                         var res = nav.Step(body, walkTo.Value, within);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
@@ -183,6 +194,21 @@ namespace RunPilot
                             arrivedAt = -1f;
                             sight.NextSense = 0f;
                         }
+                    }
+
+                    // After the walker has had its say: in a fight the mover sets the move, every frame.
+                    if (fightAt != null && body != null)
+                    {
+                        var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
+                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone);
+                        fire = step.fire;
+                        // The game only lets a body sprint the way it looks, so running away looks away.
+                        if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
+                    }
+                    if (aimEnemy != null)
+                    {
+                        var enemy = aimEnemy;
+                        Aim(ref aimed, enemy, () => enemy ? enemy.transform.position : (Vector3?)null, "enemy");
                     }
 
                     string after = goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id
@@ -210,9 +236,11 @@ namespace RunPilot
                             run.Stucks++;
                             bool agent = nav.HasAgent, reach = nav.LastReachable;
                             double gap = Math.Round(nav.LastHeightGap, 1), d = Math.Round(tpDist, 1);
+                            Vector3 at = body.footPosition;
                             Events.Emit("autopilot.stuck", w =>
                             {
                                 w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value("teleporter");
+                                w.Name("pos"); EventHooks.Vec(w, at);
                                 w.Name("why"); w.Value("no closer in 30 s"); w.Name("dist"); w.Value(d);
                                 w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
                             });
@@ -229,10 +257,23 @@ namespace RunPilot
                         {
                             if (skills.secondary != null && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary)) buttons.Tap(Btn.Secondary);
                             else if (skills.special != null && skills.special.IsReady() && !buttons.Pending(Btn.Special)) buttons.Tap(Btn.Special);
-                            else if (goal == Goal.Retreat && skills.utility != null && skills.utility.IsReady() && !buttons.Pending(Btn.Utility)) buttons.Tap(Btn.Utility);
                         }
                     }
-                    if (!fire && use == null && aimed != null) { LookController.Stop(); aimed = null; }
+                    if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
+
+                    // A breadcrumb every ten seconds: where it is, what it is after and whether a path leads there.
+                    if (now >= nextWhere && body != null)
+                    {
+                        nextWhere = now + WhereEveryS;
+                        Vector3 at = body.footPosition;
+                        double hp = Math.Round(sight.View.hpFrac, 2);
+                        bool walking = walkTo != null, reach = nav.LastReachable, boldPlan = nav.Bold;
+                        Events.Emit("autopilot.where", w =>
+                        {
+                            w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
+                            if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); }
+                        });
+                    }
 
                     if (now >= nextProgress)
                     {
@@ -246,6 +287,7 @@ namespace RunPilot
             {
                 run.End();
                 nav.Release(letGo: VirtualInput.Owner != InputOwner.Claude);
+                if (VirtualInput.Owner != InputOwner.Claude) mover.Release();
                 // When another job took the input (owner Claude), its buttons and look are not this run's to let go.
                 if (VirtualInput.Owner != InputOwner.Claude)
                 {
@@ -297,6 +339,13 @@ namespace RunPilot
         }
 
         /// <summary>The run's stage number, from 1.</summary>
+        /// <summary>Game seconds since this stage started; the fallback counts from the autopilot's own start.</summary>
+        static double StageSeconds(float fallback)
+        {
+            var st = RoR2.Stage.instance;
+            return st ? st.entryTime.timeSince : fallback;
+        }
+
         static int Stage()
         {
             var run = RoR2.Run.instance;

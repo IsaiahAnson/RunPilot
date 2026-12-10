@@ -186,23 +186,16 @@ def launch_options(paths):
 
 # ---- preflight -------------------------------------------------------------------------------------------
 
-# Apps whose full-screen window reads as busy (state 2) without being a game: the Claude app that drives RunPilot.
-QUIET_FULL_SCREEN = ("claude.exe",)
-BUSY_PROBLEM = "you're in a full-screen game or a presentation"
+# Presentation mode is the one state that stops a launch. A full-screen game or app in front no longer does:
+# Mentalize plays or works in full screen while a live run goes on in the background (his call, 2026-12-10).
+BUSY_PROBLEM = "Windows is in presentation mode"
+PRESENTATION_STATE = 4
 
 
 def _busy():
-    """True in a full-screen game (3) or presentation mode (4), and when a full-screen app (2) other than the
-    Claude app is in front. A state or window that can't be read counts as not busy, as before."""
+    """True in presentation mode (4). A state that can't be read counts as not busy."""
     try:
-        state = procs.notification_state()
-        if state not in procs.BUSY_NOTIFICATION_STATES:
-            return False
-        if state != 2:
-            return True
-        pid = procs.window_pid(procs.foreground_hwnd())
-        exe = next((p.exe for p in procs.snapshot() if pid and p.pid == pid), "")
-        return exe.lower() not in QUIET_FULL_SCREEN
+        return procs.notification_state() == PRESENTATION_STATE
     except procs.ProcError:
         return False
 

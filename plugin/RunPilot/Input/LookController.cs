@@ -56,6 +56,23 @@ namespace RunPilot
             }
             lock (RunPilotState.SelfTests)
                 RunPilotState.SelfTests.Add(new SelfTest("look", ok, detail));
+
+            // The game reads mouse and stick look in the camera mode, not through the input shim. Without this
+            // the person's real mouse turned the lab camera while they used another window.
+            bool shield = false;
+            string shieldDetail;
+            try
+            {
+                harmony.Patch(Bind.Method(PluginRows.CameraModeCollectLookInput), postfix: new HarmonyLib.HarmonyMethod(typeof(LookController), nameof(CollectPostfix)));
+                shield = true;
+                shieldDetail = "a postfix on CameraModeBase.CollectLookInput drops the person's look input while the owner isn't Human";
+            }
+            catch (Exception e)
+            {
+                shieldDetail = e.GetType().Name + ": " + e.Message;
+            }
+            lock (RunPilotState.SelfTests)
+                RunPilotState.SelfTests.Add(new SelfTest("look_shield", shield, shieldDetail));
         }
 
         static string installFailed;
@@ -73,6 +90,11 @@ namespace RunPilot
         public static void Stop()
         {
             VirtualInput.Look = null;
+        }
+
+        static void CollectPostfix(ref CameraModeBase.CollectLookInputResult result)
+        {
+            if (RunPilotState.Owner != InputOwner.Human) result.lookInput = Vector2.zero;
         }
 
         static void Postfix(CameraRigController __instance, ref CameraModeBase.CameraModeContext ___cameraModeContext, float ___lerpCameraTime)

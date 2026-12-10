@@ -111,6 +111,7 @@ namespace RunPilot
             {
                 windowMs = now;
                 WindowKeeper.Tick();
+                InputShield.Tick();
                 CursorShim.Tick();
             }
 

@@ -271,6 +271,15 @@ namespace RunPilot
         public static readonly GameMember AgentEnabled = Prop(R, Agent, "enabled", "walker: the agent computes paths only while enabled");
         public static readonly GameMember AgentCurrent = Prop(R, Agent, "currentPosition", "walker: where the body is");
         public static readonly GameMember AgentGoal = Prop(R, Agent, "goalPosition", "walker: where it is going");
+        public static readonly GameMember AgentSpeed = Prop(R, Agent, "maxWalkSpeed", "walker: paths planned at sprint speed");
+        public static readonly GameMember AgentJumpHeight = Prop(R, Agent, "maxJumpHeight", "walker: a bold plan asks for a higher jump");
+        public static readonly GameMember BodyJumpHeight = Prop(R, "RoR2.CharacterBody", "maxJumpHeight", "walker: the honest jump height");
+        public static readonly GameMember BodyJumpPower = Prop(R, "RoR2.CharacterBody", "jumpPower", "walker: whether a jump link needs a boost");
+        public static readonly GameMember BodyMoveSpeed = Prop(R, "RoR2.CharacterBody", "moveSpeed", "walker: paths are planned at sprint speed");
+        public static readonly GameMember StageInstance = Prop(R, "RoR2.Stage", "instance", "autopilot: the loot budget counts from the stage's start");
+        public static readonly GameMember StageEntryTime = Prop(R, "RoR2.Stage", "entryTime", "autopilot: when this stage started");
+        public static readonly GameMember TimeStampSince = Prop(R, "RoR2.Run/FixedTimeStamp", "timeSince", "autopilot: seconds since the stage started");
+        public static readonly GameMember BodySprintMult = Fld("RoR2.CharacterBody", "sprintingSpeedMultiplier", "walker: sprint speed");
         public static readonly GameMember AgentOutput = Prop(R, Agent, "output", "walker: the next waypoint and jump");
         public static readonly GameMember AgentConfigure = M(R, Agent, "ConfigureFromBody", null, "walker: the body's hull and jump height");
         public static readonly GameMember AgentInvalidate = M(R, Agent, "InvalidatePath", null, "walker: a new path when stuck");
@@ -313,6 +322,17 @@ namespace RunPilot
         public static readonly GameMember TpZone = Prop(R, Tp, "holdoutZoneController", "autopilot: the charging zone");
         public static readonly GameMember ZoneHasBody = M(R, "RoR2.HoldoutZoneController", "IsBodyInChargingRadius", null, "autopilot: in the charging zone");
         public static readonly GameMember RunStageClears = Fld("RoR2.Run", "stageClearCount", "autopilot: until a stage number");
+        // fight movement: the game's own local navigator keeps the body off walls and cliffs while it strafes
+        const string LocalNav = "RoR2.LocalNavigator";
+        public static readonly GameMember LocalNavCtor = M(R, LocalNav, ".ctor", None, "autopilot: fight movement");
+        public static readonly GameMember LocalNavSetBody = M(R, LocalNav, "SetBody", null, "autopilot: whose movement it plans");
+        public static readonly GameMember LocalNavUpdate = M(R, LocalNav, "Update", null, "autopilot: plans the next move");
+        public static readonly GameMember LocalNavTarget = Fld(LocalNav, "targetPosition", "autopilot: where the strafe heads");
+        public static readonly GameMember LocalNavCliff = Fld(LocalNav, "allowWalkOffCliff", "autopilot: never strafe off a cliff");
+        public static readonly GameMember LocalNavObstructed = Fld(LocalNav, "wasObstructedLastUpdate", "autopilot: turn round at a wall or cliff");
+        public static readonly GameMember LocalNavMove = Prop(R, LocalNav, "moveVector", "autopilot: the planned move");
+        public static readonly GameMember LocalNavJump = Prop(R, LocalNav, "jumpSpeed", "autopilot: jump when walking gets nowhere");
+        public static readonly GameMember ZoneRadius = Prop(R, "RoR2.HoldoutZoneController", "currentRadius", "autopilot: stay inside the teleporter zone");
 
         // events (Task 17): every PROTOCOL §5 source, subscribed through these rows
         const string Gem = "RoR2.GlobalEventManager", Tp = "RoR2.TeleporterInteraction", Inv = "RoR2.Inventory", Body = "RoR2.CharacterBody";
@@ -408,6 +428,10 @@ namespace RunPilot
         public static readonly GameMember PcmcUpdate = M(R, Pcmc, "Update", None, "input_shim: 4 GetAxis calls go through VInput");
         public static readonly GameMember PlayerGetButton = M(Rw, "Rewired.Player", "GetButton", Int, "input_shim: the call the transpiler replaces");
         public static readonly GameMember PlayerGetAxis = M(Rw, "Rewired.Player", "GetAxis", Int, "input_shim: the call the transpiler replaces");
+        public static readonly GameMember ReInputReady = Prop(Rw, "Rewired.ReInput", "isReady", "input_shield: Rewired is up");
+        public static readonly GameMember ReInputControllers = Prop(Rw, "Rewired.ReInput", "controllers", "input_shield: the real devices");
+        public static readonly GameMember ControllerList = Prop(Rw, "Rewired.ReInput/ControllerHelper", "Controllers", "input_shield: keyboard, mouse and joysticks");
+        public static readonly GameMember ControllerEnabled = Prop(Rw, "Rewired.Controller", "enabled", "input_shield: off while Claude or the autopilot plays");
         public static readonly GameMember LocalUserIsUIFocused = Prop(R, "RoR2.LocalUser", "isUIFocused", "ui_gate: a postfix on the getter");
         public static readonly GameMember LocalUserPauseScreen = Fld("RoR2.LocalUser", "pauseScreenController", "ui_gate: an open pause screen keeps the UI focused");
         public static readonly GameMember LocalUserRig = Prop(R, "RoR2.LocalUser", "cameraRigController", "look and world moves: the first local user's rig");
@@ -417,6 +441,8 @@ namespace RunPilot
         public static readonly GameMember CameraRigModeContext = Fld(Rig, "cameraModeContext", "look: the context EarlyUpdate just made (private)");
         public static readonly GameMember CameraRigMode = Prop(R, Rig, "cameraMode", "look: applies the turn");
         public static readonly GameMember CameraRigLerpTime = Fld(Rig, "lerpCameraTime", "look: below 1 the rig is blending camera states (private)");
+        public static readonly GameMember CameraModeCollectLookInput = M(R, "RoR2.CameraModes.CameraModeBase", "CollectLookInput",
+            new[] { "RoR2.CameraModes.CameraModeBase/CameraModeContext&", "RoR2.CameraModes.CameraModeBase/CollectLookInputResult&" }, "look: the real mouse and stick are dropped while Claude or the autopilot plays");
         public static readonly GameMember CameraModeApplyLookInput = M(R, "RoR2.CameraModes.CameraModeBase", "ApplyLookInput",
             new[] { "RoR2.CameraModes.CameraModeBase/CameraModeContext&", "RoR2.CameraModes.CameraModeBase/ApplyLookInputArgs&" }, "look: turns the camera as the mouse would");
         public static readonly GameMember TargetParamsPivot = Fld("RoR2.CameraTargetParams", "cameraPivotTransform", "look: the pivot");
@@ -450,14 +476,15 @@ namespace RunPilot
             UserSetBodyPreference, UserBodyPreference, BodySkillSlots, SkillVariantIndex, LoadoutSetSkillVariant, LoadoutGetSkillVariant,
             DirectorCombatDisable, PrePopulateScene, InteractableCredit, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
             TeamSetLevel, TakeDamage,
-            PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
+            PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, ReInputReady, ReInputControllers, ControllerList, ControllerEnabled, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,
-            CameraModeApplyLookInput, TargetParamsPivot, TargetParamsCurrentData,
-            NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentOutput, AgentConfigure, AgentInvalidate,
+            CameraModeApplyLookInput, CameraModeCollectLookInput, TargetParamsPivot, TargetParamsCurrentData,
+            NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
             BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
             TpIdle, TpIdleToCharging, TpCharging, TpCharged, TpFinal, TpZone, ZoneHasBody, RunStageClears,
+            LocalNavCtor, LocalNavSetBody, LocalNavUpdate, LocalNavTarget, LocalNavCliff, LocalNavObstructed, LocalNavMove, LocalNavJump, ZoneRadius,
         }, LobbyBlock);
 
         static GameMember[] Join(GameMember[] a, GameMember[] b)
