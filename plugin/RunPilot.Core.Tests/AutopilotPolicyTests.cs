@@ -1,0 +1,56 @@
+namespace RunPilot.Core.Tests
+{
+    [Suite("core")]
+    public static class AutopilotPolicyTests
+    {
+        static void Eq(string name, Goal want, WorldView v)
+        {
+            var got = AutopilotPolicy.Choose(v);
+            T.Check(name, got == want, "got " + got);
+        }
+
+        public static void Run()
+        {
+            Eq("ap_retreat_low_hp", Goal.Retreat, new WorldView { hpFrac = 0.2, enemiesInRange = 3 });
+            Eq("ap_low_hp_alone_is_not_retreat", Goal.Wander, new WorldView { hpFrac = 0.2 });
+            Eq("ap_fight", Goal.Fight, new WorldView { hpFrac = 0.9, enemiesInRange = 1 });
+            Eq("ap_loot", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 20 });
+            Eq("ap_pickup_before_loot", Goal.Pickup, new WorldView { hpFrac = 1, pickupDist = 5, affordableChestDist = 20 });
+            Eq("ap_fight_before_pickup", Goal.Fight, new WorldView { hpFrac = 1, enemiesInRange = 1, pickupDist = 5 });
+            Eq("ap_hold_zone", Goal.HoldZone, new WorldView { hpFrac = 1, tpState = TpState.Charging, inZone = false });
+            Eq("ap_back_to_zone_before_fight", Goal.HoldZone, new WorldView { hpFrac = 1, tpState = TpState.Charging, enemiesInRange = 2 });
+            Eq("ap_fight_in_zone", Goal.Fight, new WorldView { hpFrac = 1, tpState = TpState.Charging, inZone = true, enemiesInRange = 2 });
+            Eq("ap_stay_in_zone_over_loot", Goal.HoldZone, new WorldView { hpFrac = 1, tpState = TpState.Charging, inZone = true, affordableChestDist = 9 });
+            Eq("ap_leave", Goal.Leave, new WorldView { hpFrac = 1, tpState = TpState.Charged });
+            Eq("ap_boss_drop_before_leave", Goal.Pickup, new WorldView { hpFrac = 1, tpState = TpState.Charged, pickupDist = 6 });
+            Eq("ap_go_to_teleporter", Goal.GoToTeleporter, new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 120 });
+            Eq("ap_start_teleporter", Goal.StartTeleporter, new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 2.5 });
+            Eq("ap_wander_when_nothing", Goal.Wander, new WorldView { hpFrac = 1 });
+            Eq("ap_no_body_waits", Goal.Wait, new WorldView { noBody = true, enemiesInRange = 4, hpFrac = 0.1 });
+
+            var stuck = new StuckDetector();
+            T.Check("stuck_not_at_start", !stuck.Update(0, 0, 0, 0));
+            T.Check("stuck_not_before_window", !stuck.Update(0.2, 0, 0, 1.0));
+            T.Check("stuck_after_window", stuck.Update(0.3, 0, 0.3, 1.6));
+            T.Check("stuck_fires_once_per_window", !stuck.Update(0.3, 0, 0.3, 1.7));
+            var moving = new StuckDetector();
+            moving.Update(0, 0, 0, 0);
+            T.Check("moving_2m_is_not_stuck", !moving.Update(2, 0, 0, 1.0) && !moving.Update(4, 0, 0, 2.0) && !moving.Update(6, 0, 0, 3.0));
+            moving.Reset();
+            T.Check("reset_starts_over", !moving.Update(6, 0, 0, 9.0));
+
+            var skip = new SkipList();
+            skip.Skip("chest#4", 10);
+            T.Check("skip_holds", skip.IsSkipped("chest#4", 29.9) && !skip.IsSkipped("chest#5", 11));
+            T.Check("skip_expires_after_20s", !skip.IsSkipped("chest#4", 30.1));
+            T.Check("skip_null_is_not_skipped", !skip.IsSkipped(null, 11));
+
+            var secs = new UntilClock(5, null, null);
+            T.Check("until_seconds_starts_at_first_call", !secs.Done(100, 1, null) && !secs.Done(104.9, 1, null));
+            T.Check("until_seconds_uses_game_time", !secs.Done(104.9, 1, null) && secs.Done(105, 1, null));
+            T.Check("until_stage", !new UntilClock(null, 2, null).Done(0, 1, null) && new UntilClock(null, 2, null).Done(0, 2, null));
+            T.Check("until_event", !new UntilClock(null, null, "boss.defeated").Done(0, 1, "purchase") && new UntilClock(null, null, "boss.defeated").Done(0, 1, "boss.defeated"));
+            T.Check("until_nothing_never_ends", !new UntilClock(null, null, null).Done(1e9, 99, "run.end"));
+        }
+    }
+}
