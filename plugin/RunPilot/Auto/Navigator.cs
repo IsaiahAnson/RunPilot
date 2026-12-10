@@ -41,6 +41,58 @@ namespace RunPilot
         float unreachableSince = -1f, boostAt = -1f, lastStep = -1f;
         Vector3 lastGoal, lastFoot, lastDir;
         CharacterBody aheadBody;
+        float waitSince = -1f;
+
+        // How much walking is left to the goal, along the path. The straight-line distance says nothing on a
+        // winding map: the way to Aphelian Sanctuary's teleporter leads away from it for a minute.
+        const float PathLeftEveryS = 2f, PathLeftFreshS = 6f;
+        float pathLeftAt = -100f;
+        double? pathLeft;
+
+        /// <summary>Metres of path left to goal, when the walker is on its way there and has a path; else null.</summary>
+        public double? PathLeftTo(Vector3 goal)
+        {
+            if ((goal - lastGoal).sqrMagnitude > 25f || Time.time - pathLeftAt > PathLeftFreshS) return null;
+            return pathLeft;
+        }
+
+        void MeasurePath(CharacterBody body, Vector3 foot, Vector3 goal, float now)
+        {
+            if (now - pathLeftAt < PathLeftEveryS) return;
+            pathLeftAt = now;
+            pathLeft = null;
+            if (!hasAgent) return;
+            RoR2.Path path = null;
+            try
+            {
+                var info = SceneInfo.instance;
+                var graph = info ? info.GetNodeGraph(RoR2.Navigation.MapNodeGroup.GraphType.Ground) : null;
+                if (!graph) return;
+                path = new RoR2.Path(graph);
+                var req = new RoR2.Navigation.NodeGraph.PathRequest();
+                req.startPos = foot;
+                req.endPos = goal;
+                req.hullClassification = body.hullClassification;
+                req.maxJumpHeight = agent.maxJumpHeight;
+                req.maxSlope = agent.maxSlopeAngle;
+                req.maxSpeed = agent.maxWalkSpeed;
+                req.path = path;
+                var task = graph.ComputePath(req);
+                if (task == null || !task.wasReachable) return;
+                double sum = 0;
+                Vector3 prev = foot;
+                for (int i = 0; i < path.waypointsCount; i++)
+                {
+                    Vector3 at;
+                    if (!graph.GetNodePosition(path[i].nodeIndex, out at)) continue;
+                    sum += Vector3.Distance(prev, at);
+                    prev = at;
+                }
+                pathLeft = sum + Vector3.Distance(prev, goal);
+            }
+            catch (Exception) { pathLeft = null; }
+            finally { if (path != null) { try { path.Dispose(); } catch (Exception) { } } }
+        }
 
         /// <summary>Whether the walk is on a bold plan, for autopilot.where.</summary>
         public bool Bold { get { return bold; } }
@@ -116,6 +168,7 @@ namespace RunPilot
                 jump = o.desiredJumpVelocity;
             }
             LastReachable = reachable;
+            MeasurePath(body, foot, goal, now);
             if (hasAgent && !reachable)
             {
                 if (unreachableSince < 0f) unreachableSince = now;
@@ -145,10 +198,22 @@ namespace RunPilot
             bool grounded = motor == null || motor.isGrounded;
             if (jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
             {
+                // A link the jump alone doesn't clear: the utility skill in the air carries it further, so
+                // it stands at the edge until that skill is ready.
+                bool boost = JumpLink.NeedsBoost(jump, body.jumpPower);
+                var util = body.skillLocator != null ? body.skillLocator.utility : null;
+                if (waitSince < 0f) waitSince = now;
+                if (JumpLink.Wait(boost, util != null, util != null && util.IsReady(), now - waitSince))
+                {
+                    VirtualInput.SetMoveWorld(new V3(0, 0, 0));
+                    stuck.Reset();
+                    return NavResult.Moving;
+                }
+                waitSince = -1f;
                 VirtualInput.Buttons.Tap(Btn.Jump);
-                // A link the jump alone doesn't clear: the utility skill in the air carries it further.
-                if (jump > body.jumpPower * 1.05f) boostAt = now + BoostAfterS;
+                if (boost) boostAt = now + BoostAfterS;
             }
+            else if (jump <= 0f) waitSince = -1f;
             if (boostAt > 0f && now >= boostAt)
             {
                 boostAt = -1f;
@@ -199,6 +264,7 @@ namespace RunPilot
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
             sprinting = false;
             boostAt = -1f;
+            waitSince = -1f;
         }
 
         void Bind(CharacterBody body)

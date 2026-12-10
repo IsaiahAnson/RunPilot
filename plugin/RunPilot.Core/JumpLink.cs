@@ -1,0 +1,26 @@
+namespace RunPilot.Core
+{
+    /// <summary>What the walker does at a jump link. Some links ask for more than the body's jump: on Aphelian
+    /// Sanctuary one gap is 11.6 m, and Commando's sprint jump covers about 10. The utility skill in the air
+    /// carries it across, so the walker waits at the edge for that skill rather than jump short. In round 5 of
+    /// the two-stage run it jumped that gap twice with the skill on cooldown and fell to the level below.</summary>
+    public static class JumpLink
+    {
+        /// <summary>A link needs the boost when it asks for this much more than the body's jump speed.</summary>
+        public const double BoostOver = 1.05;
+
+        /// <summary>The longest it stands at the edge for the utility skill.</summary>
+        public const double MaxWaitS = 6;
+
+        public static bool NeedsBoost(double wantedJumpSpeed, double jumpPower)
+        {
+            return wantedJumpSpeed > 0 && wantedJumpSpeed > jumpPower * BoostOver;
+        }
+
+        /// <summary>True while it should stand and wait instead of jumping.</summary>
+        public static bool Wait(bool needsBoost, bool hasUtility, bool utilityReady, double waitedS)
+        {
+            return needsBoost && hasUtility && !utilityReady && waitedS < MaxWaitS;
+        }
+    }
+}

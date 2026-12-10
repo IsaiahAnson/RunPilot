@@ -279,6 +279,25 @@ namespace RunPilot
         public static readonly GameMember StageInstance = Prop(R, "RoR2.Stage", "instance", "autopilot: the loot budget counts from the stage's start");
         public static readonly GameMember StageEntryTime = Prop(R, "RoR2.Stage", "entryTime", "autopilot: when this stage started");
         public static readonly GameMember TimeStampSince = Prop(R, "RoR2.Run/FixedTimeStamp", "timeSince", "autopilot: seconds since the stage started");
+        const string Graph = "RoR2.Navigation.NodeGraph", PathReq = Graph + "/PathRequest";
+        public static readonly GameMember SceneInfoInstance = Prop(R, "RoR2.SceneInfo", "instance", "walker: the stage's node graphs");
+        public static readonly GameMember SceneInfoGraph = M(R, "RoR2.SceneInfo", "GetNodeGraph", null, "walker: the ground graph, for path left");
+        public static readonly GameMember GraphComputePath = M(R, Graph, "ComputePath", null, "walker: path left to the goal");
+        public static readonly GameMember GraphNodePosition = M(R, Graph, "GetNodePosition", null, "walker: where a waypoint is");
+        public static readonly GameMember PathReqStart = Fld(PathReq, "startPos", "walker: path left");
+        public static readonly GameMember PathReqEnd = Fld(PathReq, "endPos", "walker: path left");
+        public static readonly GameMember PathReqHull = Fld(PathReq, "hullClassification", "walker: path left");
+        public static readonly GameMember PathReqJump = Fld(PathReq, "maxJumpHeight", "walker: path left");
+        public static readonly GameMember PathReqSlope = Fld(PathReq, "maxSlope", "walker: path left");
+        public static readonly GameMember PathReqSpeed = Fld(PathReq, "maxSpeed", "walker: path left");
+        public static readonly GameMember PathReqPath = Fld(PathReq, "path", "walker: path left");
+        public static readonly GameMember PathTaskReachable = Fld("RoR2.Navigation.PathTask", "wasReachable", "walker: whether the path exists");
+        public static readonly GameMember PathCount = Prop(R, "RoR2.Path", "waypointsCount", "walker: path left");
+        public static readonly GameMember PathItem = Prop(R, "RoR2.Path", "Item", "walker: path left");
+        public static readonly GameMember PathDispose = M(R, "RoR2.Path", "Dispose", None, "walker: the path buffer goes back");
+        public static readonly GameMember WaypointNode = Fld("RoR2.Path/Waypoint", "nodeIndex", "walker: path left");
+        public static readonly GameMember BodyHull = Fld("RoR2.CharacterBody", "hullClassification", "walker: path left");
+        public static readonly GameMember AgentSlope = Prop(R, Agent, "maxSlopeAngle", "walker: path left");
         public static readonly GameMember BodySprintMult = Fld("RoR2.CharacterBody", "sprintingSpeedMultiplier", "walker: sprint speed");
         public static readonly GameMember AgentOutput = Prop(R, Agent, "output", "walker: the next waypoint and jump");
         public static readonly GameMember AgentConfigure = M(R, Agent, "ConfigureFromBody", null, "walker: the body's hull and jump height");
@@ -479,7 +498,7 @@ namespace RunPilot
             PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, ReInputReady, ReInputControllers, ControllerList, ControllerEnabled, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,
             CameraModeApplyLookInput, CameraModeCollectLookInput, TargetParamsPivot, TargetParamsCurrentData,
-            NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
+            NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, SceneInfoInstance, SceneInfoGraph, GraphComputePath, GraphNodePosition, PathReqStart, PathReqEnd, PathReqHull, PathReqJump, PathReqSlope, PathReqSpeed, PathReqPath, PathTaskReachable, PathCount, PathItem, PathDispose, WaypointNode, BodyHull, AgentSlope, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
             BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,

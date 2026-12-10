@@ -14,7 +14,7 @@ namespace RunPilot
     /// It calls no game method that changes state: it walks, aims and presses buttons like a player.</summary>
     internal static class Autopilot
     {
-        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f;
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f, NoPathBandM = 100000f;
         const double TargetPatienceS = 30;
         const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f, WhereEveryS = 10f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
@@ -230,7 +230,10 @@ namespace RunPilot
                     if (use != null && use.Info.Id == "teleporter" && use.Object && body != null)
                     {
                         double tpDist = Vector3.Distance(body.footPosition, use.Object.transform.position);
-                        if (patience.Spend("teleporter", Time.deltaTime, tpDist))
+                        // Progress is path left, when there is a path: the straight line says nothing on a winding
+                        // map. Without one the straight line counts, in a band of its own so the two never mix.
+                        double left = nav.PathLeftTo(use.Object.transform.position) ?? tpDist + NoPathBandM;
+                        if (patience.Spend("teleporter", Time.deltaTime, left))
                         {
                             patience.Reset("teleporter");
                             run.Stucks++;
@@ -242,7 +245,7 @@ namespace RunPilot
                                 w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value("teleporter");
                                 w.Name("pos"); EventHooks.Vec(w, at);
                                 w.Name("why"); w.Value("no closer in 30 s"); w.Name("dist"); w.Value(d);
-                                w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
+                                w.Name("pathLeft"); if (left < NoPathBandM) w.Value(Math.Round(left, 1)); else w.Null(); w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
                             });
                         }
                     }
