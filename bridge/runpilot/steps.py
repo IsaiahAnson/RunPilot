@@ -216,7 +216,7 @@ class Runner:
         except client.RunPilotError as e:
             if self.handle.proc.wait(0):
                 raise Died("the game ended") from None
-            raise StepFailed("%s failed: %s" % (command, e)) from None
+            raise StepFailed("%s failed: %s" % (command, e)) from e          # the MCP server reads the kind from the cause
 
     def pull(self):
         """Reads every new event and log record into events and logs and moves the cursors."""
