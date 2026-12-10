@@ -44,6 +44,10 @@ namespace RunPilot.Core
         /// rounds 6 and 8 it stood 50 m from the teleporter and walked 350 m back to the spawn for a chest.</summary>
         public const double DetourM = 100, KeepDetourM = 15;
 
+        /// <summary>The first two minutes of a stage it loots freely. With the detour rule from the first second it
+        /// reached the first boss 73 s in with one item and died (rounds 13 and 15).</summary>
+        public const double FreeLootS = 120;
+
         public static Goal Choose(in WorldView v)
         {
             if (v.noBody) return Goal.Wait;
@@ -58,8 +62,9 @@ namespace RunPilot.Core
             if (v.affordableChestDist > 0)
             {
                 bool near = v.affordableChestDist <= (v.looting ? KeepLootM : NearLootM);
+                bool early = v.stageSeconds < FreeLootS;
                 bool onTheWay = v.stageSeconds < LootBudgetS && v.affordableChestDist <= v.tpDist + DetourM + (v.looting ? KeepDetourM : 0);
-                if (!teleporterWaits || near || onTheWay) return Goal.Loot;
+                if (!teleporterWaits || near || early || onTheWay) return Goal.Loot;
             }
             if (v.tpState == TpState.Idle && v.tpDist > 0) return v.tpDist <= StartRangeM ? Goal.StartTeleporter : Goal.GoToTeleporter;
             return Goal.Wander;

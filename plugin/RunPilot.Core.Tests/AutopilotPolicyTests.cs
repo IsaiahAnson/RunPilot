@@ -36,10 +36,14 @@ namespace RunPilot.Core.Tests
             Eq("ap_far_chest_is_dropped_even_while_looting", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.KeepLootM + 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1, looting = true });
             // The detour rule: inside the budget a chest is worth DetourM more walking than the teleporter, no more.
             // In rounds 6 and 8 it stood 50 m from the teleporter and walked 350 m back to the spawn for a chest.
-            Eq("ap_chest_far_behind_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = 100 });
+            Eq("ap_chest_far_behind_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
             Eq("ap_chest_within_the_detour_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM - 1, tpState = TpState.Idle, tpDist = 50, stageSeconds = 100 });
             Eq("ap_chest_just_past_the_detour_is_kept_while_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = 100, looting = true });
             Eq("ap_chest_far_behind_is_bought_without_a_teleporter", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 350, stageSeconds = 100 });
+            // The first two minutes of a stage it loots freely: in rounds 13 and 15 the detour rule sent it to the
+            // first boss 73 s in with one item, and it died.
+            Eq("ap_early_in_a_stage_a_far_chest_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS - 1 });
+            Eq("ap_after_the_free_time_a_far_chest_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 1 });
             Eq("ap_no_teleporter_keeps_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_no_body_waits", Goal.Wait, new WorldView { noBody = true, enemiesInRange = 4, hpFrac = 0.1 });
 
