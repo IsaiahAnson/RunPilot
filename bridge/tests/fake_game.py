@@ -78,6 +78,7 @@ class FakeGame:
         self.health = {"frame": 100, "frameAgeMs": 16, "stalled": False, "ready": True, "owner": "Human"}
         self.capture_bytes = b"\xff\xd8\xff\xe0fake jpeg\xff\xd9"
         self.capture_delay_s = 0.0
+        self.capture_headers = None       # None: the real three headers
         self.job_poll_ms = 20          # how long GET /v1/jobs/{id} holds a running job, at most its waitMs
         self.event_ring = 8192
         self.log_ring = 8192
@@ -271,7 +272,8 @@ class FakeGame:
             raise GameError("invalid_request", 400, "size is s, m or l; q is 1..100; hud is 0 or 1")
         if self.capture_delay_s:
             time.sleep(self.capture_delay_s)
-        return 200, self.capture_bytes, "image/jpeg", {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "async"}
+        headers = {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "async"}
+        return 200, self.capture_bytes, "image/jpeg", headers if self.capture_headers is None else self.capture_headers
 
     def _quit(self, body):
         with self._lock:

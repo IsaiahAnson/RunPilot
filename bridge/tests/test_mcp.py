@@ -131,6 +131,12 @@ class ResultRuleTests(McpTestCase):
         self.assertEqual(asked[2][1].mimeType, "image/jpeg")
         self.assertIn("x.jpg", asked[1])
 
+    def test_an_image_says_which_frame_it_shows(self):
+        self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
+        self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
+        _, text, _ = self.call("observe", {"image": True})
+        self.assertIn("image: frame 100, t=41.3", text)
+
 
 class ErrorTests(McpTestCase):
     def test_a_game_error_reads_kind_then_message(self):

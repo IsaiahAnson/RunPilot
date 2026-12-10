@@ -384,7 +384,9 @@ class Server:
                 lines.append("frame saved: %s" % (saved or {}).get("path"))
             except client.RunPilotError as e:
                 lines.append("the frame wasn't saved: %s" % e.kind)
-            data = handle.client.capture()
+            shot = handle.client.capture_frame()
+            data = shot.data
+            lines.append("image: frame %s, t=%s" % (shot.frame, shot.game_time))
         lines.append(compact(handle.client.call("state.get", args)))
         return self.reply(lines, image=data)
 
