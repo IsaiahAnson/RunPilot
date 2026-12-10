@@ -589,7 +589,6 @@ def demote_window(hwnd):
 
 
 # SHQueryUserNotificationState: 2 busy (a full-screen app), 3 a Direct3D full-screen game, 4 presentation mode
-BUSY_NOTIFICATION_STATES = (2, 3, 4)
 
 
 def notification_state():

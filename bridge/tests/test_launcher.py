@@ -172,34 +172,21 @@ class PreflightTests(HostTestCase):
         fixtures.put(self.P.game_dir / "winhttp.dll", b"MZ other doorstop")
         self.assertIn("the game folder's Doorstop files differ from the profile's", launcher.preflight(self.P, "smoke"))
 
-    def test_preflight_refuses_full_screen(self):
+    def test_preflight_allows_full_screen_game(self):
+        # Mentalize plays or works in full screen while a live run goes on in the background.
         self.fake.notification = 3
-        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
 
     def test_preflight_refuses_presentation(self):
         self.fake.notification = 4
-        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+        self.assertIn("Windows is in presentation mode", launcher.preflight(self.P, "smoke"))
 
-    def _front(self, exe):
-        proc = self.fake.spawn(exe, self.root / "apps" / exe)
+    def test_preflight_allows_busy_full_screen_app(self):
+        self.fake.notification = 2
+        proc = self.fake.spawn("SomeGame.exe", self.root / "apps" / "SomeGame.exe")
         self.fake.fg_hwnd = 0x5150
         self.fake.hwnd_pid[0x5150] = proc.pid
-
-    def test_preflight_refuses_busy_full_screen_app(self):
-        self.fake.notification = 2
-        self._front("SomeGame.exe")
-        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
-
-    def test_preflight_refuses_busy_with_no_foreground(self):
-        self.fake.notification = 2
-        self.fake.fg_hwnd = 0
-        self.assertIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
-
-    def test_preflight_allows_full_screen_claude(self):
-        # The Claude app driving RunPilot, maximized to full screen, also reads as busy (state 2).
-        self.fake.notification = 2
-        self._front("Claude.exe")
-        self.assertNotIn("you're in a full-screen game or a presentation", launcher.preflight(self.P, "smoke"))
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
 
     def test_preflight_reports_profile_problems(self):
         self.profile_problems = ["file changed: BepInEx/plugins/X.dll"]
