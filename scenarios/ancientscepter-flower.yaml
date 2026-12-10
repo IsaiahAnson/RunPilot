@@ -22,9 +22,11 @@ phases:
     - teleport: {pos: [-5.8, -142.3, 95.4], yaw: 0}
     - spawn: {as: group-a, master: LemurianMaster, count: 5, distance: 9, spread: 2,
               braindead: true, team: Monster}
+    - wait_for: {skill_ready: special, timeout_s: 15}
+    - wait: {seconds: 2}        # the body has just been teleported
     - look: {at: group-a.center}
     - tap: special
-    - wait_for: {event: projectile.spawned, prefab: TreebotFlower2, timeout_s: 3}
+    - wait_for: {event: projectile.spawned, prefab: TreebotFlower2, timeout_s: 8}
     - assert_near: {of: last_projectile, targets: group-a, max_m: 12}   # else INCONCLUSIVE
     - wait: {ticks: 15}          # 0.25 s of game time at the 60 Hz fixed step: inside the flower's 1.0 s SpawnState
     - mark: respawn-a

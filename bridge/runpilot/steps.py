@@ -20,8 +20,7 @@ CALL_S = 30
 STALL_WAIT_S = 60          # how long a call waits for frames to come back (a stage load freezes the game)
 STALL_POLL_S = 0.25
 SETTLE_S = 180              # how long a fresh stage may take to draw steady frames
-SETTLE_STEADY_S = 5.0       # frames count as steady after this long with every look under SETTLE_FRAME_MS; the
-                            # stage-load freeze seen live starts about 2 s after stage.start and lasts about 27 s
+SETTLE_STEADY_S = 2.0       # frames count as steady after this long with every look under SETTLE_FRAME_MS
 SETTLE_FRAME_MS = 250
 WAIT_KEYS = {"seconds": "s", "ticks": "ticks", "frames": "frames"}
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",

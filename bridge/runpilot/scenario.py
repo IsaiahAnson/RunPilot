@@ -17,6 +17,7 @@ CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
+WATCH_S = 180                 # the first events.watch freezes the game about 27 s while it lists state types
 BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-screen app to leave the front
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
@@ -240,7 +241,8 @@ def _play(sc, runner, v, attempt):
     v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=RUN_START_S)
     runner.settle()
     if sc.watch:
-        runner.call("events.watch", dict(sc.watch))
+        runner.call("events.watch", dict(sc.watch), timeout_s=WATCH_S)
+        runner.settle()
     for pname, plist in sc.phases.items():
         status = v["phases"][pname]
         try:

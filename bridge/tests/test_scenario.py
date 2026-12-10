@@ -628,3 +628,12 @@ class SettleTests(ScenarioTestCase):
             rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIn("didn't reach steady frames", rs["variants"][0]["error"])
         self.assertEqual(self.watched, [])
+
+
+class WatchDeadlineTests(ScenarioTestCase):
+    def test_events_watch_gets_a_long_deadline(self):
+        """The first events.watch scans every assembly for state types on the main thread: about 27 s live."""
+        scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        body = next(c["body"] for c in self.games[0].calls
+                    if c["path"] == "/v1/call" and c.get("body") and c["body"]["command"] == "events.watch")
+        self.assertGreaterEqual(body["timeoutMs"], 180000)
