@@ -238,6 +238,7 @@ def _play(sc, runner, v, attempt):
     """Starts the run and plays the phases into v. True when a phase was inconclusive."""
     inconclusive = False
     v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=RUN_START_S)
+    runner.settle()
     if sc.watch:
         runner.call("events.watch", dict(sc.watch))
     for pname, plist in sc.phases.items():

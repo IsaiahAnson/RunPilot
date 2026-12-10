@@ -90,6 +90,9 @@ class ScenarioTestCase(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.existing = []
         self.toggle_state = {}
+        patcher = mock.patch.object(steps, "SETTLE_STEADY_S", 0.05)      # the fake's frames are steady at once
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     # --- fakes ---
 
@@ -595,3 +598,33 @@ class BusyTests(ScenarioTestCase):
         rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIn("Steam isn't running", rs["variants"][0]["error"])
         self.assertLess(time.monotonic() - start, 3)
+
+
+class SettleTests(ScenarioTestCase):
+    """After run.start the stage load draws a frame every few seconds for a while: steps wait for steady frames."""
+
+    def slow_frames_for(self, seconds):
+        def setup(game, variant):
+            game.health["frameAgeMs"] = 4000
+            game.on_call["events.watch"] = lambda a: self.watched.append(time.monotonic()) or {}
+            timer = threading.Timer(seconds, lambda: game.health.update(frameAgeMs=16))
+            timer.daemon = True
+            timer.start()
+        self.setup_game = setup
+
+    def test_steps_start_after_frames_are_steady(self):
+        self.watched = []
+        self.slow_frames_for(1.0)
+        start = time.monotonic()
+        with mock.patch.object(steps, "SETTLE_STEADY_S", 0.5):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        self.assertIsNone(rs["variants"][0]["error"])
+        self.assertGreaterEqual(self.watched[0] - start, 1.4, "events.watch came before the frames were steady for 0.5 s")
+
+    def test_a_stage_that_never_settles_fails(self):
+        self.watched = []
+        self.slow_frames_for(3600)
+        with mock.patch.object(steps, "SETTLE_S", 0.6):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        self.assertIn("didn't reach steady frames", rs["variants"][0]["error"])
+        self.assertEqual(self.watched, [])

@@ -19,6 +19,10 @@ JOB_POLL_MS = 5000
 CALL_S = 30
 STALL_WAIT_S = 60          # how long a call waits for frames to come back (a stage load freezes the game)
 STALL_POLL_S = 0.25
+SETTLE_S = 180              # how long a fresh stage may take to draw steady frames
+SETTLE_STEADY_S = 5.0       # frames count as steady after this long with every look under SETTLE_FRAME_MS; the
+                            # stage-load freeze seen live starts about 2 s after stage.start and lasts about 27 s
+SETTLE_FRAME_MS = 250
 WAIT_KEYS = {"seconds": "s", "ticks": "ticks", "frames": "frames"}
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
                  "capture", "give", "call", "autopilot")
@@ -160,6 +164,28 @@ class Runner:
     def alive(self):
         if self.handle.proc.wait(0):
             raise Died("the game ended")
+
+    def settle(self):
+        """Waits until the game has drawn steady frames for SETTLE_STEADY_S. A stage load draws a frame every few
+        seconds for a while; a call sent then sits in the queue past its deadline, and a tap lands on a frozen game."""
+        started, steady_from = time.monotonic(), None
+        while True:
+            self.alive()
+            try:
+                h = self.api.health()
+            except client.RunPilotError as e:
+                raise StepFailed("the game's health didn't answer: %s" % e) from None
+            now = time.monotonic()
+            age = h.get("frameAgeMs")
+            if not h.get("stalled") and isinstance(age, (int, float)) and age < SETTLE_FRAME_MS:
+                steady_from = steady_from if steady_from is not None else now
+                if now - steady_from >= SETTLE_STEADY_S:
+                    return
+            else:
+                steady_from = None
+            if now - started >= SETTLE_S:
+                raise StepFailed("the stage didn't reach steady frames within %d s" % SETTLE_S)
+            time.sleep(STALL_POLL_S)
 
     def call(self, command, args=None, timeout_s=CALL_S):
         """The command's result. A job is followed in 5 s looks, with the game's handle checked between them."""
