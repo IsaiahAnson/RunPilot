@@ -26,6 +26,11 @@ namespace RunPilot.Core.Tests
             Eq("ap_go_to_teleporter", Goal.GoToTeleporter, new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 120 });
             Eq("ap_start_teleporter", Goal.StartTeleporter, new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 2.5 });
             Eq("ap_wander_when_nothing", Goal.Wander, new WorldView { hpFrac = 1 });
+            // The loot budget: late on a stage, only a chest close by is worth a detour from the teleporter.
+            Eq("ap_loot_within_budget", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS - 1 });
+            Eq("ap_far_chest_after_budget_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 200, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
+            Eq("ap_near_chest_after_budget_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM - 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
+            Eq("ap_no_teleporter_keeps_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_no_body_waits", Goal.Wait, new WorldView { noBody = true, enemiesInRange = 4, hpFrac = 0.1 });
 
             var stuck = new StuckDetector();

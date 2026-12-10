@@ -271,6 +271,11 @@ namespace RunPilot
         public static readonly GameMember AgentEnabled = Prop(R, Agent, "enabled", "walker: the agent computes paths only while enabled");
         public static readonly GameMember AgentCurrent = Prop(R, Agent, "currentPosition", "walker: where the body is");
         public static readonly GameMember AgentGoal = Prop(R, Agent, "goalPosition", "walker: where it is going");
+        public static readonly GameMember AgentSpeed = Prop(R, Agent, "maxWalkSpeed", "walker: paths planned at sprint speed");
+        public static readonly GameMember AgentJumpHeight = Prop(R, Agent, "maxJumpHeight", "walker: a bold plan asks for a higher jump");
+        public static readonly GameMember BodyJumpHeight = Prop(R, "RoR2.CharacterBody", "maxJumpHeight", "walker: the honest jump height");
+        public static readonly GameMember BodyJumpPower = Prop(R, "RoR2.CharacterBody", "jumpPower", "walker: whether a jump link needs a boost");
+        public static readonly GameMember BodySprintMult = Fld("RoR2.CharacterBody", "sprintingSpeedMultiplier", "walker: sprint speed");
         public static readonly GameMember AgentOutput = Prop(R, Agent, "output", "walker: the next waypoint and jump");
         public static readonly GameMember AgentConfigure = M(R, Agent, "ConfigureFromBody", null, "walker: the body's hull and jump height");
         public static readonly GameMember AgentInvalidate = M(R, Agent, "InvalidatePath", null, "walker: a new path when stuck");
@@ -464,7 +469,7 @@ namespace RunPilot
             PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,
             CameraModeApplyLookInput, TargetParamsPivot, TargetParamsCurrentData,
-            NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentOutput, AgentConfigure, AgentInvalidate,
+            NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
             BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,

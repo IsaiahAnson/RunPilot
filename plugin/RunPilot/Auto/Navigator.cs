@@ -31,6 +31,37 @@ namespace RunPilot
         Vector3 localMove;
         const float LocalPlanEveryS = 0.15f;
 
+        // The bold plan. The path finder only uses a jump link when the body's jump clears it at a walk. On
+        // Aphelian Sanctuary every way to the teleporter has a link that asks for 5.3 m at a sprint; Commando
+        // jumps 3.75 m, so the answer was "no path". After a moment without a path the walker asks again with
+        // a higher jump, runs at those links and adds the utility skill in the air. Two falls end it.
+        const float BoldJumpM = 8f, BoldAfterS = 1.5f, BoostAfterS = 0.3f, TeleportM = 15f;
+        const int MaxBoldFails = 2;
+        bool bold;
+        int boldFails;
+        float unreachableSince = -1f, boostAt = -1f, lastStep = -1f;
+        Vector3 lastGoal, lastFoot, lastDir;
+        CharacterBody aheadBody;
+
+        /// <summary>Whether the walk is on a bold plan, for autopilot.where.</summary>
+        public bool Bold { get { return bold; } }
+
+        /// <summary>A point ahead along the walk, at eye height, for looking where it goes.</summary>
+        public Vector3? Ahead()
+        {
+            if (!aheadBody || lastDir.sqrMagnitude < 0.0001f) return null;
+            return aheadBody.corePosition + lastDir * 15f;
+        }
+
+        void SetBold(CharacterBody body, bool on)
+        {
+            if (bold == on) return;
+            bold = on;
+            if (!hasAgent) return;
+            agent.maxJumpHeight = on ? Mathf.Max(body.maxJumpHeight, BoldJumpM) : body.maxJumpHeight;
+            agent.InvalidatePath();
+        }
+
         /// <summary>How many times the walk has been stuck since it last moved on.</summary>
         public int Stucks { get { return stuck.InARow; } }
 
@@ -56,6 +87,20 @@ namespace RunPilot
             }
 
             Bind(body);
+            float now = Time.time;
+            if ((goal - lastGoal).sqrMagnitude > 25f)
+            {
+                // Somewhere new: plan it the careful way first.
+                lastGoal = goal;
+                SetBold(body, false);
+                boldFails = 0;
+                unreachableSince = -1f;
+            }
+            // A bold jump that fell short ends below the map, and the game puts the body back somewhere else.
+            if (bold && lastStep > 0f && now - lastStep < 0.5f && (foot - lastFoot).magnitude > TeleportM && ++boldFails >= MaxBoldFails)
+                SetBold(body, false);
+            lastStep = now;
+            lastFoot = foot;
             Vector3 next = goal;
             bool reachable = true;
             float jump = 0f;
@@ -69,11 +114,23 @@ namespace RunPilot
                 jump = o.desiredJumpVelocity;
             }
             LastReachable = reachable;
+            if (hasAgent && !reachable)
+            {
+                if (unreachableSince < 0f) unreachableSince = now;
+                else if (!bold && boldFails < MaxBoldFails && now - unreachableSince > BoldAfterS)
+                {
+                    SetBold(body, true);
+                    unreachableSince = -1f;
+                }
+            }
+            else unreachableSince = -1f;
             Vector3 dir = next - foot;
             dir.y = 0f;
             if (dir.sqrMagnitude < 0.04f) { dir = goal - foot; dir.y = 0f; }
             dir.Normalize();
             if (hasAgent && !reachable) dir = SafeLine(body, goal);
+            lastDir = dir;
+            aheadBody = body;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
             bool far = flat.magnitude > SprintBeyondM;
@@ -84,9 +141,21 @@ namespace RunPilot
             }
             var motor = body.characterMotor;
             bool grounded = motor == null || motor.isGrounded;
-            if (jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump)) VirtualInput.Buttons.Tap(Btn.Jump);
+            if (jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
+            {
+                VirtualInput.Buttons.Tap(Btn.Jump);
+                // A link the jump alone doesn't clear: the utility skill in the air carries it further.
+                if (jump > body.jumpPower * 1.05f) boostAt = now + BoostAfterS;
+            }
+            if (boostAt > 0f && now >= boostAt)
+            {
+                boostAt = -1f;
+                var skills = body.skillLocator;
+                if (!grounded && skills != null && skills.utility != null && skills.utility.IsReady() && !VirtualInput.Buttons.Pending(Btn.Utility))
+                    VirtualInput.Buttons.Tap(Btn.Utility);
+            }
 
-            if (stuck.Update(foot.x, foot.y, foot.z, Time.time))
+            if (stuck.Update(foot.x, foot.y, foot.z, now))
             {
                 if (hasAgent) agent.InvalidatePath();
                 if (grounded && !VirtualInput.Buttons.Pending(Btn.Jump)) VirtualInput.Buttons.Tap(Btn.Jump);
@@ -141,7 +210,14 @@ namespace RunPilot
                 BaseAI.nodeGraphNavigationSystem.RequestAgent(ref agent);
                 asked = true;
                 agent.ConfigureFromBody(body);
+                // The walker sprints on long legs, so paths are planned at sprint speed: a jump link that is
+                // too far at a walk is in reach at a run. At walking speed Aphelian Sanctuary's teleporter
+                // had no path from most of the map.
+                agent.maxWalkSpeed = body.moveSpeed * body.sprintingSpeedMultiplier;
                 agent.enabled = true;
+                bold = false;
+                boldFails = 0;
+                unreachableSince = -1f;
                 hasAgent = true;
                 agentBody = body;
             }

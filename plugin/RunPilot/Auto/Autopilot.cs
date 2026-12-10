@@ -14,7 +14,7 @@ namespace RunPilot
     /// It calls no game method that changes state: it walks, aims and presses buttons like a player.</summary>
     internal static class Autopilot
     {
-        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f;
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f;
         const double TargetPatienceS = 30;
         const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f, WhereEveryS = 10f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
@@ -51,6 +51,7 @@ namespace RunPilot
             long cursor = Events.Ring.LastSeq;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
             int stage = Stage();
+            float stageBegan = Time.time;
             ApEnd end = ApEnd.None;
             string lastTarget = null;
             VirtualInput.Owner = InputOwner.Autopilot;
@@ -64,7 +65,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") { stage = Stage(); nav.Release(); mover.Release(); }
+                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -82,6 +83,7 @@ namespace RunPilot
                         sight.NextSense = now + SenseEveryS;
                         Sense(body, sight, skip, now);
                     }
+                    sight.View.stageSeconds = now - stageBegan;
                     var goal = AutopilotPolicy.Choose(sight.View);
                     if (run.SetGoal(goal, now))
                     {
@@ -141,7 +143,9 @@ namespace RunPilot
                     {
                         var go = use.Object;
                         usingId = use.Info.Id;
-                        Aim(ref aimed, go, () => go ? Walks.Center(go) : (Vector3?)null, use.Info.Name);
+                        // The interact button picks by the camera ray, so close up it looks at the thing itself.
+                        if (Vector3.Distance(body.footPosition, go.transform.position) <= LookAtWithinM)
+                            Aim(ref aimed, go, () => go ? Walks.Center(go) : (Vector3?)null, use.Info.Name);
                         if (Walks.InReach(body, go))
                         {
                             nav.Stop();
@@ -167,6 +171,8 @@ namespace RunPilot
 
                     if (walkTo != null && body != null)
                     {
+                        // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
+                        if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
                         var res = nav.Step(body, walkTo.Value, within);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
@@ -251,7 +257,7 @@ namespace RunPilot
                             else if (skills.special != null && skills.special.IsReady() && !buttons.Pending(Btn.Special)) buttons.Tap(Btn.Special);
                         }
                     }
-                    if (!fire && use == null && fightAt == null && aimed != null) { LookController.Stop(); aimed = null; }
+                    if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
 
                     // A breadcrumb every ten seconds: where it is, what it is after and whether a path leads there.
                     if (now >= nextWhere && body != null)
@@ -259,11 +265,11 @@ namespace RunPilot
                         nextWhere = now + WhereEveryS;
                         Vector3 at = body.footPosition;
                         double hp = Math.Round(sight.View.hpFrac, 2);
-                        bool walking = walkTo != null, reach = nav.LastReachable;
+                        bool walking = walkTo != null, reach = nav.LastReachable, boldPlan = nav.Bold;
                         Events.Emit("autopilot.where", w =>
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
-                            if (walking) { w.Name("reachable"); w.Value(reach); }
+                            if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); }
                         });
                     }
 

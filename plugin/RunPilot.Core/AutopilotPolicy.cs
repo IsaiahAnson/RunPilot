@@ -18,6 +18,8 @@ namespace RunPilot.Core
         public TpState tpState;
         public bool inZone;
         public double money;
+        /// <summary>Game seconds since this stage started.</summary>
+        public double stageSeconds;
     }
 
     public static class AutopilotPolicy
@@ -27,6 +29,11 @@ namespace RunPilot.Core
 
         /// <summary>Within this many metres of an idle teleporter the autopilot starts it.</summary>
         public const double StartRangeM = 3;
+
+        /// <summary>This long into a stage the autopilot stops crossing the map for chests: with an idle
+        /// teleporter to go to, only a chest within NearLootM is still bought. In round 4 of the two-stage run
+        /// it chased chests for 20 minutes and never went to the teleporter.</summary>
+        public const double LootBudgetS = 300, NearLootM = 30;
 
         public static Goal Choose(in WorldView v)
         {
@@ -38,7 +45,8 @@ namespace RunPilot.Core
             if (enemies) return Goal.Fight;
             if (v.pickupDist > 0) return Goal.Pickup;
             if (v.tpState == TpState.Charged) return Goal.Leave;
-            if (v.affordableChestDist > 0) return Goal.Loot;
+            bool teleporterWaits = v.tpState == TpState.Idle && v.tpDist > 0;
+            if (v.affordableChestDist > 0 && (!teleporterWaits || v.stageSeconds < LootBudgetS || v.affordableChestDist <= NearLootM)) return Goal.Loot;
             if (v.tpState == TpState.Idle && v.tpDist > 0) return v.tpDist <= StartRangeM ? Goal.StartTeleporter : Goal.GoToTeleporter;
             return Goal.Wander;
         }
