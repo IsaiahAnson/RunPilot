@@ -73,7 +73,9 @@ namespace RunPilot
                 req.startPos = foot;
                 req.endPos = goal;
                 req.hullClassification = body.hullClassification;
-                req.maxJumpHeight = agent.maxJumpHeight;
+                // Always with the bold limit, so the measure doesn't jump when the plan switches between careful
+                // and bold (round 9 logged one false stuck event that way).
+                req.maxJumpHeight = Mathf.Max(agent.maxJumpHeight, BoldJumpM);
                 req.maxSlope = agent.maxSlopeAngle;
                 req.maxSpeed = agent.maxWalkSpeed;
                 req.path = path;
