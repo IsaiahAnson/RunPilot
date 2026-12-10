@@ -164,12 +164,14 @@ class WatcherTests(HostTestCase):
         self.assertEqual(self.fake.demoted, [])
         self.assertIn("focus_user", self.kinds(self.run_dir))
 
-    def test_cursor_clip_logged(self):
+    def test_another_apps_clip_is_logged_once_and_not_as_the_harness(self):
+        # His own full-screen game confines the cursor while a run goes on behind it (round 5, 2026-12-10).
         w = self.game_in_front(hwnd=0)
         self.fake.clip = (100, 100, 1380, 820)
         w.tick()
         w.tick()
-        clipped = [r for r in self.watch_log(self.run_dir) if r["kind"] == "harness.cursor_clipped"]
+        self.assertNotIn("harness.cursor_clipped", self.kinds(self.run_dir))
+        clipped = [r for r in self.watch_log(self.run_dir) if r["kind"] == "cursor_clip_other"]
         self.assertEqual(len(clipped), 1)
         self.assertEqual(clipped[0]["data"]["rect"], [100, 100, 1380, 820])
         self.assertEqual(self.fake.released, [])              # no window of the game's matches it: not ours to free
@@ -241,6 +243,7 @@ class WatcherTests(HostTestCase):
         w.tick()
         self.assertEqual(self.fake.released, [])
         self.assertEqual(self.released_log(), [])
+        self.assertNotIn("harness.cursor_clipped", self.kinds(self.run_dir))
 
     def test_cursor_freed_after_exit_at_the_windows_old_place(self):
         w = self.game_in_front(hwnd=0)

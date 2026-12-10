@@ -425,10 +425,12 @@ class Watcher:
         front = procs.foreground_hwnd()
         he_plays = (not after_exit and bool(front) and front == self._fg_user
                     and procs.window_pid(front) in tree and self._human())
+        ours = any(clip_is_games(rect, client, full) for client in self._windows)
         if rect != self._clip and not he_plays:
-            self.log("harness.cursor_clipped", {"rect": list(rect)})
+            # Another app's clip (his own full-screen game, say) is his PC's business, not the harness's.
+            self.log("harness.cursor_clipped" if ours else "cursor_clip_other", {"rect": list(rect)})
         self._clip = rect
-        if he_plays or not any(clip_is_games(rect, client, full) for client in self._windows):
+        if he_plays or not ours:
             return
         if procs.release_clip():
             self.log("harness.cursor_released", {"rect": list(rect), "afterExit": after_exit})
