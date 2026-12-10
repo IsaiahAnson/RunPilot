@@ -2,7 +2,7 @@
 
 RunPilot lets Claude launch, play, test and troubleshoot modded Risk of Rain 2 on its own. It builds a throwaway mod profile, starts the game offline in single player, sets up the exact conditions a mod issue describes, plays by direct control or an autopilot, watches state, logs and the screen, grades the result with evidence, and drafts the test round and issue update.
 
-Status: v0.1. The first end-to-end round on a real mod issue has run; the autopilot is not built yet. Private test tool by Mentalize; not a mod to install for play.
+Status: v0.1. The first end-to-end round on a real mod issue has run; the autopilot plays a stage alone (v0.2). Private test tool by Mentalize; not a mod to install for play.
 
 ## Promises
 
@@ -63,6 +63,6 @@ Register it for this repo folder only. Run this from the repo folder in PowerShe
 claude mcp add -s local runpilot -- "$env:LOCALAPPDATA\Python\bin\python.exe" -B -I "$env:USERPROFILE\Projects\RunPilot\bridge\rp_mcp.py"
 ```
 
-The autopilot behind the `autopilot` tool is not built yet.
+The `autopilot` tool starts a job that plays by itself: it fights what it can see, picks up items, buys chests it can pay for, starts the teleporter, stays in its zone, and leaves. It only walks, aims and presses buttons, like a player. `until` ends it at a stage number, after a number of game seconds, or on an event; `stop` ends it early. In a scenario it is the `autopilot` step (`scenarios/autopilot-stage1.yaml`).
 
 See `docs/superpowers/specs/2026-12-08-runpilot-design.md` for the design. `docs/PROTOCOL.md` is the game API, and `docs/gotchas.md` is the running list of things that went wrong and their fixes.

@@ -187,8 +187,8 @@ Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` 
 | `time.scale` | run | `value(0..4; 0 pauses)` | `{timeScale}` |
 | `config.get` / `config.set` | | `file\|guid, section, key, value?` | `{value, appliesAt: "now"\|"restart"}`. `file` must resolve (realpath) to a `.cfg` file inside this lab profile's `BepInEx\config\`, and `guid` must be a loaded plugin; anything else gets 400 `invalid_request` |
 | `capture.save` | | `name, size?, hud?(default false)` | `{path, frame, gameTime, hud}`; the file is `runDir\frames\<HHMMSS>-<name>.jpg`, and a path that doesn't resolve inside `runDir\frames\` gets 400 `invalid_request` |
-| `autopilot.start` | body | `goals?[...], until?{stage\|seconds\|event}, seed?` | job; progress `{goal, stage, kills, items, money}` |
-| `autopilot.stop` | | | `{summary}` |
+| `autopilot.start` | body | `until?{stage\|seconds\|event}, goals?[...], seed?` | job; progress and result `{goal, stage, kills, items, purchases, stucks, goalChanges, seconds, money}`, the result also `ended` (`done` or `stopped`). `until.stage` N ends when stage N has started. A second start is a `conflict`. `goals` and `seed` are accepted and not used yet |
+| `autopilot.stop` | | | `{running, goal, since, summary, stopping}`; the start job then ends with its summary |
 | `autopilot.status` | | | `{running, goal, since, summary}` |
 | `debug.hang` | | `s(1..120)` | lab self-test only (`selftest` in the session): blocks the main thread for `s` seconds, to prove `/v1/quit` and the orphan exit work during a hang |
 | `debug.app_quit` | | | lab self-test only: calls `Application.Quit()`, which the `wantsToQuit` handler turns into LabExit `quit-intercepted` |
@@ -229,7 +229,7 @@ v0.1 kinds:
 - **Player**: `player.levelup`, `player.respawned`.
 - **Watched only** (see `events.watch`; vanilla has no such events, so they come from postfixes on `ProjectileController.Start` and `EntityStateMachine.SetState`): `projectile.spawned {prefab, position, owner}` and `state.entered {machine, state, entity, position}`.
 - **Chat**: `chat`.
-- **Input and autopilot**: `input.owner {owner}` (Human/Claude/Autopilot), `autopilot.goal {goal}`, `autopilot.stuck`.
+- **Input and autopilot**: `input.owner {owner}` (Human/Claude/Autopilot), `autopilot.goal {goal}` (Wait, Retreat, Fight, Pickup, Loot, GoToTeleporter, StartTeleporter, HoldZone, Leave, Wander), `autopilot.stuck {goal, target, why?}` when it gives up on a target for a while.
 - **Harness**: `harness.ready` (readiness turned true), `harness.mark`, `harness.guard_blocked {what, firstPlugin?, key?, files?}`, `harness.console_blocked`, `harness.stall` (the watchdog marked a stall), `harness.lease_expired`, `harness.cursor_released {rect}` (the plugin freed a cursor clip the game held while it may not hold one), `harness.exit` (written during LabExit's flush, with the reason).
   - `harness.guard_blocked` comes from the plugin layers' skips: a lobby or invite member, with the stack's first plugin, or `OutputBadFileResults`, with the bad files' names in `files`. Each skip of the three `PlayerPrefs` setters emits it too, as `{what, key, firstPlugin}`: `what` is `PlayerPrefs.SetInt`, `PlayerPrefs.SetFloat` or `PlayerPrefs.SetString`, `key` is the key it would have set, and `firstPlugin` is the stack's first plugin, as for a lobby skip. The guard's own Cecil stubs raise no events; they show only in hello's `guard` object.
   - Focus and cursor observations (`focus_stolen`, `cursor_clipped`, and the watcher's own `cursor_released {rect, afterExit}`) are the bridge watcher's. They go to `watch.jsonl`, not to this stream.

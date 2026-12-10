@@ -302,6 +302,21 @@ class JobTests(McpTestCase):
         self.assertTrue(is_error)
         self.assertRegex(text, r"^busy: job j1")
 
+    def test_autopilot_start_is_a_job_that_keeps_other_work_out(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.game.on_call["autopilot.start"] = lambda a: gate.wait(10) and {"ended": "done", "stage": 2}
+        first = self.call("autopilot", {"action": "start", "options": {"until": {"stage": 2}}, "wait_s": 0})
+        self.assertFalse(first[0], first[1])
+        job = re.search(r"job (j\d+) \(autopilot\)", first[1]).group(1)
+        busy = self.call("act", {"steps": [{"tap": "jump"}]})
+        self.assertTrue(busy[0])
+        self.assertRegex(busy[1], r"^busy: job %s \(autopilot\)" % job)
+        gate.set()
+        done = self.call("status", {"job": job, "wait_s": 10})
+        self.assertFalse(done[0], done[1])
+        self.assertIn('"stage":2', done[1].replace(" ", ""))
+
     def test_a_wait_is_capped_at_ninety_seconds(self):
         self.assertEqual(mcp_server.wait_cap(600), 90)
         self.assertEqual(mcp_server.wait_cap(-5), 0)
