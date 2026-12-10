@@ -172,6 +172,17 @@ class StreamTests(ClientTestCase):
                          [{"size": "m", "q": "80", "hud": "0"}, {"size": "s", "q": "50", "hud": "1"}])
         self.raises(lambda: self.c.capture(size="xl"), "invalid_request", 400)
 
+    def test_capture_frame_reads_the_headers(self):
+        self.fake.capture_bytes = b"jpeg"
+        cap = self.c.capture_frame()
+        self.assertEqual((cap.data, cap.frame, cap.game_time, cap.path), (b"jpeg", 100, 41.3, "async"))
+
+    def test_capture_frame_without_headers_gives_none(self):
+        self.fake.capture_headers = {"X-Frame": "soon"}
+        cap = self.c.capture_frame()
+        self.assertEqual((cap.frame, cap.game_time, cap.path), (None, None, None))
+        self.assertEqual(cap.data, self.fake.capture_bytes)
+
     def test_capture_times_out_unavailable(self):
         self.fake.capture_delay_s = 3
         t0 = time.monotonic()

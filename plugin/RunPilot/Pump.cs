@@ -21,6 +21,7 @@ namespace RunPilot
         static string lobbyName;
 
         static readonly Action ReleaseInput = VirtualInput.ReleaseAll;
+        static readonly Action StopAutopilot = () => AutopilotRun.RequestStop();
         static readonly Action SetOwnerHuman = () => VirtualInput.Owner = InputOwner.Human;   // emits input.owner
         static readonly Action<Lease> EmitExpired = l => Events.Emit("harness.lease_expired", w =>
         {
@@ -103,7 +104,7 @@ namespace RunPilot
             Events.GameTime = Readiness.Alive(run) ? GameReads.RunStopwatch(run) : (double?)null;
 
             if (RunPilotState.Leases != null)
-                LeaseLapse.Run(RunPilotState.Leases, ReleaseInput, null, SetOwnerHuman, EmitExpired);   // autopilot: Task 28
+                LeaseLapse.Run(RunPilotState.Leases, ReleaseInput, StopAutopilot, SetOwnerHuman, EmitExpired);
             VirtualInput.Frame(now);
 
             if (now - windowMs >= 500)

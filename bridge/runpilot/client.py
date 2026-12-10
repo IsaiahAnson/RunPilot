@@ -4,6 +4,7 @@ Every request goes to 127.0.0.1 through an opener with no proxy, carries Host: 1
 token, and never an Origin or Sec-Fetch-* header. Every failure raises RunPilotError with the protocol's kind.
 """
 
+import collections
 import http.client
 import json
 import socket
@@ -54,6 +55,7 @@ class Client:
         try:
             with self._opener.open(req, timeout=timeout) as resp:
                 status, payload = resp.status, resp.read()
+                _last.headers = resp.headers
         except urllib.error.HTTPError as e:
             with e:
                 status, payload = e.code, e.read()
@@ -172,13 +174,34 @@ class Client:
     def capture(self, size="m", q=80, hud=False, timeout_s=1.5):
         """JPEG bytes of the current frame; unavailable (503, retryable) when none comes within timeout_s."""
         query = {"size": size, "q": q, "hud": "1" if hud else "0"}
-        return self._request("GET", "/v1/capture", query, timeout_s=timeout_s, raw=True, timeout_kind="capture")[1]
+        return self.capture_frame(size, q, hud, timeout_s).data
+
+    def capture_frame(self, size="m", q=80, hud=False, timeout_s=1.5):
+        """capture() with the frame number, game time and capture path the answer's headers give; a header
+        that is missing or unreadable gives None."""
+        query = {"size": size, "q": q, "hud": "1" if hud else "0"}
+        _last.headers = None
+        data = self._request("GET", "/v1/capture", query, timeout_s=timeout_s, raw=True, timeout_kind="capture")[1]
+        head = getattr(_last, "headers", None)
+        return Capture(data, _number(head, "X-Frame", int), _number(head, "X-Game-Time", float),
+                       (head.get("X-Capture-Path") if head is not None else None) or None)
 
     def quit(self, lease_id):
         status, env = self._post("/v1/quit", {"leaseId": lease_id})
         if status != 202:
             raise RunPilotError("internal", status, "quit answered %d, not 202" % status)
         return env.get("result")
+
+
+_last = threading.local()        # the calling thread's last answer headers (the keeper renews on its own thread)
+Capture = collections.namedtuple("Capture", "data frame game_time path")
+
+
+def _number(headers, name, kind):
+    try:
+        return kind(headers.get(name))
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 class LeaseKeeper:

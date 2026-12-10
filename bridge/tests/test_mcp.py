@@ -131,6 +131,12 @@ class ResultRuleTests(McpTestCase):
         self.assertEqual(asked[2][1].mimeType, "image/jpeg")
         self.assertIn("x.jpg", asked[1])
 
+    def test_an_image_says_which_frame_it_shows(self):
+        self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
+        self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
+        _, text, _ = self.call("observe", {"image": True})
+        self.assertIn("image: frame 100, t=41.3", text)
+
 
 class ErrorTests(McpTestCase):
     def test_a_game_error_reads_kind_then_message(self):
@@ -295,6 +301,21 @@ class JobTests(McpTestCase):
             is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "again", "wait_s": 0})
         self.assertTrue(is_error)
         self.assertRegex(text, r"^busy: job j1")
+
+    def test_autopilot_start_is_a_job_that_keeps_other_work_out(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.game.on_call["autopilot.start"] = lambda a: gate.wait(10) and {"ended": "done", "stage": 2}
+        first = self.call("autopilot", {"action": "start", "options": {"until": {"stage": 2}}, "wait_s": 0})
+        self.assertFalse(first[0], first[1])
+        job = re.search(r"job (j\d+) \(autopilot\)", first[1]).group(1)
+        busy = self.call("act", {"steps": [{"tap": "jump"}]})
+        self.assertTrue(busy[0])
+        self.assertRegex(busy[1], r"^busy: job %s \(autopilot\)" % job)
+        gate.set()
+        done = self.call("status", {"job": job, "wait_s": 10})
+        self.assertFalse(done[0], done[1])
+        self.assertIn('"stage":2', done[1].replace(" ", ""))
 
     def test_a_wait_is_capped_at_ninety_seconds(self):
         self.assertEqual(mcp_server.wait_cap(600), 90)

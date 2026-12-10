@@ -17,7 +17,7 @@ CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
-WATCH_S = 180                 # the first events.watch freezes the game about 27 s while it lists state types
+WATCH_S = 30                  # events.watch lists state types in about 1 s (it was 27 s before v0.2)
 BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-screen app to leave the front
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"

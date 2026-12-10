@@ -37,6 +37,7 @@ namespace RunPilot
         static string projectileHook, stateHook;   // null when patched, else why not
         static Dictionary<string, Type> stateTypes;
         static int stateTypesSeen;
+        static readonly HashSet<System.Reflection.Assembly> stateAssembliesSeen = new HashSet<System.Reflection.Assembly>();
 
         /// <summary>The position of the last watched projectile, for game.status and spawn's around.</summary>
         public static Vector3? LastProjectile;
@@ -149,10 +150,13 @@ namespace RunPilot
         {
             var assemblies = AppDomain.CurrentDomain.GetAssemblies();
             if (stateTypes != null && stateTypesSeen == assemblies.Length) return stateTypes;
-            var map = new Dictionary<string, Type>(StringComparer.Ordinal);
+            var map = stateTypes ?? new Dictionary<string, Type>(StringComparer.Ordinal);
             var root = typeof(EntityState);
+            string rootName = root.Assembly.GetName().Name;
             foreach (var asm in assemblies)
             {
+                if (!stateAssembliesSeen.Add(asm)) continue;
+                if (!CanHoldStates(asm, root, rootName)) continue;
                 Type[] types;
                 try { types = asm.GetTypes(); }
                 catch (System.Reflection.ReflectionTypeLoadException e) { types = e.Types; }
@@ -169,6 +173,19 @@ namespace RunPilot
             stateTypes = map;
             stateTypesSeen = assemblies.Length;
             return map;
+        }
+
+        /// <summary>StateScan's rule for one loaded assembly; one that can't be read is skipped.</summary>
+        static bool CanHoldStates(System.Reflection.Assembly asm, Type root, string rootName)
+        {
+            try
+            {
+                if (asm == root.Assembly) return true;
+                var names = new List<string>();
+                foreach (var r in asm.GetReferencedAssemblies()) names.Add(r.Name);
+                return StateScan.ShouldScan(asm.GetName().Name, false, names, rootName);
+            }
+            catch (Exception) { return false; }
         }
 
         // --- the postfixes ---

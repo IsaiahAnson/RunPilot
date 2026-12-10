@@ -309,6 +309,36 @@ class StepTests(ScenarioTestCase):
         self.assertEqual(v["manifest"]["runSeedRead"], 4242)
         self.assertEqual(self.stops, [self.handles[0].run_id])
 
+    def test_a_walk_step_gets_its_own_timeout(self):
+        """move_to and interact carry timeout_s at step level, in real seconds: the act call must outlast it."""
+        text = BASE + """
+steps:
+  - act: [{interact: {target: nearest_chest}, timeout_s: 120}, {wait: {s: 3}}]
+"""
+        scenario.run(self.P, self.load(text), variants=["mod-on"])
+        body = next(c["body"] for c in self.games[0].calls
+                    if c["path"] == "/v1/call" and c.get("body") and c["body"]["command"] == "act")
+        self.assertEqual(body["timeoutMs"], (120 + 3 * 3 + 30) * 1000)
+
+    def test_an_autopilot_step_keeps_its_summary(self):
+        text = BASE + """
+steps:
+  - autopilot: {until: {stage: 2}, timeout_s: 900}
+"""
+        game_calls = {}
+        def start(a):
+            game_calls["args"] = a
+            return {"ended": "done", "stage": 2, "kills": 9}
+        self.setup_game = lambda game, variant: game.on_call.update({"autopilot.start": start})
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        v = rs["variants"][0]
+        self.assertIsNone(v["error"])
+        self.assertEqual(game_calls["args"], {"until": {"stage": 2}})
+        self.assertEqual(list(v["results"].values()), [{"ended": "done", "stage": 2, "kills": 9}])
+        body = next(c["body"] for c in self.games[0].calls
+                    if c["path"] == "/v1/call" and c.get("body") and c["body"]["command"] == "autopilot.start")
+        self.assertEqual(body["timeoutMs"], 900000)
+
     def test_other_steps_map(self):
         text = BASE + """
 steps:
@@ -651,9 +681,9 @@ class SettleTests(ScenarioTestCase):
 
 
 class WatchDeadlineTests(ScenarioTestCase):
-    def test_events_watch_gets_a_long_deadline(self):
-        """The first events.watch scans every assembly for state types on the main thread: about 27 s live."""
+    def test_events_watch_gets_a_30_s_deadline(self):
+        """events.watch lists state types only where they can be (about 1 s live); it once took about 27 s."""
         scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         body = next(c["body"] for c in self.games[0].calls
                     if c["path"] == "/v1/call" and c.get("body") and c["body"]["command"] == "events.watch")
-        self.assertGreaterEqual(body["timeoutMs"], 180000)
+        self.assertEqual(body["timeoutMs"], 30000)

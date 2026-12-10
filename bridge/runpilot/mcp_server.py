@@ -28,6 +28,7 @@ from . import baseline, cli, client, config, lab, launcher, procs, profiles, red
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
 ACT_S = 600                      # an act list's own deadline in the game
+AUTOPILOT_S = 1800               # an autopilot run's deadline unless options.timeout_s says otherwise
 LIST_CHARS = 1400                # how much of a result an event or log listing may fill
 NAMES = ("status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
          "observe", "events", "logs", "check", "scenario_run", "report")
@@ -361,15 +362,20 @@ class Server:
         return self.start("act", lambda: self.reply(["act: %s" % compact(self.game("act", {"steps": steps_}, ACT_S))]),
                           wait_s)
 
-    def autopilot(self, action="status", options=None):
+    def autopilot(self, action="status", options=None, wait_s=60):
         if action not in ("start", "status", "stop"):
             raise ToolFail("invalid_request", "autopilot takes start, status or stop")
         if action == "status":
             return self.reply(["autopilot: %s" % compact(self.run().client.call("autopilot.status", {}))])
         handle = self.run(lease=True)
-        result = handle.client.call("autopilot.%s" % action, options or {}, lease_id=handle.keeper.lease_id,
-                                    follow=False)
-        return self.reply(["autopilot %s: %s" % (action, compact(result))])
+        if action == "stop":
+            # Straight to the game: the start job is still running here and ends with the summary.
+            result = handle.client.call("autopilot.stop", {}, lease_id=handle.keeper.lease_id)
+            return self.reply(["autopilot stop: %s" % compact(result)], nxt=("status",))
+        options = dict(options or {})
+        deadline = options.pop("timeout_s", AUTOPILOT_S)
+        return self.start("autopilot", lambda: self.reply(
+            ["autopilot: %s" % compact(self.game("autopilot.start", options, deadline))]), wait_s)
 
     def observe(self, sections=None, detail="brief", image=False):
         handle = self.run()
@@ -384,7 +390,9 @@ class Server:
                 lines.append("frame saved: %s" % (saved or {}).get("path"))
             except client.RunPilotError as e:
                 lines.append("the frame wasn't saved: %s" % e.kind)
-            data = handle.client.capture()
+            shot = handle.client.capture_frame()
+            data = shot.data
+            lines.append("image: frame %s, t=%s" % (shot.frame, shot.game_time))
         lines.append(compact(handle.client.call("state.get", args)))
         return self.reply(lines, image=data)
 
@@ -544,9 +552,10 @@ def build(server):
         return server.act(steps, wait_s)
 
     @tool
-    def autopilot(action: str = "status", options: Optional[dict] = None) -> CallToolResult:
-        """Autopilot start, status or stop. options for start: goals, until, seed."""
-        return server.autopilot(action, options)
+    def autopilot(action: str = "status", options: Optional[dict] = None, wait_s: float = 60) -> CallToolResult:
+        """Autopilot start, status or stop. start is a job: follow it with status. options for start: until
+        ({stage: N}, {seconds: N} or {event: kind}) and timeout_s. act and setup are busy while it runs."""
+        return server.autopilot(action, options, wait_s)
 
     @tool
     def observe(sections: Optional[list[str]] = None, detail: str = "brief", image: bool = False) -> CallToolResult:

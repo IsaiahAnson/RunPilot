@@ -263,6 +263,57 @@ namespace RunPilot
         public static readonly GameMember ConsoleSenderCtor = M(R, "RoR2.Console/CmdSender", ".ctor", new[] { "RoR2.LocalUser" }, "console.run: the sender (its network user, if any, comes with it)");
         public static readonly GameMember LocalUserBody = Prop(R, "RoR2.LocalUser", "cachedBody", "needs: the player has a body");
 
+        // walker (v0.2): the game's ground node graph through a navigation agent, and what act can walk to and use
+        const string Nav = "RoR2.Navigation.BroadNavigationSystem", Agent = Nav + "/Agent", AgentOut = Nav + "/AgentOutput", Purchase = "RoR2.PurchaseInteraction";
+        public static readonly GameMember NavSystem = Fld("RoR2.CharacterAI.BaseAI", "nodeGraphNavigationSystem", "walker: the ground navigation system");
+        public static readonly GameMember NavRequestAgent = M(R, Nav, "RequestAgent", null, "walker: an agent per walk");
+        public static readonly GameMember NavReturnAgent = M(R, Nav, "ReturnAgent", null, "walker: given back when the walk ends");
+        public static readonly GameMember AgentEnabled = Prop(R, Agent, "enabled", "walker: the agent computes paths only while enabled");
+        public static readonly GameMember AgentCurrent = Prop(R, Agent, "currentPosition", "walker: where the body is");
+        public static readonly GameMember AgentGoal = Prop(R, Agent, "goalPosition", "walker: where it is going");
+        public static readonly GameMember AgentOutput = Prop(R, Agent, "output", "walker: the next waypoint and jump");
+        public static readonly GameMember AgentConfigure = M(R, Agent, "ConfigureFromBody", null, "walker: the body's hull and jump height");
+        public static readonly GameMember AgentInvalidate = M(R, Agent, "InvalidatePath", null, "walker: a new path when stuck");
+        public static readonly GameMember AgentNext = Prop(R, AgentOut, "nextPosition", "walker: the next waypoint");
+        public static readonly GameMember AgentJump = Prop(R, AgentOut, "desiredJumpVelocity", "walker: when to tap jump");
+        public static readonly GameMember AgentReachable = Prop(R, AgentOut, "targetReachable", "walker: no path to the goal");
+        public static readonly GameMember BodyFootPosition = Prop(R, Body, "footPosition", "walker: the body's position on the ground");
+        public static readonly GameMember BodyMotor = Prop(R, Body, "characterMotor", "walker: grounded before a jump tap");
+        public static readonly GameMember MotorGrounded = Prop(R, "RoR2.CharacterMotor", "isGrounded", "walker: grounded before a jump tap");
+        public static readonly GameMember DriverFindBest = M(R, "RoR2.InteractionDriver", "FindBestInteractableObject", None, "interact: what the interact button would use now");
+        public static readonly GameMember DriverInteractor = Prop(R, "RoR2.InteractionDriver", "interactor", "interact: the player's interactor");
+        public static readonly GameMember InteractorRange = Fld("RoR2.Interactor", "maxInteractionDistance", "interact: how close the walk must end");
+        public static readonly GameMember PurchaseCost = Fld(Purchase, "cost", "targets: nearest_chest must be affordable");
+        public static readonly GameMember PurchaseCostType = Fld(Purchase, "costType", "targets: nearest_chest costs money");
+        public static readonly GameMember PurchaseAvailable = Fld(Purchase, "available", "targets: a chest that is still closed");
+        public static readonly GameMember PurchaseInteractability = M(R, Purchase, "GetInteractability", null, "interact: the target can be used now");
+        public static readonly GameMember PurchaseAffordable = M(R, Purchase, "CanBeAffordedByInteractor", null, "targets: nearest_chest must be affordable");
+        public static readonly GameMember PickupType = new GameMember("type", R, "RoR2.GenericPickupController", null, null, "targets: nearest_pickup");
+        public static readonly GameMember TeleporterInstance = Prop(R, Tp, "instance", "targets: teleporter");
+        public static readonly GameMember InstanceList = M(R, "RoR2.InstanceTracker", "GetInstancesList", null, "targets: every chest and pickup in the scene");
+
+        // autopilot (v0.2): what it reads to choose a goal; it writes only VirtualInput
+        const string Bull = "RoR2.BullseyeSearch", Skills = "RoR2.SkillLocator";
+        public static readonly GameMember BullRefresh = M(R, Bull, "RefreshCandidates", None, "autopilot: enemies in sight");
+        public static readonly GameMember BullFilterOut = M(R, Bull, "FilterOutGameObject", null, "autopilot: not the player");
+        public static readonly GameMember BullResults = M(R, Bull, "GetResults", None, "autopilot: enemies, nearest first");
+        public static readonly GameMember BullLoS = Fld(Bull, "filterByLoS", "autopilot: only enemies it can see");
+        public static readonly GameMember BullTeams = Fld(Bull, "teamMaskFilter", "autopilot: enemy teams only");
+        public static readonly GameMember EnemyTeams = M(R, "RoR2.TeamMask", "GetEnemyTeams", null, "autopilot: enemy teams only");
+        public static readonly GameMember HealthFraction = Prop(R, "RoR2.HealthComponent", "combinedHealthFraction", "autopilot: retreat when low");
+        public static readonly GameMember SkillSecondary = Fld(Skills, "secondary", "autopilot: fires when ready");
+        public static readonly GameMember SkillUtility = Fld(Skills, "utility", "autopilot: used to get away");
+        public static readonly GameMember SkillSpecial = Fld(Skills, "special", "autopilot: fires when ready");
+        public static readonly GameMember SkillIsReady = M(R, "RoR2.GenericSkill", "IsReady", None, "autopilot: a skill has a stock");
+        public static readonly GameMember TpIdle = Prop(R, Tp, "isIdle", "autopilot: the teleporter can be started");
+        public static readonly GameMember TpIdleToCharging = Prop(R, Tp, "isIdleToCharging", "autopilot: the teleporter is starting");
+        public static readonly GameMember TpCharging = Prop(R, Tp, "isCharging", "autopilot: stay in the zone");
+        public static readonly GameMember TpCharged = Prop(R, Tp, "isCharged", "autopilot: leave");
+        public static readonly GameMember TpFinal = Prop(R, Tp, "isInFinalSequence", "autopilot: leaving");
+        public static readonly GameMember TpZone = Prop(R, Tp, "holdoutZoneController", "autopilot: the charging zone");
+        public static readonly GameMember ZoneHasBody = M(R, "RoR2.HoldoutZoneController", "IsBodyInChargingRadius", null, "autopilot: in the charging zone");
+        public static readonly GameMember RunStageClears = Fld("RoR2.Run", "stageClearCount", "autopilot: until a stage number");
+
         // events (Task 17): every PROTOCOL §5 source, subscribed through these rows
         const string Gem = "RoR2.GlobalEventManager", Tp = "RoR2.TeleporterInteraction", Inv = "RoR2.Inventory", Body = "RoR2.CharacterBody";
         static GameMember Ev(string type, string name, string why) { return new GameMember("event", R, type, name, null, why); }
@@ -402,6 +453,11 @@ namespace RunPilot
             PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,
             CameraModeApplyLookInput, TargetParamsPivot, TargetParamsCurrentData,
+            NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentOutput, AgentConfigure, AgentInvalidate,
+            AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
+            PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
+            BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
+            TpIdle, TpIdleToCharging, TpCharging, TpCharged, TpFinal, TpZone, ZoneHasBody, RunStageClears,
         }, LobbyBlock);
 
         static GameMember[] Join(GameMember[] a, GameMember[] b)
