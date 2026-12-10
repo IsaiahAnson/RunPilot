@@ -16,7 +16,7 @@ namespace RunPilot
     {
         const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f;
         const double TargetPatienceS = 30;
-        const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f;
+        const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f, WhereEveryS = 10f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
 
         /// <summary>What the loop knows about the world, refreshed a few times a second.</summary>
@@ -46,7 +46,7 @@ namespace RunPilot
             var patience = new Patience(TargetPatienceS);
             var sight = new Sight();
             object aimed = null;
-            float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f;
+            float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
             string usingId = null;
             long cursor = Events.Ring.LastSeq;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
@@ -93,6 +93,7 @@ namespace RunPilot
                     bool fire = false;
                     SceneTargets.Found use = null;
                     Vector3? walkTo = null, fightAt = null;
+                    HurtBox aimEnemy = null;
                     double within = 2;
                     switch (goal)
                     {
@@ -101,7 +102,7 @@ namespace RunPilot
                             if (sight.Enemy != null)
                             {
                                 var enemy = sight.Enemy;
-                                Aim(ref aimed, enemy, () => enemy ? enemy.transform.position : (Vector3?)null, "enemy");
+                                aimEnemy = enemy;
                                 fire = true;
                                 // Far off, it walks the ground graph toward the enemy. In range it never stands
                                 // still: the fight mover circles, backs off, dodges and stays in the zone.
@@ -190,9 +191,17 @@ namespace RunPilot
                     if (fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
-                        fire = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone).fire;
+                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone);
+                        fire = step.fire;
+                        // The game only lets a body sprint the way it looks, so running away looks away.
+                        if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
                     }
                     else mover.Stop();
+                    if (aimEnemy != null)
+                    {
+                        var enemy = aimEnemy;
+                        Aim(ref aimed, enemy, () => enemy ? enemy.transform.position : (Vector3?)null, "enemy");
+                    }
 
                     string after = goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id
                         : use != null && use.Info.Id != "teleporter" ? use.Info.Id : null;
@@ -219,9 +228,11 @@ namespace RunPilot
                             run.Stucks++;
                             bool agent = nav.HasAgent, reach = nav.LastReachable;
                             double gap = Math.Round(nav.LastHeightGap, 1), d = Math.Round(tpDist, 1);
+                            Vector3 at = body.footPosition;
                             Events.Emit("autopilot.stuck", w =>
                             {
                                 w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value("teleporter");
+                                w.Name("pos"); EventHooks.Vec(w, at);
                                 w.Name("why"); w.Value("no closer in 30 s"); w.Name("dist"); w.Value(d);
                                 w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
                             });
@@ -240,7 +251,21 @@ namespace RunPilot
                             else if (skills.special != null && skills.special.IsReady() && !buttons.Pending(Btn.Special)) buttons.Tap(Btn.Special);
                         }
                     }
-                    if (!fire && use == null && aimed != null) { LookController.Stop(); aimed = null; }
+                    if (!fire && use == null && fightAt == null && aimed != null) { LookController.Stop(); aimed = null; }
+
+                    // A breadcrumb every ten seconds: where it is, what it is after and whether a path leads there.
+                    if (now >= nextWhere && body != null)
+                    {
+                        nextWhere = now + WhereEveryS;
+                        Vector3 at = body.footPosition;
+                        double hp = Math.Round(sight.View.hpFrac, 2);
+                        bool walking = walkTo != null, reach = nav.LastReachable;
+                        Events.Emit("autopilot.where", w =>
+                        {
+                            w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
+                            if (walking) { w.Name("reachable"); w.Value(reach); }
+                        });
+                    }
 
                     if (now >= nextProgress)
                     {

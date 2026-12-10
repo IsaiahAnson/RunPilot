@@ -97,6 +97,15 @@ namespace RunPilot
             return step;
         }
 
+        /// <summary>A point 20 m along the planned move, for looking where it runs. Null with no body or no move.</summary>
+        public Vector3? Ahead()
+        {
+            if (!bound) return null;
+            var d = new Vector3((float)lastMove.X, 0f, (float)lastMove.Z);
+            if (d.sqrMagnitude < 0.0001f) return null;
+            return bound.corePosition + d.normalized * 20f;
+        }
+
         /// <summary>Between plans the last step holds, without its one-off presses.</summary>
         FightStep Held()
         {

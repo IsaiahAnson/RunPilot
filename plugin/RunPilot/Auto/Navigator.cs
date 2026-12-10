@@ -24,6 +24,12 @@ namespace RunPilot
         CharacterBody agentBody, noAgentFor;
         readonly StuckDetector stuck = new StuckDetector();
         bool sprinting;
+        // With no path the walk is a straight line; the game's local navigator keeps that line off cliffs.
+        readonly LocalNavigator local = new LocalNavigator();
+        CharacterBody localBody;
+        float localPlanned;
+        Vector3 localMove;
+        const float LocalPlanEveryS = 0.15f;
 
         /// <summary>How many times the walk has been stuck since it last moved on.</summary>
         public int Stucks { get { return stuck.InARow; } }
@@ -67,6 +73,7 @@ namespace RunPilot
             dir.y = 0f;
             if (dir.sqrMagnitude < 0.04f) { dir = goal - foot; dir.y = 0f; }
             dir.Normalize();
+            if (hasAgent && !reachable) dir = SafeLine(body, goal);
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
             bool far = flat.magnitude > SprintBeyondM;
@@ -90,6 +97,26 @@ namespace RunPilot
                 }
             }
             return NavResult.Moving;
+        }
+
+        /// <summary>The straight line toward goal, turned back at a cliff edge. Round 2 of the two-stage run died
+        /// here: 400 m from a teleporter with no path, the plain line walked off the same ledge 25 times.</summary>
+        Vector3 SafeLine(CharacterBody body, Vector3 goal)
+        {
+            float now = Time.time;
+            if (localBody != body) { localBody = body; local.SetBody(body); localPlanned = 0f; }
+            if (now - localPlanned >= LocalPlanEveryS)
+            {
+                float dt = localPlanned > 0f ? Mathf.Clamp(now - localPlanned, 0.02f, 0.5f) : LocalPlanEveryS;
+                localPlanned = now;
+                local.targetPosition = goal;
+                local.allowWalkOffCliff = false;
+                local.Update(dt);
+                Vector3 mv = local.moveVector;
+                mv.y = 0f;
+                localMove = float.IsNaN(mv.x) || float.IsNaN(mv.z) ? Vector3.zero : mv;
+            }
+            return localMove;
         }
 
         /// <summary>No move and no sprint, and the stuck count starts over: standing still on purpose isn't being
@@ -140,6 +167,8 @@ namespace RunPilot
         {
             if (letGo) Stop();
             Return();
+            localBody = null;
+            local.SetBody(null);
             noAgentFor = null;
         }
 
