@@ -42,6 +42,7 @@ namespace RunPilot
         Vector3 lastGoal, lastFoot, lastDir;
         CharacterBody aheadBody;
         float waitSince = -1f;
+        bool dropping;
 
         // How much walking is left to the goal, along the path. The straight-line distance says nothing on a
         // winding map: the way to Aphelian Sanctuary's teleporter leads away from it for a minute.
@@ -150,7 +151,7 @@ namespace RunPilot
                 boostAt = -1f;
             }
             // A bold jump that fell short ends below the map, and the game puts the body back somewhere else.
-            if (bold && lastStep > 0f && now - lastStep < 0.5f && (foot - lastFoot).magnitude > TeleportM)
+            if ((bold || dropping) && lastStep > 0f && now - lastStep < 0.5f && (foot - lastFoot).magnitude > TeleportM)
             {
                 falls.Fell(goal.x, goal.y, goal.z);
                 if (!falls.Allowed(goal.x, goal.y, goal.z)) SetBold(body, false);
@@ -185,7 +186,11 @@ namespace RunPilot
             dir.y = 0f;
             if (dir.sqrMagnitude < 0.04f) { dir = goal - foot; dir.y = 0f; }
             dir.Normalize();
-            if (hasAgent && !reachable) dir = SafeLine(body, goal);
+            // A ledge just above the goal with no path down: step off it. A drop that ends below the map counts
+            // as a fall for this goal, like a bold jump that fell short.
+            dropping = hasAgent && !reachable && unreachableSince >= 0f && falls.Allowed(goal.x, goal.y, goal.z)
+                && DropDown.Allowed(LastHeightGap, flat.magnitude, now - unreachableSince);
+            if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
             lastDir = dir;
             aheadBody = body;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
@@ -239,7 +244,7 @@ namespace RunPilot
 
         /// <summary>The straight line toward goal, turned back at a cliff edge. Round 2 of the two-stage run died
         /// here: 400 m from a teleporter with no path, the plain line walked off the same ledge 25 times.</summary>
-        Vector3 SafeLine(CharacterBody body, Vector3 goal)
+        Vector3 SafeLine(CharacterBody body, Vector3 goal, bool mayDrop)
         {
             float now = Time.time;
             if (localBody != body) { localBody = body; local.SetBody(body); localPlanned = 0f; }
@@ -248,7 +253,7 @@ namespace RunPilot
                 float dt = localPlanned > 0f ? Mathf.Clamp(now - localPlanned, 0.02f, 0.5f) : LocalPlanEveryS;
                 localPlanned = now;
                 local.targetPosition = goal;
-                local.allowWalkOffCliff = false;
+                local.allowWalkOffCliff = mayDrop;
                 local.Update(dt);
                 Vector3 mv = local.moveVector;
                 mv.y = 0f;

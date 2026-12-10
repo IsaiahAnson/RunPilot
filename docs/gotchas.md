@@ -93,6 +93,17 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **Rounds.** 1 pass, 2 died (ledge), 3 pass, 4 timeout (loot loop), 5 both stages cleared with one false "didn't take your PC" row (below), 6 pass 7 of 7 in 13.9 game minutes (set `20261210-110925-autopilot-stage2`). Saves unchanged every time.
 - **`autopilot.where` is the breadcrumb to read first** when a run stalls: every 10 s it logs `pos`, `goal`, `hp`, and `reachable` and `bold` while walking.
 
+## The way to the stage 2 teleporter (#42, 2026-12-10)
+
+- **Most of the "stalls" were the check, not the walk.** "No closer in 30 s" measured the straight line, and the way to Aphelian Sanctuary's teleporter leads away from it for a minute. Progress is now the walking distance left, asked from the game's path finder every 2 s (`pathLeft` on `autopilot.where` and on the teleporter's `autopilot.stuck`).
+- **A progress measure must start over when the walk does.** Three more kinds of false event showed up one after another: the count from stage 1 carried into stage 2; the careful and the bold route differ in length, so a switch looked like a step back; and after a chest detour it came back 400 m further out and never beat its old nearest point. The count is reset at each stage start, and the measure is taken afresh (time spent kept) when the walk resumes or the route kind changes.
+- **One gap needs the utility skill.** An 11.6 m link near (-73, 40, 134) asks for more than Commando's sprint jump. With the dodge on cooldown it jumped short and fell a level, about 100 s lost each time. The walker stands at the edge of such a link until the skill is ready, 6 s at most (`JumpLink`).
+- **It walked 350 m back for a chest from 50 m short of the teleporter.** After the first two minutes of a stage, and inside the loot budget, a chest is worth at most 100 m more walking than the teleporter is away.
+- **Don't apply that rule from the first second.** Then it reaches the stage 1 boss about 75 s in with one item and often dies (rounds 13 and 15). The first two minutes are free looting. It still arrives that early when it can afford no second chest; that is issue 44.
+- **The path probe.** A throwaway `debug.path` command (never committed) asked `NodeGraph.ComputePath` for the route at several jump heights and speeds and listed the links over the body's jump. That is how the 11.6 m gap was found; the same call now measures the path left.
+- **A ledge above the goal is a trap for the cliff-safe line.** Round 23: knocked onto a ledge 33 m over the charged stage 1 teleporter, no path down, and the straight line turned back at the edge for 16 minutes (Mentalize saw it pacing). With the goal at least 4 m lower, within 80 m on the level and no path for 5 s, the walker now steps off (`DropDown`); a drop that ends below the map counts as a fall for that goal. Many `autopilot.where` rows with the same position, `reachable: false` and goal Leave are this.
+- **A launch can hit Steam's `localconfig.vdf` while Steam writes it** (round 21, `PermissionError`, nothing started): issue 43.
+
 ## His mouse and his own game (#39, 2026-12-10)
 
 - **The real mouse turned the lab camera.** The input shim covers the button and move reads, but the game collects mouse and stick look in the camera mode (`CameraModeBase.CollectLookInput`). A postfix now drops that input while the owner isn't Human; hello's `look_shield` self-test says whether it is installed. Mentalize moved his mouse during round 5 and the camera stayed put.

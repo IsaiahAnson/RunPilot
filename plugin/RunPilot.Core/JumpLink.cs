@@ -4,6 +4,21 @@ namespace RunPilot.Core
     /// Sanctuary one gap is 11.6 m, and Commando's sprint jump covers about 10. The utility skill in the air
     /// carries it across, so the walker waits at the edge for that skill rather than jump short. In round 5 of
     /// the two-stage run it jumped that gap twice with the skill on cooldown and fell to the level below.</summary>
+    /// <summary>When the walker may step off a ledge. With no path it walks the straight line and turns back at
+    /// every cliff edge, which is right far from the goal (round 2 walked off the same ledge 25 times) and wrong
+    /// on a ledge just above it: in round 23 it paced 33 m over the charged teleporter for 16 minutes.</summary>
+    public static class DropDown
+    {
+        /// <summary>The goal is at least MinM lower, no further than WithinM on the level, and the path finder
+        /// has had AfterS seconds to find a way.</summary>
+        public const double MinM = 4, WithinM = 80, AfterS = 5;
+
+        public static bool Allowed(double goalHeightGap, double levelDist, double unreachableS)
+        {
+            return goalHeightGap <= -MinM && levelDist <= WithinM && unreachableS >= AfterS;
+        }
+    }
+
     public static class JumpLink
     {
         /// <summary>A link needs the boost when it asks for this much more than the body's jump speed.</summary>
