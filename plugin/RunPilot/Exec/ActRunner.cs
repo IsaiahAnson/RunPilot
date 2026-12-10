@@ -11,8 +11,7 @@ namespace RunPilot
 {
     /// <summary>Runs an act job's steps in order (PROTOCOL 4.1). The job holds input from its first step to its
     /// finally, which lets go of every button, the move and the look, however the job ends: done, failed, cancelled,
-    /// timed out, or its lease gone. move_to and interact need the autopilot's walker (Task 28) and are refused before
-    /// anything runs.</summary>
+    /// timed out, or its lease gone. move_to and interact walk with the Navigator (Auto/Walks.cs).</summary>
     internal static class ActRunner
     {
         const int MaxSteps = 200;
@@ -29,8 +28,6 @@ namespace RunPilot
             for (int i = 0; i < steps.Count; i++)
             {
                 var s = steps[i];
-                if (s.Kind == "move_to" || s.Kind == "interact")
-                    throw Fail(i, ErrorKind.InvalidRequest, s.Kind + " isn't available in act yet (it needs the autopilot's walker)");
                 if (s.Kind == "look")
                 {
                     var reader = new ArgReader(s.Look, "act step " + i + " look");
@@ -54,8 +51,10 @@ namespace RunPilot
                     var r = new JsonObject();
                     r["step"] = new JsonNumber(i);
                     r["kind"] = new JsonString(steps[i].Kind);
+                    // Disposed on every way out, so a step's own finally (a walk's navigation agent) always runs.
                     var step = Step(i, steps[i], looks[i], r, cursor);
-                    while (step.MoveNext()) yield return step.Current;
+                    try { while (step.MoveNext()) yield return step.Current; }
+                    finally { (step as IDisposable)?.Dispose(); }
                     results.Add(r);
                     var progress = new JsonObject();
                     progress["done"] = new JsonNumber(i + 1);
@@ -112,6 +111,15 @@ namespace RunPilot
                 {
                     var settle = InputCommands.Settle(look, r, at);
                     while (settle.MoveNext()) yield return settle.Current;
+                    break;
+                }
+
+                case "move_to":
+                case "interact":
+                {
+                    var walk = s.Kind == "move_to" ? Walks.MoveTo(i, s, r) : Walks.Interact(i, s, r);
+                    try { while (walk.MoveNext()) yield return walk.Current; }
+                    finally { (walk as IDisposable)?.Dispose(); }
                     break;
                 }
 
@@ -212,7 +220,7 @@ namespace RunPilot
             r["options"] = new JsonNumber(options.Length);
         }
 
-        static ApiException Fail(int i, ErrorKind kind, string detail)
+        internal static ApiException Fail(int i, ErrorKind kind, string detail)
         {
             var data = new JsonObject();
             data["step"] = new JsonNumber(i);

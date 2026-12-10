@@ -62,3 +62,11 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **Two `wait_for` steps in a row need two events.** Before, the second one matched the event the first had already used.
 - **`rp report --ring` never overwrites a ring page:** a second export of the same set is written as `<slug>-2`. Move it over the old page by hand when it replaces your own earlier export.
 - **MCP: while a launch or scenario job runs, other tools answer `busy:`** and `status` reports the job without touching its game. A held run keeps its lease when the server exits.
+
+## Walker (LIVE D1, 2026-12-09)
+
+- **`act` can walk and use things.** `move_to` and `interact` walk through the game's ground navigation agent and press the real buttons. Round 4 of `scenarios/smoke.yaml` (set `20261209-224221-smoke`, 8 of 8 rows): 17 s to a `CategoryChestDamage`, bought for $30 with one interact tap, then onto the item 3 s later; saves unchanged.
+- **In a scenario, quote `"off"` and `"on"` in `call` args.** YAML reads a bare `off` as false, and the game answers `arg 'combat' for director.set must be one of on, off; got false`.
+- **Level L1 has no chests.** `run.start` turns the director's interactables off at L1, so `nearest_chest` finds nothing. A scenario that loots or runs the autopilot uses `level: L0`.
+- **`nearest_chest` means a chest that costs money.** On Titanic Plains the nearest object with "Chest" in its name was `HollowChestFree`, a free plant chest that drops no normal item. It can still be named directly.
+- **A walk step's `timeout_s` is real seconds.** The bridge adds it to the `act` call's deadline as it is; before, an `act` holding only walk steps got 30 s.

@@ -273,7 +273,9 @@ class Runner:
                           (s.get("wait_for") or {}).get("timeout_s") if isinstance(s.get("wait_for"), dict) else None):
                 if _num(value):
                     total += value
-        self.call("act", {"steps": a}, timeout_s=3 * total + CALL_S)
+        # A walk step's own timeout_s (move_to, interact) is real seconds, so it isn't tripled.
+        walks = sum(s["timeout_s"] for s in a if _num(s.get("timeout_s")))
+        self.call("act", {"steps": a}, timeout_s=3 * total + walks + CALL_S)
 
     def _tap(self, a, *_):
         self._act([{"tap": a}])

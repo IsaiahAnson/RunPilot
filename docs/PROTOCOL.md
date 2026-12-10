@@ -205,7 +205,7 @@ One step is one object. A step that waits fails if its deadline passes, and ever
 | `{"move": {"x": 0, "y": 1}, "for_s": 2}` | camera-relative move; x = right, y = forward |
 | `{"move_to": {"point": [x,y,z]}, "within_m": 2, "timeout_s": 20}` / `{"move_to": {"target": "nearest_pickup"}}` | walk there by the node graph; targets as for `interact` |
 | `{"look": {"target": "enemy"}}` / `{"look": {"target": "group-a.center"}}` / `{"look": {"yaw": 90, "pitch": 10}}` | aim; see `look.at` |
-| `{"interact": {"target": "nearest_chest"}, "timeout_s": 10}` | walk up to it, check it's the interactable in focus, tap interact. Targets: `nearest_chest`, `nearest_pickup`, `teleporter`, or an interactable's object name |
+| `{"interact": {"target": "nearest_chest"}, "timeout_s": 10}` | walk up to it, check it's the interactable in focus, tap interact. Targets: `nearest_chest` (the nearest chest that costs money and that the player can afford), `nearest_pickup`, `teleporter`, or an interactable's object name. It fails with `timeout` when stuck or out of time, and with `precondition_failed` (listing what is within 50 m) when the target isn't there |
 | `{"choose": {"index": 0}}` | pick from an open choice (command essence, void potential) |
 | `{"wait": {"s": 1.0}}` / `{"wait": {"frames": 3}}` / `{"wait": {"ticks": 5}}` | wait |
 | `{"wait_for": {"event": "projectile.spawned", "match": {"prefab": "TreebotFlower2"}, "timeout_s": 3}}` | wait for an event (only watched prefabs and states raise one; see `events.watch`) |

@@ -309,6 +309,17 @@ class StepTests(ScenarioTestCase):
         self.assertEqual(v["manifest"]["runSeedRead"], 4242)
         self.assertEqual(self.stops, [self.handles[0].run_id])
 
+    def test_a_walk_step_gets_its_own_timeout(self):
+        """move_to and interact carry timeout_s at step level, in real seconds: the act call must outlast it."""
+        text = BASE + """
+steps:
+  - act: [{interact: {target: nearest_chest}, timeout_s: 120}, {wait: {s: 3}}]
+"""
+        scenario.run(self.P, self.load(text), variants=["mod-on"])
+        body = next(c["body"] for c in self.games[0].calls
+                    if c["path"] == "/v1/call" and c.get("body") and c["body"]["command"] == "act")
+        self.assertEqual(body["timeoutMs"], (120 + 3 * 3 + 30) * 1000)
+
     def test_other_steps_map(self):
         text = BASE + """
 steps:

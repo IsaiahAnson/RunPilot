@@ -1,0 +1,29 @@
+name: smoke
+profile:
+  name: smoke
+  kind: minimal
+  source: Default
+  packages: []
+run: {survivor: CommandoBody, seed: 7, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: master}
+phases:
+  walk-and-use:     # act's walker: go to a chest, open it, walk onto what it dropped
+    - call: {command: director.set, args: {combat: "off"}}
+    - call: {command: money.set, args: {amount: 1000}}
+    - wait: {seconds: 2}
+    - mark: walk
+    - act:
+        - {interact: {target: nearest_chest}, timeout_s: 120}
+        - {wait: {s: 3}}
+        - {move_to: {target: nearest_pickup}, within_m: 1, timeout_s: 30}
+    - wait: {seconds: 1}
+    - capture: {name: after-pickup}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: input.owner, match: {owner: Claude}, min: 1}
+    - event: {kind: interact, after: walk, min: 1}
+    - event: {kind: purchase, after: walk, min: 1}
+    - event: {kind: item.pickup, after: walk, min: 1}
+    - event: {kind: inventory.changed, after: walk, min: 1}
