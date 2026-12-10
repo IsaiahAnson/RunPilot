@@ -2,7 +2,7 @@
 
 RunPilot lets Claude launch, play, test and troubleshoot modded Risk of Rain 2 on its own. It builds a throwaway mod profile, starts the game offline in single player, sets up the exact conditions a mod issue describes, plays by direct control or an autopilot, watches state, logs and the screen, grades the result with evidence, and drafts the test round and issue update.
 
-Status: v0.1 in progress. Private test tool by Mentalize; not a mod to install for play.
+Status: v0.1. The first end-to-end round on a real mod issue has run; the autopilot is not built yet. Private test tool by Mentalize; not a mod to install for play.
 
 ## Promises
 
@@ -19,4 +19,50 @@ Status: v0.1 in progress. Private test tool by Mentalize; not a mod to install f
 - `scenarios/`: YAML test scenarios.
 - `docs/`: design, plan, protocol and research.
 
-See `docs/superpowers/specs/2026-12-08-runpilot-design.md` for the design.
+## Install
+
+Needs Windows, Steam with Risk of Rain 2, Thunderstore Mod Manager with a profile to build from, the .NET SDK and Python 3 with PyYAML and mcp. There is no venv and nothing to download: Python always runs as `python -B -I`.
+
+```powershell
+cd "$env:USERPROFILE\Projects\RunPilot"
+powershell -NoProfile -File tools/build.ps1
+& "$env:LOCALAPPDATA\Python\bin\python.exe" -B -I bridge/rp.py lab init
+```
+
+`tools/build.ps1` builds the plugin, the guard and the self-test patcher into `plugin\out\`. `rp lab init` makes the lab folder at `%USERPROFILE%\RoR2TestLab` and the game's test profile. Nothing is installed into the game folder or a mod-manager profile.
+
+## Test
+
+```powershell
+powershell -NoProfile -File tools/run_tests.ps1
+```
+
+It runs the core, member, guard and bridge suites (about 4 minutes) and ends `All suites passed`. One bridge file: `python -B -I -m unittest discover -s bridge/tests -t bridge -p "test_scenario.py"`. Before a commit: `python -B -I tools/redact_check.py --staged` must say `0 hits`.
+
+## Quick start (CLI)
+
+With `rp` standing for `python -B -I bridge/rp.py`:
+
+1. `rp doctor <profile>`: every pre-flight check, launching nothing. Carry on when it ends `ready to launch`.
+2. `rp profile create <name> --kind minimal --source Default --packages <Package-Folder> --sideload "<dll>|<folder under BepInEx>|<md5>"`: a lab profile with one mod set.
+3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. Two variants take about 7 minutes.
+4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
+5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
+
+After every stop, read the save line. It must say `Your saves and settings didn't change`.
+
+`rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
+
+## MCP server
+
+`bridge/rp_mcp.py` serves 15 tools over stdio: `status`, `profile_create`, `profile_toggle`, `launch`, `quit`, `run_start`, `setup`, `act`, `autopilot`, `observe`, `events`, `logs`, `check`, `scenario_run` and `report`. Results are short, start with the run's state and end with the tools that make sense next.
+
+Register it for this repo folder only. Run this from the repo folder in PowerShell, which writes both paths out in full (the MCP config doesn't expand `%...%`):
+
+```powershell
+claude mcp add -s local runpilot -- "$env:LOCALAPPDATA\Python\bin\python.exe" -B -I "$env:USERPROFILE\Projects\RunPilot\bridge\rp_mcp.py"
+```
+
+The autopilot behind the `autopilot` tool is not built yet.
+
+See `docs/superpowers/specs/2026-12-08-runpilot-design.md` for the design. `docs/PROTOCOL.md` is the game API, and `docs/gotchas.md` is the running list of things that went wrong and their fixes.
