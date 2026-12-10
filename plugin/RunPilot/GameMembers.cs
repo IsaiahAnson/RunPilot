@@ -313,6 +313,17 @@ namespace RunPilot
         public static readonly GameMember TpZone = Prop(R, Tp, "holdoutZoneController", "autopilot: the charging zone");
         public static readonly GameMember ZoneHasBody = M(R, "RoR2.HoldoutZoneController", "IsBodyInChargingRadius", null, "autopilot: in the charging zone");
         public static readonly GameMember RunStageClears = Fld("RoR2.Run", "stageClearCount", "autopilot: until a stage number");
+        // fight movement: the game's own local navigator keeps the body off walls and cliffs while it strafes
+        const string LocalNav = "RoR2.LocalNavigator";
+        public static readonly GameMember LocalNavCtor = M(R, LocalNav, ".ctor", None, "autopilot: fight movement");
+        public static readonly GameMember LocalNavSetBody = M(R, LocalNav, "SetBody", null, "autopilot: whose movement it plans");
+        public static readonly GameMember LocalNavUpdate = M(R, LocalNav, "Update", null, "autopilot: plans the next move");
+        public static readonly GameMember LocalNavTarget = Fld(LocalNav, "targetPosition", "autopilot: where the strafe heads");
+        public static readonly GameMember LocalNavCliff = Fld(LocalNav, "allowWalkOffCliff", "autopilot: never strafe off a cliff");
+        public static readonly GameMember LocalNavObstructed = Fld(LocalNav, "wasObstructedLastUpdate", "autopilot: turn round at a wall or cliff");
+        public static readonly GameMember LocalNavMove = Prop(R, LocalNav, "moveVector", "autopilot: the planned move");
+        public static readonly GameMember LocalNavJump = Prop(R, LocalNav, "jumpSpeed", "autopilot: jump when walking gets nowhere");
+        public static readonly GameMember ZoneRadius = Prop(R, "RoR2.HoldoutZoneController", "currentRadius", "autopilot: stay inside the teleporter zone");
 
         // events (Task 17): every PROTOCOL §5 source, subscribed through these rows
         const string Gem = "RoR2.GlobalEventManager", Tp = "RoR2.TeleporterInteraction", Inv = "RoR2.Inventory", Body = "RoR2.CharacterBody";
@@ -458,6 +469,7 @@ namespace RunPilot
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
             BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
             TpIdle, TpIdleToCharging, TpCharging, TpCharged, TpFinal, TpZone, ZoneHasBody, RunStageClears,
+            LocalNavCtor, LocalNavSetBody, LocalNavUpdate, LocalNavTarget, LocalNavCliff, LocalNavObstructed, LocalNavMove, LocalNavJump, ZoneRadius,
         }, LobbyBlock);
 
         static GameMember[] Join(GameMember[] a, GameMember[] b)

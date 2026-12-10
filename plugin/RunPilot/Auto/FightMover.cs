@@ -1,0 +1,125 @@
+using RoR2;
+using RunPilot.Core;
+using UnityEngine;
+
+namespace RunPilot
+{
+    /// <summary>Plays FightMove's steps (issue 37): it turns "strafe, back off, go back into the zone" into a point
+    /// to head for, lets the game's own LocalNavigator bend that round walls and away from cliffs, and sends the
+    /// result as a world move direction, jump, sprint and utility presses. Its only output is VirtualInput.
+    /// Main thread only.</summary>
+    internal sealed class FightMover
+    {
+        const float PlanEveryS = 0.15f, AheadM = 10f;
+
+        readonly LocalNavigator local = new LocalNavigator();
+        readonly FightMove move = new FightMove();
+        CharacterBody bound;
+        float nextPlan, lastPlan;
+        FightStep step;
+        bool sprinting, active;
+        V3 lastMove;
+
+        /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
+        /// the caller knows whether to hold fire.</summary>
+        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone)
+        {
+            float now = Time.time;
+            if (body != bound)
+            {
+                bound = body;
+                local.SetBody(body);
+                nextPlan = 0f;
+            }
+            if (!active) { active = true; nextPlan = 0f; lastPlan = now - PlanEveryS; }
+            if (now < nextPlan)
+            {
+                // The walker zeroes the move every frame it has nowhere to go, so the plan is sent again.
+                VirtualInput.SetMoveWorld(lastMove);
+                return Held();
+            }
+            float dt = Mathf.Clamp(now - lastPlan, 0.02f, 0.5f);
+            nextPlan = now + PlanEveryS;
+            lastPlan = now;
+
+            Vector3 at = body.transform.position;
+            Vector3 to = enemyAt - at;
+            to.y = 0f;
+            float dist = to.magnitude;
+            var view = new FightView
+            {
+                dist = dist,
+                hpFrac = body.healthComponent != null ? body.healthComponent.combinedHealthFraction : 1,
+                now = now,
+                obstructed = local.wasObstructedLastUpdate,
+                retreat = retreat,
+            };
+            var skills = body.skillLocator;
+            view.utilityReady = skills != null && skills.utility != null && skills.utility.IsReady();
+            if (zone != null)
+            {
+                Vector3 toZone = zone.transform.position - at;
+                toZone.y = 0f;
+                view.zoneRadius = zone.currentRadius;
+                view.zoneDist = toZone.magnitude;
+            }
+            step = move.Next(view);
+
+            Vector3 target;
+            if (step.toZone && zone != null) target = zone.transform.position;
+            else
+            {
+                Vector3 ahead = dist > 0.01f ? to / dist : body.transform.forward;
+                Vector3 side = Vector3.Cross(Vector3.up, ahead);
+                Vector3 dir = side * step.strafe + ahead * step.radial;
+                target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
+            }
+            local.targetPosition = target;
+            local.allowWalkOffCliff = false;
+            local.Update(dt);
+            Vector3 mv = local.moveVector;
+            mv.y = 0f;
+            // NaN comes back when the target is the body's own position.
+            if (float.IsNaN(mv.x) || float.IsNaN(mv.z)) mv = Vector3.zero;
+            lastMove = new V3(mv.x, 0, mv.z);
+            VirtualInput.SetMoveWorld(lastMove);
+
+            var buttons = VirtualInput.Buttons;
+            if (step.sprint != sprinting)
+            {
+                if (step.sprint) buttons.Hold(Btn.Sprint); else buttons.Release(Btn.Sprint);
+                sprinting = step.sprint;
+            }
+            var motor = body.characterMotor;
+            bool grounded = motor == null || motor.isGrounded;
+            if ((step.jump || local.jumpSpeed > 0f) && grounded && !buttons.Pending(Btn.Jump)) buttons.Tap(Btn.Jump);
+            if (step.dodge && !buttons.Pending(Btn.Utility)) buttons.Tap(Btn.Utility);
+            return step;
+        }
+
+        /// <summary>Between plans the last step holds, without its one-off presses.</summary>
+        FightStep Held()
+        {
+            var s = step;
+            s.jump = s.dodge = false;
+            return s;
+        }
+
+        /// <summary>The fight is over or paused: sprint up. The move direction is the next walker's to set.</summary>
+        public void Stop()
+        {
+            if (!active) return;
+            active = false;
+            if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
+            sprinting = false;
+        }
+
+        /// <summary>The body is gone or the stage is changing.</summary>
+        public void Release()
+        {
+            Stop();
+            bound = null;
+            local.SetBody(null);
+        }
+    }
+}

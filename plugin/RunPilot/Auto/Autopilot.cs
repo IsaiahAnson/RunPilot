@@ -14,7 +14,7 @@ namespace RunPilot
     /// It calls no game method that changes state: it walks, aims and presses buttons like a player.</summary>
     internal static class Autopilot
     {
-        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, FightAtM = 18f;
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f;
         const double TargetPatienceS = 30;
         const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
@@ -41,6 +41,7 @@ namespace RunPilot
             VirtualInput.Take();
             var run = AutopilotRun.Begin(until, Time.time);
             var nav = new Navigator();
+            var mover = new FightMover();
             var skip = new SkipList();
             var patience = new Patience(TargetPatienceS);
             var sight = new Sight();
@@ -63,7 +64,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") { stage = Stage(); nav.Release(); }
+                        if (e.Kind == "stage.start") { stage = Stage(); nav.Release(); mover.Release(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -73,7 +74,7 @@ namespace RunPilot
                     if (end != ApEnd.None) break;
 
                     var body = GameReads.PlayerBody();
-                    if (body == null) nav.Release();
+                    if (body == null) { nav.Release(); mover.Release(); }
                     float now = Time.time;
                     if (Time.timeScale == 0f) { yield return null; continue; }
                     if (now >= sight.NextSense)
@@ -91,7 +92,7 @@ namespace RunPilot
 
                     bool fire = false;
                     SceneTargets.Found use = null;
-                    Vector3? walkTo = null;
+                    Vector3? walkTo = null, fightAt = null;
                     double within = 2;
                     switch (goal)
                     {
@@ -102,20 +103,14 @@ namespace RunPilot
                                 var enemy = sight.Enemy;
                                 Aim(ref aimed, enemy, () => enemy ? enemy.transform.position : (Vector3?)null, "enemy");
                                 fire = true;
-                                if (goal == Goal.Retreat && body != null)
-                                {
-                                    Vector3 away = body.footPosition - enemy.transform.position;
-                                    away.y = 0f;
-                                    away.Normalize();
-                                    nav.Stop();
-                                    VirtualInput.SetMoveWorld(new V3(away.x, 0, away.z));
-                                }
-                                else if (sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > FightAtM)
+                                // Far off, it walks the ground graph toward the enemy. In range it never stands
+                                // still: the fight mover circles, backs off, dodges and stays in the zone.
+                                if (goal == Goal.Fight && sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > FightMove.FarM)
                                 {
                                     walkTo = enemy.transform.position;
-                                    within = FightAtM;
+                                    within = FightMove.FarM;
                                 }
-                                else nav.Stop();
+                                else fightAt = enemy.transform.position;
                             }
                             break;
                         case Goal.Pickup:
@@ -131,9 +126,15 @@ namespace RunPilot
                             break;
                         case Goal.HoldZone:
                             if (sight.Teleporter) { walkTo = sight.Teleporter.transform.position; within = 3; }
+                            // On the way back into the zone it still shoots what it can see.
+                            if (sight.Enemy != null)
+                            {
+                                var seen = sight.Enemy;
+                                Aim(ref aimed, seen, () => seen ? seen.transform.position : (Vector3?)null, "enemy");
+                                fire = true;
+                            }
                             break;
                     }
-                    bool retreating = goal == Goal.Retreat && sight.Enemy != null;
 
                     if (use != null && use.Object && body != null)
                     {
@@ -159,9 +160,9 @@ namespace RunPilot
                     {
                         lastTarget = target;
                         arrivedAt = -1f;
-                        if (!retreating) nav.Stop();
+                        nav.Stop();
                     }
-                    if (walkTo == null && !retreating) nav.Stop();
+                    if (walkTo == null) nav.Stop();
 
                     if (walkTo != null && body != null)
                     {
@@ -184,6 +185,14 @@ namespace RunPilot
                             sight.NextSense = 0f;
                         }
                     }
+
+                    // After the walker has had its say: in a fight the mover sets the move, every frame.
+                    if (fightAt != null && body != null)
+                    {
+                        var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
+                        fire = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone).fire;
+                    }
+                    else mover.Stop();
 
                     string after = goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id
                         : use != null && use.Info.Id != "teleporter" ? use.Info.Id : null;
@@ -229,7 +238,6 @@ namespace RunPilot
                         {
                             if (skills.secondary != null && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary)) buttons.Tap(Btn.Secondary);
                             else if (skills.special != null && skills.special.IsReady() && !buttons.Pending(Btn.Special)) buttons.Tap(Btn.Special);
-                            else if (goal == Goal.Retreat && skills.utility != null && skills.utility.IsReady() && !buttons.Pending(Btn.Utility)) buttons.Tap(Btn.Utility);
                         }
                     }
                     if (!fire && use == null && aimed != null) { LookController.Stop(); aimed = null; }
@@ -246,6 +254,7 @@ namespace RunPilot
             {
                 run.End();
                 nav.Release(letGo: VirtualInput.Owner != InputOwner.Claude);
+                if (VirtualInput.Owner != InputOwner.Claude) mover.Release();
                 // When another job took the input (owner Claude), its buttons and look are not this run's to let go.
                 if (VirtualInput.Owner != InputOwner.Claude)
                 {

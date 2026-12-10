@@ -1,0 +1,87 @@
+using System;
+
+namespace RunPilot.Core
+{
+    /// <summary>What the autopilot knows about a fight this tick. Distances are metres, now is game seconds.
+    /// zoneRadius is 0 when no teleporter zone holds the body.</summary>
+    public struct FightView
+    {
+        public double dist, hpFrac, now;
+        public bool obstructed, utilityReady, retreat;
+        public double zoneRadius, zoneDist;
+    }
+
+    /// <summary>How to move in a fight. strafe is -1 or 1 (sideways around the enemy) or 0; radial is 1 toward
+    /// the enemy, -1 away, 0 hold. toZone means the only move is back to the middle of the teleporter zone.</summary>
+    public struct FightStep
+    {
+        public int strafe, radial;
+        public bool toZone, jump, dodge, sprint, fire;
+    }
+
+    /// <summary>The autopilot's fight movement (issue 37): never stand still. It circles the enemy at a middle
+    /// range, turns round at walls and cliffs, jumps when something is close, dodges with the utility skill,
+    /// and runs when it is badly hurt. One object per autopilot run; it remembers its strafe side.</summary>
+    public sealed class FightMove
+    {
+        /// <summary>The range band it holds: closer than NearM it backs off, farther than FarM it closes in.</summary>
+        public const double NearM = 12, FarM = 25;
+        /// <summary>An enemy this close is worth the dodge.</summary>
+        public const double CloseM = 8;
+        /// <summary>On a retreat it runs without shooting while an enemy is this close.</summary>
+        public const double FleeM = 20;
+        /// <summary>Below this health the dodge is used whenever it is ready.</summary>
+        public const double DodgeHp = 0.5;
+        public const double FlipEveryS = 6, BlockedFlipS = 0.75, JumpEveryS = 1.5, DodgeEveryS = 1;
+        /// <summary>Past this share of the teleporter zone's radius it goes back toward the middle.</summary>
+        public const double ZoneEdge = 0.7;
+
+        int side = 1;
+        double lastFlip, lastJump = double.NegativeInfinity, lastDodge = double.NegativeInfinity;
+        bool started;
+
+        public FightStep Next(in FightView v)
+        {
+            if (!started) { started = true; lastFlip = v.now; }
+            var s = new FightStep();
+
+            // A wall or a cliff turns it round at once, but not back and forth every tick.
+            if (v.now - lastFlip >= (v.obstructed ? BlockedFlipS : FlipEveryS))
+            {
+                side = -side;
+                lastFlip = v.now;
+            }
+
+            bool close = v.dist > 0 && v.dist < CloseM;
+            if (v.utilityReady && (close || v.retreat || v.hpFrac < DodgeHp) && v.now - lastDodge >= DodgeEveryS)
+            {
+                s.dodge = true;
+                lastDodge = v.now;
+            }
+            if (v.dist > 0 && v.dist < NearM && v.now - lastJump >= JumpEveryS)
+            {
+                s.jump = true;
+                lastJump = v.now;
+            }
+
+            if (v.retreat)
+            {
+                s.radial = -1;
+                s.strafe = side;
+                s.sprint = v.dist < FleeM;
+                s.fire = !s.sprint;
+                return s;
+            }
+
+            s.fire = true;
+            if (v.zoneRadius > 0 && v.zoneDist > v.zoneRadius * ZoneEdge)
+            {
+                s.toZone = true;
+                return s;
+            }
+            s.strafe = side;
+            s.radial = v.dist < NearM ? -1 : v.dist > FarM ? 1 : 0;
+            return s;
+        }
+    }
+}
