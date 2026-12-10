@@ -46,9 +46,14 @@ namespace RunPilot
 
         // How much walking is left to the goal, along the path. The straight-line distance says nothing on a
         // winding map: the way to Aphelian Sanctuary's teleporter leads away from it for a minute.
-        const float PathLeftEveryS = 2f, PathLeftFreshS = 6f;
+        const float PathLeftEveryS = 2f, PathLeftFreshS = 6f, PathLeftSoonS = 0.5f;
         float pathLeftAt = -100f;
         double? pathLeft;
+        bool pathLeftPending;
+
+        /// <summary>True in the half second between a change (goal, jump limit, a fall) and the next measuring:
+        /// no path left is known then, which is not the same as there being no path.</summary>
+        public bool PathLeftPending { get { return pathLeftPending; } }
 
         /// <summary>Metres of path left to goal, when the walker is on its way there and has a path; else null.</summary>
         public double? PathLeftTo(Vector3 goal)
@@ -57,11 +62,22 @@ namespace RunPilot
             return pathLeft;
         }
 
+        /// <summary>What was measured no longer holds (another goal, another jump limit, another place): no
+        /// reading until the next one, which comes within half a second and not at once, so a goal that keeps
+        /// moving can't make the path finder run every frame.</summary>
+        void MeasureSoon()
+        {
+            pathLeft = null;
+            pathLeftPending = true;
+            pathLeftAt = Mathf.Min(pathLeftAt, Time.time - PathLeftEveryS + PathLeftSoonS);
+        }
+
         void MeasurePath(CharacterBody body, Vector3 foot, Vector3 goal, float now)
         {
             if (now - pathLeftAt < PathLeftEveryS) return;
             pathLeftAt = now;
             pathLeft = null;
+            pathLeftPending = false;
             if (!hasAgent) return;
             RoR2.Path path = null;
             try
@@ -111,6 +127,7 @@ namespace RunPilot
         {
             if (bold == on) return;
             bold = on;
+            MeasureSoon();
             if (!hasAgent) return;
             agent.maxJumpHeight = on ? Mathf.Max(body.maxJumpHeight, BoldJumpM) : body.maxJumpHeight;
             agent.InvalidatePath();
@@ -126,7 +143,7 @@ namespace RunPilot
 
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
-        public NavResult Step(CharacterBody body, Vector3 goal, double withinM)
+        public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true)
         {
             if (body == null) { Release(); return NavResult.Moving; }
             Vector3 foot = body.footPosition;
@@ -147,10 +164,11 @@ namespace RunPilot
                 // Somewhere new: plan it the careful way first.
                 lastGoal = goal;
                 SetBold(body, false);
-                // The path left was measured to the old goal: measure again now. A stale 5 m to a pickup, read as
-                // the way to the teleporter, could never be beaten (rounds 24 to 26, one false stuck event each).
-                pathLeftAt = -100f;
-                pathLeft = null;
+                // The path left was measured to the old goal. A stale 5 m to a pickup, read as the way to the
+                // teleporter, could never be beaten (rounds 24 to 26, one false stuck event each).
+                MeasureSoon();
+                dropping = false;
+                waitSince = -1f;
                 unreachableSince = -1f;
                 boostAt = -1f;
             }
@@ -158,6 +176,7 @@ namespace RunPilot
             if ((bold || dropping) && lastStep > 0f && now - lastStep < 0.5f && (foot - lastFoot).magnitude > TeleportM)
             {
                 falls.Fell(goal.x, goal.y, goal.z);
+                MeasureSoon();
                 if (!falls.Allowed(goal.x, goal.y, goal.z)) SetBold(body, false);
             }
             lastStep = now;
@@ -175,7 +194,8 @@ namespace RunPilot
                 jump = o.desiredJumpVelocity;
             }
             LastReachable = reachable;
-            MeasurePath(body, foot, goal, now);
+            // Only a goal that stays put is measured: nobody reads the path left to an enemy.
+            if (fixedGoal) MeasurePath(body, foot, goal, now); else pathLeft = null;
             if (hasAgent && !reachable)
             {
                 if (unreachableSince < 0f) unreachableSince = now;
@@ -193,7 +213,7 @@ namespace RunPilot
             // A ledge just above the goal with no path down: step off it. A drop that ends below the map counts
             // as a fall for this goal, like a bold jump that fell short.
             dropping = hasAgent && !reachable && unreachableSince >= 0f && falls.Allowed(goal.x, goal.y, goal.z)
-                && DropDown.Allowed(LastHeightGap, flat.magnitude, now - unreachableSince);
+                && DropDown.Allowed(fixedGoal, LastHeightGap, flat.magnitude, now - unreachableSince);
             if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
             lastDir = dir;
             aheadBody = body;
@@ -326,6 +346,9 @@ namespace RunPilot
             local.SetBody(null);
             noAgentFor = null;
             falls.Clear();
+            dropping = false;
+            waitSince = -1f;
+            pathLeft = null;
         }
 
         public void Dispose() { Release(); }

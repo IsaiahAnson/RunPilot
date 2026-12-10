@@ -292,6 +292,8 @@ namespace RunPilot
         public static readonly GameMember PathReqSpeed = Fld(PathReq, "maxSpeed", "walker: path left");
         public static readonly GameMember PathReqPath = Fld(PathReq, "path", "walker: path left");
         public static readonly GameMember PathTaskReachable = Fld("RoR2.Navigation.PathTask", "wasReachable", "walker: whether the path exists");
+        public static readonly GameMember PathCtor = M(R, "RoR2.Path", ".ctor", new[] { Graph }, "walker: a path buffer for path left");
+        public static readonly GameMember PathReqCtor = M(R, PathReq, ".ctor", None, "walker: path left");
         public static readonly GameMember PathCount = Prop(R, "RoR2.Path", "waypointsCount", "walker: path left");
         public static readonly GameMember PathItem = Prop(R, "RoR2.Path", "Item", "walker: path left");
         public static readonly GameMember PathDispose = M(R, "RoR2.Path", "Dispose", None, "walker: the path buffer goes back");
@@ -498,7 +500,7 @@ namespace RunPilot
             PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, ReInputReady, ReInputControllers, ControllerList, ControllerEnabled, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,
             CameraModeApplyLookInput, CameraModeCollectLookInput, TargetParamsPivot, TargetParamsCurrentData,
-            NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, SceneInfoInstance, SceneInfoGraph, GraphComputePath, GraphNodePosition, PathReqStart, PathReqEnd, PathReqHull, PathReqJump, PathReqSlope, PathReqSpeed, PathReqPath, PathTaskReachable, PathCount, PathItem, PathDispose, WaypointNode, BodyHull, AgentSlope, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
+            NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, SceneInfoInstance, SceneInfoGraph, GraphComputePath, GraphNodePosition, PathReqStart, PathReqEnd, PathReqHull, PathReqJump, PathReqSlope, PathReqSpeed, PathReqPath, PathTaskReachable, PathCtor, PathReqCtor, PathCount, PathItem, PathDispose, WaypointNode, BodyHull, AgentSlope, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
             BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,

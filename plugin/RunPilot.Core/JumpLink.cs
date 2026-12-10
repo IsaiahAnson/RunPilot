@@ -9,13 +9,14 @@ namespace RunPilot.Core
     /// on a ledge just above it: in round 23 it paced 33 m over the charged teleporter for 16 minutes.</summary>
     public static class DropDown
     {
-        /// <summary>The goal is at least MinM lower, no further than WithinM on the level, and the path finder
-        /// has had AfterS seconds to find a way.</summary>
+        /// <summary>The goal stays where it is (falls are counted per place, so a moving one would get a new
+        /// count each time), it is at least MinM lower, no further than WithinM on the level, and the path
+        /// finder has had AfterS seconds to find a way.</summary>
         public const double MinM = 4, WithinM = 80, AfterS = 5;
 
-        public static bool Allowed(double goalHeightGap, double levelDist, double unreachableS)
+        public static bool Allowed(bool fixedGoal, double goalHeightGap, double levelDist, double unreachableS)
         {
-            return goalHeightGap <= -MinM && levelDist <= WithinM && unreachableS >= AfterS;
+            return fixedGoal && goalHeightGap <= -MinM && levelDist <= WithinM && unreachableS >= AfterS;
         }
     }
 

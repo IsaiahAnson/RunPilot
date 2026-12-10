@@ -21,12 +21,14 @@ namespace RunPilot.Core.Tests
 
             // Round 23: on a ledge 33 m above the charged teleporter, 37 m away on the level, with no path down. It
             // paced along the edge for 16 minutes, because the straight line never walks off a cliff.
-            T.Check("drop_from_a_ledge_above_the_goal", DropDown.Allowed(-33, 37, DropDown.AfterS + 1), "");
-            T.Check("drop_waits_for_the_path_finder_first", !DropDown.Allowed(-33, 37, DropDown.AfterS - 1), "");
-            T.Check("drop_never_toward_a_goal_above", !DropDown.Allowed(10, 37, 60), "");
-            T.Check("drop_never_for_a_goal_on_the_same_level", !DropDown.Allowed(-1, 37, 60), "");
+            T.Check("drop_from_a_ledge_above_the_goal", DropDown.Allowed(true, -33, 37, DropDown.AfterS + 1), "");
+            T.Check("drop_waits_for_the_path_finder_first", !DropDown.Allowed(true, -33, 37, DropDown.AfterS - 1), "");
+            T.Check("drop_never_toward_a_goal_above", !DropDown.Allowed(true, 10, 37, 60), "");
+            T.Check("drop_never_for_a_goal_on_the_same_level", !DropDown.Allowed(true, -1, 37, 60), "");
             // Round 2: 400 m from the teleporter the plain line walked off the same ledge 25 times.
-            T.Check("drop_never_from_far_away", !DropDown.Allowed(-33, 400, 60), "");
+            T.Check("drop_never_from_far_away", !DropDown.Allowed(true, -33, 400, 60), "");
+            // An enemy moves, and falls are counted per place: after one it could walk off the map again and again.
+            T.Check("drop_never_after_a_moving_goal", !DropDown.Allowed(false, -33, 37, 60), "");
         }
     }
 }
