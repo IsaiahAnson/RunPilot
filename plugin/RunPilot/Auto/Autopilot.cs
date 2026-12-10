@@ -14,7 +14,10 @@ namespace RunPilot
     /// It calls no game method that changes state: it walks, aims and presses buttons like a player.</summary>
     internal static class Autopilot
     {
-        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f, NoPathBandM = 100000f;
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f;
+        const string TpLineKey = "teleporter:line", TpCarefulKey = "teleporter:careful", TpBoldKey = "teleporter:bold";
+
+        static void ResetTeleporterPatience(Patience p) { p.Reset(TpLineKey); p.Reset(TpCarefulKey); p.Reset(TpBoldKey); }
         const double TargetPatienceS = 30;
         const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f, WhereEveryS = 10f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
@@ -65,7 +68,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); }
+                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); ResetTeleporterPatience(patience); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -232,10 +235,14 @@ namespace RunPilot
                         double tpDist = Vector3.Distance(body.footPosition, use.Object.transform.position);
                         // Progress is path left, when there is a path: the straight line says nothing on a winding
                         // map. Without one the straight line counts, in a band of its own so the two never mix.
-                        double left = nav.PathLeftTo(use.Object.transform.position) ?? tpDist + NoPathBandM;
-                        if (patience.Spend("teleporter", Time.deltaTime, left))
+                        // The careful and the bold route differ in length, so each has a count of its own: a switch
+                        // between them is not a step back (rounds 9 and 10 each logged a false event that way).
+                        double? onPath = nav.PathLeftTo(use.Object.transform.position);
+                        double left = onPath ?? tpDist;
+                        string tpKey = onPath == null ? TpLineKey : nav.Bold ? TpBoldKey : TpCarefulKey;
+                        if (patience.Spend(tpKey, Time.deltaTime, left))
                         {
-                            patience.Reset("teleporter");
+                            ResetTeleporterPatience(patience);
                             run.Stucks++;
                             bool agent = nav.HasAgent, reach = nav.LastReachable;
                             double gap = Math.Round(nav.LastHeightGap, 1), d = Math.Round(tpDist, 1);
@@ -245,7 +252,7 @@ namespace RunPilot
                                 w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value("teleporter");
                                 w.Name("pos"); EventHooks.Vec(w, at);
                                 w.Name("why"); w.Value("no closer in 30 s"); w.Name("dist"); w.Value(d);
-                                w.Name("pathLeft"); if (left < NoPathBandM) w.Value(Math.Round(left, 1)); else w.Null(); w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
+                                w.Name("pathLeft"); if (onPath != null) w.Value(Math.Round(left, 1)); else w.Null(); w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
                             });
                         }
                     }
@@ -271,10 +278,11 @@ namespace RunPilot
                         Vector3 at = body.footPosition;
                         double hp = Math.Round(sight.View.hpFrac, 2);
                         bool walking = walkTo != null, reach = nav.LastReachable, boldPlan = nav.Bold;
+                        double? pathLeft = walking ? nav.PathLeftTo(walkTo.Value) : null;
                         Events.Emit("autopilot.where", w =>
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
-                            if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); }
+                            if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); if (pathLeft != null) { w.Name("pathLeft"); w.Value(Math.Round(pathLeft.Value)); } }
                         });
                     }
 
