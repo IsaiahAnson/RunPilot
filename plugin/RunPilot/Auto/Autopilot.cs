@@ -14,10 +14,7 @@ namespace RunPilot
     /// It calls no game method that changes state: it walks, aims and presses buttons like a player.</summary>
     internal static class Autopilot
     {
-        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f;
-        const string TpLineKey = "teleporter:line", TpCarefulKey = "teleporter:careful", TpBoldKey = "teleporter:bold";
-
-        static void ResetTeleporterPatience(Patience p) { p.Reset(TpLineKey); p.Reset(TpCarefulKey); p.Reset(TpBoldKey); }
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f, TpGapS = 1f;
         const double TargetPatienceS = 30;
         const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f, WhereEveryS = 10f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
@@ -47,6 +44,8 @@ namespace RunPilot
             var mover = new FightMover();
             var skip = new SkipList();
             var patience = new Patience(TargetPatienceS);
+            float tpCheckedAt = -100f;
+            int tpMeasure = -1;
             var sight = new Sight();
             object aimed = null;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
@@ -68,7 +67,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); ResetTeleporterPatience(patience); }
+                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); patience.Reset("teleporter"); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -235,14 +234,18 @@ namespace RunPilot
                         double tpDist = Vector3.Distance(body.footPosition, use.Object.transform.position);
                         // Progress is path left, when there is a path: the straight line says nothing on a winding
                         // map. Without one the straight line counts, in a band of its own so the two never mix.
-                        // The careful and the bold route differ in length, so each has a count of its own: a switch
-                        // between them is not a step back (rounds 9 and 10 each logged a false event that way).
+                        // The measure starts over, with the time spent kept, when it comes back to this walk after
+                        // something else (it may be far further out: round 19) and when the kind of measure changes
+                        // (the careful and the bold route differ in length: rounds 9 and 10).
                         double? onPath = nav.PathLeftTo(use.Object.transform.position);
                         double left = onPath ?? tpDist;
-                        string tpKey = onPath == null ? TpLineKey : nav.Bold ? TpBoldKey : TpCarefulKey;
-                        if (patience.Spend(tpKey, Time.deltaTime, left))
+                        int measure = onPath == null ? 0 : nav.Bold ? 2 : 1;
+                        if (now - tpCheckedAt > TpGapS || measure != tpMeasure) patience.Rebase("teleporter", left);
+                        tpCheckedAt = now;
+                        tpMeasure = measure;
+                        if (patience.Spend("teleporter", Time.deltaTime, left))
                         {
-                            ResetTeleporterPatience(patience);
+                            patience.Reset("teleporter");
                             run.Stucks++;
                             bool agent = nav.HasAgent, reach = nav.LastReachable;
                             double gap = Math.Round(nav.LastHeightGap, 1), d = Math.Round(tpDist, 1);

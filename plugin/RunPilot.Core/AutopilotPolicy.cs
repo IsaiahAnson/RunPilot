@@ -142,6 +142,13 @@ namespace RunPilot.Core
         }
 
         public void Reset(string id) { if (id != null) { spent.Remove(id); nearest.Remove(id); } }
+
+        /// <summary>Measures a known target from here on and keeps the time spent: for coming back to it from
+        /// further away, or with a different measure. The old nearest point would never be beaten in time.</summary>
+        public void Rebase(string id, double dist)
+        {
+            if (id != null && nearest.ContainsKey(id) && !double.IsNaN(dist)) nearest[id] = dist;
+        }
     }
 
     /// <summary>Targets the autopilot gave up on for a while, so an unreachable one isn't chosen again at once. Each

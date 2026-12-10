@@ -78,6 +78,19 @@ namespace RunPilot.Core.Tests
             patience.Reset("item#1");
             T.Check("patience_reset_starts_over", !patience.Spend("item#1", 29));
             T.Check("patience_null_never_runs_out", !patience.Spend(null, 999));
+            // Coming back to a target from further away: the old nearest point says nothing. In round 19 it left
+            // for chests, came back to the teleporter walk 400 m further out and was called stuck while walking.
+            var back = new Patience(30);
+            back.Spend("tp", 1, 400);
+            back.Spend("tp", 20, 400);
+            back.Rebase("tp", 900);
+            T.Check("patience_rebase_keeps_the_time_spent", back.Spend("tp", 11, 900));
+            back.Reset("tp");
+            back.Spend("tp", 20, 400);
+            back.Rebase("tp", 900);
+            T.Check("patience_progress_after_a_rebase_starts_over", !back.Spend("tp", 11, 890) && !back.Spend("tp", 15, 890));
+            back.Rebase("unknown", 5);
+            T.Check("patience_rebase_of_an_unknown_target_is_nothing", !back.Spend("unknown", 29, 100));
             var far = new Patience(30);
             bool ran = false;
             for (int s = 0; s < 60; s++) ran |= far.Spend("chest", 1, 200 - 3 * s);      // a minute's walk, closer all the time
