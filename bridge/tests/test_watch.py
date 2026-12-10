@@ -245,6 +245,15 @@ class WatcherTests(HostTestCase):
         self.assertEqual(self.released_log(), [])
         self.assertNotIn("harness.cursor_clipped", self.kinds(self.run_dir))
 
+    def test_a_clip_seen_before_the_games_window_is_still_blamed_once_it_matches(self):
+        w = self.game_in_front(hwnd=0)
+        self.fake.clip, self.fake.release_ok = (740, 460, 740, 460), False
+        w.tick()                                              # no window rect known yet: someone else's, as far as it knows
+        self.assertNotIn("harness.cursor_clipped", self.kinds(self.run_dir))
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        w.tick()
+        self.assertIn("harness.cursor_clipped", self.kinds(self.run_dir))
+
     def test_cursor_freed_after_exit_at_the_windows_old_place(self):
         w = self.game_in_front(hwnd=0)
         self.fake.client[10] = [(1, 31, 1281, 751)]           # where the window opened

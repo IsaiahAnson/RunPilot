@@ -36,9 +36,8 @@ namespace RunPilot
         // jumps 3.75 m, so the answer was "no path". After a moment without a path the walker asks again with
         // a higher jump, runs at those links and adds the utility skill in the air. Two falls end it.
         const float BoldJumpM = 8f, BoldAfterS = 1.5f, BoostAfterS = 0.3f, TeleportM = 15f;
-        const int MaxBoldFails = 2;
         bool bold;
-        int boldFails;
+        readonly BoldFalls falls = new BoldFalls();
         float unreachableSince = -1f, boostAt = -1f, lastStep = -1f;
         Vector3 lastGoal, lastFoot, lastDir;
         CharacterBody aheadBody;
@@ -93,12 +92,15 @@ namespace RunPilot
                 // Somewhere new: plan it the careful way first.
                 lastGoal = goal;
                 SetBold(body, false);
-                boldFails = 0;
                 unreachableSince = -1f;
+                boostAt = -1f;
             }
             // A bold jump that fell short ends below the map, and the game puts the body back somewhere else.
-            if (bold && lastStep > 0f && now - lastStep < 0.5f && (foot - lastFoot).magnitude > TeleportM && ++boldFails >= MaxBoldFails)
-                SetBold(body, false);
+            if (bold && lastStep > 0f && now - lastStep < 0.5f && (foot - lastFoot).magnitude > TeleportM)
+            {
+                falls.Fell(goal.x, goal.y, goal.z);
+                if (!falls.Allowed(goal.x, goal.y, goal.z)) SetBold(body, false);
+            }
             lastStep = now;
             lastFoot = foot;
             Vector3 next = goal;
@@ -117,7 +119,7 @@ namespace RunPilot
             if (hasAgent && !reachable)
             {
                 if (unreachableSince < 0f) unreachableSince = now;
-                else if (!bold && boldFails < MaxBoldFails && now - unreachableSince > BoldAfterS)
+                else if (!bold && falls.Allowed(goal.x, goal.y, goal.z) && now - unreachableSince > BoldAfterS)
                 {
                     SetBold(body, true);
                     unreachableSince = -1f;
@@ -196,6 +198,7 @@ namespace RunPilot
             VirtualInput.SetMoveWorld(new V3(0, 0, 0));
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
             sprinting = false;
+            boostAt = -1f;
         }
 
         void Bind(CharacterBody body)
@@ -216,7 +219,6 @@ namespace RunPilot
                 agent.maxWalkSpeed = body.moveSpeed * body.sprintingSpeedMultiplier;
                 agent.enabled = true;
                 bold = false;
-                boldFails = 0;
                 unreachableSince = -1f;
                 hasAgent = true;
                 agentBody = body;
@@ -246,6 +248,7 @@ namespace RunPilot
             localBody = null;
             local.SetBody(null);
             noAgentFor = null;
+            falls.Clear();
         }
 
         public void Dispose() { Release(); }

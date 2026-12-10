@@ -30,6 +30,10 @@ namespace RunPilot.Core.Tests
             Eq("ap_loot_within_budget", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS - 1 });
             Eq("ap_far_chest_after_budget_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 200, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_near_chest_after_budget_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM - 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
+            // Once it is on its way to a near chest it stays on it a little past the line, so the goal doesn't flip.
+            Eq("ap_chest_just_past_near_is_kept_while_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM + 10, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1, looting = true });
+            Eq("ap_chest_just_past_near_is_not_started", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM + 10, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
+            Eq("ap_far_chest_is_dropped_even_while_looting", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.KeepLootM + 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1, looting = true });
             Eq("ap_no_teleporter_keeps_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_no_body_waits", Goal.Wait, new WorldView { noBody = true, enemiesInRange = 4, hpFrac = 0.1 });
 

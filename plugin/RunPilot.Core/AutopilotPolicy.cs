@@ -20,6 +20,8 @@ namespace RunPilot.Core
         public double money;
         /// <summary>Game seconds since this stage started.</summary>
         public double stageSeconds;
+        /// <summary>The goal it is on now is Loot.</summary>
+        public bool looting;
     }
 
     public static class AutopilotPolicy
@@ -35,6 +37,9 @@ namespace RunPilot.Core
         /// it chased chests for 20 minutes and never went to the teleporter.</summary>
         public const double LootBudgetS = 300, NearLootM = 30;
 
+        /// <summary>A chest it is already on its way to is kept up to here, so the goal doesn't flip at NearLootM.</summary>
+        public const double KeepLootM = 45;
+
         public static Goal Choose(in WorldView v)
         {
             if (v.noBody) return Goal.Wait;
@@ -46,7 +51,7 @@ namespace RunPilot.Core
             if (v.pickupDist > 0) return Goal.Pickup;
             if (v.tpState == TpState.Charged) return Goal.Leave;
             bool teleporterWaits = v.tpState == TpState.Idle && v.tpDist > 0;
-            if (v.affordableChestDist > 0 && (!teleporterWaits || v.stageSeconds < LootBudgetS || v.affordableChestDist <= NearLootM)) return Goal.Loot;
+            if (v.affordableChestDist > 0 && (!teleporterWaits || v.stageSeconds < LootBudgetS || v.affordableChestDist <= (v.looting ? KeepLootM : NearLootM))) return Goal.Loot;
             if (v.tpState == TpState.Idle && v.tpDist > 0) return v.tpDist <= StartRangeM ? Goal.StartTeleporter : Goal.GoToTeleporter;
             return Goal.Wander;
         }

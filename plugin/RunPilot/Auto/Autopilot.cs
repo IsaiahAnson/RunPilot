@@ -83,7 +83,8 @@ namespace RunPilot
                         sight.NextSense = now + SenseEveryS;
                         Sense(body, sight, skip, now);
                     }
-                    sight.View.stageSeconds = now - stageBegan;
+                    sight.View.stageSeconds = StageSeconds(now - stageBegan);
+                    sight.View.looting = run.Goal == Goal.Loot;
                     var goal = AutopilotPolicy.Choose(sight.View);
                     if (run.SetGoal(goal, now))
                     {
@@ -168,6 +169,8 @@ namespace RunPilot
                         nav.Stop();
                     }
                     if (walkTo == null) nav.Stop();
+                    // Before the walker runs: the two share the sprint button, and the one that lets go last wins.
+                    if (fightAt == null || body == null) mover.Stop();
 
                     if (walkTo != null && body != null)
                     {
@@ -202,7 +205,6 @@ namespace RunPilot
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
                     }
-                    else mover.Stop();
                     if (aimEnemy != null)
                     {
                         var enemy = aimEnemy;
@@ -337,6 +339,13 @@ namespace RunPilot
         }
 
         /// <summary>The run's stage number, from 1.</summary>
+        /// <summary>Game seconds since this stage started; the fallback counts from the autopilot's own start.</summary>
+        static double StageSeconds(float fallback)
+        {
+            var st = RoR2.Stage.instance;
+            return st ? st.entryTime.timeSince : fallback;
+        }
+
         static int Stage()
         {
             var run = RoR2.Run.instance;
