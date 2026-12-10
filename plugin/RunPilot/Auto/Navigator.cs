@@ -147,6 +147,10 @@ namespace RunPilot
                 // Somewhere new: plan it the careful way first.
                 lastGoal = goal;
                 SetBold(body, false);
+                // The path left was measured to the old goal: measure again now. A stale 5 m to a pickup, read as
+                // the way to the teleporter, could never be beaten (rounds 24 to 26, one false stuck event each).
+                pathLeftAt = -100f;
+                pathLeft = null;
                 unreachableSince = -1f;
                 boostAt = -1f;
             }
