@@ -27,25 +27,41 @@ namespace RunPilot.Core.Tests
             Eq("ap_start_teleporter", Goal.StartTeleporter, new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 2.5 });
             Eq("ap_wander_when_nothing", Goal.Wander, new WorldView { hpFrac = 1 });
             // The loot budget: late on a stage, only a chest close by is worth a detour from the teleporter.
-            Eq("ap_loot_within_budget", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS - 1 });
-            Eq("ap_far_chest_after_budget_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 200, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
+            Eq("ap_loot_within_budget", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, chestDetourM = AutopilotPolicy.DetourM - 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS - 1 });
+            Eq("ap_far_chest_after_budget_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 200, chestDetourM = 10, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_near_chest_after_budget_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM - 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             // Once it is on its way to a near chest it stays on it a little past the line, so the goal doesn't flip.
             Eq("ap_chest_just_past_near_is_kept_while_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM + 10, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1, looting = true });
             Eq("ap_chest_just_past_near_is_not_started", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM + 10, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_far_chest_is_dropped_even_while_looting", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.KeepLootM + 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1, looting = true });
-            // The detour rule: inside the budget a chest is worth DetourM more walking than the teleporter, no more.
-            // In rounds 6 and 8 it stood 50 m from the teleporter and walked 350 m back to the spawn for a chest.
-            Eq("ap_chest_far_behind_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
-            Eq("ap_chest_within_the_detour_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM - 1, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
-            Eq("ap_chest_just_past_the_detour_is_kept_while_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200, looting = true });
-            Eq("ap_chest_just_past_the_detour_is_not_started", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
-            Eq("ap_chest_past_the_kept_detour_is_dropped", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 50 + AutopilotPolicy.DetourM + AutopilotPolicy.KeepDetourM + 1, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200, looting = true });
+            // The detour rule: inside the budget a chest is worth it when the way to the teleporter through it is
+            // at most DetourM longer. In rounds 6 and 8 it stood 50 m from the teleporter and walked 350 m back
+            // to the spawn for a chest. The detour is path, not straight lines: in round 38 the lines said a
+            // chest was 70 m out of the way that added 990 m of path (issue 46).
+            Eq("ap_chest_far_behind_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, chestDetourM = 650, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
+            Eq("ap_chest_within_the_detour_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 350, chestDetourM = AutopilotPolicy.DetourM - 1, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
+            Eq("ap_chest_just_past_the_detour_is_kept_while_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 120, chestDetourM = AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200, looting = true });
+            Eq("ap_chest_just_past_the_detour_is_not_started", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 120, chestDetourM = AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200 });
+            Eq("ap_chest_past_the_kept_detour_is_dropped", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 120, chestDetourM = AutopilotPolicy.DetourM + AutopilotPolicy.KeepDetourM + 1, tpState = TpState.Idle, tpDist = 50, stageSeconds = 200, looting = true });
+            // A detour nobody measured is not "on the way", however near the chest is next to the teleporter.
+            Eq("ap_a_detour_that_is_not_known_is_not_on_the_way", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 60, tpState = TpState.Idle, tpDist = 200, stageSeconds = 200 });
             Eq("ap_chest_far_behind_is_bought_without_a_teleporter", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 350, stageSeconds = 100 });
             // The first two minutes of a stage it loots freely: in rounds 13 and 15 the detour rule sent it to the
             // first boss 73 s in with one item, and it died.
-            Eq("ap_early_in_a_stage_a_far_chest_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS - 1 });
-            Eq("ap_after_the_free_time_a_far_chest_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 1 });
+            Eq("ap_early_in_a_stage_a_far_chest_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = 60 });
+            // The free time is for chests it reaches within it. Round 49: 83 s in it set out for a chest 407 m
+            // away and 800 m out of the way, dropped it when the two minutes ended, and walked 732 m to the one
+            // that was on the way.
+            Eq("ap_a_chest_it_cannot_reach_in_the_free_time_is_not_free", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 407, chestDetourM = 804, tpState = TpState.Idle, tpDist = 50, stageSeconds = 83 });
+            Eq("ap_but_on_the_way_it_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 468, chestDetourM = 44, tpState = TpState.Idle, tpDist = 50, stageSeconds = 83 });
+            Eq("ap_a_chest_it_just_reaches_in_the_free_time_is_free", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = (AutopilotPolicy.FreeLootS - 83) * AutopilotPolicy.WalkMps - 5, chestDetourM = 804, tpState = TpState.Idle, tpDist = 50, stageSeconds = 83 });
+            // Before the detour is measured (0), a chest it can't reach in the free time is not on the way either.
+            Eq("ap_a_far_chest_late_in_the_free_time_waits_for_its_detour", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 150, tpState = TpState.Idle, tpDist = 50, stageSeconds = 100 });
+            // A fight on the way makes it late: the chest it is on is kept half a minute past the free time.
+            Eq("ap_a_free_chest_it_is_on_is_kept_when_it_runs_late", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 140, chestDetourM = 804, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + AutopilotPolicy.KeepFreeS - 21, looting = true });
+            Eq("ap_a_free_chest_is_not_started_that_late", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 140, chestDetourM = 804, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + AutopilotPolicy.KeepFreeS - 21 });
+            Eq("ap_a_free_chest_it_is_on_is_dropped_when_it_runs_very_late", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 140, chestDetourM = 804, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + AutopilotPolicy.KeepFreeS - 19, looting = true });
+            Eq("ap_after_the_free_time_a_far_chest_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, chestDetourM = 650, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 1 });
             Eq("ap_no_teleporter_keeps_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_no_body_waits", Goal.Wait, new WorldView { noBody = true, enemiesInRange = 4, hpFrac = 0.1 });
 
@@ -75,29 +91,102 @@ namespace RunPilot.Core.Tests
 
             Eq("ap_saving_up_is_not_kept_past_the_ready_time", Goal.GoToTeleporter, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = AutopilotPolicy.ReadyS, saving = true });
 
-            // A fight or an item on the way interrupts a chest errand; it doesn't end it. Otherwise the keep
-            // margins are lost each time something attacks, which while saving up is the whole idea.
+            // A fight or an item on the way interrupts saving up; it doesn't end it. Otherwise its keep margins
+            // are lost each time something attacks, which while saving up is the whole idea.
             var errand = new ChestErrand();
-            T.Check("errand_none_at_the_start", !errand.Looting && !errand.Saving);
+            T.Check("errand_none_at_the_start", !errand.Saving);
             errand.Note(Goal.SaveUp);
-            T.Check("errand_saving", errand.Saving && !errand.Looting);
+            T.Check("errand_saving", errand.Saving);
             errand.Note(Goal.Fight);
             T.Check("errand_saving_survives_a_fight", errand.Saving);
             errand.Note(Goal.Retreat);
             errand.Note(Goal.Pickup);
             T.Check("errand_saving_survives_a_retreat_and_an_item", errand.Saving);
             errand.Note(Goal.Loot);
-            T.Check("errand_loot_replaces_saving", errand.Looting && !errand.Saving);
+            T.Check("errand_buying_a_chest_ends_saving", !errand.Saving);
             errand.Note(Goal.Fight);
-            T.Check("errand_looting_survives_a_fight", errand.Looting);
+            T.Check("errand_a_fight_does_not_bring_saving_back", !errand.Saving);
+            errand.Note(Goal.SaveUp);
             errand.Note(Goal.GoToTeleporter);
-            T.Check("errand_ends_when_it_heads_for_the_teleporter", !errand.Looting && !errand.Saving);
+            T.Check("errand_ends_when_it_heads_for_the_teleporter", !errand.Saving);
             errand.Note(Goal.SaveUp);
             errand.Note(Goal.Wait);
             T.Check("errand_ends_without_a_body", !errand.Saving);
-            errand.Note(Goal.Loot);
+            errand.Note(Goal.SaveUp);
             errand.Reset();
-            T.Check("errand_reset", !errand.Looting && !errand.Saving);
+            T.Check("errand_reset", !errand.Saving);
+
+            // How long it stays after one chest without getting closer (issue 46). The distance comes from the
+            // chest survey, read as a line, a careful path or a bold path; the three differ in length, so each
+            // has its own nearest point.
+            const int careful = RouteProgress.Careful, bold = RouteProgress.Bold, line = RouteProgress.Line;
+            var cp = new ChestPatience(30);
+            bool outOf = false;
+            for (int i = 0; i < 29; i++) outOf |= cp.Spend("a", false, 1, careful, 50);
+            T.Check("chest_patience_holds_for_half_a_minute", !outOf);
+            T.Check("chest_patience_runs_out", cp.Spend("a", false, 1, careful, 50) | cp.Spend("a", false, 1, careful, 50));
+            cp = new ChestPatience(30);
+            outOf = false;
+            for (int i = 0; i < 60; i++) outOf |= cp.Spend("a", false, 1, careful, 500 - 5 * i);
+            T.Check("chest_patience_getting_closer_is_not_waiting", !outOf);
+            // A fight interrupts the walk; the count goes on where it was.
+            cp = new ChestPatience(30);
+            outOf = false;
+            for (int i = 0; i < 20; i++) outOf |= cp.Spend("a", false, 1, careful, 50);
+            for (int i = 0; i < 5; i++) outOf |= cp.Spend(null, true, 1, line, 0);
+            for (int i = 0; i < 10; i++) outOf |= cp.Spend("a", false, 1, careful, 50);
+            T.Check("chest_patience_a_fight_does_not_start_the_count_over", !outOf && cp.Spend("a", false, 1, careful, 50));
+            // A fight that pushed it back is not a new start: walking back to where it was is no progress.
+            cp = new ChestPatience(30);
+            outOf = false;
+            for (int i = 0; i < 20; i++) outOf |= cp.Spend("a", false, 1, careful, 50);
+            for (int i = 0; i < 5; i++) outOf |= cp.Spend(null, true, 1, line, 0);
+            for (int i = 0; i < 10; i++) outOf |= cp.Spend("a", false, 1, careful, 80 - i);
+            T.Check("chest_patience_a_fight_that_pushed_it_back_is_not_progress", !outOf && cp.Spend("a", false, 1, careful, 70));
+            // Coming back to a chest, every way of reading starts from here, not only the one in use.
+            cp = new ChestPatience(30);
+            outOf = false;
+            for (int i = 0; i < 20; i++) outOf |= cp.Spend("a", false, 1, bold, 100);
+            cp.Spend(null, false, 1, line, 0);
+            for (int i = 0; i < 5; i++) outOf |= cp.Spend("a", false, 1, careful, 300 - 8 * i);
+            for (int i = 0; i < 15; i++) outOf |= cp.Spend("a", false, 1, bold, 260 - 8 * i);
+            T.Check("chest_patience_coming_back_forgets_the_other_readings", !outOf);
+            // It left the chest for something else and comes back from further away: the old nearest point
+            // would not be beaten for a long time. It sets out anew, with the time it had spent kept.
+            cp = new ChestPatience(30);
+            outOf = false;
+            for (int i = 0; i < 20; i++) outOf |= cp.Spend("a", false, 1, careful, 100);
+            cp.Spend(null, false, 1, line, 0);
+            for (int i = 0; i < 25; i++) outOf |= cp.Spend("a", false, 1, careful, 300 - 8 * i);
+            T.Check("chest_patience_coming_back_from_further_away_is_not_waiting", !outOf);
+            cp = new ChestPatience(30);
+            outOf = false;
+            for (int i = 0; i < 20; i++) outOf |= cp.Spend("a", false, 1, careful, 100);
+            for (int i = 0; i < 5; i++) outOf |= cp.Spend("b", false, 1, careful, 40 - i * 2);
+            for (int i = 0; i < 9; i++) outOf |= cp.Spend("a", false, 1, careful, 300);
+            T.Check("chest_patience_coming_back_keeps_the_time_spent", !outOf && (cp.Spend("a", false, 1, careful, 300) | cp.Spend("a", false, 1, careful, 300)));
+            // Another way of reading is another measure: the bold path is 300 m where the careful one was 100.
+            cp = new ChestPatience(30);
+            outOf = false;
+            for (int i = 0; i < 20; i++) outOf |= cp.Spend("a", false, 1, careful, 100);
+            for (int i = 0; i < 25; i++) outOf |= cp.Spend("a", false, 1, bold, 300 - 8 * i);
+            T.Check("chest_patience_another_way_of_reading_is_not_a_step_back", !outOf);
+            // But switching back and forth between two readings without getting closer still ends.
+            cp = new ChestPatience(30);
+            outOf = false;
+            for (int i = 0; i < 70 && !outOf; i++) outOf |= cp.Spend("a", false, 1, i % 2 == 0 ? careful : line, i % 2 == 0 ? 120 + (i % 4) : 30);
+            T.Check("chest_patience_alternating_readings_still_run_out", outOf);
+            cp = new ChestPatience(30);
+            outOf = false;
+            for (int i = 0; i < 29; i++) { outOf |= cp.Spend("a", false, 1, careful, 50); }
+            cp.Reset();
+            for (int i = 0; i < 29; i++) { outOf |= cp.Spend("a", false, 1, careful, 50); }
+            T.Check("chest_patience_reset_forgets", !outOf);
+            cp = new ChestPatience(30);
+            for (int i = 0; i < 31; i++) outOf |= cp.Spend("a", false, 1, careful, 50);
+            outOf = false;
+            for (int i = 0; i < 29; i++) outOf |= cp.Spend("a", false, 1, careful, 50);
+            T.Check("chest_patience_starts_over_after_running_out", !outOf);
 
             // Which chest to save up for: the nearest of the cheap ones it can't pay for yet.
             T.Check("save_none_without_chests", SaveUpChest.Pick(new double[0], new double[0], 10) == -1);

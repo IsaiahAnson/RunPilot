@@ -14,7 +14,12 @@ namespace RunPilot.Core
         public bool noBody;
         public double hpFrac;
         public int enemiesInRange;
-        public double nearestEnemyDist, affordableChestDist, pickupDist, tpDist;
+        public double nearestEnemyDist, pickupDist, tpDist;
+        /// <summary>How far the chest is that it would buy now (ChestSurvey.Pick): metres of path, or the straight
+        /// line when no path leads there.</summary>
+        public double affordableChestDist;
+        /// <summary>How many metres longer the way to the teleporter is through that chest. 0: not measured.</summary>
+        public double chestDetourM;
         public TpState tpState;
         public bool inZone;
         public double money;
@@ -22,9 +27,10 @@ namespace RunPilot.Core
         public double level;
         /// <summary>Game seconds since this stage started.</summary>
         public double stageSeconds;
-        /// <summary>The goal it is on now is Loot.</summary>
+        /// <summary>That chest is the one it was already going for.</summary>
         public bool looting;
-        /// <summary>How far the closed chest is that it would buy next and can't pay for yet (SaveUpChest.Pick).</summary>
+        /// <summary>How far, in a straight line, the closed chest is that it would buy next and can't pay for yet
+        /// (SaveUpChest.Pick).</summary>
         public double saveUpChestDist;
         /// <summary>The goal it is on now is SaveUp.</summary>
         public bool saving;
@@ -46,13 +52,21 @@ namespace RunPilot.Core
         /// <summary>A chest it is already on its way to is kept up to here, so the goal doesn't flip at NearLootM.</summary>
         public const double KeepLootM = 45;
 
-        /// <summary>Inside the budget a chest is worth this much more walking than the teleporter is away. In
-        /// rounds 6 and 8 it stood 50 m from the teleporter and walked 350 m back to the spawn for a chest.</summary>
+        /// <summary>Inside the budget a chest is worth the walk when the way to the teleporter through it is at
+        /// most this much longer than the way straight there. In rounds 6 and 8 it stood 50 m from the teleporter
+        /// and walked 350 m back to the spawn for a chest. The metres are path: measured in straight lines a
+        /// chest at the spawn looked 70 m out of the way that was 990 (round 38, issue 46).</summary>
         public const double DetourM = 100, KeepDetourM = 15;
 
         /// <summary>The first two minutes of a stage it loots freely. With the detour rule from the first second it
         /// reached the first boss 73 s in with one item and died (rounds 13 and 15).</summary>
         public const double FreeLootS = 120;
+
+        /// <summary>The free time is for chests it reaches within it, at WalkMps metres a second (walks to chests
+        /// in rounds 47 to 50 made 6.7 to 7.2, fights on the way included). In round 49 it set out 83 s in for a
+        /// chest 407 m away and 800 m out of the way, dropped it when the two minutes ended, and then had 732 m
+        /// to the chest that was on the way. A chest it is on is kept KeepFreeS longer: a fight makes it late.</summary>
+        public const double WalkMps = 7, KeepFreeS = 30;
 
         /// <summary>Below ReadyLevel, and for the first ReadyS of a stage at most, it doesn't start the teleporter
         /// while a chest it would buy is still closed for want of money: it waits by the chest and fights what
@@ -73,16 +87,28 @@ namespace RunPilot.Core
             if (v.pickupDist > 0) return Goal.Pickup;
             if (v.tpState == TpState.Charged) return Goal.Leave;
             bool teleporterWaits = v.tpState == TpState.Idle && v.tpDist > 0;
-            if (v.affordableChestDist > 0 && (!teleporterWaits || WorthTheWalk(v, v.affordableChestDist, v.looting))) return Goal.Loot;
+            if (v.affordableChestDist > 0 && (!teleporterWaits || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting))) return Goal.Loot;
             // Not ready for the boss yet: the money for the next chest comes from what it fights by that chest.
-            if (teleporterWaits && v.saveUpChestDist > 0 && v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalk(v, v.saveUpChestDist, v.saving)) return Goal.SaveUp;
+            if (teleporterWaits && v.saveUpChestDist > 0 && v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalkByLine(v, v.saveUpChestDist, v.saving)) return Goal.SaveUp;
             if (teleporterWaits) return v.tpDist <= StartRangeM ? Goal.StartTeleporter : Goal.GoToTeleporter;
             return Goal.Wander;
         }
 
-        /// <summary>With an idle teleporter to go to, is a chest this far off still worth walking to? onIt: it is
+        /// <summary>With an idle teleporter to go to, is a chest still worth walking to? chestDist: metres to it.
+        /// detour: how much longer the way to the teleporter is through it, 0 when nobody measured. onIt: it is
         /// already on its way there, which keeps it a little past each line so the goal doesn't flip.</summary>
-        static bool WorthTheWalk(in WorldView v, double chestDist, bool onIt)
+        public static bool WorthTheWalk(double stageSeconds, double chestDist, double detour, bool onIt)
+        {
+            bool near = chestDist <= (onIt ? KeepLootM : NearLootM);
+            bool early = stageSeconds + chestDist / WalkMps < FreeLootS + (onIt ? KeepFreeS : 0);
+            bool onTheWay = stageSeconds < LootBudgetS && detour > 0 && detour <= DetourM + (onIt ? KeepDetourM : 0);
+            return near || early || onTheWay;
+        }
+
+        /// <summary>The same question for the chest it saves up for, which is still measured in straight lines:
+        /// on the way is no further off than the teleporter plus DetourM. Saving up happens on stage 1 in
+        /// practice, where the lines and the paths agree well enough.</summary>
+        static bool WorthTheWalkByLine(in WorldView v, double chestDist, bool onIt)
         {
             bool near = chestDist <= (onIt ? KeepLootM : NearLootM);
             bool early = v.stageSeconds < FreeLootS;
@@ -91,23 +117,22 @@ namespace RunPilot.Core
         }
     }
 
-    /// <summary>Which chest errand the autopilot is on: looting or saving up. A fight, a retreat or an item on the
-    /// way interrupts the errand without ending it, so WorldView.looting and saving, which keep a chest a little
-    /// past each line, survive the interruption. Saving up is interrupted by a fight almost by design.</summary>
+    /// <summary>Whether the autopilot is saving up for a chest. A fight, a retreat or an item on the way
+    /// interrupts that without ending it, so WorldView.saving, which keeps the chest a little past each line,
+    /// survives the interruption: saving up is interrupted by a fight almost by design. The chest it is buying
+    /// is remembered by ChestSurvey.</summary>
     public sealed class ChestErrand
     {
-        public bool Looting { get; private set; }
         public bool Saving { get; private set; }
 
         /// <summary>Tell it the goal of every tick.</summary>
         public void Note(Goal goal)
         {
             if (goal == Goal.Fight || goal == Goal.Retreat || goal == Goal.Pickup) return;
-            Looting = goal == Goal.Loot;
             Saving = goal == Goal.SaveUp;
         }
 
-        public void Reset() { Looting = Saving = false; }
+        public void Reset() { Saving = false; }
     }
 
     /// <summary>Which closed chest the autopilot saves up for (issue 44): of the ones it can't pay for yet, the
@@ -218,6 +243,58 @@ namespace RunPilot.Core
         public void Rebase(string id, double dist)
         {
             if (id != null && nearest.ContainsKey(id) && !double.IsNaN(dist)) nearest[id] = dist;
+        }
+    }
+
+    /// <summary>How long the autopilot has been after one chest without getting closer (issue 46). The distance
+    /// comes from the chest survey and is read in one of three ways (a straight line, the careful path, the bold
+    /// path) that differ in length, so each has its own nearest point and its own count, as in RouteProgress.
+    /// A fight on the way interrupts the count without starting it over. When it leaves the chest for something
+    /// else and comes back, it measures from where it is now and keeps the time it had spent: the old nearest
+    /// point could take longer to beat than the patience lasts.</summary>
+    public sealed class ChestPatience
+    {
+        const int Kinds = 3;
+        readonly double maxS;
+        Patience patience;
+        string last;
+
+        public ChestPatience(double maxS)
+        {
+            this.maxS = maxS;
+            patience = new Patience(maxS);
+        }
+
+        static string Key(string id, int kind) { return id + "#" + kind; }
+
+        /// <summary>Tell it every tick. id: the chest it is walking to, or null. interrupted: with no chest,
+        /// whether that is a fight, a retreat or an item on the way and not a new errand. kind and dist: the
+        /// survey's reading. True once a way of reading has gone the limit without getting a metre closer;
+        /// the counts for that chest then start over.</summary>
+        public bool Spend(string id, bool interrupted, double seconds, int kind, double dist)
+        {
+            if (id == null)
+            {
+                if (!interrupted) last = null;
+                return false;
+            }
+            if (kind < 0 || kind >= Kinds) kind = RouteProgress.Line;
+            if (id != last)
+            {
+                patience.Rebase(Key(id, kind), dist);
+                for (int k = 0; k < Kinds; k++) if (k != kind) patience.Reset(Key(id, k));
+                last = id;
+            }
+            if (!patience.Spend(Key(id, kind), seconds, dist)) return false;
+            for (int k = 0; k < Kinds; k++) patience.Reset(Key(id, k));
+            last = null;
+            return true;
+        }
+
+        public void Reset()
+        {
+            patience = new Patience(maxS);
+            last = null;
         }
     }
 

@@ -1,4 +1,8 @@
-# RunPilot
+<p align="center">
+  <img src="docs/assets/runpilot-logo.jpg" alt="RunPilot logo: a pilot's helmet in front of a play button" width="320">
+</p>
+
+<h1 align="center">RunPilot</h1>
 
 RunPilot lets Claude launch, play, test and troubleshoot modded Risk of Rain 2 on its own. It builds a throwaway mod profile, starts the game offline in single player, sets up the exact conditions a mod issue describes, plays by direct control or an autopilot, watches state, logs and the screen, grades the result with evidence, and drafts the test round and issue update.
 

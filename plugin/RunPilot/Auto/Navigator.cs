@@ -79,27 +79,34 @@ namespace RunPilot
             pathLeft = null;
             pathLeftPending = false;
             if (!hasAgent) return;
+            // The agent's own limit, so the measure is the route it walks. The careful and the bold route
+            // differ in length; the autopilot keeps a separate count for each.
+            pathLeft = PathLength(body, foot, goal, agent.maxJumpHeight);
+        }
+
+        /// <summary>Metres of path from one place to another for a body that jumps this high, with the agent's
+        /// slope and speed; null when there is no path, no ground graph or no agent. One run of the path finder.</summary>
+        double? PathLength(CharacterBody body, Vector3 from, Vector3 to, float jumpHeight)
+        {
+            if (!hasAgent) return null;
             RoR2.Path path = null;
             try
             {
-                var info = SceneInfo.instance;
-                var graph = info ? info.GetNodeGraph(RoR2.Navigation.MapNodeGroup.GraphType.Ground) : null;
-                if (!graph) return;
+                var graph = GroundGraph();
+                if (!graph) return null;
                 path = new RoR2.Path(graph);
                 var req = new RoR2.Navigation.NodeGraph.PathRequest();
-                req.startPos = foot;
-                req.endPos = goal;
+                req.startPos = from;
+                req.endPos = to;
                 req.hullClassification = body.hullClassification;
-                // The agent's own limit, so the measure is the route it walks. The careful and the bold route
-                // differ in length; the autopilot keeps a separate count for each.
-                req.maxJumpHeight = agent.maxJumpHeight;
+                req.maxJumpHeight = jumpHeight;
                 req.maxSlope = agent.maxSlopeAngle;
                 req.maxSpeed = agent.maxWalkSpeed;
                 req.path = path;
                 var task = graph.ComputePath(req);
-                if (task == null || !task.wasReachable) return;
+                if (task == null || !task.wasReachable) return null;
                 double sum = 0;
-                Vector3 prev = foot;
+                Vector3 prev = from;
                 for (int i = 0; i < path.waypointsCount; i++)
                 {
                     Vector3 at;
@@ -107,10 +114,44 @@ namespace RunPilot
                     sum += Vector3.Distance(prev, at);
                     prev = at;
                 }
-                pathLeft = sum + Vector3.Distance(prev, goal);
+                return sum + Vector3.Distance(prev, to);
             }
-            catch (Exception) { pathLeft = null; }
+            catch (Exception) { return null; }
             finally { if (path != null) { try { path.Dispose(); } catch (Exception) { } } }
+        }
+
+        static RoR2.Navigation.NodeGraph GroundGraph()
+        {
+            var info = SceneInfo.instance;
+            return info ? info.GetNodeGraph(RoR2.Navigation.MapNodeGroup.GraphType.Ground) : null;
+        }
+
+        /// <summary>Whether Measure can answer for this body: the stage has a ground graph and the navigation
+        /// system gave an agent. Without that every answer would read "no path".</summary>
+        public bool CanMeasure(CharacterBody body)
+        {
+            if (body == null) return false;
+            Bind(body);
+            if (!hasAgent) return false;
+            try { return GroundGraph(); } catch (Exception) { return false; }
+        }
+
+        /// <summary>Metres of path between two places for this body, the way the walker would go: the careful
+        /// route, and when there is none the bold one (unless bold jumps toward that place already ended in
+        /// two falls). kind says which, as RouteProgress.Careful or Bold. Null when there is no path. For the
+        /// chest survey: up to two runs of the path finder, so the caller asks a few times a second, not
+        /// every frame.</summary>
+        public double? Measure(CharacterBody body, Vector3 from, Vector3 to, out int kind)
+        {
+            kind = RouteProgress.Careful;
+            if (body == null) return null;
+            Bind(body);
+            if (!hasAgent) return null;
+            double? careful = PathLength(body, from, to, body.maxJumpHeight);
+            if (careful != null) return careful;
+            kind = RouteProgress.Bold;
+            if (!falls.Allowed(to.x, to.y, to.z)) return null;
+            return PathLength(body, from, to, Mathf.Max(body.maxJumpHeight, BoldJumpM));
         }
 
         /// <summary>Whether the walk is on a bold plan, for autopilot.where.</summary>

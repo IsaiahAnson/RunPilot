@@ -1,0 +1,230 @@
+using System;
+using System.Collections.Generic;
+
+namespace RunPilot.Core
+{
+    /// <summary>One measurement the chest survey wants: metres of path between two places.</summary>
+    public enum SurveyLeg { None, HereToTeleporter, HereToChest, ChestToTeleporter }
+
+    public struct SurveyAsk
+    {
+        public SurveyLeg leg;
+        /// <summary>The chest, for the two chest legs.</summary>
+        public string id;
+    }
+
+    /// <summary>The chest to go for now. id is null when none is worth the walk.</summary>
+    public struct ChestPick
+    {
+        public string id;
+        /// <summary>Metres to it: of path, or in a straight line when no path leads there.</summary>
+        public double dist;
+        /// <summary>How many metres longer the way to the teleporter is through this chest. 0: not known.</summary>
+        public double detour;
+        /// <summary>It is the chest picked the last time.</summary>
+        public bool kept;
+        /// <summary>How dist was read: RouteProgress.Line, Careful or Bold.</summary>
+        public int kind;
+    }
+
+    /// <summary>Which closed chest the autopilot goes for (issue 46). It knows each chest it can pay for by three
+    /// measurements: the path from where it stands to the chest, the path from the chest to the teleporter, and
+    /// the path from where it stands to the teleporter. The pick is the nearest chest by path that is worth the
+    /// walk (AutopilotPolicy.WorthTheWalk), and it stays the pick until another is clearly nearer.
+    ///
+    /// Before, the pick was the nearest chest in a straight line, taken anew four times a second. On Aphelian
+    /// Sanctuary two chests swapped places as it walked and it went back and forth between them for three
+    /// minutes (round 44), and chests 990 m out of the way by path counted as on the way (round 38).
+    ///
+    /// The survey measures nothing itself: Next says which leg it wants, the caller runs the path finder and
+    /// hands the metres to Put. A reading from where it stands is taken again after FreshS.
+    ///
+    /// Readings are a few seconds old and the body runs 10 m a second, so three rules keep an old reading from
+    /// deciding anything: two chests are compared by readings taken within SameTimeS of each other, a detour is
+    /// made of a chest reading and a teleporter reading at most PairS apart, and one "no path" for a chest that
+    /// had a path is asked again before it counts.</summary>
+    public sealed class ChestSurvey
+    {
+        /// <summary>A reading from where it stands is good for this long. Sprinting covers about 40 m in that
+        /// time, which is why a pick never changes on readings of different ages (SameTimeS).</summary>
+        public const double FreshS = 4;
+
+        /// <summary>The chest it is on is kept until another is this much nearer by path.</summary>
+        public const double KeepM = 15;
+
+        /// <summary>Another chest only replaces the one it is on when the two readings were taken within this
+        /// many seconds of each other. Otherwise the older one is asked again first.</summary>
+        public const double SameTimeS = 1;
+
+        /// <summary>The way to a chest is measured next to a reading of the way to the teleporter that is at
+        /// most this old, and that pair makes the chest's detour.</summary>
+        public const double PairS = 1.5;
+
+        /// <summary>A reading of "no path" is tried again this often, not every FreshS: a search that finds no
+        /// path walks the whole graph. The same for the way from a chest to the teleporter when it was no path
+        /// or a straight line taken while nothing could measure.</summary>
+        public const double RetryS = 15;
+
+        /// <summary>"No path" for a chest that had a path has to last this long to count: it is a reading taken
+        /// in the air, and a jump on a bold way lasts longer than one look. Meanwhile the chest is asked again
+        /// every MissEveryS, not every look.</summary>
+        public const double HoldS = 2, MissEveryS = 0.5;
+
+        sealed class Row
+        {
+            public string id;
+            public bool offered;
+            public double line;
+            public double here = double.NaN, hereAt = double.NegativeInfinity;
+            public int hereKind;
+            /// <summary>When "no path" was first read for a chest with a path, and when to ask again; NaN: not.</summary>
+            public double missAt = double.NaN, askAt = double.NaN;
+            /// <summary>The way to the teleporter as it was when here was read; NaN when no reading was near.</summary>
+            public double tpThen = double.NaN;
+            public double toTp = double.NaN, toTpAt = double.NegativeInfinity;
+            public int toTpKind;
+        }
+
+        readonly Dictionary<string, Row> rows = new Dictionary<string, Row>(StringComparer.Ordinal);
+        bool teleporter;
+        double tpHere = double.NaN, tpAt = double.NegativeInfinity;
+        string recheck;
+
+        /// <summary>The chest picked the last time, or null.</summary>
+        public string Current { get; private set; }
+
+        /// <summary>A new stage: every reading is forgotten.</summary>
+        public void Reset()
+        {
+            rows.Clear();
+            teleporter = false;
+            tpHere = double.NaN;
+            tpAt = double.NegativeInfinity;
+            recheck = null;
+            Current = null;
+        }
+
+        /// <summary>A new look around. A chest that was not offered in the last one loses its reading from here:
+        /// it was bought, became too dear or was given up on, and if it comes back it is measured again. Its
+        /// way to the teleporter stays known. teleporter: there is one to measure to.</summary>
+        public void Begin(bool teleporter)
+        {
+            this.teleporter = teleporter;
+            foreach (var r in rows.Values)
+            {
+                if (!r.offered) { r.here = r.tpThen = r.missAt = r.askAt = double.NaN; r.hereAt = double.NegativeInfinity; }
+                r.offered = false;
+            }
+        }
+
+        /// <summary>A closed chest it can pay for, and how far it is in a straight line.</summary>
+        public void Offer(string id, double line)
+        {
+            if (id == null) return;
+            Row r;
+            if (!rows.TryGetValue(id, out r)) rows[id] = r = new Row { id = id };
+            r.offered = true;
+            r.line = line;
+        }
+
+        /// <summary>The next leg to measure, or None. A reading the pick asked for again comes first. Then, for
+        /// each chest it knows the way to, the way from that chest to the teleporter; then the way to each new
+        /// chest, nearest in a straight line first; then the readings from here that have gone stale, oldest
+        /// first. Before any reading of the way to a chest the way to the teleporter is renewed when it is
+        /// older than PairS.</summary>
+        public SurveyAsk Next(double now)
+        {
+            Row again = null, toTp = null, fresh = null, stale = null;
+            foreach (var r in rows.Values)
+            {
+                if (!r.offered) continue;
+                if (r.id == recheck) again = r;
+                if (double.IsNaN(r.here)) { if (fresh == null || r.line < fresh.line) fresh = r; continue; }
+                bool retry = double.IsInfinity(r.toTp) || r.toTpKind == RouteProgress.Line;
+                if (teleporter && (double.IsNaN(r.toTp) || (retry && now - r.toTpAt >= RetryS)) && (toTp == null || r.line < toTp.line)) toTp = r;
+                double life = double.IsInfinity(r.here) ? RetryS : FreshS;
+                bool due = double.IsNaN(r.askAt) ? now - r.hereAt >= life : now >= r.askAt;
+                if (due && (stale == null || r.hereAt < stale.hereAt || (r.hereAt == stale.hereAt && r.line < stale.line))) stale = r;
+            }
+            if (again == null) recheck = null;
+            Row here = again;
+            if (here == null && toTp != null) return new SurveyAsk { leg = SurveyLeg.ChestToTeleporter, id = toTp.id };
+            if (here == null) here = fresh ?? stale;
+            if (here == null) return new SurveyAsk { leg = teleporter && now - tpAt >= FreshS ? SurveyLeg.HereToTeleporter : SurveyLeg.None };
+            if (teleporter && now - tpAt >= PairS) return new SurveyAsk { leg = SurveyLeg.HereToTeleporter };
+            return new SurveyAsk { leg = SurveyLeg.HereToChest, id = here.id };
+        }
+
+        /// <summary>The answer to an ask. metres: the path, or PositiveInfinity when there is none. kind: how it
+        /// was read (RouteProgress.Line, Careful or Bold).</summary>
+        public void Put(SurveyAsk ask, double metres, int kind, double now)
+        {
+            if (ask.leg == SurveyLeg.HereToTeleporter)
+            {
+                tpHere = metres;
+                tpAt = now;
+                return;
+            }
+            Row r;
+            if (ask.id == null || !rows.TryGetValue(ask.id, out r)) return;
+            if (ask.leg == SurveyLeg.ChestToTeleporter)
+            {
+                r.toTp = metres;
+                r.toTpAt = now;
+                r.toTpKind = kind;
+                return;
+            }
+            if (ask.leg != SurveyLeg.HereToChest) return;
+            if (r.id == recheck) recheck = null;
+            bool hadPath = !double.IsNaN(r.here) && !double.IsInfinity(r.here);
+            if (double.IsInfinity(metres) && hadPath)
+            {
+                // "No path" where there was a path: a reading taken in the air, or a search that failed. Until
+                // it has lasted HoldS the old reading stands, and this chest is asked again soon.
+                if (double.IsNaN(r.missAt)) r.missAt = now;
+                if (now - r.missAt < HoldS) { r.askAt = now + MissEveryS; return; }
+            }
+            r.missAt = r.askAt = double.NaN;
+            r.here = metres;
+            r.hereAt = now;
+            r.hereKind = kind;
+            r.tpThen = teleporter && now - tpAt <= PairS ? tpHere : double.NaN;
+        }
+
+        /// <summary>The chest to go for now. teleporterWaits: there is an idle teleporter to go to instead, so
+        /// a chest has to be worth the walk; without one every chest with a way to it counts. A chest with no
+        /// path to it counts only when it is close by in a straight line: that is a ledge above it, and the
+        /// walker steps off those.</summary>
+        public ChestPick Pick(bool teleporterWaits, double stageSeconds)
+        {
+            var best = new ChestPick();
+            var mine = new ChestPick();
+            Row bestRow = null, mineRow = null;
+            foreach (var r in rows.Values)
+            {
+                if (!r.offered || double.IsNaN(r.here)) continue;
+                bool isCurrent = r.id == Current;
+                bool noPath = double.IsInfinity(r.here);
+                if (noPath && r.line > (isCurrent ? AutopilotPolicy.KeepLootM : AutopilotPolicy.NearLootM)) continue;
+                var c = new ChestPick { id = r.id, dist = noPath ? r.line : r.here, kind = noPath ? RouteProgress.Line : r.hereKind, kept = isCurrent };
+                bool legs = !noPath && !double.IsNaN(r.tpThen) && !double.IsInfinity(r.tpThen) && !double.IsNaN(r.toTp) && !double.IsInfinity(r.toTp);
+                if (legs) c.detour = Math.Max(r.here + r.toTp - r.tpThen, 0.01);
+                if (teleporterWaits && !AutopilotPolicy.WorthTheWalk(stageSeconds, c.dist, c.detour, isCurrent)) continue;
+                if (isCurrent) { mine = c; mineRow = r; }
+                if (best.id == null || c.dist < best.dist) { best = c; bestRow = r; }
+            }
+            if (mineRow != null && bestRow != mineRow)
+            {
+                if (best.dist >= mine.dist - KeepM) best = mine;
+                else if (Math.Abs(bestRow.hereAt - mineRow.hereAt) > SameTimeS)
+                {
+                    // Nearer by enough, but on readings of different ages: the older one first.
+                    recheck = bestRow.hereAt < mineRow.hereAt ? bestRow.id : mineRow.id;
+                    best = mine;
+                }
+            }
+            Current = best.id;
+            return best;
+        }
+    }
+}
