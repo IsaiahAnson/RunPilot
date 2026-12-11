@@ -996,6 +996,24 @@ def _steam_removed(paths, since):
     return False
 
 
+GUARD_EXIT_NAME = "runpilot-guard-exit.json"
+
+
+def _early_guard_exit(paths, profile, since):
+    """The guard's record of a kill it made before it had claimed the run, or None. Such a kill may not write
+    into the run folder, so the record lies in the lab profile; one older than this run belongs to another."""
+    if not isinstance(profile, str) or not profile or since is None:
+        return None
+    try:
+        record = _read(profile_dir(paths, profile) / GUARD_EXIT_NAME)
+    except LaunchError:
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("utc"), str):
+        return None
+    when = _parse_iso(record["utc"].replace("Z", "+00:00"))
+    return record if when is not None and when >= since else None
+
+
 def collect(paths, run_id, terminated=False, failure=None):
     """Gathers what the run left: the exit, the save check, the registry check, Steam's record, crash folders,
     focus events and logs. Writes stop.json (and keep when anything changed) and returns the same dict."""
@@ -1009,7 +1027,8 @@ def collect(paths, run_id, terminated=False, failure=None):
     elif isinstance(exit_json, dict):
         ended = {"reason": exit_json.get("reason"), "code": exit_json.get("code")}
     else:
-        ended = "gone"
+        early = _early_guard_exit(paths, run.get("profile"), since)
+        ended = {"reason": early.get("reason"), "code": early.get("code"), "early": True} if early else "gone"
     logs = {}
     profile = run.get("profile")
     if isinstance(profile, str) and profile:

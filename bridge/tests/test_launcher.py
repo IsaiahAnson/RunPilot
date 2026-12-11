@@ -522,6 +522,32 @@ class CollectTests(HostTestCase):
         self.assertTrue(self.verify.called)
         self.assertEqual(jsonio.read(run_dir / "stop.json")["exit"], "gone")
 
+    def guard_exit_file(self, at):
+        """The guard's record of a kill made before it had claimed the run: it goes into the lab profile."""
+        path = profile_dir(self.P, "smoke") / "runpilot-guard-exit.json"
+        utc = datetime.utcfromtimestamp(at).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        jsonio.write_atomic(path, {"reason": "guard:the session file is missing", "code": 1, "frame": -1, "utc": utc})
+        return path
+
+    def test_collect_reads_the_guards_early_exit_record(self):
+        run_dir = self.dead_run()
+        self.guard_exit_file(self.clock.time() + 5)
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertEqual(result["exit"], {"reason": "guard:the session file is missing", "code": 1, "early": True})
+        text, _ = launcher.ended_report(self.P, run_dir.name)
+        self.assertIn("ended: guard:the session file is missing", text)
+
+    def test_collect_ignores_an_early_exit_record_of_an_earlier_run(self):
+        self.guard_exit_file(self.clock.time() - 3600)
+        run_dir = self.dead_run()
+        self.assertEqual(launcher.collect(self.P, run_dir.name)["exit"], "gone")
+
+    def test_a_run_folders_own_exit_record_wins_over_the_early_one(self):
+        run_dir = self.dead_run()
+        self.guard_exit_file(self.clock.time() + 5)
+        jsonio.write_atomic(run_dir / "exit.json", {"reason": "orphan", "code": 0})
+        self.assertEqual(launcher.collect(self.P, run_dir.name)["exit"], {"reason": "orphan", "code": 0})
+
     # M2 review (saves-files-2 and -3): the save check of a run that ended by itself, and the check after Steam
     # settled, must reach him.
     CLEAN = {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],

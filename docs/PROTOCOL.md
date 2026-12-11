@@ -53,6 +53,8 @@ Every lab game ends through LabExit, which writes `runs\<id>\exit.json` (flushed
 { "reason": "quit-requested|orphan|quit-intercepted|guard:<what>|arming:<what>|lobby|signin-not-lab", "code": 0, "frame": 8051, "utc": "2026-12-09T04:16:40.101Z" }
 ```
 
+A guard kill made before the guard has claimed the run may not write into the run folder. Its record goes to `runpilot-guard-exit.json` in the lab profile, with the same fields. The bridge's collect step reads it when the run folder has no `exit.json` and the record is newer than the run; `stop.json` then carries `exit.early: true`.
+
 ## 2. Transport
 
 - HTTP/1.1 on `http://127.0.0.1:<port>/`. The port comes from `session.json`; if it's busy, the plugin uses the next free one of `port+1 .. port+20`. `hello.json` says which.
