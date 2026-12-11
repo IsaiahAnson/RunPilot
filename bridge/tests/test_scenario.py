@@ -331,6 +331,14 @@ steps:
                     if c["path"] == "/v1/call" and c.get("body") and c["body"]["command"] == "act")
         self.assertEqual(body["timeoutMs"], (120 + 3 * 3 + 30) * 1000)
 
+    def test_an_act_call_allows_for_a_walk_with_no_timeout(self):
+        runner = steps.Runner.__new__(steps.Runner)
+        seen = []
+        runner.call = lambda command, args=None, timeout_s=steps.CALL_S: seen.append(timeout_s) or {}
+        runner._act([{"move_to": {"target": "teleporter"}}, {"interact": {"target": "teleporter"}, "timeout_s": 30},
+                     {"wait": {"s": 2}}])
+        self.assertEqual(seen, [3 * 2 + steps.WALK_TIMEOUT_S + 30 + steps.CALL_S])
+
     def test_an_autopilot_step_keeps_its_summary(self):
         text = BASE + """
 steps:

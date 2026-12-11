@@ -19,7 +19,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from runpilot import client, launcher, mcp_server
+from runpilot import client, launcher, mcp_server, steps
 from tests import fake_game, fixtures
 
 logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request" line per call
@@ -318,6 +318,34 @@ class JobTests(McpTestCase):
         done = self.call("status", {"job": job, "wait_s": 10})
         self.assertFalse(done[0], done[1])
         self.assertIn('"stage":2', done[1].replace(" ", ""))
+
+    def act_deadline_ms(self, steps_):
+        self.game.on_call["act"] = lambda a: {}
+        is_error, text, _ = self.call("act", {"steps": steps_, "wait_s": 10})
+        self.assertFalse(is_error, text)
+        return [c["body"]["timeoutMs"] for c in self.game.calls if c["path"] == "/v1/call" and c.get("body")
+                and c["body"].get("command") == "act"][-1]
+
+    def test_act_adds_its_walk_timeouts_to_the_deadline(self):
+        self.assertEqual(self.act_deadline_ms([{"tap": "jump"}]), mcp_server.ACT_S * 1000)
+        walks = [{"move_to": {"target": "teleporter"}, "timeout_s": 400}, {"interact": {"target": "teleporter"}}]
+        self.assertEqual(self.act_deadline_ms(walks), (mcp_server.ACT_S + 400 + steps.WALK_TIMEOUT_S) * 1000)
+
+    def test_the_walk_default_is_the_games(self):
+        source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "ActSteps.cs").read_text(
+            encoding="utf-8")
+        found = re.search(r"DefaultWalkTimeoutS\s*=\s*(\d+)", source)
+        self.assertIsNotNone(found, "ActSteps.cs has no DefaultWalkTimeoutS")
+        self.assertEqual(int(found.group(1)), steps.WALK_TIMEOUT_S)
+
+    def test_autopilot_refuses_a_timeout_that_isnt_a_number(self):
+        ran = []
+        self.game.on_call["autopilot.start"] = lambda a: ran.append(a) or {"ended": "done"}
+        for bad in ("600", True, None, -5, 0, [600]):
+            is_error, text, _ = self.call("autopilot", {"action": "start", "options": {"timeout_s": bad}, "wait_s": 5})
+            self.assertTrue(is_error, "%r was accepted: %s" % (bad, text))
+            self.assertIn("timeout_s", text)
+        self.assertEqual(ran, [])
 
     def test_a_wait_is_capped_at_ninety_seconds(self):
         self.assertEqual(mcp_server.wait_cap(600), 90)

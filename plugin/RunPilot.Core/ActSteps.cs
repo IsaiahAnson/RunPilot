@@ -50,6 +50,10 @@ namespace RunPilot.Core
 
         public const double DefaultWithinM = 2;
 
+        /// <summary>A move_to or interact step's timeout_s when the step gives none, in real seconds. The bridge
+        /// adds the same number to the act call's deadline (steps.WALK_TIMEOUT_S; a bridge test compares them).</summary>
+        public const double DefaultWalkTimeoutS = 120;
+
         static readonly string[] Kinds = { "hold", "tap", "release", "move", "move_to", "look", "interact", "choose", "wait", "wait_for", "key_item_cycle" };
         static readonly string KindList = string.Join(", ", Kinds);
 
@@ -94,7 +98,7 @@ namespace RunPilot.Core
             var step = new ActStep { Kind = kind };
             if (timed && o.Has("for_s")) step.ForS = Positive(i, o, null, "for_s");
             if (walks && o.Has("within_m")) step.WithinM = Positive(i, o, null, "within_m");
-            if (walks && o.Has("timeout_s")) step.TimeoutS = Positive(i, o, null, "timeout_s");
+            if (walks) step.TimeoutS = o.Has("timeout_s") ? Positive(i, o, null, "timeout_s") : DefaultWalkTimeoutS;
 
             JsonValue v = o[kind];
             switch (kind)

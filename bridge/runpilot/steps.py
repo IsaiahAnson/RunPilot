@@ -17,6 +17,7 @@ NAME_WANT = "a name of 1 to 40 lowercase letters, digits and hyphens, not starti
 POLL_MS = 1000                                            # no long-poll outlives a look at the game's handle
 JOB_POLL_MS = 5000
 CALL_S = 30
+WALK_TIMEOUT_S = 120       # a move_to or interact step's timeout_s when it gives none (ActSteps.DefaultWalkTimeoutS)
 STALL_WAIT_S = 60          # how long a call waits for frames to come back (a stage load freezes the game)
 STALL_POLL_S = 0.25
 SETTLE_S = 180              # how long a fresh stage may take to draw steady frames
@@ -143,6 +144,17 @@ def matches(value, want):
     if isinstance(want, str) and isinstance(value, str):
         return value == want or value.rsplit(".", 1)[-1] == want
     return value == want
+
+
+def walk_seconds(act_steps):
+    """The real seconds an act list's walk steps (move_to, interact) may take: each one's timeout_s, or the
+    game's default when it gives none."""
+    total = 0
+    for s in act_steps:
+        if isinstance(s, dict) and ("move_to" in s or "interact" in s):
+            given = s.get("timeout_s")
+            total += given if _num(given) and given > 0 else WALK_TIMEOUT_S
+    return total
 
 
 class Runner:
@@ -277,8 +289,7 @@ class Runner:
                 if _num(value):
                     total += value
         # A walk step's own timeout_s (move_to, interact) is real seconds, so it isn't tripled.
-        walks = sum(s["timeout_s"] for s in a if _num(s.get("timeout_s")))
-        self.call("act", {"steps": a}, timeout_s=3 * total + walks + CALL_S)
+        self.call("act", {"steps": a}, timeout_s=3 * total + walk_seconds(a) + CALL_S)
 
     def _tap(self, a, *_):
         self._act([{"tap": a}])

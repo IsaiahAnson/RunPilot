@@ -374,7 +374,8 @@ class Server:
         if not isinstance(steps_, list) or not steps_:
             raise ToolFail("invalid_request", "act takes a list of steps (PROTOCOL section 4.1)")
         self.run(lease=True)
-        return self.start("act", lambda: self.reply(["act: %s" % compact(self.game("act", {"steps": steps_}, ACT_S))]),
+        deadline = ACT_S + steps.walk_seconds(steps_)       # a walk step's time is its own, on top of the list's
+        return self.start("act", lambda: self.reply(["act: %s" % compact(self.game("act", {"steps": steps_}, deadline))]),
                           wait_s)
 
     def autopilot(self, action="status", options=None, wait_s=60):
@@ -388,6 +389,8 @@ class Server:
             result = handle.client.call("autopilot.stop", {}, lease_id=handle.keeper.lease_id)
             return self.reply(["autopilot stop: %s" % compact(result)], nxt=("status",))
         options = dict(options or {})
+        if "timeout_s" in options and not (steps._num(options["timeout_s"]) and options["timeout_s"] > 0):
+            raise ToolFail("invalid_request", "options.timeout_s must be a number of seconds over 0")
         deadline = options.pop("timeout_s", AUTOPILOT_S)
         return self.start("autopilot", lambda: self.reply(
             ["autopilot: %s" % compact(self.game("autopilot.start", options, deadline))]), wait_s)

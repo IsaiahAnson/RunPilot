@@ -266,7 +266,9 @@ namespace RunPilot.Core.Tests
         {
             Check("act_unknown_kind", Throws<ApiException>(() => Steps("[{\"jump\":1}]"), e => e.Message.Contains("step 0") && e.Kind == ErrorKind.InvalidRequest));
             var walk = TrySteps("[{\"move_to\":{\"target\":\"nearest_pickup\"},\"within_m\":1,\"timeout_s\":10},{\"interact\":{\"target\":\"nearest_chest\"}}]");
-            Check("act_within_timeout", walk != null && walk[0].WithinM == 1 && walk[0].TimeoutS == 10 && walk[1].WithinM == 2 && walk[1].TimeoutS == 0);
+            Check("act_within_timeout", walk != null && walk[0].WithinM == 1 && walk[0].TimeoutS == 10 && walk[1].WithinM == 2);
+            // A walk step with no timeout_s gets the default, so a long walk ends with its own error and not the job's.
+            Check("act_walk_default_timeout", walk != null && walk[1].TimeoutS == ActSteps.DefaultWalkTimeoutS && ActSteps.DefaultWalkTimeoutS == 120);
             Check("act_timeout_only_on_walks", Throws<ApiException>(() => Steps("[{\"tap\":\"jump\",\"timeout_s\":1}]"), e => e.Message.Contains("step 0")));
             var rel = TrySteps("[{\"release\":\"all\"},{\"release\":\"primary\"}]");
             Check("act_release_all", rel != null && rel[0].ReleaseAll && !rel[1].ReleaseAll && rel[1].Button == Btn.Primary);

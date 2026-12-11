@@ -197,7 +197,7 @@ Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` 
 
 ### 4.1 `act` steps
 
-One step is one object. A step that waits fails if its deadline passes, and every step releases what it holds when the job ends. `within_m` and `timeout_s` sit at step level and are valid only on `move_to` and `interact`. `within_m` defaults to 2, and with no `timeout_s` only the job's deadline applies. Both must be positive when given. An unknown kind or field fails with `invalid_request` and the step's index.
+One step is one object. A step that waits fails if its deadline passes, and every step releases what it holds when the job ends. `within_m` and `timeout_s` sit at step level and are valid only on `move_to` and `interact`. `within_m` defaults to 2 and `timeout_s` to 120, in real seconds; the bridge adds each walk step's time to the `act` call's deadline, so a long walk ends with its own stuck, path or timeout error. Both must be positive when given. An unknown kind or field fails with `invalid_request` and the step's index.
 
 | step | meaning |
 |---|---|
