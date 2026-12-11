@@ -75,4 +75,8 @@ See `docs/superpowers/specs/2026-12-08-runpilot-design.md` for the design. `docs
 
 Each pull request gets one automatic review from Claude when it is opened, reopened or marked ready (`.github/workflows/claude-review.yml`). Drafts are skipped, and later pushes to the same pull request don't start another review. A pull request that changes the workflow file itself is skipped too.
 
-It needs the Claude GitHub App on the repo and an Actions secret named `ANTHROPIC_API_KEY`.
+The review checks the change against the rules in `CLAUDE.md`, then looks for bugs.
+
+For another look, or a fix, write a comment on the pull request or issue that mentions `@claude`, for example `@claude review this again` or `@claude fix this` (`.github/workflows/claude.yml`). Each mention is one paid run. A fix is pushed to the pull request's own branch, never to `main`.
+
+Both need the Claude GitHub App on the repo and an Actions secret named `ANTHROPIC_API_KEY`.
