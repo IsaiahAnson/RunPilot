@@ -91,6 +91,25 @@ namespace RunPilot.Core
         }
     }
 
+    /// <summary>Which chest errand the autopilot is on: looting or saving up. A fight, a retreat or an item on the
+    /// way interrupts the errand without ending it, so WorldView.looting and saving, which keep a chest a little
+    /// past each line, survive the interruption. Saving up is interrupted by a fight almost by design.</summary>
+    public sealed class ChestErrand
+    {
+        public bool Looting { get; private set; }
+        public bool Saving { get; private set; }
+
+        /// <summary>Tell it the goal of every tick.</summary>
+        public void Note(Goal goal)
+        {
+            if (goal == Goal.Fight || goal == Goal.Retreat || goal == Goal.Pickup) return;
+            Looting = goal == Goal.Loot;
+            Saving = goal == Goal.SaveUp;
+        }
+
+        public void Reset() { Looting = Saving = false; }
+    }
+
     /// <summary>Which closed chest the autopilot saves up for (issue 44): of the ones it can't pay for yet, the
     /// nearest that costs at most a quarter more than the cheapest. A large chest next to it is not worth
     /// twice the wait.</summary>
@@ -98,8 +117,13 @@ namespace RunPilot.Core
     {
         public const double DearerBy = 1.25;
 
-        /// <summary>The index of the chest to wait by, or -1. costs and dists run side by side.</summary>
-        public static int Pick(IReadOnlyList<double> costs, IReadOnlyList<double> dists, double money)
+        /// <summary>The chest it is already saving up for is kept until another is this much nearer: the distance
+        /// is a straight line read four times a second, and two chests about as far would swap back and forth.</summary>
+        public const double KeepM = 15;
+
+        /// <summary>The index of the chest to wait by, or -1. costs and dists run side by side. current is the
+        /// index of the chest it is saving up for now, or -1.</summary>
+        public static int Pick(IReadOnlyList<double> costs, IReadOnlyList<double> dists, double money, int current = -1)
         {
             if (costs == null || dists == null || costs.Count != dists.Count) return -1;
             double cheapest = double.PositiveInfinity;
@@ -111,6 +135,8 @@ namespace RunPilot.Core
                 if (costs[i] <= money || costs[i] <= 0 || costs[i] > cheapest * DearerBy) continue;
                 if (pick < 0 || dists[i] < dists[pick]) pick = i;
             }
+            bool currentCounts = current >= 0 && current < costs.Count && costs[current] > money && costs[current] <= cheapest * DearerBy;
+            if (currentCounts && dists[pick] >= dists[current] - KeepM) return current;
             return pick;
         }
     }

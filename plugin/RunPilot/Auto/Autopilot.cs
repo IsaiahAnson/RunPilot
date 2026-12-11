@@ -49,6 +49,7 @@ namespace RunPilot
             var skip = new SkipList();
             var patience = new Patience(TargetPatienceS);
             var tpProgress = new RouteProgress(TargetPatienceS);
+            var errand = new ChestErrand();
             var sight = new Sight();
             object aimed = null;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
@@ -70,7 +71,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); }
+                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -89,8 +90,9 @@ namespace RunPilot
                         Sense(body, sight, skip, now);
                     }
                     sight.View.stageSeconds = StageSeconds(now - stageBegan);
-                    sight.View.looting = run.Goal == Goal.Loot;
-                    sight.View.saving = run.Goal == Goal.SaveUp;
+                    errand.Note(run.Goal);
+                    sight.View.looting = errand.Looting;
+                    sight.View.saving = errand.Saving;
                     var goal = AutopilotPolicy.Choose(sight.View);
                     if (run.SetGoal(goal, now))
                     {
@@ -386,6 +388,7 @@ namespace RunPilot
         {
             var v = new WorldView();
             s.Enemy = null;
+            var savingFor = s.SaveChest != null ? s.SaveChest.Object : null;
             s.Chest = s.Pickup = s.SaveChest = null;
             s.Short.Clear();
             s.ShortCosts.Clear();
@@ -455,7 +458,9 @@ namespace RunPilot
                 }
             }
 
-            int save = SaveUpChest.Pick(s.ShortCosts, s.ShortDists, v.money);
+            int current = -1;
+            if (savingFor) for (int i = 0; i < s.Short.Count; i++) if (s.Short[i].Object == savingFor) { current = i; break; }
+            int save = SaveUpChest.Pick(s.ShortCosts, s.ShortDists, v.money, current);
             if (save >= 0)
             {
                 s.SaveChest = s.Short[save];

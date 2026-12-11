@@ -51,27 +51,53 @@ namespace RunPilot.Core.Tests
 
             // Saving up (issue 44): seven rounds started the stage 1 boss by 83 s, at level 1 with one chest bought,
             // and three of them died. All 14 that started it after 136 s kept at least 49% of their health.
-            Eq("ap_short_of_money_early_it_saves_up", Goal.SaveUp, new WorldView { hpFrac = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
-            Eq("ap_next_to_the_teleporter_it_still_saves_up", Goal.SaveUp, new WorldView { hpFrac = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 1, stageSeconds = 60 });
-            Eq("ap_saving_up_ends_at_the_ready_time", Goal.GoToTeleporter, new WorldView { hpFrac = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = AutopilotPolicy.ReadyS });
-            Eq("ap_just_before_the_ready_time_it_saves_up", Goal.SaveUp, new WorldView { hpFrac = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = AutopilotPolicy.ReadyS - 1 });
+            Eq("ap_short_of_money_early_it_saves_up", Goal.SaveUp, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
+            Eq("ap_next_to_the_teleporter_it_still_saves_up", Goal.SaveUp, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 1, stageSeconds = 60 });
+            Eq("ap_saving_up_ends_at_the_ready_time", Goal.GoToTeleporter, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = AutopilotPolicy.ReadyS });
+            Eq("ap_just_before_the_ready_time_it_saves_up", Goal.SaveUp, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = AutopilotPolicy.ReadyS - 1 });
             // Saving up is for a weak character. In rounds 33 and 34 it also waited by chests on stage 2, at level 4
             // or 5, and that stage went from about 5 minutes to 11.
             Eq("ap_one_level_short_it_saves_up", Goal.SaveUp, new WorldView { hpFrac = 1, level = AutopilotPolicy.ReadyLevel - 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
             Eq("ap_no_saving_up_at_the_ready_level", Goal.GoToTeleporter, new WorldView { hpFrac = 1, level = AutopilotPolicy.ReadyLevel, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
             Eq("ap_no_saving_up_on_a_later_stage", Goal.GoToTeleporter, new WorldView { hpFrac = 1, level = 5, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = 10 });
             // Only for a chest it would also walk to with the money in hand.
-            Eq("ap_no_saving_up_for_a_chest_far_behind", Goal.GoToTeleporter, new WorldView { hpFrac = 1, saveUpChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 5 });
-            Eq("ap_saving_up_for_a_chest_within_the_detour", Goal.SaveUp, new WorldView { hpFrac = 1, saveUpChestDist = 50 + AutopilotPolicy.DetourM - 1, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 5 });
-            Eq("ap_saving_up_is_kept_a_little_past_the_detour", Goal.SaveUp, new WorldView { hpFrac = 1, saveUpChestDist = 50 + AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 5, saving = true });
-            Eq("ap_saving_up_is_not_started_past_the_detour", Goal.GoToTeleporter, new WorldView { hpFrac = 1, saveUpChestDist = 50 + AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 5 });
-            Eq("ap_a_chest_it_can_pay_for_comes_before_saving_up", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 80, saveUpChestDist = 10, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
-            Eq("ap_a_fight_comes_before_saving_up", Goal.Fight, new WorldView { hpFrac = 1, enemiesInRange = 1, saveUpChestDist = 10, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
-            Eq("ap_an_item_comes_before_saving_up", Goal.Pickup, new WorldView { hpFrac = 1, pickupDist = 5, saveUpChestDist = 10, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
+            Eq("ap_no_saving_up_for_a_chest_far_behind", Goal.GoToTeleporter, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 350, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 5 });
+            Eq("ap_saving_up_for_a_chest_within_the_detour", Goal.SaveUp, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 50 + AutopilotPolicy.DetourM - 1, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 5 });
+            Eq("ap_saving_up_is_kept_a_little_past_the_detour", Goal.SaveUp, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 50 + AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 5, saving = true });
+            Eq("ap_saving_up_is_not_started_past_the_detour", Goal.GoToTeleporter, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 50 + AutopilotPolicy.DetourM + 10, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 5 });
+            Eq("ap_a_chest_it_can_pay_for_comes_before_saving_up", Goal.Loot, new WorldView { hpFrac = 1, level = 1, affordableChestDist = 80, saveUpChestDist = 10, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
+            Eq("ap_a_fight_comes_before_saving_up", Goal.Fight, new WorldView { hpFrac = 1, level = 1, enemiesInRange = 1, saveUpChestDist = 10, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
+            Eq("ap_an_item_comes_before_saving_up", Goal.Pickup, new WorldView { hpFrac = 1, level = 1, pickupDist = 5, saveUpChestDist = 10, tpState = TpState.Idle, tpDist = 200, stageSeconds = 60 });
             // Saving up is for before the boss. With no teleporter to start there is nothing to be ready for.
-            Eq("ap_no_saving_up_without_a_teleporter", Goal.Wander, new WorldView { hpFrac = 1, saveUpChestDist = 40, stageSeconds = 60 });
-            Eq("ap_no_saving_up_once_the_teleporter_is_charged", Goal.Leave, new WorldView { hpFrac = 1, saveUpChestDist = 40, tpState = TpState.Charged, tpDist = 30, stageSeconds = 60 });
-            Eq("ap_no_saving_up_while_the_teleporter_charges", Goal.HoldZone, new WorldView { hpFrac = 1, saveUpChestDist = 40, tpState = TpState.Charging, inZone = true, stageSeconds = 60 });
+            Eq("ap_no_saving_up_without_a_teleporter", Goal.Wander, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 40, stageSeconds = 60 });
+            Eq("ap_no_saving_up_once_the_teleporter_is_charged", Goal.Leave, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 40, tpState = TpState.Charged, tpDist = 30, stageSeconds = 60 });
+            Eq("ap_no_saving_up_while_the_teleporter_charges", Goal.HoldZone, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 40, tpState = TpState.Charging, inZone = true, stageSeconds = 60 });
+
+            Eq("ap_saving_up_is_not_kept_past_the_ready_time", Goal.GoToTeleporter, new WorldView { hpFrac = 1, level = 1, saveUpChestDist = 40, tpState = TpState.Idle, tpDist = 200, stageSeconds = AutopilotPolicy.ReadyS, saving = true });
+
+            // A fight or an item on the way interrupts a chest errand; it doesn't end it. Otherwise the keep
+            // margins are lost each time something attacks, which while saving up is the whole idea.
+            var errand = new ChestErrand();
+            T.Check("errand_none_at_the_start", !errand.Looting && !errand.Saving);
+            errand.Note(Goal.SaveUp);
+            T.Check("errand_saving", errand.Saving && !errand.Looting);
+            errand.Note(Goal.Fight);
+            T.Check("errand_saving_survives_a_fight", errand.Saving);
+            errand.Note(Goal.Retreat);
+            errand.Note(Goal.Pickup);
+            T.Check("errand_saving_survives_a_retreat_and_an_item", errand.Saving);
+            errand.Note(Goal.Loot);
+            T.Check("errand_loot_replaces_saving", errand.Looting && !errand.Saving);
+            errand.Note(Goal.Fight);
+            T.Check("errand_looting_survives_a_fight", errand.Looting);
+            errand.Note(Goal.GoToTeleporter);
+            T.Check("errand_ends_when_it_heads_for_the_teleporter", !errand.Looting && !errand.Saving);
+            errand.Note(Goal.SaveUp);
+            errand.Note(Goal.Wait);
+            T.Check("errand_ends_without_a_body", !errand.Saving);
+            errand.Note(Goal.Loot);
+            errand.Reset();
+            T.Check("errand_reset", !errand.Looting && !errand.Saving);
 
             // Which chest to save up for: the nearest of the cheap ones it can't pay for yet.
             T.Check("save_none_without_chests", SaveUpChest.Pick(new double[0], new double[0], 10) == -1);
@@ -82,6 +108,13 @@ namespace RunPilot.Core.Tests
             T.Check("save_a_chest_it_can_pay_for_is_not_the_cheapest", SaveUpChest.Pick(new double[] { 25, 50 }, new double[] { 5, 120 }, 30) == 1);
             T.Check("save_a_free_chest_is_ignored", SaveUpChest.Pick(new double[] { 0, 25 }, new double[] { 5, 120 }, 10) == 1);
             T.Check("save_lists_of_different_length_pick_none", SaveUpChest.Pick(new double[] { 25, 25 }, new double[] { 5 }, 10) == -1);
+            // The chest it is already saving up for is kept until another is clearly nearer: the pick is by
+            // straight line and runs four times a second, and two chests at about the same distance would swap.
+            T.Check("save_keeps_its_chest_over_one_a_little_nearer", SaveUpChest.Pick(new double[] { 25, 25 }, new double[] { 40, 40 - SaveUpChest.KeepM + 1 }, 10, 0) == 0);
+            T.Check("save_changes_to_a_chest_clearly_nearer", SaveUpChest.Pick(new double[] { 25, 25 }, new double[] { 40, 40 - SaveUpChest.KeepM - 1 }, 10, 0) == 1);
+            T.Check("save_does_not_keep_a_chest_it_can_pay_for", SaveUpChest.Pick(new double[] { 25, 50 }, new double[] { 5, 120 }, 30, 0) == 1);
+            T.Check("save_does_not_keep_a_chest_that_became_too_dear", SaveUpChest.Pick(new double[] { 50, 25 }, new double[] { 5, 120 }, 10, 0) == 1);
+            T.Check("save_ignores_a_current_chest_that_is_gone", SaveUpChest.Pick(new double[] { 25, 25 }, new double[] { 60, 30 }, 10, 7) == 1);
 
             var stuck = new StuckDetector();
             T.Check("stuck_not_at_start", !stuck.Update(0, 0, 0, 0));
