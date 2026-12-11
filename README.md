@@ -70,3 +70,9 @@ claude mcp add -s local runpilot -- "$env:LOCALAPPDATA\Python\bin\python.exe" -B
 The `autopilot` tool starts a job that plays by itself: it fights what it can see, picks up items, buys chests it can pay for, starts the teleporter, stays in its zone, and leaves. It only walks, aims and presses buttons, like a player. `until` ends it at a stage number, after a number of game seconds, or on an event; `stop` ends it early. In a scenario it is the `autopilot` step (`scenarios/autopilot-stage1.yaml`).
 
 See `docs/superpowers/specs/2026-12-08-runpilot-design.md` for the design. `docs/PROTOCOL.md` is the game API, and `docs/gotchas.md` is the running list of things that went wrong and their fixes.
+
+## Pull request review
+
+Each pull request gets one automatic review from Claude when it is opened, reopened or marked ready (`.github/workflows/claude-review.yml`). Drafts are skipped, and later pushes to the same pull request don't start another review. A pull request that changes the workflow file itself is skipped too.
+
+It needs the Claude GitHub App on the repo and an Actions secret named `ANTHROPIC_API_KEY`.
