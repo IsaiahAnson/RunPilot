@@ -563,6 +563,18 @@ class ToggleTests(ProfilesTestCase):
         profiles.toggle(self.P, "scepter", "plugins/IHarbHD-DebugToolkit/DebugToolkit.dll", True)
         self.assertTrue((self.prof() / TOOLKIT).exists())
 
+    def test_a_dll_off_in_the_source_stays_off_when_the_lab_root_is_a_junction(self):
+        real = self.root / "real-lab"
+        os.rename(self.P.lab_root, real)
+        self.junction(real, self.P.lab_root)                 # a hand-made junction as the lab root
+        rel = "plugins/RiskofThunder-R2API_Core"
+        profiles.toggle(self.P, "scepter", rel, False)
+        result = profiles.toggle(self.P, "scepter", rel, True)
+        self.assertTrue((self.r2 / "Old.dll.old").exists(), "a DLL that was off in the source came on")
+        self.assertFalse((self.r2 / "Old.dll").exists())
+        self.assertTrue((self.r2 / "Top.dll").exists())
+        self.assertTrue(all(f.startswith("BepInEx/plugins/") for f in result["files"]), result["files"])
+
     def test_nested_toggles_follow_the_most_specific(self):
         folder = "plugins/RiskofThunder-R2API_Core"
         profiles.toggle(self.P, "scepter", folder, False)
