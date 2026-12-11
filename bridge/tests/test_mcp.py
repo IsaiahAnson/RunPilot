@@ -1,3 +1,5 @@
+import io
+import contextlib
 """The MCP server (plan Task 30): the tool list, the result rules (short, state first, next tools last, no token,
 errors as kind: message), attaching to a run the CLI launched, and a real stdio session."""
 
@@ -411,6 +413,23 @@ class ReviewFixTests(McpTestCase):
             self.assertNotIn("kkkk", text)
 
 
+    def test_redaction_that_makes_rows_longer_keeps_the_cursor_line(self):
+        self.call("status")
+        for _ in range(300):
+            self.game.push_event("zz", {})
+            self.game.push_log({"level": "error", "source": "zz", "text": "t", "sig": "x"})
+        real = mcp_server.redact.text
+        with mock.patch.object(mcp_server.redact, "text", lambda s, ctx: real(s, ctx).replace("zz", "<profile name>")):
+            results = self.calls(("events", {}), ("logs", {}))
+        for is_error, text, _ in results:
+            self.assertFalse(is_error, text)
+            self.assertLessEqual(len(text), mcp_server.MAX_CHARS)
+            self.assertNotIn("... cut:", text)
+            self.assertRegex(text, r"(?m)^showed \d+ of \d+; ask again with after=\d+$")
+            shown = len(re.findall(r"(?m)^\d+ ", text))
+            self.assertIn("showed %d of" % shown, text)
+
+
 class CliBackedTests(McpTestCase):
     def test_check_reports_a_broken_scenario_file(self):
         f = self.tmp / "s.yaml"
@@ -428,6 +447,25 @@ class CliBackedTests(McpTestCase):
         is_error, text, _ = self.call("report", {"set_id": "20261209-000000-none"})
         self.assertTrue(is_error)
         self.assertRegex(text, r"^failed: ")
+
+    def test_a_value_that_starts_with_a_dash_is_refused_and_nothing_reaches_stdout(self):
+        # stdout is the MCP channel: argparse's help or usage text on it would break the session.
+        requests = (("report", {"set_id": "-h"}), ("report", {"set_id": "20261209-000000-none", "title": "--help"}),
+                    ("profile_toggle", {"name": "-h", "file": "plugins/X/X.dll", "on": True}),
+                    ("profile_toggle", {"name": "smoke", "file": "--on", "on": False}),
+                    ("profile_create", {"name": "x", "packages": ["--replace"]}),
+                    ("profile_create", {"name": "x", "sideloads": ["-h"]}))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(mcp_server.cli.profiles, "toggle") as toggle, \
+                mock.patch.object(mcp_server.cli.profiles, "create") as create, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            results = self.calls(*requests)
+        for (name, args), (is_error, text, _) in zip(requests, results):
+            self.assertTrue(is_error, (name, args, text))
+            self.assertRegex(text, r"^invalid_request: .*dash", (name, args))
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+        toggle.assert_not_called()
+        create.assert_not_called()
 
     def test_profile_toggle_goes_through_the_profile_code(self):
         with mock.patch.object(mcp_server.cli.profiles, "toggle") as toggle:
