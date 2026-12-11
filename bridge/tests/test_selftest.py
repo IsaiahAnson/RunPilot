@@ -160,6 +160,45 @@ class RunTests(unittest.TestCase):
         self.assertIn("RESULT selftest pass=0 fail=1 unproven=0", lines[-1])
 
 
+class HisPcTests(unittest.TestCase):
+    def test_the_watcher_is_in_the_tree_the_check_inspects(self):
+        """The lock names the watcher only while the run lives: it is read before the stop, and the row says so."""
+        import tempfile
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        handle = mock.Mock(pid=4242, run_id="20261209-101500-smoke-selftest-pc", run_dir=Path(tmp.name))
+        live = [True]
+
+        def stop(paths, h):
+            live[0] = False                                  # the watcher collects, frees the lock and exits
+            return {"diff": {}}
+
+        def lock_info(paths):
+            return {"runId": handle.run_id, "pid": 777, "alive": True} if live[0] else None
+
+        full = (0, 0, 2560, 1440)
+        real_sleep = selftest.time.sleep
+        rows = []
+        recorder = mock.Mock(add=lambda name, status, detail="": rows.append((name, status, detail)),
+                             check=lambda name, ok, detail="": rows.append((name, ok, detail)))
+        fake_procs = mock.Mock(idle_ms=lambda: 10 ** 6, virtual_screen=lambda: full, clip_rect=lambda: full,
+                               foreground_pid=lambda: 777, ProcError=selftest.procs.ProcError)
+        with mock.patch.object(selftest, "procs", fake_procs), \
+                mock.patch.object(selftest, "_launch", lambda *a, **kw: handle), \
+                mock.patch.object(selftest.launcher, "stop", stop), \
+                mock.patch.object(selftest.lab, "lock_info", lock_info), \
+                mock.patch.object(selftest, "_ensure_stopped", lambda *a, **kw: None), \
+                mock.patch.object(selftest, "_cursor_free", lambda: (True, "free")), \
+                mock.patch.object(selftest.launcher, "unchanged", lambda diff: True), \
+                mock.patch.object(selftest, "_diff_detail", lambda stop: ""), \
+                mock.patch.object(selftest.time, "sleep", lambda s: real_sleep(min(s, 0.3))):
+            selftest.his_pc(None, "smoke", recorder)
+        focus = next(r for r in rows if "never kept the foreground" in r[0])
+        self.assertIn("watcher pid 777", focus[2])
+        self.assertIn("in front in", focus[2], "the samples that saw the watcher in front weren't counted")
+
+
 class HangTests(unittest.TestCase):
     def test_hang_returns_at_once(self):
         calls = []

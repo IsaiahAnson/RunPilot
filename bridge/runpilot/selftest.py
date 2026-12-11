@@ -621,9 +621,13 @@ def his_pc(paths, profile, rows):
 
     sampler = threading.Thread(target=sample, daemon=True)
     sampler.start()
-    handle = stop = None
+    handle = stop = watcher_pid = None
     try:
         handle = _launch(paths, profile, "selftest-pc", "selftest: his PC")
+        # The lock names the watcher only while the run lives; after the stop it is gone.
+        info = lab.lock_info(paths)
+        if isinstance(info, dict) and info.get("runId") == handle.run_id:
+            watcher_pid = info.get("pid")
         time.sleep(10)
         stop = launcher.stop(paths, handle)
     finally:
@@ -640,12 +644,13 @@ def his_pc(paths, profile, rows):
         tree.add(run["regwatch"].get("pid"))
     records = _watch_kinds(handle.run_dir)
     tree |= {r["data"].get("pid") for r in records if r.get("kind") == "child_seen"}
-    info = lab.lock_info(paths)
-    if isinstance(info, dict) and info.get("runId") == handle.run_id:
-        tree.add(info.get("pid"))
+    if watcher_pid is not None:
+        tree.add(watcher_pid)
     took = [pid for pid, _clip in samples if pid in tree]
     clipped = [clip for _pid, clip in samples if clip != full]
-    detail = "idle %d s at launch; title and exit only until run.start exists" % (idle // 1000)
+    detail = "idle %d s at launch; title and exit only until run.start exists; %s" % (
+        idle // 1000, "watcher pid %s in the tree" % watcher_pid if watcher_pid is not None
+        else "the watcher wasn't found, so it isn't in the tree")
     focus_ok, focus_detail = focus_row(records, len(took))
     rows.check("5 his PC: the game tree never kept the foreground (given back within 1 s)", focus_ok,
                "%s; %s" % (focus_detail, detail))
