@@ -122,11 +122,19 @@ namespace RunPilot
                 buttons.Tap(Btn.Interact);
                 yield return Wait.Until(() => !buttons.Pending(Btn.Interact), 2, "step " + i + ": the game to read the interact tap");
                 var kinds = new HashSet<string>(StringComparer.Ordinal) { "interact" };
+                // Only the player using this target counts: another interaction logged meanwhile is no proof.
+                var own = new HashSet<int> { go.GetInstanceID() };
+                foreach (var part in go.GetComponentsInParent<IInteractable>()) if (part is Component c) own.Add(c.gameObject.GetInstanceID());
+                foreach (var part in go.GetComponentsInChildren<IInteractable>()) if (part is Component c) own.Add(c.gameObject.GetInstanceID());
                 long usedBy = Clock.Ms + (long)(UsedWaitS * 1000);
                 bool used = false;
                 while (!used && Clock.Ms <= usedBy)
                 {
-                    foreach (var e in Events.Ring.Read(seq, kinds, 16).Items) { used = true; break; }
+                    foreach (var e in Events.Ring.Read(seq, kinds, 16).Items)
+                    {
+                        seq = e.Seq;
+                        if (ActSteps.OwnInteract(e.Data, own)) { used = true; break; }
+                    }
                     if (!used) yield return null;
                 }
                 if (!used) throw ActRunner.Fail(i, ErrorKind.Timeout, "tapped interact at " + label + " but the game logged no interaction in " + Num(UsedWaitS) + " s");

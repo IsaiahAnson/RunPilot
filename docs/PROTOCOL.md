@@ -225,7 +225,7 @@ Buttons (the 10 the game reads in `PollInputToButtonBuffers`): `primary, seconda
 v0.1 kinds:
 - **Run and stage**: `run.start`, `run.end`, `run.gameover`, `stage.start`, `stage.complete`, `scene.changed`, `pause.changed`.
 - **Combat**: `character.death` (victim, killer, team, damage type), `damage.player` (one hit at least 20% of the player's health), `damage.summary` (every second while the player deals or takes damage).
-- **Items and interactions**: `item.pickup`, `inventory.changed` (diff), `purchase`, `interact`, `equipment.used`.
+- **Items and interactions**: `item.pickup`, `inventory.changed` (diff), `purchase`, `interact {object, id, player}`, `equipment.used`. `id` is the used object's instance id; the act `interact` step accepts only an `interact` event by the player on its own target. The autopilot's `kills` count the deaths of enemies (team Monster, Lunar or Void), not the player's, an ally's or a drone's.
 - **Buffs**: `buff.added`, `buff.removed` (player only, by catalog name such as `bdEntangle`; other bodies' buffs come from `state.sample`).
 - **Teleporter and boss**: `teleporter.state {state, charge}` (state: idle/charging/charged/finished), `boss.start`, `boss.defeated`.
 - **Player**: `player.levelup`, `player.respawned`.

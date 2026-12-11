@@ -39,6 +39,15 @@ namespace RunPilot.Core
     /// <summary>Checks an act request's steps. Every refusal is InvalidRequest naming the step's index, with data {step, field?}.</summary>
     public static class ActSteps
     {
+        /// <summary>True when an interact event proves the interact step used its own target: the player did it,
+        /// and the event's object id is one of the target's (the object itself, or the parent or child that
+        /// carries the interaction).</summary>
+        public static bool OwnInteract(JsonValue data, ICollection<int> targetIds)
+        {
+            if (!(data is JsonObject o) || !o.Bool("player") || !(o["id"] is JsonNumber id)) return false;
+            return targetIds != null && id.Value == Math.Floor(id.Value) && targetIds.Contains((int)id.Value);
+        }
+
         public const double DefaultWithinM = 2;
 
         static readonly string[] Kinds = { "hold", "tap", "release", "move", "move_to", "look", "interact", "choose", "wait", "wait_for", "key_item_cycle" };
