@@ -145,12 +145,15 @@ def attached_to(cmdline):
 class Seen:
     """A RoR2 process, opened by handle when first seen."""
 
-    def __init__(self, pid, handle, kind, expect, clock):
+    def __init__(self, pid, handle, kind, expect, clock, max_age=None):
         self.pid, self.handle, self.kind, self.expect = pid, handle, kind, expect
         self.start = _unix(expect.created)            # wall time, for comparing with file times only
         # The same moment on the monotonic clock, worked out once: every deadline counts from here, so a
-        # wall-clock step (a time sync, DST) can't shorten or stretch one.
-        self.start_mono = clock.monotonic() - max(0.0, clock.time() - self.start)
+        # wall-clock step (a time sync, DST) can't shorten or stretch one. That one sum still reads the wall
+        # clock. max_age bounds it: a process that wasn't listed at the watcher's last look is no older than
+        # the time since then, whatever the wall clock did in between.
+        age = max(0.0, clock.time() - self.start)
+        self.start_mono = clock.monotonic() - (age if max_age is None else min(age, max_age))
         self.ended = False
         self.by_us = False
         self.lab_kill = False
@@ -196,6 +199,7 @@ class Watcher:
         self._fg = None
         self._fg_user = None
         self._stolen = None           # (hwnd, monotonic) of a foreground the game took and hasn't given back yet
+        self._looked = None           # (monotonic, the game pids listed) at the previous tick
         self.booting = True           # until hello: Unity's new window takes the foreground, and never by his choice
         self._clip = None
         self._windows = []
@@ -213,11 +217,15 @@ class Watcher:
 
     # -- a tick --
     def tick(self):
+        looked = self.clock.monotonic()               # before the listing: what it misses started after this
         entries = procs.snapshot()
+        games = {e.pid for e in entries if e.exe.lower() == procs.GAME_EXE.lower()}
+        before, self._looked = self._looked, (looked, games)
         fresh = []
-        for e in entries:
-            if e.exe.lower() == procs.GAME_EXE.lower() and e.pid not in self.seen:
-                rec = self._open_game(e.pid)
+        for pid in sorted(games):
+            if pid not in self.seen:
+                new = before is not None and pid not in before[1]
+                rec = self._open_game(pid, max(0.0, self.clock.monotonic() - before[0]) if new else None)
                 if rec is not None:
                     fresh.append(rec)
         self._mark_exits()
@@ -246,7 +254,7 @@ class Watcher:
             self._focus()
             self._cursor()
 
-    def _open_game(self, pid):
+    def _open_game(self, pid, max_age=None):
         handle = procs.open_process(pid)
         if handle is None:
             return None
@@ -256,7 +264,7 @@ class Watcher:
         except procs.ProcError:
             handle.close()
             return None                       # mid-exit or unreadable: the next tick looks again
-        rec = Seen(pid, handle, kind, expect, self.clock)
+        rec = Seen(pid, handle, kind, expect, self.clock, max_age)
         self.seen[pid] = rec
         return rec
 

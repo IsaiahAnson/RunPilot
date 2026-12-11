@@ -117,15 +117,17 @@ namespace RunPilot
                 if (state != Interactability.Available)
                     throw ActRunner.Fail(i, ErrorKind.PreconditionFailed, label + " can't be used now (" + state + ")");
 
+                // Only the player using this target counts: another interaction logged meanwhile is no proof. The ids
+                // are read before the tap: using the target can destroy it (a pickup that is taken), and a destroyed
+                // object can't be asked for its parts.
+                var own = new HashSet<int> { go.GetInstanceID() };
+                foreach (var part in go.GetComponentsInParent<IInteractable>()) if (part is Component c) own.Add(c.gameObject.GetInstanceID());
+                foreach (var part in go.GetComponentsInChildren<IInteractable>()) if (part is Component c) own.Add(c.gameObject.GetInstanceID());
                 long seq = Events.Ring.LastSeq;
                 var buttons = VirtualInput.Buttons;
                 buttons.Tap(Btn.Interact);
                 yield return Wait.Until(() => !buttons.Pending(Btn.Interact), 2, "step " + i + ": the game to read the interact tap");
                 var kinds = new HashSet<string>(StringComparer.Ordinal) { "interact" };
-                // Only the player using this target counts: another interaction logged meanwhile is no proof.
-                var own = new HashSet<int> { go.GetInstanceID() };
-                foreach (var part in go.GetComponentsInParent<IInteractable>()) if (part is Component c) own.Add(c.gameObject.GetInstanceID());
-                foreach (var part in go.GetComponentsInChildren<IInteractable>()) if (part is Component c) own.Add(c.gameObject.GetInstanceID());
                 long usedBy = Clock.Ms + (long)(UsedWaitS * 1000);
                 bool used = false;
                 while (!used && Clock.Ms <= usedBy)

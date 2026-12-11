@@ -7,6 +7,7 @@ token, and never an Origin or Sec-Fetch-* header. Every failure raises RunPilotE
 import collections
 import http.client
 import json
+import secrets
 import socket
 import threading
 import time
@@ -15,7 +16,13 @@ import urllib.parse
 import urllib.request
 
 MAX_WAIT_MS = 25_000
+MAX_TIMEOUT_MS = 3_600_000          # the longest timeoutMs the game takes (Router.MaxTimeoutMs); more is refused
 LEASE_RETRY_S = 0.5
+
+
+def new_request_id():
+    """A requestId for one call (PROTOCOL section 4)."""
+    return secrets.token_hex(8)
 
 
 class RunPilotError(Exception):
@@ -71,13 +78,19 @@ class Client:
             raise RunPilotError("unavailable", None, "the game's API answer was cut off (%s)" % type(e).__name__,
                                 True) from e
         if raw and status == 200:
+            if not payload:                # a frame is never empty: this is the rebuilding listener's 200 (below)
+                raise RunPilotError("unavailable", status, "the game's API gave an empty answer; its listener was "
+                                    "restarting", True)
             return status, payload
         try:
             env = json.loads(payload.decode("utf-8"))
         except ValueError:
             if status == 200:
-                # The plugin's own answers are always JSON. While it rebuilds its listener, Mono answers the
-                # requests it had queued with an empty 200: the router never saw them, so asking again is safe.
+                # The plugin's own answers are always JSON. While it rebuilds its listener, Mono closes every
+                # request it holds with an empty 200: the ones still queued, which the router never saw, and
+                # the ones the router is already working on. A read is safe to ask again. A call may have run:
+                # ask again only with the same requestId, which a game that knows them answers with the first
+                # call's job (steps.Runner.call does this).
                 raise RunPilotError("unavailable", status, "the game's API gave %s; its listener was restarting"
                                     % ("an empty answer" if not payload.strip() else "an answer that isn't JSON"),
                                     True) from None
@@ -118,12 +131,15 @@ class Client:
         return self._get("/v1/commands")["result"]
 
     def call(self, command, args=None, *, timeout_ms=30000, wait_ms=20000, lease_id=None, overall_s=None,
-             follow=True):
+             follow=True, request_id=None):
         """Runs command. A 202 is followed through job() until the job ends (or overall_s passes, which raises
-        timeout with data.jobId); with follow=False a 202 returns {jobId} at once."""
+        timeout with data.jobId); with follow=False a 202 returns {jobId} at once. Every call carries a
+        requestId; a caller that sends a call again gives the first one's, so the game runs it once. timeout_ms
+        is cut to the longest the game takes."""
         started = time.monotonic()
         wait_ms = min(wait_ms, MAX_WAIT_MS)
-        body = {"command": command, "args": args or {}, "timeoutMs": timeout_ms, "waitMs": wait_ms}
+        body = {"command": command, "args": args or {}, "timeoutMs": min(timeout_ms, MAX_TIMEOUT_MS), "waitMs": wait_ms,
+                "requestId": request_id or new_request_id()}
         if lease_id is not None:
             body["leaseId"] = lease_id
         status, env = self._post("/v1/call", body, timeout_s=self._wait_timeout(wait_ms))

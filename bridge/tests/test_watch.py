@@ -138,6 +138,33 @@ class WatcherTests(HostTestCase):
         w.tick()
         self.assertEqual(self.fake.terminated, [13])
 
+    def test_a_wall_clock_step_before_the_first_sight_doesnt_age_the_game(self):
+        w = self.watcher(expect="lab")
+        w.tick()                                             # no game yet
+        self.clock.advance(0.25)
+        self.add_game(13, self.lab_args())
+        self.clock.now += 3600                               # a time sync, before the watcher's next look
+        self.clock.advance(0.25)
+        w.tick()
+        self.assertEqual(self.fake.terminated, [], "a clock step made a new game look an hour old")
+        self.assertLessEqual(self.clock.monotonic() - w.seen[13].start_mono, 0.6)
+        self.clock.advance(launcher.GUARD_DEADLINE_S + 0.5)
+        w.tick()
+        self.assertEqual(self.fake.terminated, [13])
+
+    def test_a_game_that_was_there_but_unreadable_keeps_its_age(self):
+        # It was listed at earlier looks and couldn't be opened: it is older than the time since the last look.
+        w = self.watcher(expect="lab")
+        w.tick()
+        self.add_game(13, self.lab_args())
+        with mock.patch.object(watch.procs, "open_process", lambda pid: None):
+            w.tick()
+            self.clock.advance(3)
+            w.tick()
+        self.clock.advance(2)
+        w.tick()
+        self.assertAlmostEqual(self.clock.monotonic() - w.seen[13].start_mono, 5, delta=0.5)
+
     def game_in_front(self, hwnd=0x1234, booted=True):
         self.add_game(10, self.ours_args(self.run_dir))
         w = self.watcher()

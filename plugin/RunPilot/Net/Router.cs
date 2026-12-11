@@ -15,6 +15,11 @@ namespace RunPilot
     {
         const int MaxWaitMs = 25000;
         const long MaxTimeoutMs = 3600000;
+
+        // The calls that carried a requestId, newest 64. One lock covers the lookup, the submit and the record, so
+        // a repeat that arrives while the first is being submitted still finds it.
+        static readonly RequestLog<Job> Requests = new RequestLog<Job>(64);
+        static readonly object RequestGate = new object();
         static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
         readonly string token;
@@ -122,13 +127,32 @@ namespace RunPilot
             long timeoutMs = OptInt(body, "timeoutMs", 30000, 1, MaxTimeoutMs);
             int waitMs = (int)Math.Min(OptInt(body, "waitMs", 20000, 0, long.MaxValue), MaxWaitMs);
             string leaseId = OptStr(body, "leaseId");
+            string requestId = OptStr(body, "requestId");
+            if (requestId != null && !RequestId.Valid(requestId))
+                throw new ApiException(ErrorKind.InvalidRequest, "requestId must be 1 to " + RequestId.MaxLength + " letters, digits, - or _");
 
             var entry = CommandRegistry.Get(command) ?? throw new ApiException(ErrorKind.NotFound, "unknown command: " + command);
             if (CommandRules.NeedsLease(RouteId.Call, entry.Descriptor)) RequireLease(leaseId);
-            var reader = new ArgReader(args, command);
-            var run = entry.Factory(reader);   // reads and checks every argument before it returns
-            reader.Done();
-            var job = JobRunner.Submit(entry, run, (int)timeoutMs, entry.Descriptor.Mutates ? leaseId : null);
+            Job job;
+            lock (RequestGate)
+            {
+                // A repeated requestId is a caller asking again because the first answer never reached it (the
+                // listener was rebuilt under the request). It gets the first call's job; the command isn't run again.
+                job = null;
+                if (requestId != null)
+                {
+                    job = Requests.Find(requestId, command, out bool otherCommand);
+                    if (otherCommand) throw new ApiException(ErrorKind.InvalidRequest, "requestId " + requestId + " was used for another command");
+                }
+                if (job == null)
+                {
+                    var reader = new ArgReader(args, command);
+                    var run = entry.Factory(reader);   // reads and checks every argument before it returns
+                    reader.Done();
+                    job = JobRunner.Submit(entry, run, (int)timeoutMs, entry.Descriptor.Mutates ? leaseId : null);
+                    if (requestId != null) Requests.Remember(requestId, command, job);
+                }
+            }
             job.Wait(waitMs);
             return JobEnvelope(job, out status);
         }
@@ -320,6 +344,7 @@ namespace RunPilot
             w.Name("timeScale"); w.Value((double)s.TimeScale);
             w.Name("focused"); w.Value(s.Focused);
             w.Name("queue"); w.Value((long)(RunPilotState.Jobs?.Active ?? 0));
+            w.Name("requestIds"); w.Value(true);   // /v1/call answers a repeated requestId with the first call's job
             w.Name("stalled"); w.Value(Watchdog.Stalled);
             w.Name("ready"); w.Value(RunPilotState.Ready);
             w.Name("owner"); w.Value(RunPilotState.Owner.ToString());

@@ -253,6 +253,37 @@ class ProfileEditTests(unittest.TestCase):
             selftest._plant_patcher(self.P, self.bx, self.src, [])
         self.assertEqual(sorted(p.name for p in self.outside.iterdir()), [])
 
+    def test_cleanup_checks_again_where_it_deletes(self):
+        import shutil
+        from runpilot import config
+        (self.bx / "patchers" / "RunPilot").mkdir(parents=True)
+        undo = []
+        selftest._plant_member(self.P, self.bx, undo)
+        selftest._plant_patcher(self.P, self.bx, self.src, undo)
+        # While the game ran, patchers was swapped for a junction into the mod manager's profile.
+        shutil.rmtree(self.bx / "patchers")
+        (self.outside / "RunPilot").mkdir()
+        (self.outside / "RunPilot" / "extra-members.txt").write_text("his", encoding="utf-8")
+        (self.outside / "RunPilotSelfTest").mkdir()
+        (self.outside / "RunPilotSelfTest" / "keep.dll").write_bytes(b"MZ")
+        self.junction(self.bx / "patchers")
+        for fn in undo:
+            with self.assertRaises(config.UnsafePathError):
+                fn()
+        self.assertTrue((self.outside / "RunPilot" / "extra-members.txt").is_file())
+        self.assertTrue((self.outside / "RunPilotSelfTest" / "keep.dll").is_file())
+
+    def test_every_cleanup_runs_when_one_is_refused(self):
+        from runpilot import config
+        ran = []
+
+        def refused():
+            ran.append("refused")
+            raise config.UnsafePathError("refusing to write under tmm_data")
+        with self.assertRaises(config.UnsafePathError):
+            selftest._undo_all([refused, lambda: ran.append("second")])
+        self.assertEqual(ran, ["refused", "second"])
+
     def test_a_junctioned_plugin_folder_is_not_renamed_in(self):
         from runpilot import config
         os.rmdir(self.bx / "plugins" / "RunPilot")
@@ -328,6 +359,30 @@ class FailDeadVerdictTests(unittest.TestCase):
         self.records("watching", "attached")
         self.player_log()
         self.assertEqual(self.verdict(None), selftest.FAIL)
+
+
+class RepeatedCallRowTests(unittest.TestCase):
+    """The api row for a call that is sent again with its requestId."""
+
+    def row(self, dedupe):
+        from tests import fake_game
+        game = fake_game.FakeGame("tok-repeat")
+        self.addCleanup(game.stop)
+        game.dedupe = dedupe
+        game.on_call["game.status"] = lambda args: {"scene": "title"}
+        rows = selftest.Rows(lambda line: None)
+        selftest._repeated_call(game.port, game.token, rows)
+        self.assertEqual(len(rows.rows), 1)
+        self.assertEqual(len([c for c in game.calls if c["path"] == "/v1/call"]), 2)
+        return rows.rows[0]
+
+    def test_the_same_job_twice_passes(self):
+        name, status, detail = self.row(True)
+        self.assertEqual(status, selftest.PASS, detail)
+        self.assertIn("requestId", name)
+
+    def test_two_jobs_fail(self):
+        self.assertEqual(self.row(False)[1], selftest.FAIL)
 
 
 if __name__ == "__main__":
