@@ -141,7 +141,11 @@ namespace RunPilot.Core
         ApiException Bad(string name, string want, JsonValue got)
         {
             string shown = Json.Write(got);
-            if (shown.Length > 60) shown = shown.Substring(0, 60) + "...";
+            if (shown.Length > 60)
+            {
+                int cut = char.IsHighSurrogate(shown[59]) ? 59 : 60;    // never half of a surrogate pair
+                shown = shown.Substring(0, cut) + "...";
+            }
             return new ApiException(ErrorKind.InvalidRequest,
                 "arg '" + name + "' for " + command + " must be " + want + "; got " + shown, data: Data(name, want));
         }
