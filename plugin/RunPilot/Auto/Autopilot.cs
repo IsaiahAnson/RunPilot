@@ -18,6 +18,8 @@ namespace RunPilot
         const double TargetPatienceS = 30;
         /// <summary>Saving up, it stands this close to the chest: near enough to buy at once, with room to fight.</summary>
         const double SaveUpWithinM = 4;
+        /// <summary>Path measurements for the chest survey per look (four looks a second).</summary>
+        const int LegsPerLook = 2;
         const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f, WhereEveryS = 10f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
 
@@ -27,6 +29,14 @@ namespace RunPilot
             public WorldView View;
             public HurtBox Enemy;
             public SceneTargets.Found Chest, Pickup, SaveChest;
+            /// <summary>How the distance to Chest was read: RouteProgress.Line, Careful or Bold.</summary>
+            public int ChestKind;
+            /// <summary>The same for Pickup.</summary>
+            public int PickupKind;
+            /// <summary>The items in sight this look, by id.</summary>
+            public readonly Dictionary<string, SceneTargets.Found> Items = new Dictionary<string, SceneTargets.Found>(StringComparer.Ordinal);
+            /// <summary>The closed chests it can pay for this look, by id.</summary>
+            public readonly Dictionary<string, SceneTargets.Found> Offers = new Dictionary<string, SceneTargets.Found>(StringComparer.Ordinal);
             public readonly List<SceneTargets.Found> Short = new List<SceneTargets.Found>();
             public readonly List<double> ShortCosts = new List<double>(), ShortDists = new List<double>();
             public TeleporterInteraction Teleporter;
@@ -50,6 +60,10 @@ namespace RunPilot
             var patience = new Patience(TargetPatienceS);
             var tpProgress = new RouteProgress(TargetPatienceS);
             var errand = new ChestErrand();
+            var survey = new ChestSurvey();
+            var chestPatience = new ChestPatience(TargetPatienceS);
+            var items = new ItemErrand();
+            string lootSaid = null, fetchSaid = null;
             var sight = new Sight();
             object aimed = null;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
@@ -71,7 +85,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); }
+                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -87,11 +101,10 @@ namespace RunPilot
                     if (now >= sight.NextSense)
                     {
                         sight.NextSense = now + SenseEveryS;
-                        Sense(body, sight, skip, now);
+                        Sense(body, sight, skip, now, nav, survey, items, StageSeconds(now - stageBegan));
                     }
                     sight.View.stageSeconds = StageSeconds(now - stageBegan);
                     errand.Note(run.Goal);
-                    sight.View.looting = errand.Looting;
                     sight.View.saving = errand.Saving;
                     var goal = AutopilotPolicy.Choose(sight.View);
                     if (run.SetGoal(goal, now))
@@ -186,6 +199,49 @@ namespace RunPilot
                         lastTarget = target;
                         arrivedAt = -1f;
                         nav.Stop();
+                        // Coming back to an item from further away, "closer" counts from here: the nearest point
+                        // of the last try may not be beaten in the time that is left.
+                        if (goal == Goal.Pickup && sight.Pickup != null && sight.Pickup.Object && body != null)
+                            patience.Rebase(target, Vector3.Distance(body.footPosition, sight.Pickup.Object.transform.position));
+                    }
+                    // Which chest it goes for, once per chest: how far it is and how that was read, and how much
+                    // longer the way to the teleporter gets through it.
+                    if (goal == Goal.Loot && use != null && use == sight.Chest && use.Info.Id != lootSaid)
+                    {
+                        lootSaid = use.Info.Id;
+                        string chest = use.Info.Id, chestName = use.Info.Name;
+                        double path = Math.Round(sight.View.affordableChestDist), detour = Math.Round(sight.View.chestDetourM);
+                        bool known = sight.View.chestDetourM > 0;
+                        string how = sight.ChestKind == RouteProgress.Bold ? "bold" : sight.ChestKind == RouteProgress.Careful ? "careful" : "line";
+                        Events.Emit("autopilot.loot", w =>
+                        {
+                            w.Name("target"); w.Value(chest); w.Name("name"); w.Value(chestName);
+                            w.Name("dist"); w.Value(path); w.Name("how"); w.Value(how);
+                            // 0 is a chest that lies on the way; null is a detour nobody measured.
+                            w.Name("detour"); if (known) w.Value(detour); else w.Null();
+                        });
+                    }
+                    // The same for an item, and the seconds it gets in all run while it is the goal.
+                    if (goal == Goal.Pickup && sight.Pickup != null)
+                    {
+                        string item = sight.Pickup.Info.Id, itemName = sight.Pickup.Info.Name;
+                        if (item != fetchSaid)
+                        {
+                            fetchSaid = item;
+                            double path = Math.Round(sight.View.pickupDist);
+                            string how = sight.PickupKind == RouteProgress.Bold ? "bold" : sight.PickupKind == RouteProgress.Careful ? "careful" : "line";
+                            Events.Emit("autopilot.fetch", w =>
+                            {
+                                w.Name("target"); w.Value(item); w.Name("name"); w.Value(itemName);
+                                w.Name("dist"); w.Value(path); w.Name("how"); w.Value(how);
+                            });
+                        }
+                        if (items.Spend(item, Time.deltaTime))
+                        {
+                            run.Stucks++;
+                            Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value("Pickup"); w.Name("target"); w.Value(itemName); w.Name("id"); w.Value(item); w.Name("why"); w.Value("out of time"); });
+                            sight.NextSense = 0f;
+                        }
                     }
                     if (walkTo == null) nav.Stop();
                     // Before the walker runs: the two share the sprint button, and the one that lets go last wins.
@@ -210,6 +266,7 @@ namespace RunPilot
                             string what = usingId ?? goal.ToString();
                             Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(what); });
                             if (usingId != null && usingId != "teleporter") skip.Skip(usingId, now);
+                            if (goal == Goal.Pickup) { items.GaveUp(usingId); patience.Reset(usingId); }
                             arrivedAt = -1f;
                             sight.NextSense = 0f;
                         }
@@ -234,13 +291,22 @@ namespace RunPilot
                         : use != null && use.Info.Id != "teleporter" ? use.Info.Id : null;
                     GameObject afterObject = goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Object : use != null ? use.Object : null;
                     double afterDist = afterObject && body != null ? Vector3.Distance(body.footPosition, afterObject.transform.position) : double.NaN;
-                    if (patience.Spend(after, Time.deltaTime, afterDist))
+                    // For a chest "closer" is the survey's reading, path where there is one: the straight line
+                    // grows for half a minute on a path that leads around. ChestPatience keeps the three ways of
+                    // reading apart and knows a fight on the way from a new errand.
+                    bool lootChest = goal == Goal.Loot && use != null && use == sight.Chest && after != null;
+                    bool onTheWay = goal == Goal.Fight || goal == Goal.Retreat || goal == Goal.Pickup;
+                    bool outOfPatience = lootChest
+                        ? chestPatience.Spend(after, false, Time.deltaTime, sight.ChestKind, sight.View.affordableChestDist)
+                        : chestPatience.Spend(null, onTheWay, Time.deltaTime, RouteProgress.Line, 0) | patience.Spend(after, Time.deltaTime, afterDist);
+                    if (outOfPatience)
                     {
                         // Half a minute after one chest or item without getting it: leave it for a while.
                         run.Stucks++;
-                        string name = goal == Goal.Pickup ? sight.Pickup.Info.Name : use.Info.Name;
-                        Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(name); w.Name("why"); w.Value("out of patience"); });
+                        string name = goal == Goal.Pickup ? sight.Pickup.Info.Name : use.Info.Name, gaveUpOn = after;
+                        Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(name); w.Name("id"); w.Value(gaveUpOn); w.Name("why"); w.Value("out of patience"); });
                         skip.Skip(after, now);
+                        if (goal == Goal.Pickup) items.GaveUp(after);
                         patience.Reset(after);
                         sight.NextSense = 0f;
                     }
@@ -384,7 +450,7 @@ namespace RunPilot
             LookController.Aim(new LookTarget { Label = label, Point = point });
         }
 
-        static void Sense(CharacterBody body, Sight s, SkipList skip, float now)
+        static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds)
         {
             var v = new WorldView();
             s.Enemy = null;
@@ -393,6 +459,8 @@ namespace RunPilot
             s.Short.Clear();
             s.ShortCosts.Clear();
             s.ShortDists.Clear();
+            s.Offers.Clear();
+            s.Items.Clear();
             s.Teleporter = TeleporterInteraction.instance;
             if (body == null || body.healthComponent == null || !body.healthComponent.alive)
             {
@@ -435,13 +503,33 @@ namespace RunPilot
                 s.Loot = SceneTargets.Loot(body);
             }
             Vector3 foot = body.footPosition;
+            var tp = s.Teleporter;
+            if (tp)
+            {
+                v.tpState = tp.isInFinalSequence ? TpState.Finished : tp.isCharged ? TpState.Charged
+                    : tp.isCharging || tp.isIdleToCharging ? TpState.Charging : tp.isIdle ? TpState.Idle : TpState.Unknown;
+                double d = Vector3.Distance(foot, tp.transform.position);
+                // Within reach of the interact button counts as there, however wide the teleporter's base is.
+                v.tpDist = Walks.InReach(body, tp.gameObject) ? Math.Min(d, 1) : Math.Max(d, AutopilotPolicy.StartRangeM + 0.5);
+                var zone = tp.holdoutZoneController;
+                v.inZone = zone != null && zone.IsBodyInChargingRadius(body);
+            }
+
+            survey.Begin(tp);
+            items.Begin();
             foreach (var f in s.Loot)
             {
                 if (!f.Object || skip.IsSkipped(f.Info.Id, now)) continue;
                 double d = Vector3.Distance(foot, f.Object.transform.position);
                 if (f.Info.Kind == "pickup")
                 {
-                    if (d <= PickupRangeM && (s.Pickup == null || d < v.pickupDist)) { s.Pickup = f; v.pickupDist = Math.Max(d, 0.01); }
+                    // An item comes into question within PickupRangeM; the one it has set out for stays in
+                    // question wherever the way to it leads. While the teleporter charges none is fetched.
+                    if (v.tpState != TpState.Charging && (d <= PickupRangeM || f.Info.Id == items.Current))
+                    {
+                        items.Offer(f.Info.Id, d);
+                        s.Items[f.Info.Id] = f;
+                    }
                 }
                 else if (f.Info.Kind == "purchase" && f.Info.Paid && f.Info.Name.IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -454,8 +542,84 @@ namespace RunPilot
                         s.ShortDists.Add(d);
                         continue;
                     }
-                    if (s.Chest == null || d < v.affordableChestDist) { s.Chest = f; v.affordableChestDist = Math.Max(d, 0.01); }
+                    // While the teleporter charges or waits to be left no chest is bought: nothing to measure.
+                    if (v.tpState == TpState.Charging || v.tpState == TpState.Charged) continue;
+                    survey.Offer(f.Info.Id, d);
+                    s.Offers[f.Info.Id] = f;
                 }
+            }
+
+            // The item to fetch is the errand's pick: close enough by path, and kept once it has set out. One run
+            // of the path finder per look goes to the items, the rest to the chests.
+            bool canMeasure = (s.Offers.Count > 0 || s.Items.Count > 0) && nav.CanMeasure(body);
+            int legs = 0;
+            string askItem = s.Items.Count > 0 ? items.Next(now) : null;
+            SceneTargets.Found item;
+            if (askItem != null)
+            {
+                int kind = RouteProgress.Line;
+                double metres = double.PositiveInfinity;
+                if (s.Items.TryGetValue(askItem, out item) && item.Object)
+                {
+                    Vector3 at = item.Object.transform.position;
+                    // No ground graph or no agent: the straight line stands in, as before.
+                    metres = canMeasure ? nav.Measure(body, foot, at, out kind) ?? double.PositiveInfinity : Vector3.Distance(foot, at);
+                    // Only a search that ran counts, and it counts once: the chests always get a leg.
+                    if (canMeasure) legs = 1;
+                }
+                items.Put(askItem, metres, kind, now);
+            }
+            var fetch = items.Pick();
+            if (items.Dropped != null)
+            {
+                string dropped = items.Dropped, why = items.DroppedWhy;
+                Events.Emit("autopilot.drop", w => { w.Name("target"); w.Value(dropped); w.Name("why"); w.Value(why); });
+            }
+            if (fetch.id != null && s.Items.TryGetValue(fetch.id, out item))
+            {
+                s.Pickup = item;
+                s.PickupKind = fetch.kind;
+                v.pickupDist = Math.Max(fetch.dist, 0.01);
+            }
+
+            // The chest to buy is the survey's pick: nearest by path and worth the walk, not nearest in a straight
+            // line. It gets a few runs of the path finder per look, never one per chest per frame.
+            for (int i = legs; i < LegsPerLook && s.Offers.Count > 0; i++)
+            {
+                var ask = survey.Next(now);
+                if (ask.leg == SurveyLeg.None) break;
+                Vector3 from = foot, to;
+                SceneTargets.Found asked = null;
+                if (ask.leg != SurveyLeg.HereToTeleporter && (!s.Offers.TryGetValue(ask.id, out asked) || !asked.Object))
+                {
+                    survey.Put(ask, double.PositiveInfinity, RouteProgress.Line, now);
+                    continue;
+                }
+                if (ask.leg == SurveyLeg.HereToChest) to = asked.Object.transform.position;
+                else
+                {
+                    if (!tp) break;
+                    to = tp.transform.position;
+                    if (ask.leg == SurveyLeg.ChestToTeleporter) from = asked.Object.transform.position;
+                }
+                int kind = RouteProgress.Line;
+                // No ground graph or no agent: the straight lines stand in, which still makes a detour of
+                // "to the chest and on from there" and not of "no further off than the teleporter".
+                double metres = canMeasure ? nav.Measure(body, from, to, out kind) ?? double.PositiveInfinity : Vector3.Distance(from, to);
+                survey.Put(ask, metres, kind, now);
+                // A leg the careful search didn't find took a second, bold search, and a search that finds
+                // nothing walks the whole graph: that is enough path finding for one frame.
+                if (canMeasure && (kind == RouteProgress.Bold || double.IsInfinity(metres))) break;
+            }
+            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds);
+            SceneTargets.Found picked;
+            if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))
+            {
+                s.Chest = picked;
+                s.ChestKind = pick.kind;
+                v.affordableChestDist = Math.Max(pick.dist, 0.01);
+                v.chestDetourM = pick.detour;
+                v.looting = pick.kept;
             }
 
             int current = -1;
@@ -467,17 +631,6 @@ namespace RunPilot
                 v.saveUpChestDist = Math.Max(s.ShortDists[save], 0.01);
             }
 
-            var tp = s.Teleporter;
-            if (tp)
-            {
-                v.tpState = tp.isInFinalSequence ? TpState.Finished : tp.isCharged ? TpState.Charged
-                    : tp.isCharging || tp.isIdleToCharging ? TpState.Charging : tp.isIdle ? TpState.Idle : TpState.Unknown;
-                double d = Vector3.Distance(foot, tp.transform.position);
-                // Within reach of the interact button counts as there, however wide the teleporter's base is.
-                v.tpDist = Walks.InReach(body, tp.gameObject) ? Math.Min(d, 1) : Math.Max(d, AutopilotPolicy.StartRangeM + 0.5);
-                var zone = tp.holdoutZoneController;
-                v.inZone = zone != null && zone.IsBodyInChargingRadius(body);
-            }
             s.View = v;
         }
     }

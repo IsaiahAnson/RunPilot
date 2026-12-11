@@ -1,0 +1,311 @@
+namespace RunPilot.Core.Tests
+{
+    /// <summary>Which chest the autopilot goes for (issue 46). In rounds 37, 38 and 44 stage 2 took ten minutes:
+    /// the nearest chest in a straight line changed as it walked, so it went back and forth between two chests
+    /// for minutes, and chests far back by path counted as on the way.</summary>
+    [Suite("core")]
+    public static class ChestSurveyTests
+    {
+        const double Inf = double.PositiveInfinity;
+        const int Line = RouteProgress.Line, Careful = RouteProgress.Careful, Bold = RouteProgress.Bold;
+
+        static SurveyAsk Here(string id) { return new SurveyAsk { leg = SurveyLeg.HereToChest, id = id }; }
+        static SurveyAsk ToTp(string id) { return new SurveyAsk { leg = SurveyLeg.ChestToTeleporter, id = id }; }
+        static SurveyAsk Tp() { return new SurveyAsk { leg = SurveyLeg.HereToTeleporter }; }
+
+        /// <summary>A survey with a teleporter hereToTp metres of path away and these chests, four values each:
+        /// id, straight line, path from here, path from the chest to the teleporter.</summary>
+        static ChestSurvey Make(double hereToTp, params object[] chests)
+        {
+            var s = new ChestSurvey();
+            s.Begin(true);
+            for (int i = 0; i < chests.Length; i += 4) s.Offer((string)chests[i], System.Convert.ToDouble(chests[i + 1]));
+            s.Put(Tp(), hereToTp, Careful, 0);
+            for (int i = 0; i < chests.Length; i += 4)
+            {
+                s.Put(Here((string)chests[i]), System.Convert.ToDouble(chests[i + 2]), Careful, 0);
+                s.Put(ToTp((string)chests[i]), System.Convert.ToDouble(chests[i + 3]), Careful, 0);
+            }
+            return s;
+        }
+
+        static void Asks(string name, ChestSurvey s, double now, SurveyLeg leg, string id)
+        {
+            var a = s.Next(now);
+            T.Check(name, a.leg == leg && a.id == id, "got " + a.leg + " " + a.id);
+        }
+
+        public static void Run()
+        {
+            const double early = 10, mid = AutopilotPolicy.FreeLootS + 20, late = AutopilotPolicy.LootBudgetS + 1;
+
+            // What to measure next. One reading is a run of the path finder, so they are taken a few a second.
+            var s = new ChestSurvey();
+            s.Begin(false);
+            Asks("survey_asks_nothing_without_chests_or_teleporter", s, 0, SurveyLeg.None, null);
+            s.Begin(true);
+            Asks("survey_asks_for_the_way_to_the_teleporter_first", s, 0, SurveyLeg.HereToTeleporter, null);
+            s.Put(Tp(), 500, Careful, 0);
+            Asks("survey_asks_nothing_more_without_chests", s, 0.25, SurveyLeg.None, null);
+            s.Begin(true);
+            s.Offer("far", 90);
+            s.Offer("near", 20);
+            Asks("survey_a_new_chest_is_measured_nearest_first", s, 0.5, SurveyLeg.HereToChest, "near");
+            s.Put(Here("near"), 60, Careful, 0.5);
+            Asks("survey_then_the_way_from_that_chest_to_the_teleporter", s, 0.5, SurveyLeg.ChestToTeleporter, "near");
+            s.Put(ToTp("near"), 450, Careful, 0.5);
+            Asks("survey_then_the_next_chest", s, 0.75, SurveyLeg.HereToChest, "far");
+            s.Put(Here("far"), 200, Careful, 0.75);
+            s.Put(ToTp("far"), 700, Careful, 0.75);
+            Asks("survey_fresh_readings_ask_nothing", s, 1, SurveyLeg.None, null);
+            Asks("survey_the_teleporter_reading_goes_stale", s, ChestSurvey.FreshS, SurveyLeg.HereToTeleporter, null);
+            s.Put(Tp(), 480, Careful, ChestSurvey.FreshS);
+            Asks("survey_a_stale_chest_reading_is_taken_again_oldest_first", s, 0.75 + ChestSurvey.FreshS, SurveyLeg.HereToChest, "near");
+            s.Put(Here("near"), 40, Careful, 0.75 + ChestSurvey.FreshS);
+            Asks("survey_then_the_next_oldest", s, 0.75 + ChestSurvey.FreshS, SurveyLeg.HereToChest, "far");
+            s.Put(Here("far"), 180, Careful, 0.75 + ChestSurvey.FreshS);
+            Asks("survey_the_way_from_a_chest_to_the_teleporter_is_measured_once", s, 0.75 + ChestSurvey.FreshS, SurveyLeg.None, null);
+
+            var noTp = new ChestSurvey();
+            noTp.Begin(false);
+            noTp.Offer("a", 30);
+            Asks("survey_without_a_teleporter_only_the_way_to_the_chest", noTp, 0, SurveyLeg.HereToChest, "a");
+            noTp.Put(Here("a"), 50, Careful, 0);
+            Asks("survey_without_a_teleporter_no_teleporter_legs", noTp, 0.25, SurveyLeg.None, null);
+            T.Check("pick_without_a_teleporter_takes_the_chest", noTp.Pick(false, late).id == "a");
+
+            // A chest that is no longer offered (bought, too dear, given up on) loses its reading from here.
+            var gone = Make(500, "a", 30, 50, 460);
+            gone.Begin(true);
+            gone.Begin(true);
+            gone.Offer("a", 30);
+            T.Check("pick_a_chest_that_was_away_is_not_picked_on_its_old_reading", gone.Pick(true, early).id == null);
+            Asks("survey_a_chest_that_was_away_is_measured_again", gone, 0.5, SurveyLeg.HereToChest, "a");
+            gone.Put(Here("a"), 55, Careful, 0.5);
+            Asks("survey_its_way_to_the_teleporter_is_still_known", gone, 0.5, SurveyLeg.None, null);
+
+            var left = Make(500, "a", 30, 50, 460);
+            T.Check("pick_sets_the_current_chest", left.Pick(true, early).id == "a" && left.Current == "a");
+            left.Begin(true);
+            T.Check("pick_a_current_chest_that_is_gone_is_let_go", left.Pick(true, early).id == null && left.Current == null);
+
+            var fresh = Make(500, "a", 30, 50, 460);
+            fresh.Pick(true, early);
+            fresh.Reset();
+            fresh.Begin(true);
+            fresh.Offer("a", 30);
+            T.Check("survey_reset_forgets_every_reading", fresh.Pick(true, early).id == null && fresh.Current == null);
+            Asks("survey_reset_measures_the_teleporter_again", fresh, 0, SurveyLeg.HereToTeleporter, null);
+
+            // The pick. Nothing is picked on a guess: a chest counts once the way to it is measured.
+            var none = new ChestSurvey();
+            none.Begin(true);
+            none.Offer("a", 20);
+            T.Check("pick_none_before_a_reading", none.Pick(true, early).id == null);
+
+            // On Aphelian Sanctuary a chest 17 m away in a straight line had 440 m of path to it.
+            var p = Make(900, "close-by-line", 17, 440, 1200, "close-by-path", 60, 80, 850);
+            var got = p.Pick(true, early);
+            T.Check("pick_nearest_by_path_not_by_line", got.id == "close-by-path" && got.dist == 80 && !got.kept, "got " + got.id + " " + got.dist);
+            T.Check("pick_becomes_the_current_chest", p.Current == "close-by-path");
+            T.Check("pick_again_is_kept", p.Pick(true, early).kept);
+
+            // The round 44 trap: two chests about as far, and the nearer one changes as it walks. The chest it is
+            // on stays picked until another is clearly nearer.
+            var two = Make(900, "a", 50, 200, 800, "b", 55, 210, 800);
+            T.Check("pick_the_nearer_of_two", two.Pick(true, early).id == "a");
+            two.Put(Here("a"), 215, Careful, 1);
+            two.Put(Here("b"), 215 - ChestSurvey.KeepM + 1, Careful, 1);
+            T.Check("pick_keeps_its_chest_over_one_a_little_nearer", two.Pick(true, early).id == "a");
+            two.Put(Here("b"), 215 - ChestSurvey.KeepM - 1, Careful, 2);
+            got = two.Pick(true, early);
+            T.Check("pick_changes_to_a_chest_clearly_nearer", got.id == "b" && !got.kept && two.Current == "b");
+
+            // After the free time a chest is worth the walk when the way to the teleporter through it is at most
+            // DetourM longer. In round 38 it stood 455 m of path from the teleporter and went back 455 m to two
+            // chests at the spawn, 990 m from the teleporter: 990 m more, where the straight lines said 70.
+            var back = Make(455, "at-the-spawn", 230, 455, 990);
+            got = back.Pick(true, mid);
+            T.Check("pick_a_chest_far_back_by_path_is_left", got.id == null && back.Current == null, "got " + got.id);
+            T.Check("pick_early_in_a_stage_it_is_still_bought", back.Pick(true, early).id == "at-the-spawn");
+            T.Check("pick_without_a_waiting_teleporter_it_is_bought", Make(455, "at-the-spawn", 230, 455, 990).Pick(false, mid).id == "at-the-spawn");
+
+            var onWay = Make(500, "on-the-way", 120, 150, 500 - 150 + AutopilotPolicy.DetourM - 1);
+            got = onWay.Pick(true, mid);
+            T.Check("pick_a_chest_on_the_way_is_bought", got.id == "on-the-way" && System.Math.Abs(got.detour - (AutopilotPolicy.DetourM - 1)) < 1e-9, "got " + got.id + " " + got.detour);
+            T.Check("pick_not_after_the_loot_budget", Make(500, "on-the-way", 120, 150, 500 - 150 + AutopilotPolicy.DetourM - 1).Pick(true, late).id == null);
+
+            var justPast = Make(500, "c", 120, 150, 500 - 150 + AutopilotPolicy.DetourM + 10);
+            T.Check("pick_a_chest_just_past_the_detour_is_not_started", justPast.Pick(true, mid).id == null);
+            T.Check("pick_but_started_early_it_is_kept_a_little_past_the_detour", justPast.Pick(true, early).id == "c" && justPast.Pick(true, mid).id == "c");
+            justPast.Put(ToTp("c"), 500 - 150 + AutopilotPolicy.DetourM + AutopilotPolicy.KeepDetourM + 1, Careful, 1);
+            T.Check("pick_past_the_kept_detour_it_is_dropped", justPast.Pick(true, mid).id == null && justPast.Current == null);
+
+            // The nearer chest lies behind, a further one lies on the way: the one on the way is the pick.
+            T.Check("pick_the_chest_on_the_way_over_a_nearer_one_behind", Make(500, "behind", 40, 90, 600, "ahead", 150, 180, 330).Pick(true, mid).id == "ahead");
+            T.Check("pick_early_the_nearer_one", Make(500, "behind", 40, 90, 600, "ahead", 150, 180, 330).Pick(true, early).id == "behind");
+
+            // A chest close by is always bought, whatever the detour and the time.
+            var near = Make(500, "n", 20, AutopilotPolicy.NearLootM - 1, 900);
+            T.Check("pick_a_chest_close_by_is_bought_late", near.Pick(true, late).id == "n");
+            near.Put(Here("n"), AutopilotPolicy.NearLootM + 10, Careful, 1);
+            T.Check("pick_a_chest_it_is_on_is_kept_a_little_past_near", near.Pick(true, late).id == "n");
+            near.Put(Here("n"), AutopilotPolicy.KeepLootM + 1, Careful, 2);
+            T.Check("pick_then_dropped", near.Pick(true, late).id == null);
+            T.Check("pick_close_by_line_but_far_by_path_is_not_close", Make(500, "n", 17, 440, 900).Pick(true, late).id == null);
+
+            // No path to a chest: it is only tried when it is close by in a straight line (a ledge above it).
+            got = Make(500, "below", AutopilotPolicy.NearLootM - 5, Inf, 400).Pick(true, mid);
+            T.Check("pick_no_path_but_close_by_is_tried_by_the_line", got.id == "below" && got.dist == AutopilotPolicy.NearLootM - 5 && got.kind == Line, "got " + got.id + " " + got.dist + " " + got.kind);
+            T.Check("pick_no_path_and_far_is_left_even_early", Make(500, "island", 120, Inf, 400).Pick(true, early).id == null);
+            T.Check("pick_no_path_and_far_is_left_without_a_teleporter", Make(500, "island", 120, Inf, 400).Pick(false, early).id == null);
+
+            // Without a way to measure the detour, only the free time and "close by" count.
+            T.Check("pick_no_path_to_the_teleporter_and_late_is_left", Make(Inf, "a", 120, 150, 300).Pick(true, mid).id == null);
+            T.Check("pick_no_path_to_the_teleporter_and_early_is_bought", Make(Inf, "a", 120, 150, 300).Pick(true, early).id == "a");
+            for (int round = 0; round < 2; round++)
+            {
+                var half = new ChestSurvey();
+                half.Begin(true);
+                half.Offer("a", 120);
+                half.Put(Tp(), 500, Careful, 0);
+                half.Put(Here("a"), 150, Careful, 0);
+                got = half.Pick(true, round == 0 ? early : mid);
+                if (round == 0) T.Check("pick_a_detour_not_measured_yet_is_zero", got.id == "a" && got.detour == 0, "got " + got.id + " " + got.detour);
+                else T.Check("pick_a_detour_not_measured_yet_is_not_on_the_way", got.id == null);
+            }
+
+            // The way a reading was taken goes with the pick: the patience count keeps the ways apart.
+            var kinds = new ChestSurvey();
+            kinds.Begin(true);
+            kinds.Offer("a", 40);
+            kinds.Put(Tp(), 500, Bold, 0);
+            kinds.Put(Here("a"), 70, Bold, 0);
+            T.Check("pick_says_how_the_distance_was_read", kinds.Pick(true, early).kind == Bold);
+            // A detour that comes out below zero (readings a few seconds apart) still counts as known.
+            got = Make(500, "a", 40, 60, 430).Pick(true, mid);
+            T.Check("pick_a_detour_below_zero_is_known_and_small", got.id == "a" && got.detour > 0 && got.detour <= 0.01, "got " + got.id + " " + got.detour);
+
+            // Review findings on the first version.
+            // Readings are up to FreshS old and it runs 10 m a second: a chest measured just now must not win
+            // against the chest it is on by a reading from four seconds and 40 m ago. It asks for the older
+            // reading again and decides with the two taken together.
+            var ages = Make(900, "a", 50, 139, 800, "b", 55, 200, 800);
+            T.Check("pick_ages_start_on_a", ages.Pick(true, early).id == "a");
+            ages.Put(Tp(), 880, Careful, 3.9);
+            ages.Put(Here("b"), 110, Careful, 3.9);
+            T.Check("pick_a_fresh_reading_does_not_beat_an_old_one", ages.Pick(true, early).id == "a");
+            Asks("survey_asks_for_the_older_reading_again", ages, 3.9, SurveyLeg.HereToChest, "a");
+            ages.Put(Here("a"), 100, Careful, 4.0);
+            T.Check("pick_taken_together_its_own_chest_is_nearer", ages.Pick(true, early).id == "a");
+            Asks("survey_the_second_look_is_asked_once", ages, 4.0, SurveyLeg.None, null);
+            var ages2 = Make(900, "a", 50, 139, 800, "b", 55, 200, 800);
+            ages2.Pick(true, early);
+            ages2.Put(Tp(), 880, Careful, 3.9);
+            ages2.Put(Here("b"), 110, Careful, 3.9);
+            ages2.Pick(true, early);
+            ages2.Put(Here("a"), 139, Careful, 4.0);
+            T.Check("pick_taken_together_the_other_chest_wins", ages2.Pick(true, early).id == "b");
+            // The other way round: the chest it is on was measured just now, the challenger long ago.
+            var ages3 = Make(900, "a", 50, 200, 800, "b", 55, 110, 800);
+            T.Check("pick_ages3_starts_on_b", ages3.Pick(true, early).id == "b");
+            ages3.Put(Here("a"), 60, Careful, 0.5);
+            ages3.Put(Tp(), 880, Careful, 3.0);
+            ages3.Put(Here("b"), 90, Careful, 3.0);
+            T.Check("pick_an_old_reading_does_not_beat_a_fresh_one", ages3.Pick(true, early).id == "b");
+            Asks("survey_asks_for_the_old_reading_again", ages3, 3.0, SurveyLeg.HereToChest, "a");
+            ages3.Put(Here("a"), 95, Careful, 3.25);
+            T.Check("pick_and_then_stays_where_it_is", ages3.Pick(true, early).id == "b");
+
+            // "No path" for a chest with a path is a reading taken in the air, over a gap or in a jump that
+            // lasts longer than one look. It changes nothing until it has lasted HoldS; meanwhile the chest is
+            // asked again every MissEveryS, not every look: a search that finds nothing walks the whole graph.
+            const double lost = 1 + ChestSurvey.HoldS;
+            var miss = Make(900, "a", 80, 120, 800);
+            miss.Pick(true, early);
+            miss.Put(Tp(), 900, Careful, 1);
+            miss.Put(Here("a"), Inf, Careful, 1);
+            T.Check("pick_one_missed_reading_keeps_the_chest", miss.Pick(true, early).id == "a" && miss.Pick(true, early).dist == 120);
+            Asks("survey_a_missed_reading_is_not_asked_again_the_next_look", miss, 1.25, SurveyLeg.None, null);
+            Asks("survey_a_missed_reading_is_asked_again_soon", miss, 1 + ChestSurvey.MissEveryS, SurveyLeg.HereToChest, "a");
+            miss.Put(Here("a"), Inf, Careful, 1 + ChestSurvey.MissEveryS);
+            miss.Put(Here("a"), Inf, Careful, lost - 0.25);
+            T.Check("pick_misses_during_a_jump_keep_the_chest", miss.Pick(true, early).id == "a" && miss.Pick(true, early).dist == 120);
+            miss.Put(Here("a"), Inf, Careful, lost);
+            T.Check("pick_no_path_that_lasts_drops_it", miss.Pick(true, early).id == null);
+            Asks("survey_a_chest_without_a_path_is_not_asked_every_four_seconds", miss, lost + ChestSurvey.FreshS, SurveyLeg.HereToTeleporter, null);
+            miss.Put(Tp(), 900, Careful, lost + ChestSurvey.FreshS);
+            Asks("survey_a_chest_without_a_path_waits_for_the_retry_time", miss, lost + ChestSurvey.FreshS, SurveyLeg.None, null);
+            miss.Put(Tp(), 900, Careful, lost + ChestSurvey.RetryS);
+            Asks("survey_a_chest_without_a_path_is_tried_again_later", miss, lost + ChestSurvey.RetryS, SurveyLeg.HereToChest, "a");
+            miss.Put(Here("a"), 130, Careful, lost + ChestSurvey.RetryS);
+            miss.Put(Here("a"), Inf, Careful, lost + ChestSurvey.RetryS + 0.25);
+            T.Check("pick_a_good_reading_starts_the_hold_over", miss.Pick(true, early).id == "a");
+            // A good reading in between ends the hold: the next miss starts a new one.
+            var miss2 = Make(900, "a", 80, 120, 800);
+            miss2.Pick(true, early);
+            miss2.Put(Here("a"), Inf, Careful, 1);
+            miss2.Put(Here("a"), 118, Careful, 1.5);
+            miss2.Put(Here("a"), Inf, Careful, lost + 0.5);
+            T.Check("pick_a_miss_long_after_an_earlier_one_is_a_new_miss", miss2.Pick(true, early).id == "a");
+
+            // The way from a chest to the teleporter is measured once, unless that reading was no path or a
+            // straight line taken while nothing could measure: those are tried again after RetryS.
+            var again = new ChestSurvey();
+            again.Begin(true);
+            again.Offer("a", 40);
+            again.Put(Tp(), 500, Careful, 0);
+            again.Put(Here("a"), 60, Careful, 0);
+            again.Put(ToTp("a"), Inf, Careful, 0);
+            Asks("survey_no_way_to_the_teleporter_is_not_asked_again_at_once", again, 0.25, SurveyLeg.None, null);
+            again.Put(Tp(), 500, Careful, ChestSurvey.RetryS);
+            again.Put(Here("a"), 60, Careful, ChestSurvey.RetryS);
+            Asks("survey_no_way_to_the_teleporter_is_tried_again_later", again, ChestSurvey.RetryS, SurveyLeg.ChestToTeleporter, "a");
+            again.Put(ToTp("a"), 440, Line, ChestSurvey.RetryS);
+            again.Put(Tp(), 500, Careful, 2 * ChestSurvey.RetryS);
+            again.Put(Here("a"), 60, Careful, 2 * ChestSurvey.RetryS);
+            Asks("survey_a_straight_line_to_the_teleporter_is_tried_again_later", again, 2 * ChestSurvey.RetryS, SurveyLeg.ChestToTeleporter, "a");
+            again.Put(ToTp("a"), 470, Careful, 2 * ChestSurvey.RetryS);
+            again.Put(Tp(), 500, Careful, 3 * ChestSurvey.RetryS);
+            again.Put(Here("a"), 60, Careful, 3 * ChestSurvey.RetryS);
+            Asks("survey_a_measured_way_to_the_teleporter_is_final", again, 3 * ChestSurvey.RetryS, SurveyLeg.None, null);
+
+            // A teleporter that shows up after the chests were measured still gets its legs.
+            var lateTp = new ChestSurvey();
+            lateTp.Begin(false);
+            lateTp.Offer("a", 40);
+            lateTp.Put(Here("a"), 60, Careful, 0);
+            lateTp.Begin(true);
+            lateTp.Offer("a", 40);
+            Asks("survey_a_teleporter_that_shows_up_is_measured", lateTp, 0.25, SurveyLeg.ChestToTeleporter, "a");
+
+            // The detour is made of readings from one moment. The way to the chest is only measured next to
+            // a reading of the way to the teleporter that is at most PairS old, and that pair makes the detour;
+            // a later reading of the way to the teleporter alone doesn't change it.
+            var pair = Make(500, "a", 120, 150, 400);
+            Asks("survey_before_a_chest_reading_the_teleporter_reading_is_renewed", pair, ChestSurvey.FreshS, SurveyLeg.HereToTeleporter, null);
+            pair.Put(Tp(), 440, Careful, ChestSurvey.FreshS);
+            got = pair.Pick(true, mid);
+            T.Check("pick_the_detour_keeps_the_pair_it_was_measured_with", got.id == "a" && System.Math.Abs(got.detour - 50) < 1e-9, "got " + got.id + " " + got.detour);
+            pair.Put(Here("a"), 90, Careful, ChestSurvey.FreshS);
+            got = pair.Pick(true, mid);
+            T.Check("pick_a_new_pair_makes_a_new_detour", System.Math.Abs(got.detour - 50) < 1e-9 && got.dist == 90, "got " + got.detour);
+            var lone = Make(500, "a", 120, 150, 400);
+            lone.Put(Here("a"), 90, Careful, ChestSurvey.PairS + 1);
+            T.Check("pick_a_chest_reading_without_its_pair_has_no_detour", lone.Pick(true, early).detour == 0);
+            var s2 = Make(500, "a", 120, 150, 400);
+            Asks("survey_a_chest_reading_waits_for_a_fresh_teleporter_reading", s2, ChestSurvey.PairS, SurveyLeg.None, null);
+            s2.Offer("b", 30);
+            Asks("survey_a_new_chest_asks_for_the_teleporter_reading_first", s2, ChestSurvey.PairS, SurveyLeg.HereToTeleporter, null);
+
+            // A reading for a chest that was never offered is ignored, not a crash.
+            var odd = new ChestSurvey();
+            odd.Begin(true);
+            odd.Put(Here("ghost"), 10, Careful, 0);
+            odd.Put(ToTp("ghost"), 10, Careful, 0);
+            odd.Put(new SurveyAsk { leg = SurveyLeg.None }, 10, Careful, 0);
+            odd.Offer(null, 5);
+            T.Check("survey_ignores_readings_for_unknown_chests", odd.Pick(true, early).id == null);
+        }
+    }
+}
