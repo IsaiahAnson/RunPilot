@@ -106,7 +106,10 @@ def _log(args, vr):
         if not pool:
             return _no_data(name, expect, "no startup log records were read")
     elif args.get("after"):
-        mark = _marker(vr, args["after"])
+        try:
+            mark = _marker(vr, args["after"])
+        except _NoData as e:                    # under the check's own name: the A/B table joins rows by name
+            return _no_data(name, expect, str(e))
         pool = [r for r in vr.get("logs") or [] if isinstance(r.get("t"), (int, float)) and r["t"] >= mark["t"]]
     else:
         pool = list(vr.get("startup_logs") or []) + list(vr.get("logs") or [])
@@ -151,7 +154,10 @@ def _event(args, vr):
         name += " within %s s" % args["within_s"]
     expect = "%s such events" % _bounds_text(lo, hi)
     events = [e for e in vr.get("events") or [] if e.get("kind") == kind]
-    start = _marker(vr, args["after"])["t"] if args.get("after") else None
+    try:
+        start = _marker(vr, args["after"])["t"] if args.get("after") else None
+    except _NoData as e:
+        return _no_data(name, expect, str(e))
     if start is not None:
         events = [e for e in events if isinstance(e.get("t"), (int, float)) and e["t"] >= start]
     if args.get("within_s") is not None:
@@ -198,7 +204,10 @@ def _series(args, vr):
               "constant": "every member stays within 1% of its baseline"}.get(want, "a known expectation")
     if want not in SERIES_EXPECT:
         return Row(name, "FAIL", expect, ["unknown expect %r; it is one of %s" % (want, ", ".join(SERIES_EXPECT))])
-    start = _marker(vr, args["after"])["t"] if args.get("after") else None
+    try:
+        start = _marker(vr, args["after"])["t"] if args.get("after") else None
+    except _NoData as e:
+        return _no_data(name, expect, str(e))
     members = _points(vr, target, fld)
     if start is not None:
         members = {m: [p for p in pts if p[0] >= start] for m, pts in members.items()}
@@ -325,6 +334,14 @@ def _single_player(args, vr):
     return Row(name, "PASS", expect, ["run.start made a single-player run; the game ended: %s" % reason])
 
 
+def _at(rec):
+    """When a record happened, as evidence reads it: a wall time in 12-hour form, or the game time as t=."""
+    from . import report
+    if rec.get("wall") is not None:
+        return report.clock(rec["wall"]) or "an unknown time"
+    return "t=%s" % rec.get("t")
+
+
 def _pc_untouched(args, vr):
     name, expect = "didn't take your PC", "no stolen focus and no clipped cursor"
     stop = vr.get("stop")
@@ -333,8 +350,8 @@ def _pc_untouched(args, vr):
     seen = [e for e in vr.get("events") or [] if e.get("kind") in PC_KINDS]
     seen += [f for f in stop.get("focus") or [] if isinstance(f, dict) and f.get("kind") in PC_KINDS]
     if seen:
-        return Row(name, "FAIL", expect, ["%s at %s" % (e.get("kind"), e.get("wall") or e.get("t"))
-                                          for e in seen[:EVIDENCE_MAX]], {"count": len(seen)})
+        return Row(name, "FAIL", expect, ["%s at %s" % (e.get("kind"), _at(e)) for e in seen[:EVIDENCE_MAX]],
+                   {"count": len(seen)})
     return Row(name, "PASS", expect, ["the watcher saw no stolen focus and no clipped cursor"])
 
 
