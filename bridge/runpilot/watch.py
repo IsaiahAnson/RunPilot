@@ -223,8 +223,15 @@ class Watcher:
             self.log("game_seen", {"pid": rec.pid, "kind": rec.kind})
         if any(r.kind == "his" for r in fresh) and not self.quiet:
             raise launcher.LaunchError("your own game started")
-        for rec in fresh:
-            self._place(rec)
+        failed = None
+        for rec in fresh:                     # each on its own: one that fails must not leave the rest unplaced,
+            try:                              # because none of them is ever "fresh" again
+                self._place(rec)
+            except Exception as e:
+                self.log("place_failed", {"pid": rec.pid, "kind": rec.kind, "why": "%s: %s" % (type(e).__name__, e)})
+                failed = failed or e
+        if failed is not None:
+            raise failed
         if self.game is not None and not self.quiet:
             if any(r is not self.game and r.kind != "his" and not r.ended and not r.lab_kill
                    for r in self.seen.values()):

@@ -55,6 +55,24 @@ class WatcherTests(HostTestCase):
             self.watcher().tick()
         self.assertIn("another launcher raced", str(cm.exception))
 
+    def test_one_failing_process_does_not_leave_the_others_of_its_tick_unplaced(self):
+        self.add_game(10, [])                                # a stray game, listed first: placing it will fail
+        self.add_game(11, self.ours_args(self.run_dir))
+        w = self.watcher()
+        place = w._place
+
+        def failing(rec):
+            if rec.pid == 10:
+                raise RuntimeError("boom")
+            place(rec)
+        w._place = failing
+        with self.assertRaises(RuntimeError):
+            w.tick()
+        self.assertIsNotNone(w.game, "the run's own game was left unplaced")
+        self.assertEqual(w.game.pid, 11)
+        failed = [r["data"] for r in self.watch_log(self.run_dir) if r["kind"] == "place_failed"]
+        self.assertEqual(failed, [{"pid": 10, "kind": "foreign", "why": "RuntimeError: boom"}])
+
     def test_watch_leaves_tmm_game_alone(self):             # Review Focus 3
         tmm = self.P.tmm_profiles / "Default" / "BepInEx" / "core" / "BepInEx.Preloader.dll"
         self.add_game(12, ["--doorstop-enable", "true", "--doorstop-target", str(tmm)])
