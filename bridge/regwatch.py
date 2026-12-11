@@ -15,7 +15,7 @@ Exit codes: 0 done; 1 refused or failed, with the reason in the result file; 2 b
 Each result file is written last and atomically, so a result file that exists is complete.
 
 Values are stored as {type, data}: dword and qword as numbers, sz as text, every other type as the hex of its
-raw bytes.
+raw bytes. An sz that isn't exactly its text plus one terminator is stored as {"hex": <its raw bytes>}.
 """
 
 import ctypes
@@ -109,8 +109,12 @@ def _encode_value(code, raw):
         return {"type": kind, "data": int.from_bytes(raw, "little")}
     if code == winreg.REG_QWORD and len(raw) == 8:
         return {"type": kind, "data": int.from_bytes(raw, "little")}
-    if code == winreg.REG_SZ and len(raw) % 2 == 0:
-        return {"type": kind, "data": raw.decode("utf-16-le", "surrogatepass").split("\0", 1)[0]}
+    if code == winreg.REG_SZ:
+        if len(raw) % 2 == 0:
+            text = raw.decode("utf-16-le", "surrogatepass").split("\0", 1)[0]
+            if (text + "\0").encode("utf-16-le", "surrogatepass") == raw:
+                return {"type": kind, "data": text}
+        return {"type": kind, "data": {"hex": raw.hex()}}     # odd length, no terminator, or text after it
     return {"type": kind, "data": raw.hex()}
 
 
@@ -128,8 +132,12 @@ def _decode_value(value):
         return code, data.to_bytes(4, "little")
     if code == winreg.REG_QWORD and isinstance(data, int):
         return code, data.to_bytes(8, "little")
-    if code == winreg.REG_SZ and isinstance(data, str):
-        return code, (data + "\0").encode("utf-16-le", "surrogatepass")
+    if code == winreg.REG_SZ:
+        if isinstance(data, str):
+            return code, (data + "\0").encode("utf-16-le", "surrogatepass")
+        if isinstance(data, dict) and set(data) == {"hex"} and isinstance(data["hex"], str):
+            return code, bytes.fromhex(data["hex"])
+        raise ValueError("bad registry data")
     return code, bytes.fromhex(data)
 
 
