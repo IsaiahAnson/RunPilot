@@ -615,6 +615,38 @@ class ToggleTests(ProfilesTestCase):
             profiles.toggle(self.P, "nothing", "plugins/IHarbHD-DebugToolkit", False)
 
 
+class HelpExampleTests(ProfilesTestCase):
+    """Every example the profile help shows runs as written."""
+
+    def help_text(self):
+        from runpilot import cli
+        sub = next(a for a in cli._parser()._actions if getattr(a, "choices", None) and "profile" in a.choices)
+        return cli, "".join(sub.choices["profile"].format_help().split())     # argparse wraps at hyphens
+
+    def test_the_toggle_example_toggles(self):
+        cli, text = self.help_text()
+        self.assertIn(cli.TOGGLE_EXAMPLE, text)
+        self.assertNotIn("BepInEx/", text)
+        self.create()
+        result = profiles.toggle(self.P, "scepter", cli.TOGGLE_EXAMPLE, False)
+        self.assertEqual(result["state"], "off")
+
+    def test_the_sideload_example_installs(self):
+        cli, text = self.help_text()
+        self.assertIn(cli.SIDELOAD_EXAMPLE, text)
+        self.assertNotIn("#", text)
+        src_text, dest, md5 = cli.SIDELOAD_EXAMPLE.split("|")
+        self.assertEqual(md5, "<md5>")
+        self.assertTrue(src_text.startswith("C:/Users/you/Projects/"), src_text)
+        src = self.patch_file(*src_text[len("C:/Users/you/"):].split("/"))
+        spec = "%s|%s|%s" % (src, dest, hashlib.md5(PATCH).hexdigest().upper())
+        load = cli.parse_sideload(spec)
+        marker = self.create(sideloads=[load])
+        self.assertEqual(marker["sideloads"][0]["dest"], dest + "/" + src.name)
+        for bad in ("a|b", "a||c", "src=dest#md5"):
+            self.assertIsNone(cli.parse_sideload(bad), bad)
+
+
 class VerifyTests(ProfilesTestCase):
     def test_verify_detects_changed_dll_and_source_drift(self):
         self.create()

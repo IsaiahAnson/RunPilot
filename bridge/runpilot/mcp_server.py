@@ -532,7 +532,7 @@ def build(server):
     def profile_create(name: str, source: str = "Default", kind: str = "minimal", packages: Optional[list[str]] = None,
                        sideloads: Optional[list[str]] = None, replace: bool = False, wait_s: float = 60) -> CallToolResult:
         """Build a minimal or mirror lab profile from a mod-manager profile. packages are package folder names;
-        each sideload is 'src|dest under the profile|md5'."""
+        each sideload is 'src|package folder under the profile's BepInEx|md5'."""
         return server.profile_create(name, source, kind, packages, sideloads, replace, wait_s)
 
     @tool
