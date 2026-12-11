@@ -145,9 +145,12 @@ def attached_to(cmdline):
 class Seen:
     """A RoR2 process, opened by handle when first seen."""
 
-    def __init__(self, pid, handle, kind, expect):
+    def __init__(self, pid, handle, kind, expect, clock):
         self.pid, self.handle, self.kind, self.expect = pid, handle, kind, expect
-        self.start = _unix(expect.created)
+        self.start = _unix(expect.created)            # wall time, for comparing with file times only
+        # The same moment on the monotonic clock, worked out once: every deadline counts from here, so a
+        # wall-clock step (a time sync, DST) can't shorten or stretch one.
+        self.start_mono = clock.monotonic() - max(0.0, clock.time() - self.start)
         self.ended = False
         self.by_us = False
         self.lab_kill = False
@@ -198,7 +201,8 @@ class Watcher:
         self._windows = []
         if own_handle is not None:
             kind = classify(own_handle.cmdline(), run_id, paths)
-            rec = Seen(own_handle.pid, own_handle, kind, own_handle.expect(run_id=run_id if kind == "ours" else None))
+            rec = Seen(own_handle.pid, own_handle, kind,
+                       own_handle.expect(run_id=run_id if kind == "ours" else None), self.clock)
             self.seen[rec.pid] = rec
             self.game = rec
 
@@ -252,7 +256,7 @@ class Watcher:
         except procs.ProcError:
             handle.close()
             return None                       # mid-exit or unreadable: the next tick looks again
-        rec = Seen(pid, handle, kind, expect)
+        rec = Seen(pid, handle, kind, expect, self.clock)
         self.seen[pid] = rec
         return rec
 
@@ -291,9 +295,9 @@ class Watcher:
                 self.log("game_exited", {"pid": rec.pid, "kind": rec.kind, "code": code})
 
     def _lab_kills(self):
-        now = self.clock.time()
+        now = self.clock.monotonic()
         for rec in list(self.seen.values()):
-            if rec.lab_kill and not rec.ended and now >= rec.start + self.kill_after_s:
+            if rec.lab_kill and not rec.ended and now >= rec.start_mono + self.kill_after_s:
                 self._end(rec, "the guard deadline passed")
 
     def _end(self, rec, why):
@@ -690,14 +694,14 @@ class Run:
             self.hookgen_seen = True
             hookgen = "Done." not in text.split("Starting HookGenerator", 1)[1]
             if not hookgen and self.hookgen_done is None:
-                self.hookgen_done = self.clock.time()
+                self.hookgen_done = self.clock.monotonic()
         # After HookGenerator's Done. the guard still has to patch and finish, so it gets the base deadline
         # again from the moment Done. was seen; falling back to 30 s from the process start would end every
         # first boot of a new profile (M2 review).
         if hookgen:
             limit = launcher.HOOKGEN_LIMIT_S
         elif self.hookgen_done is not None:
-            limit = max(launcher.GUARD_DEADLINE_S, self.hookgen_done - game.start + launcher.GUARD_DEADLINE_S)
+            limit = max(launcher.GUARD_DEADLINE_S, self.hookgen_done - game.start_mono + launcher.GUARD_DEADLINE_S)
         else:
             limit = launcher.GUARD_DEADLINE_S
         w.kill_after_s = limit
@@ -706,10 +710,10 @@ class Run:
         guard = self._read("guard.json")
         names_game = isinstance(guard, dict) and guard.get("pid") == game.pid
         if names_game and guard.get("finished") is True:
-            self.log("guard_ok", {"seconds": round(self.clock.time() - game.start, 1)})
+            self.log("guard_ok", {"seconds": round(self.clock.monotonic() - game.start_mono, 1)})
             self.phase = "hello"
             return
-        if self.clock.time() - game.start >= limit:
+        if self.clock.monotonic() - game.start_mono >= limit:
             what = "the guard didn't finish" if names_game else "the guard didn't run"
             raise launcher.LaunchError("%s; %s" % (what, "BepInEx started from the lab profile" if started
                                                    else "BepInEx didn't start"))
@@ -735,7 +739,7 @@ class Run:
             self.hookgen_seen = _mtime(log) >= w.game.start - 1.0 and "Starting HookGenerator" in _read_text(log)
         slow = self.mmhook_was_empty is not False or self.hookgen_seen
         limit = launcher.HELLO_NO_MMHOOK_S if slow else launcher.HELLO_DEADLINE_S
-        if self.clock.time() - w.game.start >= limit:
+        if self.clock.monotonic() - w.game.start_mono >= limit:
             raise launcher.LaunchError("the game didn't say hello within %d s" % limit)
 
     def _running(self):

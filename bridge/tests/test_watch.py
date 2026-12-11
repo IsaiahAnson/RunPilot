@@ -118,6 +118,26 @@ class WatcherTests(HostTestCase):
         w.tick()
         self.assertEqual(self.fake.terminated, [13])
 
+    def test_a_watcher_given_its_game_counts_its_deadline_from_the_process_start(self):
+        self.add_game(13, self.lab_args())
+        self.clock.advance(4)                                # the game is 4 s old when the watcher gets it
+        handle = watch.procs.open_process(13)
+        w = watch.Watcher(self.P, self.run_id, expect="lab", clock=self.clock, own_handle=handle)
+        self.assertEqual(w.game.pid, 13)
+        self.assertAlmostEqual(self.clock.monotonic() - w.game.start_mono, 4, delta=0.5)
+
+    def test_the_lab_kill_deadline_ignores_a_wall_clock_step(self):
+        self.add_game(13, self.lab_args())
+        w = self.watcher(expect="lab")
+        w.tick()
+        self.clock.now += 3600                               # a time sync moves the wall clock on an hour
+        w.tick()
+        self.assertEqual(self.fake.terminated, [], "a clock step ended the game early")
+        self.clock.now -= 7200                               # and back two
+        self.clock.advance(launcher.GUARD_DEADLINE_S + 0.5)
+        w.tick()
+        self.assertEqual(self.fake.terminated, [13])
+
     def game_in_front(self, hwnd=0x1234, booted=True):
         self.add_game(10, self.ours_args(self.run_dir))
         w = self.watcher()
@@ -331,6 +351,34 @@ class RunTests(HostTestCase):
         with self.assertRaises(launcher.LaunchError) as cm:
             self.launch()
         self.assertIn("the guard didn't finish", str(cm.exception))
+
+    def step_wall_clock_back(self, after_s=5.0, by_s=3600.0):
+        """Moves the wall clock back once, after_s into the launch, as a time sync would."""
+        at = self.clock.monotonic() + after_s
+
+        def step():
+            if self.clock.monotonic() >= at:
+                self.clock.remove(step)
+                self.clock.now -= by_s
+        self.clock.add(step)
+
+    def test_the_guard_deadline_ignores_a_wall_clock_step(self):
+        self.script.guard_at = None
+        self.step_wall_clock_back()
+        start = self.clock.monotonic()
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the guard didn't run", str(cm.exception))
+        self.assertLess(self.clock.monotonic() - start, launcher.GUARD_DEADLINE_S + 60)
+
+    def test_the_hello_deadline_ignores_a_wall_clock_step(self):
+        self.script.hello_at = None
+        self.step_wall_clock_back()
+        start = self.clock.monotonic()
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the game didn't say hello within", str(cm.exception))
+        self.assertLess(self.clock.monotonic() - start, launcher.HELLO_NO_MMHOOK_S + 60)
 
     HOOKGEN_DONE = "[Info] Starting HookGenerator\r\n[Info] Done.\r\n"
 
