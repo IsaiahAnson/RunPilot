@@ -482,7 +482,13 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
             before_start(run_dir)
         if _games_running():
             raise LaunchError("Risk of Rain 2 is already running")
-        procs.wmi_create(game_argv(paths, profile, run_dir, runpilot), str(paths.steam_dir), hidden=False)
+        try:
+            procs.wmi_create(game_argv(paths, profile, run_dir, runpilot), str(paths.steam_dir), hidden=False)
+        except procs.ProcError as e:
+            # WMI says the start failed, but Steam may have the command all the same. The run is treated as
+            # started: the watcher's work is done here, which ends a game that did start, leaves a stop
+            # record and holds the lab through the quiet period before the lock goes.
+            _watch_in_process(paths, run_dir, lock, "Steam didn't start the game: %s" % e)
     except BaseException as e:
         lock.release()
         if isinstance(e, (procs.ProcError, baseline.BaselineError, lab.LabError, config.UnsafePathError)):

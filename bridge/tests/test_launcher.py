@@ -155,6 +155,37 @@ class LaunchTests(HostTestCase):
         self.assertIsNone(lab.lock_info(self.P))          # held through the quiet period in-process, then released
 
 
+    def fail_the_steam_start(self, game_starts):
+        base = self.fake.on_create
+
+        def on_create(argv, cwd, hidden):
+            if os.path.normcase(argv[0]) == os.path.normcase(str(self.P.steam_exe)):
+                if game_starts:
+                    base(argv, cwd, hidden)              # Steam got the command although WMI says it failed
+                raise procs.ProcError("Win32_Process.Create returned 8 (unknown failure)")
+            return base(argv, cwd, hidden)
+        self.fake.on_create = on_create
+
+    def test_a_start_failure_leaves_a_stop_record_and_a_failure_line(self):
+        self.fail_the_steam_start(game_starts=False)
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("Win32_Process.Create returned 8", str(cm.exception))
+        stop = jsonio.read(self.run_dirs()[-1] / "stop.json")
+        self.assertIn("Win32_Process.Create returned 8", stop["failure"])
+        self.assertEqual(self.fake.terminated, [])
+        self.assertIsNone(lab.lock_info(self.P))
+
+    def test_a_start_failure_that_still_started_a_game_ends_it(self):
+        self.fail_the_steam_start(game_starts=True)
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("Win32_Process.Create returned 8", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
+        self.assertIsInstance(jsonio.read(self.run_dirs()[-1] / "stop.json"), dict)
+        self.assertIsNone(lab.lock_info(self.P))
+
+
 class PreflightTests(HostTestCase):
     def test_ready(self):
         self.assertEqual(launcher.preflight(self.P, "smoke"), [])
