@@ -16,6 +16,8 @@ namespace RunPilot
     {
         const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f;
         const double TargetPatienceS = 30;
+        /// <summary>Saving up, it stands this close to the chest: near enough to buy at once, with room to fight.</summary>
+        const double SaveUpWithinM = 4;
         const float TapEveryS = 1f, ProgressEveryS = 2f, ArrivedNoUseS = 4f, WhereEveryS = 10f;
         static readonly HashSet<string> Counted = new HashSet<string>(StringComparer.Ordinal) { "purchase", "item.pickup", "character.death" };
 
@@ -24,7 +26,9 @@ namespace RunPilot
         {
             public WorldView View;
             public HurtBox Enemy;
-            public SceneTargets.Found Chest, Pickup;
+            public SceneTargets.Found Chest, Pickup, SaveChest;
+            public readonly List<SceneTargets.Found> Short = new List<SceneTargets.Found>();
+            public readonly List<double> ShortCosts = new List<double>(), ShortDists = new List<double>();
             public TeleporterInteraction Teleporter;
             public float NextSense, NextLoot;
             public List<SceneTargets.Found> Loot = new List<SceneTargets.Found>();
@@ -45,6 +49,7 @@ namespace RunPilot
             var skip = new SkipList();
             var patience = new Patience(TargetPatienceS);
             var tpProgress = new RouteProgress(TargetPatienceS);
+            var errand = new ChestErrand();
             var sight = new Sight();
             object aimed = null;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
@@ -66,7 +71,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind);
-                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); }
+                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -85,7 +90,9 @@ namespace RunPilot
                         Sense(body, sight, skip, now);
                     }
                     sight.View.stageSeconds = StageSeconds(now - stageBegan);
-                    sight.View.looting = run.Goal == Goal.Loot;
+                    errand.Note(run.Goal);
+                    sight.View.looting = errand.Looting;
+                    sight.View.saving = errand.Saving;
                     var goal = AutopilotPolicy.Choose(sight.View);
                     if (run.SetGoal(goal, now))
                     {
@@ -126,6 +133,14 @@ namespace RunPilot
                         case Goal.Loot:
                             use = sight.Chest;
                             break;
+                        case Goal.SaveUp:           // waits by the chest it can't pay for yet; what it fights there pays
+                            if (sight.SaveChest != null && sight.SaveChest.Object)
+                            {
+                                walkTo = sight.SaveChest.Object.transform.position;
+                                within = SaveUpWithinM;
+                                usingId = sight.SaveChest.Info.Id;
+                            }
+                            break;
                         case Goal.GoToTeleporter:       // walks there aiming at it, and taps as soon as it is in reach
                         case Goal.StartTeleporter:
                         case Goal.Leave:
@@ -164,7 +179,8 @@ namespace RunPilot
                     }
 
                     // A new chest or item starts with a clean slate, even under the same goal.
-                    string target = use != null ? use.Info.Id : goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id : null;
+                    string target = use != null ? use.Info.Id : goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id
+                        : goal == Goal.SaveUp && sight.SaveChest != null ? sight.SaveChest.Info.Id : null;
                     if (target != lastTarget)
                     {
                         lastTarget = target;
@@ -372,7 +388,11 @@ namespace RunPilot
         {
             var v = new WorldView();
             s.Enemy = null;
-            s.Chest = s.Pickup = null;
+            var savingFor = s.SaveChest != null ? s.SaveChest.Object : null;
+            s.Chest = s.Pickup = s.SaveChest = null;
+            s.Short.Clear();
+            s.ShortCosts.Clear();
+            s.ShortDists.Clear();
             s.Teleporter = TeleporterInteraction.instance;
             if (body == null || body.healthComponent == null || !body.healthComponent.alive)
             {
@@ -382,6 +402,7 @@ namespace RunPilot
             }
             v.hpFrac = body.healthComponent.combinedHealthFraction;
             v.money = body.master != null ? body.master.money : 0;
+            v.level = body.level;
 
             var search = new BullseyeSearch
             {
@@ -425,9 +446,25 @@ namespace RunPilot
                 else if (f.Info.Kind == "purchase" && f.Info.Paid && f.Info.Name.IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     var p = f.Object.GetComponent<PurchaseInteraction>();
-                    if (p == null || !p.available || p.cost > v.money) continue;
+                    if (p == null || !p.available) continue;
+                    if (p.cost > v.money)
+                    {
+                        s.Short.Add(f);
+                        s.ShortCosts.Add(p.cost);
+                        s.ShortDists.Add(d);
+                        continue;
+                    }
                     if (s.Chest == null || d < v.affordableChestDist) { s.Chest = f; v.affordableChestDist = Math.Max(d, 0.01); }
                 }
+            }
+
+            int current = -1;
+            if (savingFor) for (int i = 0; i < s.Short.Count; i++) if (s.Short[i].Object == savingFor) { current = i; break; }
+            int save = SaveUpChest.Pick(s.ShortCosts, s.ShortDists, v.money, current);
+            if (save >= 0)
+            {
+                s.SaveChest = s.Short[save];
+                v.saveUpChestDist = Math.Max(s.ShortDists[save], 0.01);
             }
 
             var tp = s.Teleporter;

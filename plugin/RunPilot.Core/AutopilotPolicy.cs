@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace RunPilot.Core
 {
     /// <summary>What the autopilot is doing, in the design's priority order (section 9.10). Wait sends no input.</summary>
-    public enum Goal { Wait, Retreat, Fight, Pickup, Loot, GoToTeleporter, StartTeleporter, HoldZone, Leave, Wander }
+    public enum Goal { Wait, Retreat, Fight, Pickup, Loot, SaveUp, GoToTeleporter, StartTeleporter, HoldZone, Leave, Wander }
 
     public enum TpState { Unknown, Idle, Charging, Charged, Finished }
 
@@ -18,10 +18,16 @@ namespace RunPilot.Core
         public TpState tpState;
         public bool inZone;
         public double money;
+        /// <summary>The character's level, 1 at the start of a run.</summary>
+        public double level;
         /// <summary>Game seconds since this stage started.</summary>
         public double stageSeconds;
         /// <summary>The goal it is on now is Loot.</summary>
         public bool looting;
+        /// <summary>How far the closed chest is that it would buy next and can't pay for yet (SaveUpChest.Pick).</summary>
+        public double saveUpChestDist;
+        /// <summary>The goal it is on now is SaveUp.</summary>
+        public bool saving;
     }
 
     public static class AutopilotPolicy
@@ -48,6 +54,14 @@ namespace RunPilot.Core
         /// reached the first boss 73 s in with one item and died (rounds 13 and 15).</summary>
         public const double FreeLootS = 120;
 
+        /// <summary>Below ReadyLevel, and for the first ReadyS of a stage at most, it doesn't start the teleporter
+        /// while a chest it would buy is still closed for want of money: it waits by the chest and fights what
+        /// comes. Seven rounds started the stage 1 boss by 83 s, at level 1 with one chest bought: the fight took
+        /// 31 to 36 s and cost 115 to 189 of 110 health, and three died. The 14 rounds that started it after 136 s
+        /// (level 2 or 3, three chests) fought 13 to 26 s and kept at least 49% (issue 44). Without the level
+        /// it also waited on stage 2, at level 4 or 5, and that stage took twice as long (rounds 33 and 34).</summary>
+        public const double ReadyS = 150, ReadyLevel = 3;
+
         public static Goal Choose(in WorldView v)
         {
             if (v.noBody) return Goal.Wait;
@@ -59,15 +73,71 @@ namespace RunPilot.Core
             if (v.pickupDist > 0) return Goal.Pickup;
             if (v.tpState == TpState.Charged) return Goal.Leave;
             bool teleporterWaits = v.tpState == TpState.Idle && v.tpDist > 0;
-            if (v.affordableChestDist > 0)
-            {
-                bool near = v.affordableChestDist <= (v.looting ? KeepLootM : NearLootM);
-                bool early = v.stageSeconds < FreeLootS;
-                bool onTheWay = v.stageSeconds < LootBudgetS && v.affordableChestDist <= v.tpDist + DetourM + (v.looting ? KeepDetourM : 0);
-                if (!teleporterWaits || near || early || onTheWay) return Goal.Loot;
-            }
-            if (v.tpState == TpState.Idle && v.tpDist > 0) return v.tpDist <= StartRangeM ? Goal.StartTeleporter : Goal.GoToTeleporter;
+            if (v.affordableChestDist > 0 && (!teleporterWaits || WorthTheWalk(v, v.affordableChestDist, v.looting))) return Goal.Loot;
+            // Not ready for the boss yet: the money for the next chest comes from what it fights by that chest.
+            if (teleporterWaits && v.saveUpChestDist > 0 && v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalk(v, v.saveUpChestDist, v.saving)) return Goal.SaveUp;
+            if (teleporterWaits) return v.tpDist <= StartRangeM ? Goal.StartTeleporter : Goal.GoToTeleporter;
             return Goal.Wander;
+        }
+
+        /// <summary>With an idle teleporter to go to, is a chest this far off still worth walking to? onIt: it is
+        /// already on its way there, which keeps it a little past each line so the goal doesn't flip.</summary>
+        static bool WorthTheWalk(in WorldView v, double chestDist, bool onIt)
+        {
+            bool near = chestDist <= (onIt ? KeepLootM : NearLootM);
+            bool early = v.stageSeconds < FreeLootS;
+            bool onTheWay = v.stageSeconds < LootBudgetS && chestDist <= v.tpDist + DetourM + (onIt ? KeepDetourM : 0);
+            return near || early || onTheWay;
+        }
+    }
+
+    /// <summary>Which chest errand the autopilot is on: looting or saving up. A fight, a retreat or an item on the
+    /// way interrupts the errand without ending it, so WorldView.looting and saving, which keep a chest a little
+    /// past each line, survive the interruption. Saving up is interrupted by a fight almost by design.</summary>
+    public sealed class ChestErrand
+    {
+        public bool Looting { get; private set; }
+        public bool Saving { get; private set; }
+
+        /// <summary>Tell it the goal of every tick.</summary>
+        public void Note(Goal goal)
+        {
+            if (goal == Goal.Fight || goal == Goal.Retreat || goal == Goal.Pickup) return;
+            Looting = goal == Goal.Loot;
+            Saving = goal == Goal.SaveUp;
+        }
+
+        public void Reset() { Looting = Saving = false; }
+    }
+
+    /// <summary>Which closed chest the autopilot saves up for (issue 44): of the ones it can't pay for yet, the
+    /// nearest that costs at most a quarter more than the cheapest. A large chest next to it is not worth
+    /// twice the wait.</summary>
+    public static class SaveUpChest
+    {
+        public const double DearerBy = 1.25;
+
+        /// <summary>The chest it is already saving up for is kept until another is this much nearer: the distance
+        /// is a straight line read four times a second, and two chests about as far would swap back and forth.</summary>
+        public const double KeepM = 15;
+
+        /// <summary>The index of the chest to wait by, or -1. costs and dists run side by side. current is the
+        /// index of the chest it is saving up for now, or -1.</summary>
+        public static int Pick(IReadOnlyList<double> costs, IReadOnlyList<double> dists, double money, int current = -1)
+        {
+            if (costs == null || dists == null || costs.Count != dists.Count) return -1;
+            double cheapest = double.PositiveInfinity;
+            for (int i = 0; i < costs.Count; i++)
+                if (costs[i] > money && costs[i] > 0 && costs[i] < cheapest) cheapest = costs[i];
+            int pick = -1;
+            for (int i = 0; i < costs.Count; i++)
+            {
+                if (costs[i] <= money || costs[i] <= 0 || costs[i] > cheapest * DearerBy) continue;
+                if (pick < 0 || dists[i] < dists[pick]) pick = i;
+            }
+            bool currentCounts = current >= 0 && current < costs.Count && costs[current] > money && costs[current] <= cheapest * DearerBy;
+            if (currentCounts && dists[pick] >= dists[current] - KeepM) return current;
+            return pick;
         }
     }
 
