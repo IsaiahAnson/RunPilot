@@ -46,8 +46,9 @@ namespace RunPilot.Core
 
         /// <summary>This long into a stage the autopilot stops crossing the map for chests: with an idle
         /// teleporter to go to, only a chest within NearLootM is still bought. In round 4 of the two-stage run
-        /// it chased chests for 20 minutes and never went to the teleporter.</summary>
-        public const double LootBudgetS = 300, NearLootM = 30;
+        /// it chased chests for 20 minutes and never went to the teleporter. 240 s, not 300: the teleporter
+        /// charge takes about 110 s more, and a round that used all of 300 s ended past 400 s (round 63).</summary>
+        public const double LootBudgetS = 240, NearLootM = 30;
 
         /// <summary>A chest it is already on its way to is kept up to here, so the goal doesn't flip at NearLootM.</summary>
         public const double KeepLootM = 45;

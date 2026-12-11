@@ -28,6 +28,10 @@ namespace RunPilot.Core.Tests
             Eq("ap_wander_when_nothing", Goal.Wander, new WorldView { hpFrac = 1 });
             // The loot budget: late on a stage, only a chest close by is worth a detour from the teleporter.
             Eq("ap_loot_within_budget", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, chestDetourM = AutopilotPolicy.DetourM - 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS - 1 });
+            // The budget is 240 s: with about 110 s for the teleporter charge, a round that uses all of it still
+            // ends under 400 s. At 300 s round 63 started the teleporter at 311 s and stage 2 took 442 s.
+            Eq("ap_a_chest_on_the_way_at_250_s_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 200, chestDetourM = 40, tpState = TpState.Idle, tpDist = 300, stageSeconds = 250 });
+            Eq("ap_a_chest_on_the_way_at_230_s_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, chestDetourM = 40, tpState = TpState.Idle, tpDist = 300, stageSeconds = 230 });
             Eq("ap_far_chest_after_budget_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 200, chestDetourM = 10, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             Eq("ap_near_chest_after_budget_is_bought", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = AutopilotPolicy.NearLootM - 1, tpState = TpState.Idle, tpDist = 120, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
             // Once it is on its way to a near chest it stays on it a little past the line, so the goal doesn't flip.
