@@ -113,6 +113,14 @@ def _run_dir(paths, run_id):
     return paths.lab_root / "runs" / run_id
 
 
+def held_info(paths, run_id):
+    """The record of a run held for Mentalize's decision ({owner, since, ...}, never the lease id), or None."""
+    held = _read(_run_dir(paths, run_id) / "held.json")
+    if not isinstance(held, dict):
+        return None
+    return {k: v for k, v in held.items() if k != "leaseId"}
+
+
 def _run_dirs(paths):
     runs = paths.lab_root / "runs"
     if not fsutil.plain_dir(runs):

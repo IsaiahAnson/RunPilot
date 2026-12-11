@@ -338,6 +338,15 @@ def cmd_status(ns, out, stdin):
         if report is not None:
             out.say(report[0])
         return 0
+    held = launcher.held_info(paths, run_id)
+    if held is not None:
+        from . import report as report_mod
+        since = report_mod.clock(held.get("since"))
+        if since:                                # 11:42:07 PM reads as 11:42 PM here
+            since = since[:-6] + since[-3:]
+        owner = held.get("owner")
+        out.say("run %s is held for your decision%s%s; rp stop %s --yes ends it"
+                % (run_id, " since %s" % since if since else "", " (lease owner %s)" % owner if owner else "", run_id))
     try:
         handle = launcher.attach(paths, run_id, lease=False)
     except launcher.LaunchError as e:
@@ -345,9 +354,9 @@ def cmd_status(ns, out, stdin):
         return 0
     try:
         health = handle.client.health()
-        out.say("run %s: game pid %d, frame %s, owner %s, %s" % (run_id, handle.pid, health.get("frame"),
-                                                               health.get("owner"),
-                                                               "ready" if health.get("ready") else "not ready"))
+        out.say("run %s: game pid %d, frame %s, lease owner %s, %s"
+                % (run_id, handle.pid, health.get("frame"), health.get("owner") or "none",
+                   "ready" if health.get("ready") else "not ready"))
     finally:
         handle.close()
     return 0
