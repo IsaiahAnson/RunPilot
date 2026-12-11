@@ -80,11 +80,12 @@ namespace RunPilot
 
             bool helloOrHealth = id == RouteId.Hello || id == RouteId.Health;
             if (!helloOrHealth) Watchdog.Authed();
+            // PROTOCOL section 2: the body is checked (400) before stalled or quitting answers 503, so a request
+            // that can never work isn't told to try again. Reading it needs no main thread.
+            var body = info.Method == "POST" ? ReadBody(req, info.ContentLength) : null;
             if (LabExit.Exiting && !helloOrHealth) throw new ApiException(ErrorKind.Unavailable, "the game is quitting");
             if (Watchdog.Stalled && (id == RouteId.Call || id == RouteId.Capture))
                 throw new ApiException(ErrorKind.Unavailable, "the game is stalled: no frame for over 3 s");
-
-            var body = info.Method == "POST" ? ReadBody(req, info.ContentLength) : null;
             var query = Query.Parse(info.Query);
             switch (id)
             {

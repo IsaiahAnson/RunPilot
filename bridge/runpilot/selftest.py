@@ -266,6 +266,8 @@ def api(paths, handle, rows):
     health, _h, _d = _request(port, token, "GET", "/v1/health")
     rows.check("6 api: a call during a hang answers 503 while health answers", status == 503 and health == 200,
                "call %d, health %d" % (status, health))
+    bad, _h, _d = _request(port, token, "POST", "/v1/call", body=b"not json")
+    rows.check("6 api: a body that isn't JSON answers 400 during a hang too", bad == 400, "got %d" % bad)
     time.sleep(7)
     _frames_while_covered(handle, rows)
     _long_polls(handle, rows)
