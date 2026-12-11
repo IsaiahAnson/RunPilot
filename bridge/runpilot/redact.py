@@ -20,10 +20,38 @@ KINDS = ("home path", "user name", "steam id", "steam name", "profile name", "ru
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![A-Za-z0-9-])(?!\.[A-Za-z0-9-])")
 
 
+# What text() writes in place of a value. A later pass, or a second call on the same text, leaves these alone:
+# a profile called "name" must not turn "<steam name>" into "<steam <profile name>>".
+_PLACEHOLDERS = ("<token>", "%USERPROFILE%", "<user>", "<steam name>", "<profile name>")
+_KEEP = re.compile("|".join(re.escape(p) for p in _PLACEHOLDERS))
+
+
+def _enc(ch):
+    """ch as itself or as a URL would carry it: percent-encoded UTF-8, and + or %20 for a space."""
+    if ch == " ":
+        return r"(?: |%20|\+)"
+    if ch.isascii() and (ch.isalnum() or ch in "-._~"):
+        return re.escape(ch)
+    coded = sorted({"".join("%%%02X" % b for b in form.encode("utf-8")) for form in (ch, ch.lower(), ch.upper())})
+    return "(?:%s)" % "|".join([re.escape(ch)] + coded)
+
+
+def _spelled(value):
+    return "".join(_enc(ch) for ch in value)
+
+
 def _word(value):
-    """value as a whole word or path component, in any case. A percent escape before it (%5C in a URL-encoded
-    path) is a boundary too, though it ends in a letter or digit."""
-    return re.compile(r"(?:(?<![A-Za-z0-9_])|(?<=%%[0-9A-Fa-f]{2}))%s(?![A-Za-z0-9_])" % re.escape(value), re.I)
+    """value as a whole word or path component, in any case, plain or URL-encoded. A percent escape before it
+    (%5C in a URL-encoded path) is a boundary too, though it ends in a letter or digit."""
+    return re.compile(r"(?:(?<![A-Za-z0-9_])|(?<=%%[0-9A-Fa-f]{2}))%s(?![A-Za-z0-9_])" % _spelled(value), re.I)
+
+
+def _sub(pattern, repl, s):
+    """s with pattern replaced by repl, except where a match touches a placeholder that is already there."""
+    spans = [m.span() for m in _KEEP.finditer(s)]
+    if not spans:
+        return pattern.sub(lambda m: repl, s)
+    return pattern.sub(lambda m: m.group(0) if any(a < m.end() and m.start() < b for a, b in spans) else repl, s)
 
 
 def _read(path):
@@ -105,9 +133,8 @@ def _kept(names, game_text, public=()):
 
 
 def _home_re(ctx):
-    """The home path with slashes or backslashes, plain or URL-encoded (%5C, %2F, %3A, %20)."""
-    parts = [re.escape(p).replace(":", "(?::|%3A)").replace(r"\ ", "(?: |%20)")
-             for p in re.split(r"[\\/]+", ctx.home) if p]
+    """The home path with slashes or backslashes, plain or URL-encoded (%5C, %2F, %3A, %20, + and UTF-8)."""
+    parts = [_spelled(p) for p in re.split(r"[\\/]+", ctx.home) if p]
     return re.compile(r"(?:[\\/]|%5C|%2F)+".join(parts), re.I)
 
 
@@ -120,15 +147,15 @@ def text(s, ctx):
     s = str(s)
     for token in ctx.tokens:
         s = s.replace(token, "<token>")
-    s = _home_re(ctx).sub(lambda m: "%USERPROFILE%", s)
-    s = _word(ctx.user).sub("<user>", s)
+    s = _sub(_home_re(ctx), "%USERPROFILE%", s)
+    s = _sub(_word(ctx.user), "<user>", s)
     for value in ctx.ids:
         s = _id_re(value).sub("", s)
     s = _EMAIL.sub("", s)
     for name in ctx.personas:
-        s = _word(name).sub("<steam name>", s)
+        s = _sub(_word(name), "<steam name>", s)
     for name in ctx.profiles:
-        s = _word(name).sub("<profile name>", s)
+        s = _sub(_word(name), "<profile name>", s)
     return s
 
 
@@ -139,14 +166,15 @@ def find(s, ctx, allow=()):
     home = _home_re(ctx)
     if home.search(s):
         kinds.append("home path")
-    rest = home.sub(" ", s)
+    rest = _KEEP.sub(" ", home.sub(" ", s))          # a placeholder is no value, whatever his names are
     if ctx.user.casefold() not in allow and _word(ctx.user).search(rest):
         kinds.append("user name")
     if any(_id_re(v).search(s) for v in ctx.ids):
         kinds.append("steam id")
-    if any(_word(n).search(s) for n in ctx.personas if n.casefold() not in allow):
+    names = _KEEP.sub(" ", s)
+    if any(_word(n).search(names) for n in ctx.personas if n.casefold() not in allow):
         kinds.append("steam name")
-    if any(_word(n).search(s) for n in ctx.profiles if n.casefold() not in allow):
+    if any(_word(n).search(names) for n in ctx.profiles if n.casefold() not in allow):
         kinds.append("profile name")
     if any(t in s for t in ctx.tokens):
         kinds.append("run token")

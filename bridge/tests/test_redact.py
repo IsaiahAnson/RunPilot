@@ -126,6 +126,33 @@ class TextTests(unittest.TestCase):
         self.assertEqual(self.r("D%3A%5CUsers%5CFAKEUSER%5Cx"), "D%3A%5CUsers%5C<user>%5Cx")
         self.assertEqual(redact.find("D%3A%5CUsers%5Cfakeuser%5Cx", self.ctx), ["user name"])
 
+    def test_a_url_encoded_home_with_other_characters_is_replaced(self):
+        from urllib.parse import quote, quote_plus
+        ctx = redact.Context(home="C:\\Users\\Ren\u00e9e O'Fake", user="Ren\u00e9e O'Fake", ids=(), personas=(),
+                             profiles=(), tokens=())
+        for enc in (quote(ctx.home, safe=""), quote(ctx.home, safe="").lower(), quote_plus(ctx.home),
+                    quote(ctx.home.replace("\\", "/"), safe="/:")):
+            out = redact.text("GET /open?file=%s%%5Cnotes.txt done" % enc, ctx)
+            self.assertIn("%USERPROFILE%", out, enc)
+            for part in ("Ren", "A9e", "a9e", "Fake"):
+                self.assertNotIn(part, out, enc)
+            self.assertEqual(redact.find("file=%s%%2Fa" % enc, ctx), ["home path"], enc)
+        name = quote(ctx.user, safe="")
+        self.assertEqual(redact.text("D%%3A%%5CUsers%%5C%s%%5Cx" % name, ctx), "D%3A%5CUsers%5C<user>%5Cx")
+        self.assertEqual(redact.find("owner=%s&x=1" % quote_plus(ctx.user), ctx), ["user name"])
+
+    def test_redacting_twice_changes_nothing(self):
+        # Names that are also words of the placeholders: a second pass must not wrap a placeholder again.
+        ctx = redact.Context(home="C:\\Users\\user", user="user", ids=(), personas=("name", "token"),
+                             profiles=("steam", "profile", "USERPROFILE"), tokens=("abc123tok",))
+        s = "C:\\Users\\user\\x by user, name and steam; profile token abc123tok; USERPROFILE"
+        once = redact.text(s, ctx)
+        self.assertEqual(once, "%USERPROFILE%\\x by <user>, <steam name> and <profile name>; <profile name> "
+                               "<steam name> <token>; <profile name>")
+        self.assertEqual(redact.text(once, ctx), once)
+        self.assertEqual(redact.text(redact.text(once, ctx), ctx), once)
+        self.assertEqual(redact.find(once, ctx), [])
+
     def test_names_match_whole_words_only(self):
         self.assertEqual(self.r("Night Owls and a Fake Players' club"), "Night Owls and a Fake Players' club")
         self.assertEqual(self.r("ids 123456 and 912345 stay"), "ids 123456 and 912345 stay")
