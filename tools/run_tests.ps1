@@ -53,11 +53,28 @@ if ($csharp.Count -gt 0) {
 }
 
 if ($suites -contains 'bridge') {
-    $python = Join-Path $env:LOCALAPPDATA 'Python\bin\python.exe'
-    if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
+    # RUNPILOT_PYTHON names the interpreter to use; otherwise the per-user install, then PATH.
+    $python = $env:RUNPILOT_PYTHON
+    if (-not $python) {
+        $python = Join-Path $env:LOCALAPPDATA 'Python\bin\python.exe'
+        if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
+    }
     Push-Location -LiteralPath $root
-    & $python -B -I -m unittest discover -s bridge/tests -t bridge
-    if ($LASTEXITCODE -ne 0) { $failed += 'bridge' }
+    # A program that can't start leaves $LASTEXITCODE as the last suite set it (0 after a
+    # passing C# suite), so the exit code is cleared first and a start failure is caught.
+    $global:LASTEXITCODE = $null
+    $started = $true
+    try {
+        & $python -B -I -m unittest discover -s bridge/tests -t bridge
+    } catch {
+        $started = $false
+    }
+    if (-not $started -or $null -eq $LASTEXITCODE) {
+        Write-Host ("Python couldn't start (" + $python + "), so the bridge tests didn't run.")
+        $failed += 'bridge'
+    } elseif ($LASTEXITCODE -ne 0) {
+        $failed += 'bridge'
+    }
     Pop-Location
 }
 

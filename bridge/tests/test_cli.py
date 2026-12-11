@@ -273,6 +273,17 @@ class StopTests(unittest.TestCase):
         self.assertIn("hasn't said hello", text)
 
 
+class TestRunnerTests(unittest.TestCase):
+    def test_a_python_that_cannot_start_fails_the_run_with_a_clear_line(self):
+        env = dict(os.environ, RUNPILOT_PYTHON=r"C:\nowhere\python.exe")
+        result = subprocess.run(["powershell", "-NoProfile", "-File", str(REPO / "tools" / "run_tests.ps1"),
+                                 "-Only", "bridge"], env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Python couldn't start", result.stdout)
+        self.assertIn("FAILED: bridge", result.stdout)
+        self.assertNotIn("All suites passed", result.stdout)
+
+
 class EntryTests(unittest.TestCase):
     def test_rp_runs_from_another_folder(self):
         with tempfile.TemporaryDirectory() as other:
