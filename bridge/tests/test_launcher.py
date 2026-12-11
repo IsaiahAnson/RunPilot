@@ -126,6 +126,35 @@ class LaunchTests(HostTestCase):
         self.assertGreaterEqual(self.verify.call_count, 2)
 
 
+    def test_a_watcher_that_dies_before_the_attach_ends_the_run(self):
+        """The watcher starts, takes the lock and dies before it finds the game: nothing would watch the game
+        until its own orphan exit. The launch does the watcher's work itself."""
+        self._patch(lab, "procs", self.fake)              # the lock sees the fake watcher as its holder
+        base = self.fake.on_create
+
+        def on_create(argv, cwd, hidden):
+            if len(argv) > 4 and argv[3].endswith("rp.py") and argv[4] == "watch":
+                watcher = self.fake.spawn("python.exe", argv[0])
+                at = self.clock.monotonic() + 2
+
+                def die():
+                    if self.clock.monotonic() >= at:
+                        self.clock.remove(die)
+                        watcher.alive = False
+                self.clock.add(die)
+                return watcher.pid
+            return base(argv, cwd, hidden)
+        self.fake.on_create = on_create
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the watcher stopped during the game start", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
+        run_dir = self.run_dirs()[-1]
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertEqual(stop["failure"], "the watcher stopped during the game start")
+        self.assertIsNone(lab.lock_info(self.P))          # held through the quiet period in-process, then released
+
+
 class PreflightTests(HostTestCase):
     def test_ready(self):
         self.assertEqual(launcher.preflight(self.P, "smoke"), [])

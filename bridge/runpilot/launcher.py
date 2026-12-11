@@ -613,6 +613,17 @@ def _fail_started(paths, s, error):
     reason = str(error)
     stop_path = s.run_dir / "stop.json"
     stop = error.stop if isinstance(error, _Ended) else _read(stop_path)
+    if not isinstance(stop, dict) and s.watcher is not None and s.watcher.wait(0):
+        # The watcher is gone and left no stop record, so nothing watches the game (it may not even have been
+        # found yet). The dead watcher's lock is stale: take it back and do the watcher's work here, which
+        # finds and ends the game, collects and holds the lab through the quiet period.
+        lock = lab.Lock(paths, s.run_id)
+        try:
+            lock.acquire()
+        except lab.LabError:
+            lock = None                               # someone else holds the lab: fall back to a plain collect
+        if lock is not None:
+            _watch_in_process(paths, s.run_dir, lock, reason)
     if not isinstance(stop, dict):
         _write(paths, s.run_dir / "failed.json", {"reason": reason})
         if s.game is not None:
