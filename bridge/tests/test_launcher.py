@@ -58,7 +58,7 @@ class LaunchTests(HostTestCase):
         self.assertEqual((session["selftest"], session["consoleAllow"]), (False, []))
         self.assertEqual(session["returnFocusHwnd"], 657442)
         self.assertEqual(session["window"], {"width": 1280, "height": 720})
-        self.assertEqual(session["expectPlugins"], [{"guid": "com.Mentalize.RunPilot", "version": "0.1.0"}])
+        self.assertEqual(session["expectPlugins"], [{"guid": "com.Mentalize.RunPilot", "version": "0.2.0"}])
         self.assertEqual(run["expect"], "ours")
         self.assertEqual(run["reason"], "test")
         self.assertEqual(run["paths"]["lab_root"], str(self.P.lab_root))

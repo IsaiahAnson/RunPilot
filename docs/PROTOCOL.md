@@ -26,7 +26,7 @@ The bridge writes `runs\<id>\session.json` before launching the game. The game's
   "selftest": false,
   "window": { "width": 1280, "height": 720 },
   "returnFocusHwnd": 657442,
-  "expectPlugins": [ { "guid": "com.Mentalize.RunPilot", "version": "0.1.0" } ]
+  "expectPlugins": [ { "guid": "com.Mentalize.RunPilot", "version": "0.2.0" } ]
 }
 ```
 
@@ -37,7 +37,7 @@ The bridge writes `runs\<id>\session.json` before launching the game. The game's
 - the session is unused: the guard creates `runs\<id>\guard.json` with create-new, so a second start with the same session dies.
 
 ```json
-{ "pid": 1234, "processStart": "2026-12-08T23:15:09.410-05:00", "guard": "0.1.0", "runId": "...", "finished": true }
+{ "pid": 1234, "processStart": "2026-12-08T23:15:09.410-05:00", "guard": "0.2.0", "runId": "...", "finished": true }
 ```
 
 Initialize creates `guard.json` without `finished`. After the patched assemblies load, Finish checks that every loaded `RoR2` and `Facepunch.Steamworks` assembly carries the guard's marker type (`RunPilot.Injected.RunPilotGuardMarker`). Only then does it replace the file with the same fields plus `"finished": true` (it writes `guard.json.tmp`, then `File.Replace`). From Initialize on, an `AssemblyLoad` handler ends the process if either assembly loads without the marker: when a patcher throws, or a target loads too early, BepInEx boots the unpatched copy from disk.
@@ -117,12 +117,12 @@ The hello result:
 ```json
 {
   "protocol": 1, "runId": "...", "pid": 1234, "port": 17630,
-  "plugin": { "guid": "com.Mentalize.RunPilot", "version": "0.1.0" },
+  "plugin": { "guid": "com.Mentalize.RunPilot", "version": "0.2.0" },
   "game": { "version": "1.5.1", "unity": "2021.3.45f2", "buildId": "26929763" },
   "ready": false, "why": "<the first readiness condition not yet met; null once ready>",
   "stage": "boot|title|lobby|run|exiting",
   "lobbyManager": "steam|eos",
-  "guard": { "version": "0.1.0", "registrySlots": 3, "blockedRegistryWrites": 0, "membersChecked": 61,
+  "guard": { "version": "0.2.0", "registrySlots": 3, "blockedRegistryWrites": 0, "membersChecked": 61,
              "blocks": [ { "name": "SaveSystem.Save", "kind": "end-unless-armed-save" } ] },
   "armed": true,
   "layers": [ { "name": "cloud_redirect", "state": "ok|failed", "detail": "..." } ],

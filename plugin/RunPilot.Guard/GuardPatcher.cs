@@ -21,7 +21,7 @@ namespace RunPilot.Guard
     /// on any failure, so a lab profile never plays unguarded (PROTOCOL section 1).</summary>
     public static class GuardPatcher
     {
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
         public const string MarkerTypeName = "RunPilot.Injected.RunPilotGuardMarker";
 
         /// <summary>BepInEx's patcher scan wants exactly a public static IEnumerable&lt;string&gt; property; it skips a

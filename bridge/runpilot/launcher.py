@@ -28,7 +28,7 @@ PORT = 17630
 LEASE_TTL_MS = 5000
 WINDOW = {"width": 1280, "height": 720}
 PLUGIN_GUID = "com.Mentalize.RunPilot"
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.2.0"
 
 GUARD_DEADLINE_S = 30          # BepInEx's log and a finished guard.json, from the process start: max(10 s, 3 x 9.7 s), LIVE A
 HOOKGEN_LIMIT_S = 600          # while HookGenerator runs, the guard wait extends up to this

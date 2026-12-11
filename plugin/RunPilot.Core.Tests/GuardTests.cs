@@ -255,7 +255,7 @@ namespace RunPilot.Core.Tests
             T.Check("guard_session_used", GuardPatcher.Claim(run, 1234, DateTime.Now) == null && GuardPatcher.Claim(run, 1234, DateTime.Now) == "the session was already used");
             string text = File.ReadAllText(Path.Combine(run, "guard.json"));
             var claim = (JsonObject)Json.Parse(text);
-            T.Check("guard_claim_fields", claim.Count == 4 && claim["pid"] is JsonNumber pid && pid.Value == 1234 && claim.Str("guard") == "0.1.0"
+            T.Check("guard_claim_fields", claim.Count == 4 && claim["pid"] is JsonNumber pid && pid.Value == 1234 && claim.Str("guard") == "0.2.0"
                 && claim.Str("runId") == Path.GetFileName(run) && DateTimeOffset.TryParse(claim.Str("processStart"), out _), text);
             T.Check("guard_claim_missing_dir_throws", T.Throws<IOException>(() => GuardPatcher.Claim(Path.Combine(run, "no-such-run"), 1, DateTime.Now)));
 
@@ -276,7 +276,7 @@ namespace RunPilot.Core.Tests
                 Kill.ExitJson("steam-write", new DateTime(2026, 12, 9, 4, 16, 40, 101, DateTimeKind.Utc)));
 
             T.Equal("guard_report_json",
-                "{\"version\":\"0.1.0\",\"registrySlots\":3,\"membersChecked\":92,\"blocks\":[{\"name\":\"A.B\",\"kind\":\"skip\"},{\"name\":\"C.D\",\"kind\":\"end-if-write\"}]}",
+                "{\"version\":\"0.2.0\",\"registrySlots\":3,\"membersChecked\":92,\"blocks\":[{\"name\":\"A.B\",\"kind\":\"skip\"},{\"name\":\"C.D\",\"kind\":\"end-if-write\"}]}",
                 GuardPatcher.ReportJson(3, 92, new[] { new BlockRow("x.dll", "A", "B", new string[0], BlockKind.Skip), new BlockRow("x.dll", "C", "D", new string[0], BlockKind.KillIfWrite) }));
             T.Equal("guard_wire_names", "skip,skip-false,end-always,end-if-write,end-unless-armed-load,end-unless-armed-save",
                 string.Join(",", new[] { BlockKind.Skip, BlockKind.SkipFalse, BlockKind.KillAlways, BlockKind.KillIfWrite, BlockKind.KillUnlessArmedLoad, BlockKind.KillUnlessArmedSave }.Select(CecilBlocks.WireName)));

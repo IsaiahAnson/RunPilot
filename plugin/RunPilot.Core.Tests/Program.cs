@@ -47,7 +47,7 @@ namespace RunPilot.Core.Tests
     {
         public static void Run()
         {
-            T.Equal("core_version", "0.1.0", CoreInfo.Version);
+            T.Equal("core_version", "0.2.0", CoreInfo.Version);
             T.Equal("core_protocol", 1, CoreInfo.Protocol);
         }
     }
