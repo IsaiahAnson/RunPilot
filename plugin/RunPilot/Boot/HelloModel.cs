@@ -138,9 +138,9 @@ namespace RunPilot
 
         static void Plugins(JsonWriter w)
         {
-            PluginInfo[] infos;
-            try { infos = Chainloader.PluginInfos.Values.ToArray(); }
-            catch (InvalidOperationException) { infos = new PluginInfo[0]; }   // the table changed mid-copy; the next hello has it
+            // The chainloader may be adding to the table on the main thread: a copy that fails in any way gives
+            // none (the next hello has them), and half-added entries are left out.
+            PluginInfo[] infos = HelloSync.SafeCopy(() => Chainloader.PluginInfos.Values).Where(i => i.Metadata != null).ToArray();
             string root = Paths.BepInExRootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             w.BeginArray();
             foreach (var info in infos.OrderBy(i => i.Metadata.GUID, StringComparer.Ordinal))

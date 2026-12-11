@@ -146,15 +146,16 @@ namespace RunPilot
 
             bool ready = Readiness.Evaluate(out string stage, out string why);
             bool turnedReady = ready && !RunPilotState.Ready;
-            if (ready == RunPilotState.Ready && why == RunPilotState.Why && stage == RunPilotState.Stage && managerName == RunPilotState.LobbyManager)
-                return;
             RunPilotState.Ready = ready;
             RunPilotState.Why = why;
             RunPilotState.Stage = stage;
             RunPilotState.LobbyManager = managerName;
             if (turnedReady) Events.Emit("harness.ready", w => { w.Name("stage"); w.Value(stage); });
-            RunPilotState.WriteHello();
+            // A write that throws leaves helloSync's record as it was, so the next second writes again.
+            helloSync.Write(HelloSync.Key(ready, why, stage, managerName), RunPilotState.WriteHello);
         }
+
+        static readonly HelloSync helloSync = new HelloSync();
 
         /// <summary>hello.lobbyManager: steam, eos, or the type's full name; cached per type.</summary>
         static string LobbyName(Type t)
