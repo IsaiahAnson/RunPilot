@@ -314,6 +314,11 @@ class _Handler(BaseHTTPRequestHandler):
                   "body": None, "status": None}
         with self.game._lock:
             self.game.calls.append(record)
+        # The body is read before anything answers, as the game's listener does. http.client sends it after the
+        # headers; an answer and a close on the headers alone would reset the connection under it.
+        length = self.headers.get("Content-Length")
+        self._raw = self.rfile.read(min(int(length), 4 * MAX_BODY)) if length and length.isdigit() else b""
+        record["bodyRead"] = True
         try:
             status, payload, ctype, extra = self._answer(method, url.path, query, record)
         except GameError as e:
@@ -352,8 +357,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise GameError("unavailable", 503, "the game is stalled: no frame for 3 s", True)
         body = None
         if method == "POST":
-            length = self.headers.get("Content-Length")
-            raw = self.rfile.read(min(int(length), 4 * MAX_BODY)) if length and length.isdigit() else b""
+            length, raw = self.headers.get("Content-Length"), self._raw
             if not (self.headers.get("Content-Type") or "").startswith("application/json"):
                 raise GameError("unsupported_media", 415, "send JSON")
             if length is None:

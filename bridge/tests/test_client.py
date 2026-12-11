@@ -295,6 +295,45 @@ class LeaseTests(ClientTestCase):
         d.stop()
 
 
+class FakeGameTests(unittest.TestCase):
+    """The fake reads a request's body before it answers, as the game's listener does. http.client sends the
+    headers and the body separately; a fake that answered and closed on the headers alone reset the connection
+    under the body, and the client got WinError 10053 instead of the answer. That made the stall tests fail now
+    and then."""
+
+    def answer_to_a_slow_body(self, setup, headers=""):
+        import socket
+        game = fake_game.FakeGame(TOKEN)
+        self.addCleanup(game.stop)
+        setup(game)
+        body = json.dumps({"command": "state.get", "args": {"pad": "x" * 20000}}).encode("utf-8")
+        head = ("POST /v1/call HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\n%s"
+                "Content-Length: %d\r\n\r\n" % (game.port, headers, len(body))).encode("ascii")
+        with socket.create_connection(("127.0.0.1", game.port), timeout=5) as sock:
+            sock.sendall(head)
+            time.sleep(0.5)                       # an answer to the headers alone would be sent by now
+            sock.sendall(body)
+            got = b""
+            while True:
+                part = sock.recv(65536)
+                if not part:
+                    break
+                got += part
+        record = [c for c in game.calls if c["path"] == "/v1/call"][-1]
+        self.assertTrue(record.get("bodyRead"), "the fake answered before it had read the body")
+        return got
+
+    def test_a_stalled_answer_waits_for_the_body(self):
+        got = self.answer_to_a_slow_body(lambda game: game.health.update(stalled=True),
+                                    "Authorization: Bearer %s\r\n" % TOKEN)
+        self.assertTrue(got.startswith(b"HTTP/1.0 503"), got[:40])
+        self.assertIn(b'"unavailable"', got)
+
+    def test_a_refused_answer_waits_for_the_body(self):
+        got = self.answer_to_a_slow_body(lambda game: None, "Authorization: Bearer wrong\r\n")
+        self.assertTrue(got.startswith(b"HTTP/1.0 401"), got[:40])
+
+
 if __name__ == "__main__":
     unittest.main()
 
