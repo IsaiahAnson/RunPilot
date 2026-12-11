@@ -488,8 +488,8 @@ def cmd_report(ns, out, stdin):
         out.say("draft: %s" % (folder / name))
     if ns.ring:
         word, sentence = report.overall(rs)
-        title = ns.title or "RunPilot: %s" % rs.get("scenario")
-        note = ns.note or redact.text(sentence, ctx)[:140]
+        title = redact.text(ns.title or "RunPilot: %s" % rs.get("scenario"), ctx)
+        note = redact.text(ns.note or sentence, ctx) if ns.note else redact.text(sentence, ctx)[:140]
         target = ring.export(paths, page, title, note, ring.DEFAULT_SVG, rs.get("scenario"), keep=ns.keep)
         out.say("ring: %s" % target)
         out.say("added to the OS ring as %s" % title)

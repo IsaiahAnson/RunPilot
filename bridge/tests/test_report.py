@@ -1,5 +1,6 @@
 """Reports (plan Task 26): what the page holds, what it never holds, and the report command."""
 
+import os
 import io
 import json
 import re
@@ -235,6 +236,17 @@ class ReportCommandTests(test_scenario.ScenarioTestCase):
         with mock.patch.object(cli.config, "load", lambda env=None: self.P):
             code = cli.main(list(argv), out=out)
         return code, out.getvalue()
+
+    def test_the_ring_title_and_note_are_redacted(self):
+        home = redact.Context.load(self.P).home
+        rs = scenario.run(self.P, self.load(test_scenario.ONE_PHASE))
+        code, text = self.run_cli("report", rs["set_id"], "--ring", "--keep", "--title", "Round from %s\\lab" % home,
+                                  "--note", "logs under %s/x" % home.replace("\\", "/"))
+        self.assertEqual(code, 0)
+        side = [json.loads(p.read_text(encoding="utf-8")) for p in self.P.artifacts_dir.glob("*.json")]
+        self.assertEqual([(d["title"], d["note"]) for d in side],
+                         [("Round from %USERPROFILE%\\lab", "logs under %USERPROFILE%/x")])
+        self.assertIn("added to the OS ring as Round from %USERPROFILE%\\lab", text)
 
     def test_token_in_no_output(self):
         token = test_scenario.TOKEN
