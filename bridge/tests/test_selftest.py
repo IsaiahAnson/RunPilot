@@ -253,6 +253,37 @@ class ProfileEditTests(unittest.TestCase):
             selftest._plant_patcher(self.P, self.bx, self.src, [])
         self.assertEqual(sorted(p.name for p in self.outside.iterdir()), [])
 
+    def test_cleanup_checks_again_where_it_deletes(self):
+        import shutil
+        from runpilot import config
+        (self.bx / "patchers" / "RunPilot").mkdir(parents=True)
+        undo = []
+        selftest._plant_member(self.P, self.bx, undo)
+        selftest._plant_patcher(self.P, self.bx, self.src, undo)
+        # While the game ran, patchers was swapped for a junction into the mod manager's profile.
+        shutil.rmtree(self.bx / "patchers")
+        (self.outside / "RunPilot").mkdir()
+        (self.outside / "RunPilot" / "extra-members.txt").write_text("his", encoding="utf-8")
+        (self.outside / "RunPilotSelfTest").mkdir()
+        (self.outside / "RunPilotSelfTest" / "keep.dll").write_bytes(b"MZ")
+        self.junction(self.bx / "patchers")
+        for fn in undo:
+            with self.assertRaises(config.UnsafePathError):
+                fn()
+        self.assertTrue((self.outside / "RunPilot" / "extra-members.txt").is_file())
+        self.assertTrue((self.outside / "RunPilotSelfTest" / "keep.dll").is_file())
+
+    def test_every_cleanup_runs_when_one_is_refused(self):
+        from runpilot import config
+        ran = []
+
+        def refused():
+            ran.append("refused")
+            raise config.UnsafePathError("refusing to write under tmm_data")
+        with self.assertRaises(config.UnsafePathError):
+            selftest._undo_all([refused, lambda: ran.append("second")])
+        self.assertEqual(ran, ["refused", "second"])
+
     def test_a_junctioned_plugin_folder_is_not_renamed_in(self):
         from runpilot import config
         os.rmdir(self.bx / "plugins" / "RunPilot")

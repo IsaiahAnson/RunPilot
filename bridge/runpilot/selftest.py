@@ -457,13 +457,18 @@ def _fail_dead_verdict(run_dir, stop):
 
 
 # The self-test's own edits inside the lab profile. Each passes config.assert_writable first, so a junction
-# planted in the profile can't send the write (or the delete that undoes it) somewhere else.
+# planted in the profile can't send the write somewhere else. The delete that undoes an edit runs after a
+# modded game has had the profile to itself, so it asks again at that moment.
 
 def _plant_member(paths, prof, undo):
     target = prof / "patchers" / "RunPilot" / "extra-members.txt"
     config.assert_writable(paths, target)
     target.write_text(MISSING_MEMBER + "\n", encoding="utf-8")
-    undo.append(lambda: target.unlink(missing_ok=True))
+
+    def remove():
+        config.assert_writable(paths, target)
+        target.unlink(missing_ok=True)
+    undo.append(remove)
 
 
 def _plant_patcher(paths, prof, patcher_src, undo):
@@ -471,7 +476,23 @@ def _plant_patcher(paths, prof, patcher_src, undo):
     config.assert_writable(paths, folder / patcher_src.name)
     folder.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(patcher_src, folder / patcher_src.name)
-    undo.append(lambda: shutil.rmtree(folder, ignore_errors=True))
+
+    def remove():
+        config.assert_writable(paths, folder / patcher_src.name)
+        shutil.rmtree(folder, ignore_errors=True)
+    undo.append(remove)
+
+
+def _undo_all(undo):
+    """Runs every cleanup; one that fails doesn't stop the rest, and the first failure is raised at the end."""
+    failed = None
+    for fn in undo:
+        try:
+            fn()
+        except Exception as e:
+            failed = failed or e
+    if failed is not None:
+        raise failed
 
 
 def _dll_off(paths, dll):
@@ -523,8 +544,7 @@ def fail_dead(paths, profile, rows):
             stop = _wait_stop(started.run_dir)
             started.close()
         finally:
-            for fn in undo:
-                fn()
+            _undo_all(undo)
         status, detail = _fail_dead_verdict(started.run_dir, stop)
         rows.add("2 fail dead: %s, the game ends itself before Steamworks" % name, status, detail)
         rows.check("2 fail dead: %s, the saves are unchanged" % name, launcher.unchanged((stop or {}).get("diff")),
