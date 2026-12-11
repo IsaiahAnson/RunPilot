@@ -155,6 +155,34 @@ class LaunchTests(HostTestCase):
         self.assertIsNone(lab.lock_info(self.P))          # held through the quiet period in-process, then released
 
 
+    def test_a_watcher_that_dies_while_a_failed_launch_waits_for_it_ends_the_run(self):
+        """The watcher never finds the game, so the launch gives up and waits for the watcher's stop record. The
+        watcher dies during that wait: the launch does the watcher's work itself, or nothing would end the game."""
+        self._patch(lab, "procs", self.fake)              # the lock sees the fake watcher as its holder
+        base = self.fake.on_create
+
+        def on_create(argv, cwd, hidden):
+            if len(argv) > 4 and argv[3].endswith("rp.py") and argv[4] == "watch":
+                watcher = self.fake.spawn("python.exe", argv[0])
+                at = self.clock.monotonic() + launcher.LAUNCH_WAIT_S + 2
+
+                def die():
+                    if self.clock.monotonic() >= at:
+                        self.clock.remove(die)
+                        watcher.alive = False
+                self.clock.add(die)
+                return watcher.pid
+            return base(argv, cwd, hidden)
+        self.fake.on_create = on_create
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the game start took longer than", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
+        stop = jsonio.read(self.run_dirs()[-1] / "stop.json")
+        self.assertIn("the game start took longer than", stop["failure"])
+        self.assertIsNone(lab.lock_info(self.P))
+
+
     def fail_the_steam_start(self, game_starts):
         base = self.fake.on_create
 
@@ -541,6 +569,19 @@ class CollectTests(HostTestCase):
         self.guard_exit_file(self.clock.time() - 3600)
         run_dir = self.dead_run()
         self.assertEqual(launcher.collect(self.P, run_dir.name)["exit"], "gone")
+
+    def test_collect_ignores_an_early_exit_record_of_a_later_run(self):
+        # An earlier run was never collected; the profile's next launch is the one the guard ended early.
+        old = self.dead_run()
+        started = datetime.fromisoformat(jsonio.read(old / "run.json")["created"])
+        new = self.new_run("later")
+        run = jsonio.read(new / "run.json")
+        run.update(pid=4243, pidCreated=filetime(self.clock.time() - 30),
+                   created=(started + timedelta(seconds=100)).isoformat(timespec="milliseconds"))
+        jsonio.write_atomic(new / "run.json", run)
+        self.guard_exit_file(started.timestamp() + 105)
+        self.assertEqual(launcher.collect(self.P, old.name)["exit"], "gone")
+        self.assertTrue(launcher.collect(self.P, new.name)["exit"]["early"])
 
     def test_a_run_folders_own_exit_record_wins_over_the_early_one(self):
         run_dir = self.dead_run()

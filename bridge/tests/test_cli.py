@@ -173,7 +173,7 @@ class StopTests(unittest.TestCase):
         if held is not None:
             (run_dir / "held.json").write_text(json.dumps(held), encoding="utf-8")
         self.handle.pid = 4242
-        self.handle.client.health.return_value = {"frame": 9, "owner": "mcp", "ready": True}
+        self.handle.client.health.return_value = {"frame": 9, "owner": "Autopilot", "ready": True}
 
         def attach(paths, run_id=None, lease=True):
             if attach_error:
@@ -195,7 +195,8 @@ class StopTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("run 20261209-101500-smoke is held for your decision since 11:42 PM (lease owner cli); "
                       "rp stop 20261209-101500-smoke --yes ends it", text)
-        self.assertIn("lease owner mcp", text)                      # the game's own answer, on the health line
+        self.assertIn("input owner Autopilot", text)                # health's owner is who drives the input
+        self.assertNotIn("lease owner Autopilot", text)
         self.assertNotIn("L" * 20, text)
 
     def test_status_names_a_held_run_whose_game_does_not_answer(self):
@@ -206,7 +207,7 @@ class StopTests(unittest.TestCase):
     def test_status_of_a_run_that_is_not_held_says_nothing_about_a_hold(self):
         code, text = self.status_of_a_live_run(None)
         self.assertNotIn("held", text)
-        self.assertIn("lease owner mcp", text)
+        self.assertIn("input owner Autopilot", text)
 
     def test_status_shows_the_newest_ended_runs_checks_when_nothing_is_live(self):     # saves-files-3
         out = io.StringIO()
@@ -265,6 +266,16 @@ class StopTests(unittest.TestCase):
         self.assertEqual(calls["collect"], ("20261209-101500-smoke", "the watcher and the game were gone"))
         self.assertEqual(code, 0)
         self.assertIn("collected", text)
+
+    def test_stop_collecting_an_orphaned_run_says_why_the_game_ended(self):
+        # The guard's early exit record is found by this collect: the reason belongs in what stop prints.
+        collected = {"exit": {"reason": "guard:the session file is missing", "code": 1, "early": True},
+                     "failure": "the watcher and the game were gone", "diff": None}
+        with mock.patch.object(launcher, "unchanged", lambda diff: True):
+            code, text, _ = self.stop_with(attach_error="run 20261209-101500-smoke's game isn't running",
+                                           orphaned=True, collected=collected)
+        self.assertIn("the game ended: guard:the session file is missing", text)
+        self.assertEqual(code, 0)
 
     def test_stop_still_fails_when_the_run_is_not_orphaned(self):
         code, text, calls = self.stop_with(attach_error="run 20261209-101500-smoke's game hasn't said hello")

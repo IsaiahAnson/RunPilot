@@ -613,6 +613,20 @@ def _await_ready(paths, s):
     return handle
 
 
+def _take_over(paths, s, reason):
+    """Does a dead watcher's work in this process. The watcher is gone and left no stop record, so nothing
+    watches the game (it may not even have been found yet). Its lock is stale: this takes it back, then finds
+    and ends the game, collects and holds the lab through the quiet period. False when someone else holds the
+    lab, which leaves a plain collect."""
+    lock = lab.Lock(paths, s.run_id)
+    try:
+        lock.acquire()
+    except lab.LabError:
+        return False
+    _watch_in_process(paths, s.run_dir, lock, reason)
+    return True
+
+
 def _fail_started(paths, s, error):
     """A launch failed after Steam started the game: ends it through its handle, lets the watcher collect,
     and raises LaunchError with the save check in it."""
@@ -620,16 +634,7 @@ def _fail_started(paths, s, error):
     stop_path = s.run_dir / "stop.json"
     stop = error.stop if isinstance(error, _Ended) else _read(stop_path)
     if not isinstance(stop, dict) and s.watcher is not None and s.watcher.wait(0):
-        # The watcher is gone and left no stop record, so nothing watches the game (it may not even have been
-        # found yet). The dead watcher's lock is stale: take it back and do the watcher's work here, which
-        # finds and ends the game, collects and holds the lab through the quiet period.
-        lock = lab.Lock(paths, s.run_id)
-        try:
-            lock.acquire()
-        except lab.LabError:
-            lock = None                               # someone else holds the lab: fall back to a plain collect
-        if lock is not None:
-            _watch_in_process(paths, s.run_dir, lock, reason)
+        _take_over(paths, s, reason)
     if not isinstance(stop, dict):
         _write(paths, s.run_dir / "failed.json", {"reason": reason})
         if s.game is not None:
@@ -646,6 +651,10 @@ def _fail_started(paths, s, error):
                 break
             c.sleep(TICK_S)
         stop = _read(stop_path)
+        if not isinstance(stop, dict) and s.watcher is not None and s.watcher.wait(0):
+            # The watcher died during that wait. A game this launch never found is still running.
+            if _take_over(paths, s, reason):
+                stop = _read(stop_path)
         if not isinstance(stop, dict):
             stop = collect(paths, s.run_id, failure=reason)
     text = failure_text(stop.get("failure") or reason, stop, s.run_id)
@@ -999,9 +1008,22 @@ def _steam_removed(paths, since):
 GUARD_EXIT_NAME = "runpilot-guard-exit.json"
 
 
-def _early_guard_exit(paths, profile, since):
+def _next_run_created(paths, run_id, profile, since):
+    """When the profile's next run after this one was created, or None."""
+    later = []
+    for run_json in _run_dir(paths, run_id).parent.glob("*/run.json"):
+        other = _read(run_json) if run_json.parent.name != run_id else None
+        if isinstance(other, dict) and other.get("profile") == profile:
+            when = _parse_iso(other.get("created"))
+            if when is not None and when > since:
+                later.append(when)
+    return min(later) if later else None
+
+
+def _early_guard_exit(paths, run_id, profile, since):
     """The guard's record of a kill it made before it had claimed the run, or None. Such a kill may not write
-    into the run folder, so the record lies in the lab profile; one older than this run belongs to another."""
+    into the run folder, so the record lies in the lab profile. One older than this run belongs to an earlier
+    run, and one from after the profile's next launch belongs to that one."""
     if not isinstance(profile, str) or not profile or since is None:
         return None
     try:
@@ -1011,7 +1033,10 @@ def _early_guard_exit(paths, profile, since):
     if not isinstance(record, dict) or not isinstance(record.get("utc"), str):
         return None
     when = _parse_iso(record["utc"].replace("Z", "+00:00"))
-    return record if when is not None and when >= since else None
+    if when is None or when < since:
+        return None
+    until = _next_run_created(paths, run_id, profile, since)
+    return record if until is None or when < until else None
 
 
 def collect(paths, run_id, terminated=False, failure=None):
@@ -1027,7 +1052,7 @@ def collect(paths, run_id, terminated=False, failure=None):
     elif isinstance(exit_json, dict):
         ended = {"reason": exit_json.get("reason"), "code": exit_json.get("code")}
     else:
-        early = _early_guard_exit(paths, run.get("profile"), since)
+        early = _early_guard_exit(paths, run_id, run.get("profile"), since)
         ended = {"reason": early.get("reason"), "code": early.get("code"), "early": True} if early else "gone"
     logs = {}
     profile = run.get("profile")

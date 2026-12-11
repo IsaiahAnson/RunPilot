@@ -308,6 +308,9 @@ def cmd_stop(ns, out, stdin):
             return 0 if report[1] else 1
         out.say("run %s's watcher and game are both gone; collecting it" % run_id)
         result = launcher.collect(paths, run_id, failure="the watcher and the game were gone")
+        ended = result.get("exit")
+        if isinstance(ended, dict) and ended.get("reason"):       # an exit record this collect found
+            out.say("the game ended: %s" % ended["reason"])
         out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
         return 0 if launcher.unchanged(result.get("diff")) else 1
     out.say("stopping run %s" % handle.run_id)
@@ -362,7 +365,8 @@ def cmd_status(ns, out, stdin):
         return 0
     try:
         health = handle.client.health()
-        out.say("run %s: game pid %d, frame %s, lease owner %s, %s"
+        # health's owner is who drives the input (Human, Claude or Autopilot), not who holds the lease.
+        out.say("run %s: game pid %d, frame %s, input owner %s, %s"
                 % (run_id, handle.pid, health.get("frame"), health.get("owner") or "none",
                    "ready" if health.get("ready") else "not ready"))
     finally:
