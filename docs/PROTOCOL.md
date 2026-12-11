@@ -59,7 +59,7 @@ A guard kill made before the guard has claimed the run may not write into the ru
 
 - HTTP/1.1 on `http://127.0.0.1:<port>/`. The port comes from `session.json`; if it's busy, the plugin uses the next free one of `port+1 .. port+20`. `hello.json` says which.
 - Every request is checked in this order, and the first failure answers:
-  1. The `Host` header must equal `127.0.0.1:<port>`; otherwise 400 `invalid_request`.
+  1. The `Host` header must equal `127.0.0.1:<port>`; otherwise 400. Mono's listener refuses another Host itself, before the plugin sees the request, so this one answer is Mono's HTML 400 page: it has no error envelope and none of the headers below. `rp selftest` accepts it as it is.
   2. An `Origin` header, or any `Sec-Fetch-*` header, gets 403 `forbidden`. Browsers always send these, and the bridge never does.
   3. `Authorization: Bearer <token>` must match, compared in constant time; otherwise 401 `unauthorized`, with no detail.
   4. An unknown path gets 404 `not_found`; a wrong method gets 405 `method_not_allowed`. OPTIONS always gets 405.
