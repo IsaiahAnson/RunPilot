@@ -330,5 +330,29 @@ class FailDeadVerdictTests(unittest.TestCase):
         self.assertEqual(self.verdict(None), selftest.FAIL)
 
 
+class RepeatedCallRowTests(unittest.TestCase):
+    """The api row for a call that is sent again with its requestId."""
+
+    def row(self, dedupe):
+        from tests import fake_game
+        game = fake_game.FakeGame("tok-repeat")
+        self.addCleanup(game.stop)
+        game.dedupe = dedupe
+        game.on_call["game.status"] = lambda args: {"scene": "title"}
+        rows = selftest.Rows(lambda line: None)
+        selftest._repeated_call(game.port, game.token, rows)
+        self.assertEqual(len(rows.rows), 1)
+        self.assertEqual(len([c for c in game.calls if c["path"] == "/v1/call"]), 2)
+        return rows.rows[0]
+
+    def test_the_same_job_twice_passes(self):
+        name, status, detail = self.row(True)
+        self.assertEqual(status, selftest.PASS, detail)
+        self.assertIn("requestId", name)
+
+    def test_two_jobs_fail(self):
+        self.assertEqual(self.row(False)[1], selftest.FAIL)
+
+
 if __name__ == "__main__":
     unittest.main()

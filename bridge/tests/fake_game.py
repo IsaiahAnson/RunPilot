@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 JSON = "application/json; charset=utf-8"
 MAX_BODY = 1_048_576
 MAX_WAIT_MS = 25_000
+MAX_TIMEOUT_MS = 3_600_000          # Router.MaxTimeoutMs: a longer timeoutMs is refused, as the game refuses it
 LEVELS = ("debug", "info", "message", "warning", "error", "fatal")
 # how a job that ends in each state answers; done answers 200 with its result
 ENDINGS = {"failed": ("internal", 500, "the command threw"), "cancelled": ("cancelled", 200, "the job was cancelled"),
@@ -75,11 +76,15 @@ class FakeGame:
         self.calls = []
         self.quit_requested = False
         self.hello = {"protocol": 1, "runId": "20261209-101500-fake", "ready": True, "why": None, "stage": "title"}
-        self.health = {"frame": 100, "frameAgeMs": 16, "stalled": False, "ready": True, "owner": "Human"}
+        self.health = {"frame": 100, "frameAgeMs": 16, "stalled": False, "ready": True, "owner": "Human",
+                       "requestIds": True}
         self.capture_bytes = b"\xff\xd8\xff\xe0fake jpeg\xff\xd9"
         self.capture_delay_s = 0.0
         self.empty_200 = 0                # this many /v1/call requests get Mono's empty 200 and are not run
+        self.empty_200_route = "/v1/call"  # the requests empty_200 counts: paths that start with this
+        self.empty_200_after = 0          # this many /v1/call requests are run, and then get the empty 200
         self.empty_200_body = b""
+        self.dedupe = True                # a repeated requestId gets the first call's answer (False: an older game)
         self.capture_headers = None       # None: the real three headers
         self.job_poll_ms = 20          # how long GET /v1/jobs/{id} holds a running job, at most its waitMs
         self.event_ring = 8192
@@ -89,6 +94,7 @@ class FakeGame:
         self._event_seq = self._log_seq = 0
         self._jobs = {}
         self._job_seq = 0
+        self._requests = {}
         self._lease = None
         self._lease_seq = 0
         self._started = time.monotonic()
@@ -162,20 +168,31 @@ class FakeGame:
         command, args = body.get("command"), body.get("args") or {}
         if not isinstance(command, str) or not command or not isinstance(args, dict):
             raise GameError("invalid_request", 400, "a call needs a command and args as an object")
+        timeout_ms = body.get("timeoutMs", 30000)
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or not 1 <= timeout_ms <= MAX_TIMEOUT_MS:
+            raise GameError("invalid_request", 400, "timeoutMs must be 1 to %d" % MAX_TIMEOUT_MS)
         if command in self.mutating:
             with self._lock:
                 self._need_lease(body.get("leaseId"))
         fn = self.on_call.get(command)
         if fn is None:
             raise GameError("not_found", 404, "unknown command: %s" % command)
+        request_id = body.get("requestId") if self.dedupe else None
+        with self._lock:
+            if request_id in self._requests:        # asked again: the first call's job, and the command isn't run
+                return self._requests[request_id]
         out = fn(args)
         with self._lock:
             self._job_seq += 1
             job_id = "j%d" % self._job_seq
             if isinstance(out, tuple) and len(out) == 3 and out[0] == "job":
                 self._jobs[job_id] = {"states": list(out[1]) or ["done"], "result": out[2]}
-                return 202, {"ok": True, "job": {"id": job_id, "state": "running", "progress": None}}, JSON, {}
-        return _ok(out, job={"id": job_id, "state": "done", "ms": 1})
+                answer = 202, {"ok": True, "job": {"id": job_id, "state": "running", "progress": None}}, JSON, {}
+            else:
+                answer = _ok(out, job={"id": job_id, "state": "done", "ms": 1})
+            if request_id is not None:
+                self._requests[request_id] = answer
+        return answer
 
     def _job(self, job_id, query):
         wait_ms = min(_int(query, "waitMs", 0), MAX_WAIT_MS)
@@ -309,6 +326,13 @@ class _Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self._handle("OPTIONS")
 
+    def _empty_200(self, record):
+        record["status"], record["empty"] = 200, True
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.game.empty_200_body)))
+        self.end_headers()
+        self.wfile.write(self.game.empty_200_body)
+
     def _handle(self, method):
         url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
@@ -322,20 +346,22 @@ class _Handler(BaseHTTPRequestHandler):
         self._raw = self.rfile.read(min(int(length), 4 * MAX_BODY)) if length and length.isdigit() else b""
         record["bodyRead"] = True
         with self.game._lock:
-            empty = url.path == "/v1/call" and self.game.empty_200 > 0
+            empty = url.path.startswith(self.game.empty_200_route) and self.game.empty_200 > 0
             if empty:
                 self.game.empty_200 -= 1
-        if empty:                  # a rebuilding listener: Mono's own 200, which the router never saw
-            record["status"], record["empty"] = 200, True
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(self.game.empty_200_body)))
-            self.end_headers()
-            self.wfile.write(self.game.empty_200_body)
+            after = not empty and url.path == "/v1/call" and self.game.empty_200_after > 0
+            if after:
+                self.game.empty_200_after -= 1
+        if empty:                  # a rebuilding listener: Mono's own 200 for a request the router never saw
+            self._empty_200(record)
             return
         try:
             status, payload, ctype, extra = self._answer(method, url.path, query, record)
         except GameError as e:
             status, payload, ctype, extra = e.status, _error(e.kind, e.message, e.retryable, e.data), JSON, {}
+        if after:                  # the listener closed under a request the router was already running
+            self._empty_200(record)
+            return
         record["status"] = status
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
         try:

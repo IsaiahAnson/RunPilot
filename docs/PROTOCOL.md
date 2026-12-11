@@ -68,6 +68,7 @@ A guard kill made before the guard has claimed the run may not write into the ru
      - `Content-Length` must be present and at most 1,048,576; otherwise 411 or 413 `too_large`.
      - The body must be UTF-8 JSON; otherwise 400 `invalid_request`.
   6. While the game is stalled (no frame for 3 s), `/v1/call` and `/v1/capture`, which need the main thread, get 503 `unavailable`. Every other endpoint still answers, so a hang can still be ended through `/v1/quit`. While the game is quitting, every endpoint except hello and health gets 503 `unavailable`.
+  7. When the plugin's watchdog rebuilds a listener that stopped answering, Mono closes every request the old one held with an empty 200: the ones still queued, and the ones the router was already working on. The plugin's own answers are never empty, so the bridge reads an empty or non-JSON 200 as `unavailable`, retryable. A read is asked again. A call may already have run, so it is sent again only with the same `requestId` (section 4).
 - Every response, errors included, carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, with `Content-Type: application/json; charset=utf-8` (`image/jpeg` for captures). There are no CORS headers.
 
 Envelope:
@@ -101,7 +102,7 @@ All require the token. `waitMs` is capped at 25,000.
 | Method | Path | Answer |
 |---|---|---|
 | GET | `/v1/hello` | identity and readiness (below); served off the main thread |
-| GET | `/v1/health` | `{frame, frameAgeMs, fps, scene, paused, timeScale, focused, queue, stalled, ready, owner}`, where `owner` is the input owner (Human, Claude or Autopilot); off-thread |
+| GET | `/v1/health` | `{frame, frameAgeMs, fps, scene, paused, timeScale, focused, queue, requestIds, stalled, ready, owner}`, where `owner` is the input owner (Human, Claude or Autopilot); off-thread |
 | GET | `/v1/commands` | `[{name, summary, mutates, needs:[...], args:{name:{type, required, default, enum}}}]` |
 | POST | `/v1/call` | run a command (section 4) |
 | GET | `/v1/jobs/{id}?waitMs=` | the job's envelope, waiting up to `waitMs` for it to finish |
@@ -149,8 +150,10 @@ A failure at any point ends the game through LabExit; `exit.json` says why, and 
 
 `POST /v1/call`:
 ```json
-{ "command": "state.get", "args": { "sections": ["player"], "detail": "brief" }, "timeoutMs": 30000, "waitMs": 20000, "leaseId": "L3" }
+{ "command": "state.get", "args": { "sections": ["player"], "detail": "brief" }, "timeoutMs": 30000, "waitMs": 20000, "leaseId": "L3", "requestId": "9f2c41d07ab35e68" }
 ```
+- `timeoutMs` is 1 to 3600000 (one hour); more gets 400. The bridge cuts a longer deadline to that.
+- `requestId` is optional: 1 to 64 letters, digits, `-` or `_`. A call whose `requestId` the game has seen (it keeps the newest 64) isn't run again: it gets the first call's job, as 200 or 202. The same id with another command gets 400. The bridge sends one with every call and repeats it when it sends a call again after a lost answer (section 2). `/v1/health` has `requestIds: true` on a game that does this; the bridge doesn't send a call again to a game without it.
 - If the job finishes within `waitMs`, the answer is 200 with `result`. Otherwise it is 202 with `job: {id, state: "running", progress}`, and the caller follows up with `GET /v1/jobs/{id}`.
 - A command that `mutates` needs the current `leaseId`, and so do `POST /v1/jobs/{id}/cancel` and `POST /v1/quit`. A missing or stale one gets 409 `conflict`. The lease belongs to the one bridge process that holds it (section 9).
 - Every mutating command also needs `RoR2Application.isInSinglePlayer` once a lobby or run exists. Otherwise it gets 412 `precondition_failed`.

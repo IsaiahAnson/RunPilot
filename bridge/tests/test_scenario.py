@@ -641,6 +641,70 @@ class StallTests(ScenarioTestCase):
         ran = [c["body"]["command"] for c in calls if c.get("body")]
         self.assertEqual(ran.count("spawn"), 1)
 
+    def rebuild_runner(self, game):
+        """A step runner on a fake game, with the lease held."""
+        api = client.Client(game.port, game.token)
+        keeper = client.LeaseKeeper(api, "test")
+        keeper.start()
+        self.addCleanup(keeper.stop)
+
+        class Proc:
+            def wait(self, ms):
+                return False
+
+        class Handle:
+            proc, client = Proc(), api
+        Handle.keeper = keeper
+        return steps.Runner(Handle())
+
+    def fake_with(self, command, fn):
+        game = fake_game.FakeGame("tok-rebuild")
+        self.addCleanup(game.stop)
+        game.on_call[command] = fn
+        return game
+
+    def test_a_command_that_ran_before_the_empty_answer_isnt_run_again(self):
+        # The listener closed under a call the game was already running: the answer is lost, the command is not.
+        ran = []
+        game = self.fake_with("item.give", lambda args: ran.append(args) or {"given": 1})
+        game.empty_200_after = 1
+        self.assertEqual(self.rebuild_runner(game).call("item.give", {"item": "Hoof"}), {"given": 1})
+        self.assertEqual(len(ran), 1)
+        sent = [c["body"]["requestId"] for c in game.calls if c["path"] == "/v1/call"]
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0], sent[1])
+
+    def test_a_game_without_request_ids_isnt_asked_again(self):
+        # An older plugin would run a repeated command twice, so the lost answer fails the step instead.
+        ran = []
+        game = self.fake_with("item.give", lambda args: ran.append(args) or {"given": 1})
+        game.dedupe = False
+        del game.health["requestIds"]
+        game.empty_200_after = 1
+        with self.assertRaises(steps.StepFailed) as cm:
+            self.rebuild_runner(game).call("item.give", {"item": "Hoof"})
+        self.assertIn("isn't sent again", str(cm.exception))
+        self.assertEqual(cm.exception.__cause__.kind, "unavailable")
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(len([c for c in game.calls if c["path"] == "/v1/call"]), 1)
+
+    def test_an_empty_answer_while_following_a_job_asks_about_the_job_again(self):
+        ran = []
+        game = self.fake_with("act", lambda args: ran.append(args) or ("job", ["running", "done"], {"steps": 1}))
+        runner = self.rebuild_runner(game)
+        game.empty_200, game.empty_200_route = 2, "/v1/jobs"
+        self.assertEqual(runner.call("act", {"steps": []}), {"steps": 1})
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(len([c for c in game.calls if c["path"] == "/v1/call"]), 1)
+        self.assertEqual(len([c for c in game.calls if c["path"].startswith("/v1/jobs") and c.get("empty")]), 2)
+
+    def test_an_act_list_of_many_walks_keeps_to_the_games_longest_deadline(self):
+        game = self.fake_with("act", lambda args: {"steps": len(args["steps"])})
+        walks = [{"move_to": {"target": "teleporter"}}] * 31             # 31 x 120 s is more than an hour
+        self.rebuild_runner(game)._act(walks)
+        sent = [c["body"]["timeoutMs"] for c in game.calls if c["path"] == "/v1/call"]
+        self.assertEqual(sent, [fake_game.MAX_TIMEOUT_MS])
+
     def test_a_stall_that_stays_fails_the_step(self):
         self.stall_for(3600)
         with mock.patch.object(steps, "STALL_WAIT_S", 1.0):

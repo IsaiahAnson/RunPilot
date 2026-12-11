@@ -157,11 +157,17 @@ def walk_seconds(act_steps):
     return total
 
 
+def _restarting(e):
+    """True for the empty 200 a rebuilding listener gives (client._request)."""
+    return e.status == 200 and e.kind == "unavailable" and e.retryable
+
+
 class Runner:
     """Runs steps against one attached run. handle is the launcher's RunHandle (lease held)."""
 
     def __init__(self, handle):
         self.handle, self.api = handle, handle.client
+        self._dedupe = None
         self.lease = handle.keeper.lease_id if handle.keeper is not None else None
         self.events, self.logs = [], []
         self.event_cursor = self.log_cursor = 0
@@ -198,34 +204,61 @@ class Runner:
                 raise StepFailed("the stage didn't reach steady frames within %d s" % SETTLE_S)
             time.sleep(STALL_POLL_S)
 
+    def _dedupes(self):
+        """True when the game answers a repeated requestId with the first call's job, as its health says."""
+        if self._dedupe is None:
+            self._dedupe = self.api.health().get("requestIds") is True
+        return self._dedupe
+
+    def _wait_out(self, e, waited_from, what):
+        """One more short wait for a stalled or rebuilding game; raises e, with how long it lasted, once
+        STALL_WAIT_S has passed. Returns when the wait began."""
+        waited_from = waited_from if waited_from is not None else time.monotonic()
+        if time.monotonic() - waited_from >= STALL_WAIT_S:
+            raise client.RunPilotError(e.kind, e.status, "%s; still no %s after %d s" % (e.message, what,
+                                                                                         STALL_WAIT_S)) from None
+        self.alive()
+        time.sleep(STALL_POLL_S)
+        return waited_from
+
     def call(self, command, args=None, timeout_s=CALL_S):
         """The command's result. A job is followed in 5 s looks, with the game's handle checked between them."""
         self.alive()
         try:
-            waited_from = None
+            waited_from, lost = None, None
+            request_id = client.new_request_id()             # the same for every try, so the game runs it once
             while True:
                 try:
+                    if lost is not None and not self._dedupes():
+                        raise client.RunPilotError(lost.kind, lost.status, "%s. This game doesn't know request "
+                                                   "ids, so the command isn't sent again: it may have run"
+                                                   % lost.message) from None
                     r = self.api.call(command, args or {}, lease_id=self.lease, timeout_ms=int(timeout_s * 1000),
-                                      wait_ms=JOB_POLL_MS, follow=False)
+                                      wait_ms=JOB_POLL_MS, follow=False, request_id=request_id)
                     break
                 except client.RunPilotError as e:
-                    # A stalled game refuses the call before running it, and a listener that is being rebuilt
-                    # answers an empty 200 without the call reaching the game: asking again is safe for both.
+                    # A stalled game refuses the call before running it. A listener that is being rebuilt answers
+                    # an empty 200, and the call may or may not have reached the game: it is sent again with the
+                    # same requestId, which the game answers with the first call's job.
                     stalled = e.status == 503 and "stalled" in e.message
-                    restarting = e.status == 200 and e.kind == "unavailable" and e.retryable
+                    restarting = _restarting(e)
                     if not (stalled or restarting):
                         raise
-                    waited_from = waited_from if waited_from is not None else time.monotonic()
-                    if time.monotonic() - waited_from >= STALL_WAIT_S:
-                        raise client.RunPilotError(e.kind, e.status, "%s; still no %s after %d s" % (
-                            e.message, "frame" if stalled else "answer", STALL_WAIT_S)) from None
-                    self.alive()
-                    time.sleep(STALL_POLL_S)
+                    lost = e if restarting and lost is None else lost
+                    waited_from = self._wait_out(e, waited_from, "frame" if stalled else "answer")
             if not (isinstance(r, dict) and set(r) == {"jobId"}):
                 return r
+            waited_from = None
             while True:
                 self.alive()
-                env = self.api.job(r["jobId"], wait_ms=JOB_POLL_MS)
+                try:
+                    env = self.api.job(r["jobId"], wait_ms=JOB_POLL_MS)
+                except client.RunPilotError as e:
+                    if not _restarting(e):                   # asking about a job changes nothing: ask again
+                        raise
+                    waited_from = self._wait_out(e, waited_from, "answer")
+                    continue
+                waited_from = None
                 if "result" in env and (env.get("job") or {}).get("state", "done") == "done":
                     return env["result"]
         except client.RunPilotError as e:

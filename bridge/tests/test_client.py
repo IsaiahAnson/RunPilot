@@ -8,6 +8,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 from runpilot import client
 from tests import fake_game
@@ -43,7 +44,8 @@ class CallTests(ClientTestCase):
         self.fake.on_call["game.status"] = lambda args: {"scene": "title", "args": args}
         self.assertEqual(self.c.call("game.status"), {"scene": "title", "args": {}})
         self.assertEqual(self.calls_to("/v1/call")[0]["body"],
-                         {"command": "game.status", "args": {}, "timeoutMs": 30000, "waitMs": 20000})
+                         {"command": "game.status", "args": {}, "timeoutMs": 30000, "waitMs": 20000,
+                          "requestId": mock.ANY})
         self.assertEqual(self.c.call("game.status", {"x": 1}, timeout_ms=5000, wait_ms=1000)["args"], {"x": 1})
         self.assertEqual(self.calls_to("/v1/call")[1]["body"]["timeoutMs"], 5000)
 
@@ -388,6 +390,30 @@ class EmptyAnswerTests(ClientTestCase):
         self.assertEqual((e.kind, e.status, e.retryable), ("unavailable", 200, True))
         self.assertIn("empty answer", e.message)
         self.assertEqual(self.c.call("state.get", {}), {})         # the next one is answered
+
+    def test_an_empty_capture_is_unavailable_and_retryable(self):
+        self.fake.empty_200, self.fake.empty_200_route = 1, "/v1/capture"
+        with self.assertRaises(client.RunPilotError) as cm:
+            self.c.capture()
+        e = cm.exception
+        self.assertEqual((e.kind, e.status, e.retryable), ("unavailable", 200, True))
+        self.assertEqual(self.c.capture(), self.fake.capture_bytes)        # the next one is the frame
+
+    def test_a_call_carries_a_request_id(self):
+        self.c.call("state.get", {})
+        self.c.call("state.get", {})
+        self.c.call("state.get", {}, request_id="given-1")
+        ids = [c["body"].get("requestId") for c in self.fake.calls if c["path"] == "/v1/call"]
+        self.assertRegex(ids[0], r"^[0-9a-f]{16}$")
+        self.assertRegex(ids[1], r"^[0-9a-f]{16}$")
+        self.assertNotEqual(ids[0], ids[1])
+        self.assertEqual(ids[2], "given-1")
+
+    def test_a_call_deadline_is_capped_at_the_games_limit(self):
+        self.assertEqual(self.c.call("state.get", {}, timeout_ms=3_720_000), {})
+        sent = [c["body"]["timeoutMs"] for c in self.fake.calls if c["path"] == "/v1/call"]
+        self.assertEqual(sent, [3_600_000])
+        self.assertEqual(client.MAX_TIMEOUT_MS, fake_game.MAX_TIMEOUT_MS)
 
     def test_a_200_that_isnt_json_is_unavailable_and_retryable(self):
         self.fake.empty_200, self.fake.empty_200_body = 1, b"<html>ok</html>"

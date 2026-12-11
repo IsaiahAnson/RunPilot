@@ -331,6 +331,11 @@ class JobTests(McpTestCase):
         walks = [{"move_to": {"target": "teleporter"}, "timeout_s": 400}, {"interact": {"target": "teleporter"}}]
         self.assertEqual(self.act_deadline_ms(walks), (mcp_server.ACT_S + 400 + steps.WALK_TIMEOUT_S) * 1000)
 
+    def test_act_with_many_walks_keeps_to_the_games_longest_deadline(self):
+        # 26 walks at the 120 s default add up to more than the hour the game accepts.
+        walks = [{"move_to": {"target": "teleporter"}}] * 26
+        self.assertEqual(self.act_deadline_ms(walks), client.MAX_TIMEOUT_MS)
+
     def test_the_walk_default_is_the_games(self):
         source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "ActSteps.cs").read_text(
             encoding="utf-8")

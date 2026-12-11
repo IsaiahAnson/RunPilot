@@ -259,6 +259,7 @@ def api(paths, handle, rows):
     found = procs.listeners(pid)
     rows.check("6 api: the game listens on 127.0.0.1 only", bool(found) and all(ip == "127.0.0.1" for ip, _ in found),
                ", ".join("%s:%d" % f for f in found))
+    _repeated_call(port, token, rows)
     _start_hang(handle, 10)
     time.sleep(4)
     held = json.dumps({"command": "console.run", "args": {"line": "echo selftest"}, "leaseId": lease}).encode("utf-8")
@@ -271,6 +272,23 @@ def api(paths, handle, rows):
     time.sleep(7)
     _frames_while_covered(handle, rows)
     _long_polls(handle, rows)
+
+
+def _repeated_call(port, token, rows):
+    """One call sent twice with the same requestId: the second answer must carry the first one's job."""
+    body = json.dumps({"command": "game.status", "args": {},
+                       "requestId": "selftest-%d" % time.monotonic_ns()}).encode("utf-8")
+    jobs = []
+    for _ in range(2):
+        status, _h, data = _request(port, token, "POST", "/v1/call", body=body)
+        try:
+            job = (json.loads(data.decode("utf-8")).get("job") or {}).get("id")
+        except (ValueError, AttributeError):
+            job = None
+        jobs.append((status, job))
+    same = jobs[0] == jobs[1] and jobs[0][0] == 200 and jobs[0][1] is not None
+    rows.check("6 api: a call sent again with its requestId gets the first call's job", same,
+               "%s and %s" % tuple("%s %s" % j for j in jobs))
 
 
 def _long_polls(handle, rows):
