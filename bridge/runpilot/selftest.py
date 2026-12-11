@@ -19,7 +19,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from . import baseline, jsonio, lab, launcher, procs
+from . import baseline, config, jsonio, lab, launcher, procs
 
 PASS, FAIL, UNPROVEN = "PASS", "FAIL", "NOT PROVEN"
 IDLE_NEEDED_MS = 200_000
@@ -436,6 +436,41 @@ def _fail_dead_verdict(run_dir, stop):
     return PASS, ""
 
 
+# The self-test's own edits inside the lab profile. Each passes config.assert_writable first, so a junction
+# planted in the profile can't send the write (or the delete that undoes it) somewhere else.
+
+def _plant_member(paths, prof, undo):
+    target = prof / "patchers" / "RunPilot" / "extra-members.txt"
+    config.assert_writable(paths, target)
+    target.write_text(MISSING_MEMBER + "\n", encoding="utf-8")
+    undo.append(lambda: target.unlink(missing_ok=True))
+
+
+def _plant_patcher(paths, prof, patcher_src, undo):
+    folder = prof / "patchers" / "RunPilotSelfTest"
+    config.assert_writable(paths, folder / patcher_src.name)
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(patcher_src, folder / patcher_src.name)
+    undo.append(lambda: shutil.rmtree(folder, ignore_errors=True))
+
+
+def _dll_off(paths, dll):
+    """Renames the DLL aside and returns its new path."""
+    off = dll.with_name(dll.name + ".selftest-off")
+    for path in (dll, off):
+        config.assert_writable(paths, path)
+    os.rename(dll, off)
+    return off
+
+
+def _dll_on(paths, dll):
+    off = dll.with_name(dll.name + ".selftest-off")
+    for path in (dll, off):
+        config.assert_writable(paths, path)
+    if off.exists() and not dll.exists():
+        os.rename(off, dll)
+
+
 def fail_dead(paths, profile, rows):
     prof = launcher.profile_dir(paths, profile) / "BepInEx"
     patcher_src = paths.repo_root / "plugin" / "out" / "RunPilot.SelfTest.dll"
@@ -443,18 +478,14 @@ def fail_dead(paths, profile, rows):
     def stale(run_dir, undo):
         session = jsonio.read(run_dir / "session.json")
         session["created"] = launcher._iso(time.time() - 600)
+        config.assert_writable(paths, run_dir / "session.json")
         jsonio.write_atomic(run_dir / "session.json", session)
 
     def missing_member(run_dir, undo):
-        target = prof / "patchers" / "RunPilot" / "extra-members.txt"
-        target.write_text(MISSING_MEMBER + "\n", encoding="utf-8")
-        undo.append(lambda: target.unlink(missing_ok=True))
+        _plant_member(paths, prof, undo)
 
     def throwing_patcher(run_dir, undo):
-        folder = prof / "patchers" / "RunPilotSelfTest"
-        folder.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(patcher_src, folder / patcher_src.name)
-        undo.append(lambda: shutil.rmtree(folder, ignore_errors=True))
+        _plant_patcher(paths, prof, patcher_src, undo)
 
     cases = [("without --runpilot", dict(runpilot=False), None), ("with a stale session", {}, stale),
              ("with the member check failing", {}, missing_member),
@@ -479,11 +510,10 @@ def fail_dead(paths, profile, rows):
         rows.check("2 fail dead: %s, the saves are unchanged" % name, launcher.unchanged((stop or {}).get("diff")),
                    _diff_detail(stop))
     dll = prof / "plugins" / "RunPilot" / "RunPilot.dll"
-    off = dll.with_name("RunPilot.dll.selftest-off")
     _wait_unlocked(paths)
 
     def rename(run_dir):
-        os.rename(dll, off)
+        _dll_off(paths, dll)
 
     try:
         started = launcher.start(paths, profile, label="selftest-unarmed", reason="selftest: RunPilot.dll missing",
@@ -491,8 +521,7 @@ def fail_dead(paths, profile, rows):
         stop = _wait_stop(started.run_dir)
         started.close()
     finally:
-        if off.exists() and not dll.exists():
-            os.rename(off, dll)
+        _dll_on(paths, dll)
     rows.check("2 fail dead: without RunPilot.dll, exit.json reads guard:LoadUserProfiles: not armed",
                _exit_reason(stop) == "guard:LoadUserProfiles: not armed", "%s" % _exit_reason(stop))
     rows.check("2 fail dead: without RunPilot.dll, the saves are unchanged", launcher.unchanged((stop or {}).get("diff")),

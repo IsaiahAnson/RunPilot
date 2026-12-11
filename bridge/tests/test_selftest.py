@@ -1,3 +1,4 @@
+import os
 """rp selftest's pure parts (Task 15 review fixes): it never ends a held run, its hangs return at once, and a
 fail-dead row needs evidence that the case ran before it reads PASS."""
 
@@ -197,6 +198,69 @@ class HisPcTests(unittest.TestCase):
         focus = next(r for r in rows if "never kept the foreground" in r[0])
         self.assertIn("watcher pid 777", focus[2])
         self.assertIn("in front in", focus[2], "the samples that saw the watcher in front weren't counted")
+
+
+class ProfileEditTests(unittest.TestCase):
+    """The self-test's own edits inside the lab profile pass the write-boundary check: a junction planted in the
+    profile can't send one of them into the mod manager's folders."""
+
+    def setUp(self):
+        import _winapi
+        import tempfile
+        from pathlib import Path
+        from runpilot import launcher
+        from tests import fixtures
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.P = fixtures.make_world(Path(tmp.name))
+        self.bx = launcher.profile_dir(self.P, "smoke") / "BepInEx"
+        self.outside = self.P.tmm_profiles / "Default" / "BepInEx" / "patchers"
+        self.outside.mkdir(parents=True, exist_ok=True)
+        (self.bx / "plugins" / "RunPilot").mkdir(parents=True)
+        self.src = Path(tmp.name) / "RunPilot.SelfTest.dll"
+        self.src.write_bytes(b"MZ")
+
+        def junction(link):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            _winapi.CreateJunction(str(self.outside), str(link))
+            self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))
+        self.junction = junction
+
+    def test_edits_inside_the_profile_work_and_undo(self):
+        (self.bx / "patchers" / "RunPilot").mkdir(parents=True)
+        undo = []
+        selftest._plant_member(self.P, self.bx, undo)
+        selftest._plant_patcher(self.P, self.bx, self.src, undo)
+        self.assertTrue((self.bx / "patchers" / "RunPilot" / "extra-members.txt").is_file())
+        self.assertTrue((self.bx / "patchers" / "RunPilotSelfTest" / self.src.name).is_file())
+        for fn in undo:
+            fn()
+        self.assertFalse((self.bx / "patchers" / "RunPilot" / "extra-members.txt").exists())
+        self.assertFalse((self.bx / "patchers" / "RunPilotSelfTest").exists())
+        dll = self.bx / "plugins" / "RunPilot" / "RunPilot.dll"
+        dll.write_bytes(b"MZ")
+        off = selftest._dll_off(self.P, dll)
+        self.assertEqual((dll.exists(), off.exists()), (False, True))
+        selftest._dll_on(self.P, dll)
+        self.assertEqual((dll.exists(), off.exists()), (True, False))
+
+    def test_a_junction_in_the_profile_is_refused(self):
+        from runpilot import config
+        self.junction(self.bx / "patchers")                 # patchers\... now lands in the mod manager's profile
+        with self.assertRaises(config.UnsafePathError):
+            selftest._plant_member(self.P, self.bx, [])
+        with self.assertRaises(config.UnsafePathError):
+            selftest._plant_patcher(self.P, self.bx, self.src, [])
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), [])
+
+    def test_a_junctioned_plugin_folder_is_not_renamed_in(self):
+        from runpilot import config
+        os.rmdir(self.bx / "plugins" / "RunPilot")
+        self.junction(self.bx / "plugins" / "RunPilot")
+        (self.outside / "RunPilot.dll").write_bytes(b"MZ")
+        with self.assertRaises(config.UnsafePathError):
+            selftest._dll_off(self.P, self.bx / "plugins" / "RunPilot" / "RunPilot.dll")
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ["RunPilot.dll"])
 
 
 class HangTests(unittest.TestCase):
