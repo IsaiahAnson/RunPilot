@@ -47,8 +47,16 @@ def parse_sideload(spec):
     return profiles.Sideload(parts[0], parts[1], parts[2].lower())
 
 
-def _parser():
-    p = argparse.ArgumentParser(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
+def _parser(messages=None):
+    """The command line's parser. With messages (a text stream), argparse's own help, usage and error text goes
+    there instead of to the process's stdout and stderr; the subparsers inherit the class, so theirs does too."""
+    kind = argparse.ArgumentParser
+    if messages is not None:
+        class kind(argparse.ArgumentParser):
+            def _print_message(self, message, file=None):
+                if message:
+                    messages.write(message)
+    p = kind(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
                                                        "on a separate test profile.")
     sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,events,logs,"
                                                "selftest,registry,scenario}")
@@ -136,11 +144,11 @@ def _parser():
     return p
 
 
-def main(argv=None, out=None, stdin=None):
+def main(argv=None, out=None, stdin=None, messages=None):
     out = Out(out if out is not None else sys.stdout)
     stdin = stdin if stdin is not None else sys.stdin
     try:
-        ns = _parser().parse_args(sys.argv[1:] if argv is None else argv)
+        ns = _parser(messages).parse_args(sys.argv[1:] if argv is None else argv)
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else 2
     try:

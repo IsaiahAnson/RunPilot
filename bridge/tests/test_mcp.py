@@ -495,6 +495,34 @@ class CliBackedTests(McpTestCase):
         toggle.assert_not_called()
         create.assert_not_called()
 
+    def test_overlapping_cli_calls_leave_the_process_streams_alone(self):
+        # A background job's command and a direct one can overlap and end in either order.
+        entered = {"first": threading.Event(), "second": threading.Event()}
+        go = {"first": threading.Event(), "second": threading.Event()}
+
+        def main(argv, **kwargs):
+            entered[argv[0]].set()
+            go[argv[0]].wait(5)
+            return 0
+        before = (sys.stdout, sys.stderr)
+        with mock.patch.object(mcp_server.cli, "main", main):
+            threads = [threading.Thread(target=self.server.cli, args=([name],)) for name in ("first", "second")]
+            for name, thread in zip(("first", "second"), threads):
+                thread.start()
+                self.assertTrue(entered[name].wait(5))
+            for name, thread in zip(("first", "second"), threads):      # the first to start is the first to end
+                go[name].set()
+                thread.join(5)
+        self.assertEqual((sys.stdout, sys.stderr), before)
+
+    def test_arguments_argparse_refuses_print_nothing(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(mcp_server.ToolFail) as raised:
+                self.server.cli(["nosuchcommand"])
+        self.assertEqual(raised.exception.kind, "invalid_request")
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+
     def test_profile_toggle_goes_through_the_profile_code(self):
         with mock.patch.object(mcp_server.cli.profiles, "toggle") as toggle:
             is_error, text, _ = self.call("profile_toggle", {"name": "smoke", "file": "plugins/X/X.dll", "on": False})

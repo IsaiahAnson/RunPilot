@@ -10,7 +10,6 @@ held for Mentalize's decision is attached without the lease: the tools only repo
 
 import atexit
 import base64
-import contextlib
 import dataclasses
 import functools
 import io
@@ -263,10 +262,11 @@ class Server:
             if not isinstance(arg, _Flag) and str(arg).startswith("-"):
                 raise ToolFail("invalid_request", "a value can't start with a dash: %s" % str(arg)[:40])
         out = io.StringIO()
-        sink = io.StringIO()
+        # argparse's own text goes to a stream of this call's. Swapping sys.stdout and sys.stderr for the call
+        # would be shared by every thread: a background job's command and a direct one that overlap and end in
+        # the other order would leave the process writing into a buffer nobody reads.
         try:
-            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-                code = cli.main([str(a) for a in argv], out=out, stdin=io.StringIO())
+            code = cli.main([str(a) for a in argv], out=out, stdin=io.StringIO(), messages=io.StringIO())
         except SystemExit:                       # argparse refused the arguments; its text stays off the channel
             raise ToolFail("invalid_request", "the arguments were refused")
         lines = [_STAMP.sub("", line) for line in out.getvalue().splitlines()]
