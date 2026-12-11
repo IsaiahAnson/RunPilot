@@ -615,6 +615,24 @@ class StallTests(ScenarioTestCase):
         ran = [c["body"]["command"] for c in self.games[0].calls if c["path"] == "/v1/call" and c.get("body")]
         self.assertEqual(ran.count("player.teleport"), 1)
 
+    def test_an_empty_answer_during_a_listener_rebuild_is_asked_again(self):
+        def setup(game, variant):
+            real = game.on_call.get("player.teleport")
+
+            def teleport(args):
+                game.empty_200 = 2                       # the next two calls meet the rebuilding listener
+                return real(args) if real else {}
+            game.on_call["player.teleport"] = teleport
+        self.setup_game = setup
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        v = rs["variants"][0]
+        self.assertIsNone(v["error"])
+        self.assertEqual(v["phases"]["main"]["status"], "ok")
+        calls = [c for c in self.games[0].calls if c["path"] == "/v1/call"]
+        self.assertEqual(len([c for c in calls if c.get("empty")]), 2)
+        ran = [c["body"]["command"] for c in calls if c.get("body")]
+        self.assertEqual(ran.count("spawn"), 1)
+
     def test_a_stall_that_stays_fails_the_step(self):
         self.stall_for(3600)
         with mock.patch.object(steps, "STALL_WAIT_S", 1.0):

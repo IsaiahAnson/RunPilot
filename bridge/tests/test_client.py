@@ -372,6 +372,35 @@ def cut_off_server(test):
     return srv.getsockname()[1]
 
 
+class EmptyAnswerTests(ClientTestCase):
+    """While the plugin rebuilds its HTTP listener, Mono answers the requests it had queued with an empty 200.
+    The router never saw them, so they are safe to send again."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake.on_call["state.get"] = lambda args: {}
+
+    def test_an_empty_200_is_unavailable_and_retryable(self):
+        self.fake.empty_200 = 1
+        with self.assertRaises(client.RunPilotError) as cm:
+            self.c.call("state.get", {})
+        e = cm.exception
+        self.assertEqual((e.kind, e.status, e.retryable), ("unavailable", 200, True))
+        self.assertIn("empty answer", e.message)
+        self.assertEqual(self.c.call("state.get", {}), {})         # the next one is answered
+
+    def test_a_200_that_isnt_json_is_unavailable_and_retryable(self):
+        self.fake.empty_200, self.fake.empty_200_body = 1, b"<html>ok</html>"
+        with self.assertRaises(client.RunPilotError) as cm:
+            self.c.call("state.get", {})
+        self.assertEqual((cm.exception.kind, cm.exception.status, cm.exception.retryable), ("unavailable", 200, True))
+
+    def test_an_error_status_that_isnt_json_stays_internal(self):
+        with self.assertRaises(client.RunPilotError) as cm:
+            client.Client(self.fake.port, TOKEN)._request("GET", "/v1/nowhere-html")
+        self.assertFalse(cm.exception.kind == "unavailable" and cm.exception.status == 200)
+
+
 class CutOffTests(unittest.TestCase):
     def test_cut_off_answer_is_unavailable(self):
         # The game can end partway through an answer: that is "unavailable", like a refused connection.

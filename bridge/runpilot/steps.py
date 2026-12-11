@@ -197,13 +197,16 @@ class Runner:
                                       wait_ms=JOB_POLL_MS, follow=False)
                     break
                 except client.RunPilotError as e:
-                    # A stalled game refuses the call before running it, so asking again is safe.
-                    if e.status != 503 or "stalled" not in e.message:
+                    # A stalled game refuses the call before running it, and a listener that is being rebuilt
+                    # answers an empty 200 without the call reaching the game: asking again is safe for both.
+                    stalled = e.status == 503 and "stalled" in e.message
+                    restarting = e.status == 200 and e.kind == "unavailable" and e.retryable
+                    if not (stalled or restarting):
                         raise
                     waited_from = waited_from if waited_from is not None else time.monotonic()
                     if time.monotonic() - waited_from >= STALL_WAIT_S:
-                        raise client.RunPilotError(e.kind, e.status, "%s; still no frame after %d s"
-                                                   % (e.message, STALL_WAIT_S)) from None
+                        raise client.RunPilotError(e.kind, e.status, "%s; still no %s after %d s" % (
+                            e.message, "frame" if stalled else "answer", STALL_WAIT_S)) from None
                     self.alive()
                     time.sleep(STALL_POLL_S)
             if not (isinstance(r, dict) and set(r) == {"jobId"}):
