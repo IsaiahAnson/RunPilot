@@ -11,6 +11,48 @@ namespace RunPilot.Core
     /// <summary>One command call. Request threads enqueue it and wait on it, the main thread runs it, and the
     /// watchdog expires it. TryComplete settles it exactly once, whoever gets there first; the outcome (state,
     /// result, error, end time) is published in one step, so a reader that sees a final State sees the rest.</summary>
+    /// <summary>One consistent reading of a job (Job.Snapshot).</summary>
+    public sealed class JobSnapshot
+    {
+        readonly string id;
+        readonly long ms;
+        readonly JsonValue progress;
+
+        public readonly bool Finished;
+        public readonly JobState State;
+        public readonly JsonValue Result;
+        public readonly ApiException Error;
+
+        internal JobSnapshot(string id, bool finished, JobState state, JsonValue result, ApiException error, long ms, JsonValue progress)
+        {
+            this.id = id;
+            this.ms = ms;
+            this.progress = progress;
+            Finished = finished;
+            State = state;
+            Result = result;
+            Error = error;
+        }
+
+        /// <summary>{id, state, ms[, progress]}.</summary>
+        public void WriteJson(JsonWriter w)
+        {
+            w.BeginObject();
+            w.Name("id");
+            w.Value(id);
+            w.Name("state");
+            w.Value(Job.Wire(State));
+            w.Name("ms");
+            w.Value(ms);
+            if (!Finished && progress != null)
+            {
+                w.Name("progress");
+                w.Value(progress);
+            }
+            w.EndObject();
+        }
+    }
+
     public sealed class Job
     {
         sealed class Outcome
@@ -108,23 +150,17 @@ namespace RunPilot.Core
         /// progress shows only while the job is unsettled.</summary>
         public void WriteJson(JsonWriter w)
         {
+            Snapshot().WriteJson(w);
+        }
+
+        /// <summary>The job as one read of it: an answer built from a snapshot can't say "finished" in one place
+        /// and "running" in another when the job settles meanwhile.</summary>
+        public JobSnapshot Snapshot()
+        {
             var o = Volatile.Read(ref outcome);
-            var st = o != null ? o.State : (JobState)Volatile.Read(ref state);
-            long end = o != null ? o.EndedMs : clock();
-            w.BeginObject();
-            w.Name("id");
-            w.Value(Id);
-            w.Name("state");
-            w.Value(Wire(st));
-            w.Name("ms");
-            w.Value(Math.Max(0, end - CreatedMs));
-            var p = Progress;
-            if (o == null && p != null)
-            {
-                w.Name("progress");
-                w.Value(p);
-            }
-            w.EndObject();
+            return o != null
+                ? new JobSnapshot(Id, true, o.State, o.Result, o.Error, Math.Max(0, o.EndedMs - CreatedMs), null)
+                : new JobSnapshot(Id, false, (JobState)Volatile.Read(ref state), null, null, Math.Max(0, clock() - CreatedMs), Progress);
         }
 
         /// <summary>The PROTOCOL name of a state: queued, running, done, failed, cancelled or timeout.</summary>

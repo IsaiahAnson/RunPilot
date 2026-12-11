@@ -157,22 +157,22 @@ namespace RunPilot
         /// (cancelled answers 200, timeout 504, a failure its error's status).</summary>
         static string JobEnvelope(Job job, out int status)
         {
-            bool finished = job.IsFinished;
+            var snap = job.Snapshot();                       // one read: the job may settle while this runs
             var jw = new JsonWriter();
-            job.WriteJson(jw);
+            snap.WriteJson(jw);
             var jobJson = Json.Parse(jw.ToString());
-            if (!finished)
+            if (!snap.Finished)
             {
                 status = 202;
                 return Envelope(null, jobJson);
             }
-            if (job.State == JobState.Done)
+            if (snap.State == JobState.Done)
             {
                 status = 200;
-                return Envelope(job.Result ?? new JsonObject(), jobJson);
+                return Envelope(snap.Result ?? new JsonObject(), jobJson);
             }
-            var e = job.Error ?? new ApiException(job.State == JobState.Cancelled ? ErrorKind.Cancelled
-                : job.State == JobState.Timeout ? ErrorKind.Timeout : ErrorKind.Internal, "the job ended " + Job.Wire(job.State));
+            var e = snap.Error ?? new ApiException(snap.State == JobState.Cancelled ? ErrorKind.Cancelled
+                : snap.State == JobState.Timeout ? ErrorKind.Timeout : ErrorKind.Internal, "the job ended " + Job.Wire(snap.State));
             status = ApiErrors.Status(e.Kind);
             return ApiErrors.Envelope(e, jobJson);
         }
