@@ -131,7 +131,7 @@ namespace RunPilot.Core.Tests
                 "[Message:   BepInEx] BepInEx 5.4.21.0 - Risk of Rain 2",
                 "[Warning:  HarmonyX] Something odd",
                 "second line of the warning",
-                "[Info   :   BepInEx] Loading [RunPilot 0.1.0]",
+                "[Info   :   BepInEx] Loading [RunPilot 0.2.0]",
                 "[Error  :Some Mod] after RunPilot",
                 "",
             });

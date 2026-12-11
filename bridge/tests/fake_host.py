@@ -358,7 +358,7 @@ class GameScript:
             log.write_text(self.log_later[1], encoding="utf-8")
             os.utime(log, (self.clock.time(), self.clock.time()))
         if self.once("guard", self.guard_at):
-            record = {"pid": self.proc.pid, "processStart": "x", "guard": "0.1.0", "runId": self.run_dir.name}
+            record = {"pid": self.proc.pid, "processStart": "x", "guard": "0.2.0", "runId": self.run_dir.name}
             if self.finished:
                 record["finished"] = True
             jsonio.write_atomic(self.run_dir / "guard.json", record)

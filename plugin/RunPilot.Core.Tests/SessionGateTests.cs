@@ -79,7 +79,7 @@ namespace RunPilot.Core.Tests
             // SessionFile.Parse: every field, required fields, types and timestamps.
             var s = SessionFile.Parse(SessionJson().Replace("\"consoleAllow\":[]", "\"consoleAllow\":[\"a\",\"b\"]").Replace("\"selftest\":false", "\"selftest\":true"));
             T.Equal("session_fields",
-                "1|r1|" + Nonce + "|" + Tok + @"|C:\lab|C:\lab\profiles\smoke\BepInEx|C:\lab\runs\r1|C:\lab\runs\r1\cloud|C:\lab\runs\r1\persist|0f8fad5b-d9cb-469f-a165-70867728950e|17630|5000|1280|720|10|657442|com.Mentalize.RunPilot=0.1.0|2|True",
+                "1|r1|" + Nonce + "|" + Tok + @"|C:\lab|C:\lab\profiles\smoke\BepInEx|C:\lab\runs\r1|C:\lab\runs\r1\cloud|C:\lab\runs\r1\persist|0f8fad5b-d9cb-469f-a165-70867728950e|17630|5000|1280|720|10|657442|com.Mentalize.RunPilot=0.2.0|2|True",
                 string.Join("|", s.Protocol, s.RunId, s.Nonce, s.Token, s.LabRoot, s.BepInExRoot, s.RunDir, s.CloudDir, s.PersistDir, s.TestProfileGuid,
                     s.Port, s.LeaseTtlMs, s.Width, s.Height, s.OrphanExitMinutes.ToString(CultureInfo.InvariantCulture), s.ReturnFocusHwnd,
                     string.Join(",", s.ExpectPlugins.Select(kv => kv.Key + "=" + kv.Value)), s.ConsoleAllow.Length, s.SelfTest));
@@ -151,7 +151,7 @@ namespace RunPilot.Core.Tests
             w.Name("window"); w.BeginObject(); w.Name("width"); w.Value(1280L); w.Name("height"); w.Value(720L); w.EndObject();
             if (optional) Int("returnFocusHwnd", hwnd);
             w.Name("expectPlugins"); w.BeginArray();
-            w.BeginObject(); w.Name("guid"); w.Value("com.Mentalize.RunPilot"); w.Name("version"); w.Value("0.1.0"); w.EndObject();
+            w.BeginObject(); w.Name("guid"); w.Value("com.Mentalize.RunPilot"); w.Name("version"); w.Value("0.2.0"); w.EndObject();
             w.EndArray();
             w.EndObject();
             return w.ToString();
