@@ -163,10 +163,30 @@ def parse_vdf(text):
     return root
 
 
+STEAM_FILE_WAIT_S = 5          # how long a Steam file that Steam has open for writing is read again
+STEAM_FILE_EVERY_S = 0.25
+
+
+class SteamFileLocked(LaunchError):
+    """Steam kept one of its files open for writing for the whole wait."""
+
+
 def _vdf_file(path):
+    """The parsed file, {} when it isn't there. Steam rewrites its files while it runs (localconfig.vdf right
+    after a game closes), and a read at that moment is refused: it is tried again for STEAM_FILE_WAIT_S."""
     if not fsutil.plain_file(path):
         return {}
-    return parse_vdf(Path(path).read_bytes().decode("utf-8", "replace"))
+    c = _clock()
+    deadline = c.monotonic() + STEAM_FILE_WAIT_S
+    while True:
+        try:
+            data = Path(path).read_bytes()
+            break
+        except PermissionError:
+            if c.monotonic() >= deadline:
+                raise SteamFileLocked("Steam has %s locked" % Path(path).name) from None
+            c.sleep(STEAM_FILE_EVERY_S)
+    return parse_vdf(data.decode("utf-8", "replace"))
 
 
 def app_state(paths):
@@ -214,12 +234,18 @@ def preflight(paths, profile, end_stale=True, l1=False):
     problems = []
     if not procs.steam_running():
         problems.append("Steam isn't running")
-    state = app_state(paths)
+    try:
+        state = app_state(paths)
+    except SteamFileLocked as e:              # nothing below can be judged without the game's build
+        return problems + ["%s, so the game's update state can't be read; try again in a moment" % e]
     target = state["targetbuildid"]
     if state["stateflags"] != "4" or (target not in ("", "0") and target != state["buildid"]):
         problems.append("a game update is pending")
-    if launch_options(paths).strip():
-        problems.append("RoR2 has Steam launch options set")
+    try:
+        if launch_options(paths).strip():
+            problems.append("RoR2 has Steam launch options set")
+    except SteamFileLocked as e:
+        problems.append("%s, so the launch options can't be read; try again in a moment" % e)
     if not members_checked(paths, state["buildid"]):
         problems.append("the member check hasn't run for build %s; run rp doctor --members" % state["buildid"])
     if _busy():

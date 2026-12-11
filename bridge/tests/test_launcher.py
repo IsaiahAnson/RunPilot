@@ -146,6 +146,39 @@ class PreflightTests(HostTestCase):
         set_launch_options(self.P, "")
         self.assertEqual(launcher.preflight(self.P, "smoke"), [])
 
+    def lock_localconfig(self, times, name="localconfig.vdf"):
+        """Steam has the file open for writing for the next `times` reads (None: for good)."""
+        real, left = Path.read_bytes, [times]
+
+        def read_bytes(path):
+            if Path(path).name == name and (left[0] is None or left[0] > 0):
+                if left[0] is not None:
+                    left[0] -= 1
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+        patcher = mock.patch.object(Path, "read_bytes", read_bytes)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_preflight_reads_a_locked_steam_file_again(self):
+        self.lock_localconfig(3)
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
+
+    def test_preflight_gives_up_on_a_locked_steam_file_with_one_plain_line(self):
+        self.lock_localconfig(None)
+        start = self.clock.monotonic()
+        problems = launcher.preflight(self.P, "smoke")
+        self.assertEqual(problems, ["Steam has localconfig.vdf locked, so the launch options can't be read; "
+                                    "try again in a moment"])
+        waited = self.clock.monotonic() - start
+        self.assertTrue(launcher.STEAM_FILE_WAIT_S <= waited <= launcher.STEAM_FILE_WAIT_S + 1, waited)
+
+    def test_preflight_gives_up_on_a_locked_manifest_with_one_plain_line(self):
+        self.lock_localconfig(None, name=self.P.appmanifest.name)
+        problems = launcher.preflight(self.P, "smoke")
+        self.assertEqual(problems, ["Steam has %s locked, so the game's update state can't be read; "
+                                    "try again in a moment" % self.P.appmanifest.name])
+
     def test_preflight_refuses_unchecked_build(self):
         msg = "the member check hasn't run for build %s; run rp doctor --members" % BUILD_ID
         os.unlink(self.P.lab_root / "members-ok.json")
