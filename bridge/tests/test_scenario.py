@@ -225,6 +225,17 @@ class LoadTests(ScenarioTestCase):
         with self.assertRaises(scenario.ScenarioError):
             self.load(BASE.replace("mod-off:", "Mod_Off:") + "steps:\n  - tap: jump\n")
 
+    def test_load_rejects_a_variant_name_too_long_for_a_run_label(self):
+        # A variant's name becomes its run's label, and a label is at most 24 characters.
+        steps = "steps:\n  - tap: jump\n"
+        ok = "a" * 24
+        sc = self.load(BASE.replace("mod-off:", ok + ":") + steps)
+        self.assertIn(ok, sc.variants)
+        self.assertIsNotNone(scenario.lab.LABEL_RE.fullmatch(ok))
+        with self.assertRaises(scenario.ScenarioError) as cm:
+            self.load(BASE.replace("mod-off:", "a" * 25 + ":") + steps)
+        self.assertIn("1 to 24", str(cm.exception))
+
     def test_load_rejects_a_check_group_for_no_variant(self):
         with self.assertRaises(scenario.ScenarioError) as cm:
             self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  mod-sideways:\n    - saves_unchanged: {}\n")
