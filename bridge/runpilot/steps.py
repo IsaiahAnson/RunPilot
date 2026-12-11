@@ -17,6 +17,7 @@ NAME_WANT = "a name of 1 to 40 lowercase letters, digits and hyphens, not starti
 POLL_MS = 1000                                            # no long-poll outlives a look at the game's handle
 JOB_POLL_MS = 5000
 CALL_S = 30
+WALK_TIMEOUT_S = 120       # a move_to or interact step's timeout_s when it gives none (ActSteps.DefaultWalkTimeoutS)
 STALL_WAIT_S = 60          # how long a call waits for frames to come back (a stage load freezes the game)
 STALL_POLL_S = 0.25
 SETTLE_S = 180              # how long a fresh stage may take to draw steady frames
@@ -145,6 +146,17 @@ def matches(value, want):
     return value == want
 
 
+def walk_seconds(act_steps):
+    """The real seconds an act list's walk steps (move_to, interact) may take: each one's timeout_s, or the
+    game's default when it gives none."""
+    total = 0
+    for s in act_steps:
+        if isinstance(s, dict) and ("move_to" in s or "interact" in s):
+            given = s.get("timeout_s")
+            total += given if _num(given) and given > 0 else WALK_TIMEOUT_S
+    return total
+
+
 class Runner:
     """Runs steps against one attached run. handle is the launcher's RunHandle (lease held)."""
 
@@ -197,13 +209,16 @@ class Runner:
                                       wait_ms=JOB_POLL_MS, follow=False)
                     break
                 except client.RunPilotError as e:
-                    # A stalled game refuses the call before running it, so asking again is safe.
-                    if e.status != 503 or "stalled" not in e.message:
+                    # A stalled game refuses the call before running it, and a listener that is being rebuilt
+                    # answers an empty 200 without the call reaching the game: asking again is safe for both.
+                    stalled = e.status == 503 and "stalled" in e.message
+                    restarting = e.status == 200 and e.kind == "unavailable" and e.retryable
+                    if not (stalled or restarting):
                         raise
                     waited_from = waited_from if waited_from is not None else time.monotonic()
                     if time.monotonic() - waited_from >= STALL_WAIT_S:
-                        raise client.RunPilotError(e.kind, e.status, "%s; still no frame after %d s"
-                                                   % (e.message, STALL_WAIT_S)) from None
+                        raise client.RunPilotError(e.kind, e.status, "%s; still no %s after %d s" % (
+                            e.message, "frame" if stalled else "answer", STALL_WAIT_S)) from None
                     self.alive()
                     time.sleep(STALL_POLL_S)
             if not (isinstance(r, dict) and set(r) == {"jobId"}):
@@ -274,8 +289,7 @@ class Runner:
                 if _num(value):
                     total += value
         # A walk step's own timeout_s (move_to, interact) is real seconds, so it isn't tripled.
-        walks = sum(s["timeout_s"] for s in a if _num(s.get("timeout_s")))
-        self.call("act", {"steps": a}, timeout_s=3 * total + walks + CALL_S)
+        self.call("act", {"steps": a}, timeout_s=3 * total + walk_seconds(a) + CALL_S)
 
     def _tap(self, a, *_):
         self._act([{"tap": a}])

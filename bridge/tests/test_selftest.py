@@ -1,3 +1,4 @@
+import os
 """rp selftest's pure parts (Task 15 review fixes): it never ends a held run, its hangs return at once, and a
 fail-dead row needs evidence that the case ran before it reads PASS."""
 
@@ -158,6 +159,108 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(any(selftest.FAIL in l and "--yes" in l for l in lines), lines)
         self.assertIn("RESULT selftest pass=0 fail=1 unproven=0", lines[-1])
+
+
+class HisPcTests(unittest.TestCase):
+    def test_the_watcher_is_in_the_tree_the_check_inspects(self):
+        """The lock names the watcher only while the run lives: it is read before the stop, and the row says so."""
+        import tempfile
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        handle = mock.Mock(pid=4242, run_id="20261209-101500-smoke-selftest-pc", run_dir=Path(tmp.name))
+        live = [True]
+
+        def stop(paths, h):
+            live[0] = False                                  # the watcher collects, frees the lock and exits
+            return {"diff": {}}
+
+        def lock_info(paths):
+            return {"runId": handle.run_id, "pid": 777, "alive": True} if live[0] else None
+
+        full = (0, 0, 2560, 1440)
+        real_sleep = selftest.time.sleep
+        rows = []
+        recorder = mock.Mock(add=lambda name, status, detail="": rows.append((name, status, detail)),
+                             check=lambda name, ok, detail="": rows.append((name, ok, detail)))
+        fake_procs = mock.Mock(idle_ms=lambda: 10 ** 6, virtual_screen=lambda: full, clip_rect=lambda: full,
+                               foreground_pid=lambda: 777, ProcError=selftest.procs.ProcError)
+        with mock.patch.object(selftest, "procs", fake_procs), \
+                mock.patch.object(selftest, "_launch", lambda *a, **kw: handle), \
+                mock.patch.object(selftest.launcher, "stop", stop), \
+                mock.patch.object(selftest.lab, "lock_info", lock_info), \
+                mock.patch.object(selftest, "_ensure_stopped", lambda *a, **kw: None), \
+                mock.patch.object(selftest, "_cursor_free", lambda: (True, "free")), \
+                mock.patch.object(selftest.launcher, "unchanged", lambda diff: True), \
+                mock.patch.object(selftest, "_diff_detail", lambda stop: ""), \
+                mock.patch.object(selftest.time, "sleep", lambda s: real_sleep(min(s, 0.3))):
+            selftest.his_pc(None, "smoke", recorder)
+        focus = next(r for r in rows if "never kept the foreground" in r[0])
+        self.assertIn("watcher pid 777", focus[2])
+        self.assertIn("in front in", focus[2], "the samples that saw the watcher in front weren't counted")
+
+
+class ProfileEditTests(unittest.TestCase):
+    """The self-test's own edits inside the lab profile pass the write-boundary check: a junction planted in the
+    profile can't send one of them into the mod manager's folders."""
+
+    def setUp(self):
+        import _winapi
+        import tempfile
+        from pathlib import Path
+        from runpilot import launcher
+        from tests import fixtures
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.P = fixtures.make_world(Path(tmp.name))
+        self.bx = launcher.profile_dir(self.P, "smoke") / "BepInEx"
+        self.outside = self.P.tmm_profiles / "Default" / "BepInEx" / "patchers"
+        self.outside.mkdir(parents=True, exist_ok=True)
+        (self.bx / "plugins" / "RunPilot").mkdir(parents=True)
+        self.src = Path(tmp.name) / "RunPilot.SelfTest.dll"
+        self.src.write_bytes(b"MZ")
+
+        def junction(link):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            _winapi.CreateJunction(str(self.outside), str(link))
+            self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))
+        self.junction = junction
+
+    def test_edits_inside_the_profile_work_and_undo(self):
+        (self.bx / "patchers" / "RunPilot").mkdir(parents=True)
+        undo = []
+        selftest._plant_member(self.P, self.bx, undo)
+        selftest._plant_patcher(self.P, self.bx, self.src, undo)
+        self.assertTrue((self.bx / "patchers" / "RunPilot" / "extra-members.txt").is_file())
+        self.assertTrue((self.bx / "patchers" / "RunPilotSelfTest" / self.src.name).is_file())
+        for fn in undo:
+            fn()
+        self.assertFalse((self.bx / "patchers" / "RunPilot" / "extra-members.txt").exists())
+        self.assertFalse((self.bx / "patchers" / "RunPilotSelfTest").exists())
+        dll = self.bx / "plugins" / "RunPilot" / "RunPilot.dll"
+        dll.write_bytes(b"MZ")
+        off = selftest._dll_off(self.P, dll)
+        self.assertEqual((dll.exists(), off.exists()), (False, True))
+        selftest._dll_on(self.P, dll)
+        self.assertEqual((dll.exists(), off.exists()), (True, False))
+
+    def test_a_junction_in_the_profile_is_refused(self):
+        from runpilot import config
+        self.junction(self.bx / "patchers")                 # patchers\... now lands in the mod manager's profile
+        with self.assertRaises(config.UnsafePathError):
+            selftest._plant_member(self.P, self.bx, [])
+        with self.assertRaises(config.UnsafePathError):
+            selftest._plant_patcher(self.P, self.bx, self.src, [])
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), [])
+
+    def test_a_junctioned_plugin_folder_is_not_renamed_in(self):
+        from runpilot import config
+        os.rmdir(self.bx / "plugins" / "RunPilot")
+        self.junction(self.bx / "plugins" / "RunPilot")
+        (self.outside / "RunPilot.dll").write_bytes(b"MZ")
+        with self.assertRaises(config.UnsafePathError):
+            selftest._dll_off(self.P, self.bx / "plugins" / "RunPilot" / "RunPilot.dll")
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ["RunPilot.dll"])
 
 
 class HangTests(unittest.TestCase):

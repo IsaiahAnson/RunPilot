@@ -1,3 +1,5 @@
+import io
+import contextlib
 """The MCP server (plan Task 30): the tool list, the result rules (short, state first, next tools last, no token,
 errors as kind: message), attaching to a run the CLI launched, and a real stdio session."""
 
@@ -17,7 +19,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from runpilot import client, launcher, mcp_server
+from runpilot import client, launcher, mcp_server, steps
 from tests import fake_game, fixtures
 
 logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request" line per call
@@ -317,6 +319,34 @@ class JobTests(McpTestCase):
         self.assertFalse(done[0], done[1])
         self.assertIn('"stage":2', done[1].replace(" ", ""))
 
+    def act_deadline_ms(self, steps_):
+        self.game.on_call["act"] = lambda a: {}
+        is_error, text, _ = self.call("act", {"steps": steps_, "wait_s": 10})
+        self.assertFalse(is_error, text)
+        return [c["body"]["timeoutMs"] for c in self.game.calls if c["path"] == "/v1/call" and c.get("body")
+                and c["body"].get("command") == "act"][-1]
+
+    def test_act_adds_its_walk_timeouts_to_the_deadline(self):
+        self.assertEqual(self.act_deadline_ms([{"tap": "jump"}]), mcp_server.ACT_S * 1000)
+        walks = [{"move_to": {"target": "teleporter"}, "timeout_s": 400}, {"interact": {"target": "teleporter"}}]
+        self.assertEqual(self.act_deadline_ms(walks), (mcp_server.ACT_S + 400 + steps.WALK_TIMEOUT_S) * 1000)
+
+    def test_the_walk_default_is_the_games(self):
+        source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "ActSteps.cs").read_text(
+            encoding="utf-8")
+        found = re.search(r"DefaultWalkTimeoutS\s*=\s*(\d+)", source)
+        self.assertIsNotNone(found, "ActSteps.cs has no DefaultWalkTimeoutS")
+        self.assertEqual(int(found.group(1)), steps.WALK_TIMEOUT_S)
+
+    def test_autopilot_refuses_a_timeout_that_isnt_a_number(self):
+        ran = []
+        self.game.on_call["autopilot.start"] = lambda a: ran.append(a) or {"ended": "done"}
+        for bad in ("600", True, None, -5, 0, [600]):
+            is_error, text, _ = self.call("autopilot", {"action": "start", "options": {"timeout_s": bad}, "wait_s": 5})
+            self.assertTrue(is_error, "%r was accepted: %s" % (bad, text))
+            self.assertIn("timeout_s", text)
+        self.assertEqual(ran, [])
+
     def test_a_wait_is_capped_at_ninety_seconds(self):
         self.assertEqual(mcp_server.wait_cap(600), 90)
         self.assertEqual(mcp_server.wait_cap(-5), 0)
@@ -411,6 +441,23 @@ class ReviewFixTests(McpTestCase):
             self.assertNotIn("kkkk", text)
 
 
+    def test_redaction_that_makes_rows_longer_keeps_the_cursor_line(self):
+        self.call("status")
+        for _ in range(300):
+            self.game.push_event("zz", {})
+            self.game.push_log({"level": "error", "source": "zz", "text": "t", "sig": "x"})
+        real = mcp_server.redact.text
+        with mock.patch.object(mcp_server.redact, "text", lambda s, ctx: real(s, ctx).replace("zz", "<profile name>")):
+            results = self.calls(("events", {}), ("logs", {}))
+        for is_error, text, _ in results:
+            self.assertFalse(is_error, text)
+            self.assertLessEqual(len(text), mcp_server.MAX_CHARS)
+            self.assertNotIn("... cut:", text)
+            self.assertRegex(text, r"(?m)^showed \d+ of \d+; ask again with after=\d+$")
+            shown = len(re.findall(r"(?m)^\d+ ", text))
+            self.assertIn("showed %d of" % shown, text)
+
+
 class CliBackedTests(McpTestCase):
     def test_check_reports_a_broken_scenario_file(self):
         f = self.tmp / "s.yaml"
@@ -428,6 +475,25 @@ class CliBackedTests(McpTestCase):
         is_error, text, _ = self.call("report", {"set_id": "20261209-000000-none"})
         self.assertTrue(is_error)
         self.assertRegex(text, r"^failed: ")
+
+    def test_a_value_that_starts_with_a_dash_is_refused_and_nothing_reaches_stdout(self):
+        # stdout is the MCP channel: argparse's help or usage text on it would break the session.
+        requests = (("report", {"set_id": "-h"}), ("report", {"set_id": "20261209-000000-none", "title": "--help"}),
+                    ("profile_toggle", {"name": "-h", "file": "plugins/X/X.dll", "on": True}),
+                    ("profile_toggle", {"name": "smoke", "file": "--on", "on": False}),
+                    ("profile_create", {"name": "x", "packages": ["--replace"]}),
+                    ("profile_create", {"name": "x", "sideloads": ["-h"]}))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(mcp_server.cli.profiles, "toggle") as toggle, \
+                mock.patch.object(mcp_server.cli.profiles, "create") as create, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            results = self.calls(*requests)
+        for (name, args), (is_error, text, _) in zip(requests, results):
+            self.assertTrue(is_error, (name, args, text))
+            self.assertRegex(text, r"^invalid_request: .*dash", (name, args))
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+        toggle.assert_not_called()
+        create.assert_not_called()
 
     def test_profile_toggle_goes_through_the_profile_code(self):
         with mock.patch.object(mcp_server.cli.profiles, "toggle") as toggle:

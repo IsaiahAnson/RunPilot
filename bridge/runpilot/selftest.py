@@ -19,7 +19,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from . import baseline, jsonio, lab, launcher, procs
+from . import baseline, config, jsonio, lab, launcher, procs
 
 PASS, FAIL, UNPROVEN = "PASS", "FAIL", "NOT PROVEN"
 IDLE_NEEDED_MS = 200_000
@@ -266,6 +266,8 @@ def api(paths, handle, rows):
     health, _h, _d = _request(port, token, "GET", "/v1/health")
     rows.check("6 api: a call during a hang answers 503 while health answers", status == 503 and health == 200,
                "call %d, health %d" % (status, health))
+    bad, _h, _d = _request(port, token, "POST", "/v1/call", body=b"not json")
+    rows.check("6 api: a body that isn't JSON answers 400 during a hang too", bad == 400, "got %d" % bad)
     time.sleep(7)
     _frames_while_covered(handle, rows)
     _long_polls(handle, rows)
@@ -436,6 +438,41 @@ def _fail_dead_verdict(run_dir, stop):
     return PASS, ""
 
 
+# The self-test's own edits inside the lab profile. Each passes config.assert_writable first, so a junction
+# planted in the profile can't send the write (or the delete that undoes it) somewhere else.
+
+def _plant_member(paths, prof, undo):
+    target = prof / "patchers" / "RunPilot" / "extra-members.txt"
+    config.assert_writable(paths, target)
+    target.write_text(MISSING_MEMBER + "\n", encoding="utf-8")
+    undo.append(lambda: target.unlink(missing_ok=True))
+
+
+def _plant_patcher(paths, prof, patcher_src, undo):
+    folder = prof / "patchers" / "RunPilotSelfTest"
+    config.assert_writable(paths, folder / patcher_src.name)
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(patcher_src, folder / patcher_src.name)
+    undo.append(lambda: shutil.rmtree(folder, ignore_errors=True))
+
+
+def _dll_off(paths, dll):
+    """Renames the DLL aside and returns its new path."""
+    off = dll.with_name(dll.name + ".selftest-off")
+    for path in (dll, off):
+        config.assert_writable(paths, path)
+    os.rename(dll, off)
+    return off
+
+
+def _dll_on(paths, dll):
+    off = dll.with_name(dll.name + ".selftest-off")
+    for path in (dll, off):
+        config.assert_writable(paths, path)
+    if off.exists() and not dll.exists():
+        os.rename(off, dll)
+
+
 def fail_dead(paths, profile, rows):
     prof = launcher.profile_dir(paths, profile) / "BepInEx"
     patcher_src = paths.repo_root / "plugin" / "out" / "RunPilot.SelfTest.dll"
@@ -443,18 +480,14 @@ def fail_dead(paths, profile, rows):
     def stale(run_dir, undo):
         session = jsonio.read(run_dir / "session.json")
         session["created"] = launcher._iso(time.time() - 600)
+        config.assert_writable(paths, run_dir / "session.json")
         jsonio.write_atomic(run_dir / "session.json", session)
 
     def missing_member(run_dir, undo):
-        target = prof / "patchers" / "RunPilot" / "extra-members.txt"
-        target.write_text(MISSING_MEMBER + "\n", encoding="utf-8")
-        undo.append(lambda: target.unlink(missing_ok=True))
+        _plant_member(paths, prof, undo)
 
     def throwing_patcher(run_dir, undo):
-        folder = prof / "patchers" / "RunPilotSelfTest"
-        folder.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(patcher_src, folder / patcher_src.name)
-        undo.append(lambda: shutil.rmtree(folder, ignore_errors=True))
+        _plant_patcher(paths, prof, patcher_src, undo)
 
     cases = [("without --runpilot", dict(runpilot=False), None), ("with a stale session", {}, stale),
              ("with the member check failing", {}, missing_member),
@@ -479,11 +512,10 @@ def fail_dead(paths, profile, rows):
         rows.check("2 fail dead: %s, the saves are unchanged" % name, launcher.unchanged((stop or {}).get("diff")),
                    _diff_detail(stop))
     dll = prof / "plugins" / "RunPilot" / "RunPilot.dll"
-    off = dll.with_name("RunPilot.dll.selftest-off")
     _wait_unlocked(paths)
 
     def rename(run_dir):
-        os.rename(dll, off)
+        _dll_off(paths, dll)
 
     try:
         started = launcher.start(paths, profile, label="selftest-unarmed", reason="selftest: RunPilot.dll missing",
@@ -491,8 +523,7 @@ def fail_dead(paths, profile, rows):
         stop = _wait_stop(started.run_dir)
         started.close()
     finally:
-        if off.exists() and not dll.exists():
-            os.rename(off, dll)
+        _dll_on(paths, dll)
     rows.check("2 fail dead: without RunPilot.dll, exit.json reads guard:LoadUserProfiles: not armed",
                _exit_reason(stop) == "guard:LoadUserProfiles: not armed", "%s" % _exit_reason(stop))
     rows.check("2 fail dead: without RunPilot.dll, the saves are unchanged", launcher.unchanged((stop or {}).get("diff")),
@@ -621,9 +652,13 @@ def his_pc(paths, profile, rows):
 
     sampler = threading.Thread(target=sample, daemon=True)
     sampler.start()
-    handle = stop = None
+    handle = stop = watcher_pid = None
     try:
         handle = _launch(paths, profile, "selftest-pc", "selftest: his PC")
+        # The lock names the watcher only while the run lives; after the stop it is gone.
+        info = lab.lock_info(paths)
+        if isinstance(info, dict) and info.get("runId") == handle.run_id:
+            watcher_pid = info.get("pid")
         time.sleep(10)
         stop = launcher.stop(paths, handle)
     finally:
@@ -640,12 +675,13 @@ def his_pc(paths, profile, rows):
         tree.add(run["regwatch"].get("pid"))
     records = _watch_kinds(handle.run_dir)
     tree |= {r["data"].get("pid") for r in records if r.get("kind") == "child_seen"}
-    info = lab.lock_info(paths)
-    if isinstance(info, dict) and info.get("runId") == handle.run_id:
-        tree.add(info.get("pid"))
+    if watcher_pid is not None:
+        tree.add(watcher_pid)
     took = [pid for pid, _clip in samples if pid in tree]
     clipped = [clip for _pid, clip in samples if clip != full]
-    detail = "idle %d s at launch; title and exit only until run.start exists" % (idle // 1000)
+    detail = "idle %d s at launch; title and exit only until run.start exists; %s" % (
+        idle // 1000, "watcher pid %s in the tree" % watcher_pid if watcher_pid is not None
+        else "the watcher wasn't found, so it isn't in the tree")
     focus_ok, focus_detail = focus_row(records, len(took))
     rows.check("5 his PC: the game tree never kept the foreground (given back within 1 s)", focus_ok,
                "%s; %s" % (focus_detail, detail))

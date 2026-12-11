@@ -84,7 +84,7 @@ namespace RunPilot
                     foreach (var e in Events.Ring.Read(cursor, null, 256).Items)
                     {
                         cursor = e.Seq;
-                        run.Count(e.Kind);
+                        run.Count(e.Kind, e.Data);
                         if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);

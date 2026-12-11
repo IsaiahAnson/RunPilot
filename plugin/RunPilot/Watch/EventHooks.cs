@@ -372,7 +372,14 @@ namespace RunPilot
         {
             string obj = target != null ? Clean(target.name) : null;
             bool player = interactor != null && IsPlayer(interactor.GetComponent<CharacterBody>());
-            Events.Emit("interact", w => { w.Name("object"); w.Value(obj); w.Name("player"); w.Value(player); });
+            bool hasId = target != null;
+            long id = hasId ? target.GetInstanceID() : 0;       // the act interact step matches its own target by it
+            Events.Emit("interact", w =>
+            {
+                w.Name("object"); w.Value(obj);
+                w.Name("id"); if (hasId) w.Value(id); else w.Null();
+                w.Name("player"); w.Value(player);
+            });
         }
 
         static void OnEquipment(EquipmentSlot slot, EquipmentIndex index) { try { Equipment(slot, index); } catch (Exception e) { Warn("equipment.used", e); } }

@@ -124,6 +124,19 @@ namespace RunPilot.Core.Tests
                 () => bad[i](Args("{\"s\":\"x\",\"frac\":1.5,\"two\":[1,2],\"mixed\":[\"a\",1],\"big\":11}")),
                 e => e.Kind == ErrorKind.InvalidRequest && ((JsonObject)e.Data).Has("arg") && ((JsonObject)e.Data).Has("want"))).ToList();
             T.Check("args_bad_values", accepted.Count == 0, "accepted bad value #" + string.Join(", #", accepted));
+            // The echoed value is cut at 60 UTF-16 units; the cut must not split a surrogate pair.
+            foreach (int lead in new[] { 57, 58, 59 })
+            {
+                string value = new string('a', lead) + "\ud83d\ude00" + new string('b', 20);
+                var args = new JsonObject();
+                args["s"] = new JsonString(value);
+                string message = null;
+                Throws<ApiException>(() => new ArgReader(args, "spawn").Int("s"), e => { message = e.Message; return true; });
+                bool whole = message != null && Enumerable.Range(0, message.Length).All(i =>
+                    char.IsHighSurrogate(message[i]) ? i + 1 < message.Length && char.IsLowSurrogate(message[i + 1])
+                    : !char.IsLowSurrogate(message[i]) || (i > 0 && char.IsHighSurrogate(message[i - 1])));
+                T.Check("args_bad_value_cut_keeps_pairs_whole_" + lead, whole && message.EndsWith("..."), message);
+            }
             T.Check("args_required_missing", Throws<ApiException>(() => Args("{}").Str("master", required: true), e => ((JsonObject)e.Data).Str("arg") == "master"));
             T.Check("args_null_is_missing", Args("{\"count\":null}").Int("count", def: 9) == 9);
 

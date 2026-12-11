@@ -1,3 +1,5 @@
+using System;
+
 namespace RunPilot.Core.Tests
 {
     [Suite("core")]
@@ -37,8 +39,27 @@ namespace RunPilot.Core.Tests
             T.Check("ap_stop_with_none_running_is_false", !AutopilotRun.RequestStop());
             var fifth = AutopilotRun.Begin(new UntilClock(null, null, null), 0);
             T.Check("ap_old_stop_does_not_end_a_new_run", fifth.Check(true, 1, 1, null) == ApEnd.None);
-            fifth.Count("purchase"); fifth.Count("item.pickup"); fifth.Count("item.pickup"); fifth.Count("character.death"); fifth.Count("chat");
+            Func<string, bool, JsonValue> death = (team, player) => Json.Parse("{\"victim\":\"x\",\"team\":\"" + team + "\",\"player\":" + (player ? "true" : "false") + "}");
+            fifth.Count("purchase", null); fifth.Count("item.pickup", null); fifth.Count("item.pickup", null); fifth.Count("chat", null);
+            fifth.Count("character.death", death("Monster", false));
             T.Check("ap_counts_events", fifth.Purchases == 1 && fifth.Items == 2 && fifth.Kills == 1);
+            // A kill is an enemy's death: not the player's, an ally's, a drone's or a neutral thing's.
+            fifth.Count("character.death", death("Player", true));
+            fifth.Count("character.death", death("Player", false));
+            fifth.Count("character.death", death("Neutral", false));
+            fifth.Count("character.death", null);
+            T.Equal("ap_kills_leave_out_the_player_allies_and_neutrals", 1, fifth.Kills);
+            fifth.Count("character.death", death("Lunar", false));
+            fifth.Count("character.death", death("Void", false));
+            T.Equal("ap_kills_count_every_enemy_team", 3, fifth.Kills);
+
+            // The interact step's proof: an interact event by the player on one of its own target's objects.
+            var own = new[] { 41, 42 };
+            T.Check("interact_own_target_by_the_player", ActSteps.OwnInteract(Json.Parse("{\"object\":\"Chest1\",\"id\":42,\"player\":true}"), own));
+            T.Check("interact_another_object_is_not_proof", !ActSteps.OwnInteract(Json.Parse("{\"object\":\"Chest1\",\"id\":77,\"player\":true}"), own));
+            T.Check("interact_by_someone_else_is_not_proof", !ActSteps.OwnInteract(Json.Parse("{\"object\":\"Chest1\",\"id\":42,\"player\":false}"), own));
+            T.Check("interact_without_an_id_is_not_proof", !ActSteps.OwnInteract(Json.Parse("{\"object\":\"Chest1\",\"player\":true}"), own)
+                && !ActSteps.OwnInteract(null, own));
             fifth.End();
 
             var sixth = AutopilotRun.Begin(new UntilClock(null, 5, null), 0);

@@ -1,3 +1,4 @@
+import json
 """The registry watcher. Pure diff, check and restore planning here; real snapshots and restores on keys under
 HKCU\\Software\\RunPilotTest, written only by reg.exe and read only by regwatch, both started through WMI so they
 run outside the app's package and see the real hive. The Hopoo key is only ever read."""
@@ -92,6 +93,20 @@ class PureTests(unittest.TestCase):
         gone = dict(SNAP, exists=False, lastWrite=None, values={})
         d = regwatch.diff(SNAP, gone)
         self.assertEqual((len(d["removed"]), d["lastWriteChanged"]), (4, True))
+
+    def test_every_string_value_restores_byte_for_byte(self):
+        sz = regwatch.winreg.REG_SZ
+        text = "caf\u00e9".encode("utf-16-le")
+        cases = {"plain": text + b"\0\0", "odd length": text + b"\0\0\x41", "no terminator": text,
+                 "text after the terminator": text + b"\0\0" + "x".encode("utf-16-le") + b"\0\0",
+                 "empty": b"", "one byte": b"\x41", "hex-looking text": "00ff".encode("utf-16-le") + b"\0\0"}
+        for name, raw in cases.items():
+            stored = regwatch._encode_value(sz, raw)
+            json.dumps(stored)                                     # it goes into a result file
+            self.assertEqual(regwatch._decode_value(stored), (sz, raw), name)
+        self.assertEqual(regwatch._encode_value(sz, cases["plain"]), {"type": "sz", "data": "caf\u00e9"})
+        self.assertEqual(regwatch._encode_value(sz, cases["odd length"]),
+                         {"type": "sz", "data": {"hex": cases["odd length"].hex()}})
 
     def test_check_diffs_against_prelaunch(self):
         changed = with_value(SNAP, W, "dword", 1280)

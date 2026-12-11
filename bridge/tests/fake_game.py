@@ -78,6 +78,8 @@ class FakeGame:
         self.health = {"frame": 100, "frameAgeMs": 16, "stalled": False, "ready": True, "owner": "Human"}
         self.capture_bytes = b"\xff\xd8\xff\xe0fake jpeg\xff\xd9"
         self.capture_delay_s = 0.0
+        self.empty_200 = 0                # this many /v1/call requests get Mono's empty 200 and are not run
+        self.empty_200_body = b""
         self.capture_headers = None       # None: the real three headers
         self.job_poll_ms = 20          # how long GET /v1/jobs/{id} holds a running job, at most its waitMs
         self.event_ring = 8192
@@ -314,6 +316,22 @@ class _Handler(BaseHTTPRequestHandler):
                   "body": None, "status": None}
         with self.game._lock:
             self.game.calls.append(record)
+        # The body is read before anything answers, as the game's listener does. http.client sends it after the
+        # headers; an answer and a close on the headers alone would reset the connection under it.
+        length = self.headers.get("Content-Length")
+        self._raw = self.rfile.read(min(int(length), 4 * MAX_BODY)) if length and length.isdigit() else b""
+        record["bodyRead"] = True
+        with self.game._lock:
+            empty = url.path == "/v1/call" and self.game.empty_200 > 0
+            if empty:
+                self.game.empty_200 -= 1
+        if empty:                  # a rebuilding listener: Mono's own 200, which the router never saw
+            record["status"], record["empty"] = 200, True
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(self.game.empty_200_body)))
+            self.end_headers()
+            self.wfile.write(self.game.empty_200_body)
+            return
         try:
             status, payload, ctype, extra = self._answer(method, url.path, query, record)
         except GameError as e:
@@ -352,8 +370,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise GameError("unavailable", 503, "the game is stalled: no frame for 3 s", True)
         body = None
         if method == "POST":
-            length = self.headers.get("Content-Length")
-            raw = self.rfile.read(min(int(length), 4 * MAX_BODY)) if length and length.isdigit() else b""
+            length, raw = self.headers.get("Content-Length"), self._raw
             if not (self.headers.get("Content-Type") or "").startswith("application/json"):
                 raise GameError("unsupported_media", 415, "send JSON")
             if length is None:

@@ -69,12 +69,20 @@ namespace RunPilot.Core
             return true;
         }
 
-        /// <summary>Counts an event the run saw: purchases, pickups and deaths.</summary>
-        public void Count(string kind)
+        /// <summary>Counts an event the run saw: purchases, pickups and kills. A kill is the death of an enemy
+        /// (team Monster, Lunar or Void), not of the player, an ally, a drone or a neutral thing.</summary>
+        public void Count(string kind, JsonValue data)
         {
             if (kind == "purchase") Purchases++;
             else if (kind == "item.pickup") Items++;
-            else if (kind == "character.death") Kills++;
+            else if (kind == "character.death" && EnemyDeath(data)) Kills++;
+        }
+
+        static bool EnemyDeath(JsonValue data)
+        {
+            if (!(data is JsonObject o) || o.Bool("player")) return false;
+            string team = o.Str("team");
+            return team == "Monster" || team == "Lunar" || team == "Void";
         }
 
         /// <summary>Every frame. Losing the input owner (a person or a lapsed lease took it) cancels; then a stop

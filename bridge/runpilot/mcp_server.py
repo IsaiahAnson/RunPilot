@@ -10,6 +10,7 @@ held for Mentalize's decision is attached without the lease: the tools only repo
 
 import atexit
 import base64
+import contextlib
 import dataclasses
 import functools
 import io
@@ -49,6 +50,10 @@ KINDS = ((launcher.LaunchError, "launch"), (profiles.ProfileError, "profile"), (
          (steps.StepError, "step"), (steps.Inconclusive, "step"), (procs.ProcError, "process"),
          (FileNotFoundError, "invalid_request"), (ValueError, "invalid_request"))
 _STAMP = re.compile(r"^\d{1,2}:\d\d:\d\d [AP]M ")
+
+
+class _Flag(str):
+    """A command word or flag this module wrote itself, as opposed to a value a caller sent."""
 
 
 class ToolFail(Exception):
@@ -251,9 +256,19 @@ class Server:
         return job.result
 
     def cli(self, argv):
-        """A CLI command's lines, without their time stamps. A `failed:` line becomes the tool's error."""
+        """A CLI command's lines, without their time stamps. A `failed:` line becomes the tool's error.
+        Flags are _Flag values; any other argument is a caller's value, and one that starts with a dash is
+        refused: argparse would read it as a flag, and -h prints help onto stdout, which is the MCP channel."""
+        for arg in argv:
+            if not isinstance(arg, _Flag) and str(arg).startswith("-"):
+                raise ToolFail("invalid_request", "a value can't start with a dash: %s" % str(arg)[:40])
         out = io.StringIO()
-        code = cli.main(argv, out=out, stdin=io.StringIO())
+        sink = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                code = cli.main([str(a) for a in argv], out=out, stdin=io.StringIO())
+        except SystemExit:                       # argparse refused the arguments; its text stays off the channel
+            raise ToolFail("invalid_request", "the arguments were refused")
         lines = [_STAMP.sub("", line) for line in out.getvalue().splitlines()]
         for line in lines:
             if line.startswith("failed: "):
@@ -359,7 +374,8 @@ class Server:
         if not isinstance(steps_, list) or not steps_:
             raise ToolFail("invalid_request", "act takes a list of steps (PROTOCOL section 4.1)")
         self.run(lease=True)
-        return self.start("act", lambda: self.reply(["act: %s" % compact(self.game("act", {"steps": steps_}, ACT_S))]),
+        deadline = ACT_S + steps.walk_seconds(steps_)       # a walk step's time is its own, on top of the list's
+        return self.start("act", lambda: self.reply(["act: %s" % compact(self.game("act", {"steps": steps_}, deadline))]),
                           wait_s)
 
     def autopilot(self, action="status", options=None, wait_s=60):
@@ -373,6 +389,8 @@ class Server:
             result = handle.client.call("autopilot.stop", {}, lease_id=handle.keeper.lease_id)
             return self.reply(["autopilot stop: %s" % compact(result)], nxt=("status",))
         options = dict(options or {})
+        if "timeout_s" in options and not (steps._num(options["timeout_s"]) and options["timeout_s"] > 0):
+            raise ToolFail("invalid_request", "options.timeout_s must be a number of seconds over 0")
         deadline = options.pop("timeout_s", AUTOPILOT_S)
         return self.start("autopilot", lambda: self.reply(
             ["autopilot: %s" % compact(self.game("autopilot.start", options, deadline))]), wait_s)
@@ -409,6 +427,9 @@ class Server:
         return shown, last, len(rows) - len(shown)
 
     def _listing(self, rows, nxt, dropped, extra=()):
+        # Rows are measured as they will be sent: redaction can make a line longer (a short name becomes
+        # "<profile name>"), and a page measured before it could lose its cursor line to the cut in reply.
+        rows = [(seq, self.clean(line)) for seq, line in rows]
         shown, last, left = self._page(rows)
         lines = shown + list(extra)
         if left:
@@ -459,9 +480,9 @@ class Server:
         if live is not None:
             raise ToolFail("busy", "run %s is live; quit it first, because a scenario launches its own games" % live.run_id)
         scenario.Scenario.load(file)                              # a broken file fails here, not in a job
-        argv = ["scenario", "run", file]
+        argv = [_Flag("scenario"), _Flag("run"), file]
         for name in variants or []:
-            argv += ["--variant", name]
+            argv += [_Flag("--variant"), name]
 
         def work():
             code, lines = self.cli(argv)
@@ -471,24 +492,24 @@ class Server:
         return self.start("scenario_run", work, wait_s)
 
     def report(self, set_id, ring=False, title="", note="", keep=False):
-        argv = ["report", set_id] + ["--ring"] * bool(ring) + ["--keep"] * bool(keep)
-        for flag, value in (("--title", title), ("--note", note)):
+        argv = [_Flag("report"), set_id] + [_Flag("--ring")] * bool(ring) + [_Flag("--keep")] * bool(keep)
+        for flag, value in ((_Flag("--title"), title), (_Flag("--note"), note)):
             if value:
                 argv += [flag, value]
         return self.reply(self.cli(argv)[1])
 
     def profile_create(self, name, source="Default", kind="minimal", packages=None, sideloads=None, replace=False,
                        wait_s=60):
-        argv = ["profile", "create", name, "--kind", kind, "--source", source]
+        argv = [_Flag("profile"), _Flag("create"), name, _Flag("--kind"), kind, _Flag("--source"), source]
         if packages:
-            argv += ["--packages"] + list(packages)
+            argv += [_Flag("--packages")] + list(packages)
         if sideloads:
-            argv += ["--sideloads"] + list(sideloads)
-        argv += ["--replace"] * bool(replace)
+            argv += [_Flag("--sideloads")] + list(sideloads)
+        argv += [_Flag("--replace")] * bool(replace)
         return self.start("profile_create", lambda: self.reply(self.cli(argv)[1]), wait_s)
 
     def profile_toggle(self, name, file, on):
-        return self.reply(self.cli(["profile", "toggle", name, "--file", file, "--on" if on else "--off"])[1])
+        return self.reply(self.cli([_Flag("profile"), _Flag("toggle"), name, _Flag("--file"), file, _Flag("--on" if on else "--off")])[1])
 
 
 def build(server):
@@ -514,7 +535,7 @@ def build(server):
     def profile_create(name: str, source: str = "Default", kind: str = "minimal", packages: Optional[list[str]] = None,
                        sideloads: Optional[list[str]] = None, replace: bool = False, wait_s: float = 60) -> CallToolResult:
         """Build a minimal or mirror lab profile from a mod-manager profile. packages are package folder names;
-        each sideload is 'src|dest under the profile|md5'."""
+        each sideload is 'src|package folder under the profile's BepInEx|md5'."""
         return server.profile_create(name, source, kind, packages, sideloads, replace, wait_s)
 
     @tool

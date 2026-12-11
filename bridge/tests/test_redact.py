@@ -114,6 +114,18 @@ class TextTests(unittest.TestCase):
         keep = "https://github.com/FakeuserAnson/Repo/issues/3 by FakeuserAnson"
         self.assertEqual(self.r(keep), keep)
 
+    def test_a_url_encoded_home_path_is_replaced(self):
+        from urllib.parse import quote
+        home = str(self.home)
+        for enc in (quote(home, safe=""), quote(home.replace("\\", "/"), safe=""), quote(home, safe="").lower(),
+                    quote(home, safe=":")):
+            out = self.r("GET /open?file=%s%%5Cnotes.txt done" % enc)
+            self.assertNotIn(USER.casefold(), out.casefold(), enc)
+            self.assertIn("%USERPROFILE%", out, enc)
+            self.assertEqual(redact.find("file=%s%%2Fa" % enc, self.ctx), ["home path"], enc)
+        self.assertEqual(self.r("D%3A%5CUsers%5CFAKEUSER%5Cx"), "D%3A%5CUsers%5C<user>%5Cx")
+        self.assertEqual(redact.find("D%3A%5CUsers%5Cfakeuser%5Cx", self.ctx), ["user name"])
+
     def test_names_match_whole_words_only(self):
         self.assertEqual(self.r("Night Owls and a Fake Players' club"), "Night Owls and a Fake Players' club")
         self.assertEqual(self.r("ids 123456 and 912345 stay"), "ids 123456 and 912345 stay")

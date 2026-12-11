@@ -53,11 +53,13 @@ Every lab game ends through LabExit, which writes `runs\<id>\exit.json` (flushed
 { "reason": "quit-requested|orphan|quit-intercepted|guard:<what>|arming:<what>|lobby|signin-not-lab", "code": 0, "frame": 8051, "utc": "2026-12-09T04:16:40.101Z" }
 ```
 
+A guard kill made before the guard has claimed the run may not write into the run folder. Its record goes to `runpilot-guard-exit.json` in the lab profile, with the same fields. The bridge's collect step reads it when the run folder has no `exit.json` and the record is newer than the run; `stop.json` then carries `exit.early: true`.
+
 ## 2. Transport
 
 - HTTP/1.1 on `http://127.0.0.1:<port>/`. The port comes from `session.json`; if it's busy, the plugin uses the next free one of `port+1 .. port+20`. `hello.json` says which.
 - Every request is checked in this order, and the first failure answers:
-  1. The `Host` header must equal `127.0.0.1:<port>`; otherwise 400 `invalid_request`.
+  1. The `Host` header must equal `127.0.0.1:<port>`; otherwise 400. Mono's listener refuses another Host itself, before the plugin sees the request, so this one answer is Mono's HTML 400 page: it has no error envelope and none of the headers below. `rp selftest` accepts it as it is.
   2. An `Origin` header, or any `Sec-Fetch-*` header, gets 403 `forbidden`. Browsers always send these, and the bridge never does.
   3. `Authorization: Bearer <token>` must match, compared in constant time; otherwise 401 `unauthorized`, with no detail.
   4. An unknown path gets 404 `not_found`; a wrong method gets 405 `method_not_allowed`. OPTIONS always gets 405.
@@ -195,7 +197,7 @@ Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` 
 
 ### 4.1 `act` steps
 
-One step is one object. A step that waits fails if its deadline passes, and every step releases what it holds when the job ends. `within_m` and `timeout_s` sit at step level and are valid only on `move_to` and `interact`. `within_m` defaults to 2, and with no `timeout_s` only the job's deadline applies. Both must be positive when given. An unknown kind or field fails with `invalid_request` and the step's index.
+One step is one object. A step that waits fails if its deadline passes, and every step releases what it holds when the job ends. `within_m` and `timeout_s` sit at step level and are valid only on `move_to` and `interact`. `within_m` defaults to 2 and `timeout_s` to 120, in real seconds; the bridge adds each walk step's time to the `act` call's deadline, so a long walk ends with its own stuck, path or timeout error. Both must be positive when given. An unknown kind or field fails with `invalid_request` and the step's index.
 
 | step | meaning |
 |---|---|
@@ -223,7 +225,7 @@ Buttons (the 10 the game reads in `PollInputToButtonBuffers`): `primary, seconda
 v0.1 kinds:
 - **Run and stage**: `run.start`, `run.end`, `run.gameover`, `stage.start`, `stage.complete`, `scene.changed`, `pause.changed`.
 - **Combat**: `character.death` (victim, killer, team, damage type), `damage.player` (one hit at least 20% of the player's health), `damage.summary` (every second while the player deals or takes damage).
-- **Items and interactions**: `item.pickup`, `inventory.changed` (diff), `purchase`, `interact`, `equipment.used`.
+- **Items and interactions**: `item.pickup`, `inventory.changed` (diff), `purchase`, `interact {object, id, player}`, `equipment.used`. `id` is the used object's instance id; the act `interact` step accepts only an `interact` event by the player on its own target. The autopilot's `kills` count the deaths of enemies (team Monster, Lunar or Void), not the player's, an ally's or a drone's.
 - **Buffs**: `buff.added`, `buff.removed` (player only, by catalog name such as `bdEntangle`; other bodies' buffs come from `state.sample`).
 - **Teleporter and boss**: `teleporter.state {state, charge}` (state: idle/charging/charged/finished), `boss.start`, `boss.defeated`.
 - **Player**: `player.levelup`, `player.respawned`.

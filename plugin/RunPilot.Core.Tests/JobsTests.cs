@@ -36,6 +36,29 @@ namespace RunPilot.Core.Tests
             T.Equal("job_once", 1, winners);
             T.Check("job_once_outcome", raced.State == JobState.Done && raced.Result is JsonString && raced.EndedMs == 1000 && raced.IsFinished);
 
+            // snapshot: one read of the job. A job that settles while the answer is being built reads as running
+            // with no result, or as done with its result, never as done with no result.
+            var snapTable = new JobTable(clockMs: clock.Read);
+            Job settling = null;
+            bool settle = false;
+            var racing = new JobTable(clockMs: () =>
+            {
+                if (settle) { settle = false; settling.TryComplete(JobState.Done, new JsonString("late"), null); }
+                return clock.Read();
+            });
+            settling = racing.Enqueue("state.get", 30000);
+            settle = true;                                   // the clock read inside the snapshot settles the job
+            var during = settling.Snapshot();
+            var duringJson = new JsonWriter();
+            during.WriteJson(duringJson);
+            T.Check("job_snapshot_is_one_read", !during.Finished && during.Result == null
+                && ((JsonObject)Json.Parse(duringJson.ToString())).Str("state") == "queued", duringJson.ToString());
+            var after = settling.Snapshot();
+            var afterJson = new JsonWriter();
+            after.WriteJson(afterJson);
+            T.Check("job_snapshot_after_settle", after.Finished && after.State == JobState.Done && after.Result is JsonString
+                && ((JsonObject)Json.Parse(afterJson.ToString())).Str("state") == "done", afterJson.ToString());
+
             // cap: 32 queued or running; the 33rd is Busy (retryable); settling one frees a slot.
             var capped = new JobTable(clockMs: clock.Read);
             for (int i = 0; i < 32; i++) capped.Enqueue("x", 1000);

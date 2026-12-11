@@ -88,6 +88,8 @@ class Scenario:
         _need(isinstance(raw_variants, dict), "variants is a mapping of name to {toggle: {...}}")
         for vname, v in raw_variants.items():
             _name(vname, "a variant's name")
+            _need(len(vname) <= 24, "a variant's name must be 1 to 24 characters, because it becomes the "
+                  "run's label: %r" % vname)
             _need(isinstance(v, dict) and set(v) <= {"toggle"} and isinstance(v.get("toggle") or {}, dict),
                   "variant %s is {toggle: {<relpath>: on|off}}" % vname)
             variants[vname] = {"toggle": {str(rel): _on(state, "variant %s toggle %s" % (vname, rel))

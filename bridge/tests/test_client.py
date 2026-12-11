@@ -295,6 +295,45 @@ class LeaseTests(ClientTestCase):
         d.stop()
 
 
+class FakeGameTests(unittest.TestCase):
+    """The fake reads a request's body before it answers, as the game's listener does. http.client sends the
+    headers and the body separately; a fake that answered and closed on the headers alone reset the connection
+    under the body, and the client got WinError 10053 instead of the answer. That made the stall tests fail now
+    and then."""
+
+    def answer_to_a_slow_body(self, setup, headers=""):
+        import socket
+        game = fake_game.FakeGame(TOKEN)
+        self.addCleanup(game.stop)
+        setup(game)
+        body = json.dumps({"command": "state.get", "args": {"pad": "x" * 20000}}).encode("utf-8")
+        head = ("POST /v1/call HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\n%s"
+                "Content-Length: %d\r\n\r\n" % (game.port, headers, len(body))).encode("ascii")
+        with socket.create_connection(("127.0.0.1", game.port), timeout=5) as sock:
+            sock.sendall(head)
+            time.sleep(0.5)                       # an answer to the headers alone would be sent by now
+            sock.sendall(body)
+            got = b""
+            while True:
+                part = sock.recv(65536)
+                if not part:
+                    break
+                got += part
+        record = [c for c in game.calls if c["path"] == "/v1/call"][-1]
+        self.assertTrue(record.get("bodyRead"), "the fake answered before it had read the body")
+        return got
+
+    def test_a_stalled_answer_waits_for_the_body(self):
+        got = self.answer_to_a_slow_body(lambda game: game.health.update(stalled=True),
+                                    "Authorization: Bearer %s\r\n" % TOKEN)
+        self.assertTrue(got.startswith(b"HTTP/1.0 503"), got[:40])
+        self.assertIn(b'"unavailable"', got)
+
+    def test_a_refused_answer_waits_for_the_body(self):
+        got = self.answer_to_a_slow_body(lambda game: None, "Authorization: Bearer wrong\r\n")
+        self.assertTrue(got.startswith(b"HTTP/1.0 401"), got[:40])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -331,6 +370,35 @@ def cut_off_server(test):
 
     threading.Thread(target=serve, daemon=True).start()
     return srv.getsockname()[1]
+
+
+class EmptyAnswerTests(ClientTestCase):
+    """While the plugin rebuilds its HTTP listener, Mono answers the requests it had queued with an empty 200.
+    The router never saw them, so they are safe to send again."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake.on_call["state.get"] = lambda args: {}
+
+    def test_an_empty_200_is_unavailable_and_retryable(self):
+        self.fake.empty_200 = 1
+        with self.assertRaises(client.RunPilotError) as cm:
+            self.c.call("state.get", {})
+        e = cm.exception
+        self.assertEqual((e.kind, e.status, e.retryable), ("unavailable", 200, True))
+        self.assertIn("empty answer", e.message)
+        self.assertEqual(self.c.call("state.get", {}), {})         # the next one is answered
+
+    def test_a_200_that_isnt_json_is_unavailable_and_retryable(self):
+        self.fake.empty_200, self.fake.empty_200_body = 1, b"<html>ok</html>"
+        with self.assertRaises(client.RunPilotError) as cm:
+            self.c.call("state.get", {})
+        self.assertEqual((cm.exception.kind, cm.exception.status, cm.exception.retryable), ("unavailable", 200, True))
+
+    def test_an_error_status_that_isnt_json_stays_internal(self):
+        with self.assertRaises(client.RunPilotError) as cm:
+            client.Client(self.fake.port, TOKEN)._request("GET", "/v1/nowhere-html")
+        self.assertFalse(cm.exception.kind == "unavailable" and cm.exception.status == 200)
 
 
 class CutOffTests(unittest.TestCase):

@@ -113,6 +113,14 @@ def _run_dir(paths, run_id):
     return paths.lab_root / "runs" / run_id
 
 
+def held_info(paths, run_id):
+    """The record of a run held for Mentalize's decision ({owner, since, ...}, never the lease id), or None."""
+    held = _read(_run_dir(paths, run_id) / "held.json")
+    if not isinstance(held, dict):
+        return None
+    return {k: v for k, v in held.items() if k != "leaseId"}
+
+
 def _run_dirs(paths):
     runs = paths.lab_root / "runs"
     if not fsutil.plain_dir(runs):
@@ -155,10 +163,30 @@ def parse_vdf(text):
     return root
 
 
+STEAM_FILE_WAIT_S = 5          # how long a Steam file that Steam has open for writing is read again
+STEAM_FILE_EVERY_S = 0.25
+
+
+class SteamFileLocked(LaunchError):
+    """Steam kept one of its files open for writing for the whole wait."""
+
+
 def _vdf_file(path):
+    """The parsed file, {} when it isn't there. Steam rewrites its files while it runs (localconfig.vdf right
+    after a game closes), and a read at that moment is refused: it is tried again for STEAM_FILE_WAIT_S."""
     if not fsutil.plain_file(path):
         return {}
-    return parse_vdf(Path(path).read_bytes().decode("utf-8", "replace"))
+    c = _clock()
+    deadline = c.monotonic() + STEAM_FILE_WAIT_S
+    while True:
+        try:
+            data = Path(path).read_bytes()
+            break
+        except PermissionError:
+            if c.monotonic() >= deadline:
+                raise SteamFileLocked("Steam has %s locked" % Path(path).name) from None
+            c.sleep(STEAM_FILE_EVERY_S)
+    return parse_vdf(data.decode("utf-8", "replace"))
 
 
 def app_state(paths):
@@ -206,12 +234,18 @@ def preflight(paths, profile, end_stale=True, l1=False):
     problems = []
     if not procs.steam_running():
         problems.append("Steam isn't running")
-    state = app_state(paths)
+    try:
+        state = app_state(paths)
+    except SteamFileLocked as e:              # nothing below can be judged without the game's build
+        return problems + ["%s, so the game's update state can't be read; try again in a moment" % e]
     target = state["targetbuildid"]
     if state["stateflags"] != "4" or (target not in ("", "0") and target != state["buildid"]):
         problems.append("a game update is pending")
-    if launch_options(paths).strip():
-        problems.append("RoR2 has Steam launch options set")
+    try:
+        if launch_options(paths).strip():
+            problems.append("RoR2 has Steam launch options set")
+    except SteamFileLocked as e:
+        problems.append("%s, so the launch options can't be read; try again in a moment" % e)
     if not members_checked(paths, state["buildid"]):
         problems.append("the member check hasn't run for build %s; run rp doctor --members" % state["buildid"])
     if _busy():
@@ -448,7 +482,13 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
             before_start(run_dir)
         if _games_running():
             raise LaunchError("Risk of Rain 2 is already running")
-        procs.wmi_create(game_argv(paths, profile, run_dir, runpilot), str(paths.steam_dir), hidden=False)
+        try:
+            procs.wmi_create(game_argv(paths, profile, run_dir, runpilot), str(paths.steam_dir), hidden=False)
+        except procs.ProcError as e:
+            # WMI says the start failed, but Steam may have the command all the same. The run is treated as
+            # started: the watcher's work is done here, which ends a game that did start, leaves a stop
+            # record and holds the lab through the quiet period before the lock goes.
+            _watch_in_process(paths, run_dir, lock, "Steam didn't start the game: %s" % e)
     except BaseException as e:
         lock.release()
         if isinstance(e, (procs.ProcError, baseline.BaselineError, lab.LabError, config.UnsafePathError)):
@@ -579,6 +619,17 @@ def _fail_started(paths, s, error):
     reason = str(error)
     stop_path = s.run_dir / "stop.json"
     stop = error.stop if isinstance(error, _Ended) else _read(stop_path)
+    if not isinstance(stop, dict) and s.watcher is not None and s.watcher.wait(0):
+        # The watcher is gone and left no stop record, so nothing watches the game (it may not even have been
+        # found yet). The dead watcher's lock is stale: take it back and do the watcher's work here, which
+        # finds and ends the game, collects and holds the lab through the quiet period.
+        lock = lab.Lock(paths, s.run_id)
+        try:
+            lock.acquire()
+        except lab.LabError:
+            lock = None                               # someone else holds the lab: fall back to a plain collect
+        if lock is not None:
+            _watch_in_process(paths, s.run_dir, lock, reason)
     if not isinstance(stop, dict):
         _write(paths, s.run_dir / "failed.json", {"reason": reason})
         if s.game is not None:
@@ -945,6 +996,24 @@ def _steam_removed(paths, since):
     return False
 
 
+GUARD_EXIT_NAME = "runpilot-guard-exit.json"
+
+
+def _early_guard_exit(paths, profile, since):
+    """The guard's record of a kill it made before it had claimed the run, or None. Such a kill may not write
+    into the run folder, so the record lies in the lab profile; one older than this run belongs to another."""
+    if not isinstance(profile, str) or not profile or since is None:
+        return None
+    try:
+        record = _read(profile_dir(paths, profile) / GUARD_EXIT_NAME)
+    except LaunchError:
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("utc"), str):
+        return None
+    when = _parse_iso(record["utc"].replace("Z", "+00:00"))
+    return record if when is not None and when >= since else None
+
+
 def collect(paths, run_id, terminated=False, failure=None):
     """Gathers what the run left: the exit, the save check, the registry check, Steam's record, crash folders,
     focus events and logs. Writes stop.json (and keep when anything changed) and returns the same dict."""
@@ -958,7 +1027,8 @@ def collect(paths, run_id, terminated=False, failure=None):
     elif isinstance(exit_json, dict):
         ended = {"reason": exit_json.get("reason"), "code": exit_json.get("code")}
     else:
-        ended = "gone"
+        early = _early_guard_exit(paths, run.get("profile"), since)
+        ended = {"reason": early.get("reason"), "code": early.get("code"), "early": True} if early else "gone"
     logs = {}
     profile = run.get("profile")
     if isinstance(profile, str) and profile:

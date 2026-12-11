@@ -896,6 +896,9 @@ def toggle(paths, name, rel, on):
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
+    # _toggle_target gives the target resolved, so the profile is resolved the same way: with a junction as the
+    # lab root the relative names below would otherwise start with ..\ and match nothing in the marker.
+    prof = Path(os.path.realpath(prof))
     key, target = _toggle_target(prof / "BepInEx", rel)
     kept_off = {k.casefold() for k in marker.get("files", {}) if k.casefold().endswith(".dll.old")}
     moves = _moves(prof, target, on, kept_off)

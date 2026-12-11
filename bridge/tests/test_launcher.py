@@ -126,6 +126,66 @@ class LaunchTests(HostTestCase):
         self.assertGreaterEqual(self.verify.call_count, 2)
 
 
+    def test_a_watcher_that_dies_before_the_attach_ends_the_run(self):
+        """The watcher starts, takes the lock and dies before it finds the game: nothing would watch the game
+        until its own orphan exit. The launch does the watcher's work itself."""
+        self._patch(lab, "procs", self.fake)              # the lock sees the fake watcher as its holder
+        base = self.fake.on_create
+
+        def on_create(argv, cwd, hidden):
+            if len(argv) > 4 and argv[3].endswith("rp.py") and argv[4] == "watch":
+                watcher = self.fake.spawn("python.exe", argv[0])
+                at = self.clock.monotonic() + 2
+
+                def die():
+                    if self.clock.monotonic() >= at:
+                        self.clock.remove(die)
+                        watcher.alive = False
+                self.clock.add(die)
+                return watcher.pid
+            return base(argv, cwd, hidden)
+        self.fake.on_create = on_create
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the watcher stopped during the game start", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
+        run_dir = self.run_dirs()[-1]
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertEqual(stop["failure"], "the watcher stopped during the game start")
+        self.assertIsNone(lab.lock_info(self.P))          # held through the quiet period in-process, then released
+
+
+    def fail_the_steam_start(self, game_starts):
+        base = self.fake.on_create
+
+        def on_create(argv, cwd, hidden):
+            if os.path.normcase(argv[0]) == os.path.normcase(str(self.P.steam_exe)):
+                if game_starts:
+                    base(argv, cwd, hidden)              # Steam got the command although WMI says it failed
+                raise procs.ProcError("Win32_Process.Create returned 8 (unknown failure)")
+            return base(argv, cwd, hidden)
+        self.fake.on_create = on_create
+
+    def test_a_start_failure_leaves_a_stop_record_and_a_failure_line(self):
+        self.fail_the_steam_start(game_starts=False)
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("Win32_Process.Create returned 8", str(cm.exception))
+        stop = jsonio.read(self.run_dirs()[-1] / "stop.json")
+        self.assertIn("Win32_Process.Create returned 8", stop["failure"])
+        self.assertEqual(self.fake.terminated, [])
+        self.assertIsNone(lab.lock_info(self.P))
+
+    def test_a_start_failure_that_still_started_a_game_ends_it(self):
+        self.fail_the_steam_start(game_starts=True)
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("Win32_Process.Create returned 8", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
+        self.assertIsInstance(jsonio.read(self.run_dirs()[-1] / "stop.json"), dict)
+        self.assertIsNone(lab.lock_info(self.P))
+
+
 class PreflightTests(HostTestCase):
     def test_ready(self):
         self.assertEqual(launcher.preflight(self.P, "smoke"), [])
@@ -145,6 +205,39 @@ class PreflightTests(HostTestCase):
         self.assertIn("RoR2 has Steam launch options set", launcher.preflight(self.P, "smoke"))
         set_launch_options(self.P, "")
         self.assertEqual(launcher.preflight(self.P, "smoke"), [])
+
+    def lock_localconfig(self, times, name="localconfig.vdf"):
+        """Steam has the file open for writing for the next `times` reads (None: for good)."""
+        real, left = Path.read_bytes, [times]
+
+        def read_bytes(path):
+            if Path(path).name == name and (left[0] is None or left[0] > 0):
+                if left[0] is not None:
+                    left[0] -= 1
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+        patcher = mock.patch.object(Path, "read_bytes", read_bytes)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_preflight_reads_a_locked_steam_file_again(self):
+        self.lock_localconfig(3)
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
+
+    def test_preflight_gives_up_on_a_locked_steam_file_with_one_plain_line(self):
+        self.lock_localconfig(None)
+        start = self.clock.monotonic()
+        problems = launcher.preflight(self.P, "smoke")
+        self.assertEqual(problems, ["Steam has localconfig.vdf locked, so the launch options can't be read; "
+                                    "try again in a moment"])
+        waited = self.clock.monotonic() - start
+        self.assertTrue(launcher.STEAM_FILE_WAIT_S <= waited <= launcher.STEAM_FILE_WAIT_S + 1, waited)
+
+    def test_preflight_gives_up_on_a_locked_manifest_with_one_plain_line(self):
+        self.lock_localconfig(None, name=self.P.appmanifest.name)
+        problems = launcher.preflight(self.P, "smoke")
+        self.assertEqual(problems, ["Steam has %s locked, so the game's update state can't be read; "
+                                    "try again in a moment" % self.P.appmanifest.name])
 
     def test_preflight_refuses_unchecked_build(self):
         msg = "the member check hasn't run for build %s; run rp doctor --members" % BUILD_ID
@@ -428,6 +521,32 @@ class CollectTests(HostTestCase):
         self.assertEqual(result["exit"], "gone")
         self.assertTrue(self.verify.called)
         self.assertEqual(jsonio.read(run_dir / "stop.json")["exit"], "gone")
+
+    def guard_exit_file(self, at):
+        """The guard's record of a kill made before it had claimed the run: it goes into the lab profile."""
+        path = profile_dir(self.P, "smoke") / "runpilot-guard-exit.json"
+        utc = datetime.utcfromtimestamp(at).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        jsonio.write_atomic(path, {"reason": "guard:the session file is missing", "code": 1, "frame": -1, "utc": utc})
+        return path
+
+    def test_collect_reads_the_guards_early_exit_record(self):
+        run_dir = self.dead_run()
+        self.guard_exit_file(self.clock.time() + 5)
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertEqual(result["exit"], {"reason": "guard:the session file is missing", "code": 1, "early": True})
+        text, _ = launcher.ended_report(self.P, run_dir.name)
+        self.assertIn("ended: guard:the session file is missing", text)
+
+    def test_collect_ignores_an_early_exit_record_of_an_earlier_run(self):
+        self.guard_exit_file(self.clock.time() - 3600)
+        run_dir = self.dead_run()
+        self.assertEqual(launcher.collect(self.P, run_dir.name)["exit"], "gone")
+
+    def test_a_run_folders_own_exit_record_wins_over_the_early_one(self):
+        run_dir = self.dead_run()
+        self.guard_exit_file(self.clock.time() + 5)
+        jsonio.write_atomic(run_dir / "exit.json", {"reason": "orphan", "code": 0})
+        self.assertEqual(launcher.collect(self.P, run_dir.name)["exit"], {"reason": "orphan", "code": 0})
 
     # M2 review (saves-files-2 and -3): the save check of a run that ended by itself, and the check after Steam
     # settled, must reach him.

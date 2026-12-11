@@ -276,6 +276,23 @@ class BuiltInTests(unittest.TestCase):
         self.assertEqual(ev("pc_untouched", took).status, "FAIL")
         self.assertIn("no data", ev("pc_untouched", V(stop=None)).evidence[0])
 
+    def test_a_missing_marker_keeps_the_rows_name_and_expectation(self):
+        # The A/B table joins rows by name: a no-data row under another name splits one check into two rows.
+        for kind, args in (("log", dict(text="found", after="go")), ("event", dict(kind="item.pickup", after="go")),
+                           ("series", dict(of="enemies.hp", expect="never", after="go"))):
+            with_mark = ev(kind, V(markers=[{"name": "go", "t": 1.0}]), **args)
+            without = ev(kind, V(markers=[]), **args)
+            self.assertEqual((without.name, without.expect), (with_mark.name, with_mark.expect), kind)
+            self.assertEqual((without.status, without.evidence), ("FAIL", ["no data: no marker named go"]), kind)
+
+    def test_pc_untouched_evidence_uses_12_hour_wall_times(self):
+        took = V(events=[E("harness.cursor_clipped", t=12.5, source="watch")])
+        took["stop"]["focus"] = [{"kind": "harness.focus_stolen", "wall": "2026-12-09T23:42:07-05:00"},
+                                 {"kind": "harness.focus_stolen", "wall": "not a time"}]
+        self.assertEqual(ev("pc_untouched", took).evidence,
+                         ["harness.cursor_clipped at t=12.5", "harness.focus_stolen at 11:42:07 PM",
+                          "harness.focus_stolen at an unknown time"])
+
     def test_no_new_errors(self):
         self.assertEqual(ev("no_new_errors", V(logs=[L("fine"), L("hm", level="warning")])).status, "PASS")
         vr = V(logs=[L("NullReferenceException", level="error", stack="at Mod.Hook ()", repeat=4)],

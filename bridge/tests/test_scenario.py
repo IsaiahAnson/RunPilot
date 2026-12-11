@@ -225,6 +225,17 @@ class LoadTests(ScenarioTestCase):
         with self.assertRaises(scenario.ScenarioError):
             self.load(BASE.replace("mod-off:", "Mod_Off:") + "steps:\n  - tap: jump\n")
 
+    def test_load_rejects_a_variant_name_too_long_for_a_run_label(self):
+        # A variant's name becomes its run's label, and a label is at most 24 characters.
+        steps = "steps:\n  - tap: jump\n"
+        ok = "a" * 24
+        sc = self.load(BASE.replace("mod-off:", ok + ":") + steps)
+        self.assertIn(ok, sc.variants)
+        self.assertIsNotNone(scenario.lab.LABEL_RE.fullmatch(ok))
+        with self.assertRaises(scenario.ScenarioError) as cm:
+            self.load(BASE.replace("mod-off:", "a" * 25 + ":") + steps)
+        self.assertIn("1 to 24", str(cm.exception))
+
     def test_load_rejects_a_check_group_for_no_variant(self):
         with self.assertRaises(scenario.ScenarioError) as cm:
             self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  mod-sideways:\n    - saves_unchanged: {}\n")
@@ -319,6 +330,14 @@ steps:
         body = next(c["body"] for c in self.games[0].calls
                     if c["path"] == "/v1/call" and c.get("body") and c["body"]["command"] == "act")
         self.assertEqual(body["timeoutMs"], (120 + 3 * 3 + 30) * 1000)
+
+    def test_an_act_call_allows_for_a_walk_with_no_timeout(self):
+        runner = steps.Runner.__new__(steps.Runner)
+        seen = []
+        runner.call = lambda command, args=None, timeout_s=steps.CALL_S: seen.append(timeout_s) or {}
+        runner._act([{"move_to": {"target": "teleporter"}}, {"interact": {"target": "teleporter"}, "timeout_s": 30},
+                     {"wait": {"s": 2}}])
+        self.assertEqual(seen, [3 * 2 + steps.WALK_TIMEOUT_S + 30 + steps.CALL_S])
 
     def test_an_autopilot_step_keeps_its_summary(self):
         text = BASE + """
@@ -603,6 +622,24 @@ class StallTests(ScenarioTestCase):
         self.assertEqual(v["phases"]["main"]["status"], "ok")
         ran = [c["body"]["command"] for c in self.games[0].calls if c["path"] == "/v1/call" and c.get("body")]
         self.assertEqual(ran.count("player.teleport"), 1)
+
+    def test_an_empty_answer_during_a_listener_rebuild_is_asked_again(self):
+        def setup(game, variant):
+            real = game.on_call.get("player.teleport")
+
+            def teleport(args):
+                game.empty_200 = 2                       # the next two calls meet the rebuilding listener
+                return real(args) if real else {}
+            game.on_call["player.teleport"] = teleport
+        self.setup_game = setup
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        v = rs["variants"][0]
+        self.assertIsNone(v["error"])
+        self.assertEqual(v["phases"]["main"]["status"], "ok")
+        calls = [c for c in self.games[0].calls if c["path"] == "/v1/call"]
+        self.assertEqual(len([c for c in calls if c.get("empty")]), 2)
+        ran = [c["body"]["command"] for c in calls if c.get("body")]
+        self.assertEqual(ran.count("spawn"), 1)
 
     def test_a_stall_that_stays_fails_the_step(self):
         self.stall_for(3600)

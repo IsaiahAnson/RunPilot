@@ -21,8 +21,9 @@ _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![A-Za
 
 
 def _word(value):
-    """value as a whole word or path component, in any case."""
-    return re.compile(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(value), re.I)
+    """value as a whole word or path component, in any case. A percent escape before it (%5C in a URL-encoded
+    path) is a boundary too, though it ends in a letter or digit."""
+    return re.compile(r"(?:(?<![A-Za-z0-9_])|(?<=%%[0-9A-Fa-f]{2}))%s(?![A-Za-z0-9_])" % re.escape(value), re.I)
 
 
 def _read(path):
@@ -104,8 +105,10 @@ def _kept(names, game_text, public=()):
 
 
 def _home_re(ctx):
-    parts = [re.escape(p) for p in re.split(r"[\\/]+", ctx.home) if p]
-    return re.compile(r"[\\/]+".join(parts), re.I)
+    """The home path with slashes or backslashes, plain or URL-encoded (%5C, %2F, %3A, %20)."""
+    parts = [re.escape(p).replace(":", "(?::|%3A)").replace(r"\ ", "(?: |%20)")
+             for p in re.split(r"[\\/]+", ctx.home) if p]
+    return re.compile(r"(?:[\\/]|%5C|%2F)+".join(parts), re.I)
 
 
 def _id_re(value):

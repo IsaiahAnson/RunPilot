@@ -35,6 +35,18 @@ class Out:
         self.stream.flush()
 
 
+TOGGLE_EXAMPLE = "plugins/IHarbHD-DebugToolkit/DebugToolkit.dll"
+SIDELOAD_EXAMPLE = "C:/Users/you/Projects/MyPatch/bin/Patch.dll|patchers/MyPatch|<md5>"
+
+
+def parse_sideload(spec):
+    """The profiles.Sideload for a src|dest|md5 argument, or None when it isn't three filled parts."""
+    parts = [p.strip() for p in str(spec).split("|")]
+    if len(parts) != 3 or not all(parts):
+        return None
+    return profiles.Sideload(parts[0], parts[1], parts[2].lower())
+
+
 def _parser():
     p = argparse.ArgumentParser(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
                                                        "on a separate test profile.")
@@ -54,9 +66,12 @@ def _parser():
     s.add_argument("--packages", "--package", dest="packages", nargs="+", action="extend", default=[],
                    help="mod-manager package folder names (their dependencies come along)")
     s.add_argument("--sideloads", "--sideload", dest="sideloads", nargs="+", action="extend", default=[],
-                   help="a local build to side-load, as src|dest under the profile|md5")
+                   help="a local build to side-load, as src|dest|md5: a file under your Projects folder, the "
+                        "package folder under the profile's BepInEx it goes into, and the file's md5, e.g. "
+                        + SIDELOAD_EXAMPLE)
     s.add_argument("--replace", action="store_true")
-    s.add_argument("--file", help="toggle: the file under the profile, e.g. BepInEx/plugins/X/X.dll")
+    s.add_argument("--file", help="toggle: a package folder or DLL under the profile's BepInEx folder, e.g. "
+                                  + TOGGLE_EXAMPLE)
     s.add_argument("--on", dest="state", action="store_const", const=True)
     s.add_argument("--off", dest="state", action="store_const", const=False)
 
@@ -162,11 +177,11 @@ def cmd_profile(ns, out, stdin):
         out.say("building profile %s from %s" % (ns.name, ns.source))
         loads = []
         for spec in ns.sideloads:
-            parts = spec.split("|")
-            if len(parts) != 3 or not all(p.strip() for p in parts):
-                out.say("failed: a sideload is src|dest|md5, e.g. C:/build/X.dll|BepInEx/plugins/X/X.dll|<md5>")
+            load = parse_sideload(spec)
+            if load is None:
+                out.say("failed: a sideload is src|dest|md5, e.g. %s" % SIDELOAD_EXAMPLE)
                 return 2
-            loads.append(profiles.Sideload(parts[0].strip(), parts[1].strip(), parts[2].strip().lower()))
+            loads.append(load)
         marker = profiles.create(paths, ns.name, ns.kind or "minimal", ns.source, ns.packages, loads, ns.replace)
         out.say("packages: %s" % ", ".join("%s %s" % kv for kv in sorted((marker.get("packages") or {}).items())))
         out.say("RunPilot files: %s" % ", ".join(sorted(marker.get("runpilot") or {})))
@@ -323,6 +338,15 @@ def cmd_status(ns, out, stdin):
         if report is not None:
             out.say(report[0])
         return 0
+    held = launcher.held_info(paths, run_id)
+    if held is not None:
+        from . import report as report_mod
+        since = report_mod.clock(held.get("since"))
+        if since:                                # 11:42:07 PM reads as 11:42 PM here
+            since = since[:-6] + since[-3:]
+        owner = held.get("owner")
+        out.say("run %s is held for your decision%s%s; rp stop %s --yes ends it"
+                % (run_id, " since %s" % since if since else "", " (lease owner %s)" % owner if owner else "", run_id))
     try:
         handle = launcher.attach(paths, run_id, lease=False)
     except launcher.LaunchError as e:
@@ -330,9 +354,9 @@ def cmd_status(ns, out, stdin):
         return 0
     try:
         health = handle.client.health()
-        out.say("run %s: game pid %d, frame %s, owner %s, %s" % (run_id, handle.pid, health.get("frame"),
-                                                               health.get("owner"),
-                                                               "ready" if health.get("ready") else "not ready"))
+        out.say("run %s: game pid %d, frame %s, lease owner %s, %s"
+                % (run_id, handle.pid, health.get("frame"), health.get("owner") or "none",
+                   "ready" if health.get("ready") else "not ready"))
     finally:
         handle.close()
     return 0
@@ -488,8 +512,8 @@ def cmd_report(ns, out, stdin):
         out.say("draft: %s" % (folder / name))
     if ns.ring:
         word, sentence = report.overall(rs)
-        title = ns.title or "RunPilot: %s" % rs.get("scenario")
-        note = ns.note or redact.text(sentence, ctx)[:140]
+        title = redact.text(ns.title or "RunPilot: %s" % rs.get("scenario"), ctx)
+        note = redact.text(ns.note or sentence, ctx) if ns.note else redact.text(sentence, ctx)[:140]
         target = ring.export(paths, page, title, note, ring.DEFAULT_SVG, rs.get("scenario"), keep=ns.keep)
         out.say("ring: %s" % target)
         out.say("added to the OS ring as %s" % title)

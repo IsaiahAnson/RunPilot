@@ -75,6 +75,12 @@ class Client:
         try:
             env = json.loads(payload.decode("utf-8"))
         except ValueError:
+            if status == 200:
+                # The plugin's own answers are always JSON. While it rebuilds its listener, Mono answers the
+                # requests it had queued with an empty 200: the router never saw them, so asking again is safe.
+                raise RunPilotError("unavailable", status, "the game's API gave %s; its listener was restarting"
+                                    % ("an empty answer" if not payload.strip() else "an answer that isn't JSON"),
+                                    True) from None
             raise RunPilotError("internal", status, "the answer isn't JSON") from None
         if not isinstance(env, dict) or "ok" not in env:
             raise RunPilotError("internal", status, "the answer isn't an envelope")

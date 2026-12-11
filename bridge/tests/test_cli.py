@@ -161,6 +161,53 @@ class StopTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("- Changed: x", text)
 
+    def status_of_a_live_run(self, held, attach_error=None):
+        """rp status for a live run whose folder holds held.json (or not), in a temp lab."""
+        import tempfile
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run_id = "20261209-101500-smoke"
+        run_dir = Path(tmp.name) / "runs" / run_id
+        run_dir.mkdir(parents=True)
+        if held is not None:
+            (run_dir / "held.json").write_text(json.dumps(held), encoding="utf-8")
+        self.handle.pid = 4242
+        self.handle.client.health.return_value = {"frame": 9, "owner": "mcp", "ready": True}
+
+        def attach(paths, run_id=None, lease=True):
+            if attach_error:
+                raise launcher.LaunchError(attach_error)
+            return self.handle
+
+        out = io.StringIO()
+        with mock.patch.object(config, "load", lambda env=None: mock.Mock(lab_root=Path(tmp.name))), \
+                mock.patch.object(cli.lab, "lock_info", lambda paths: {"runId": run_id, "alive": True}), \
+                mock.patch.object(launcher, "live_run", lambda paths: run_id), \
+                mock.patch.object(launcher, "ended_report", lambda paths, run_id=None: None), \
+                mock.patch.object(launcher, "attach", attach):
+            code = cli.main(["status"], out=out)
+        return code, out.getvalue()
+
+    def test_status_names_a_held_run_and_the_lease_owner(self):
+        held = {"leaseId": "L" * 20, "owner": "cli", "steamChanged": ["remote/a"], "since": "2026-12-09T23:42:07-05:00"}
+        code, text = self.status_of_a_live_run(held)
+        self.assertEqual(code, 0)
+        self.assertIn("run 20261209-101500-smoke is held for your decision since 11:42 PM (lease owner cli); "
+                      "rp stop 20261209-101500-smoke --yes ends it", text)
+        self.assertIn("lease owner mcp", text)                      # the game's own answer, on the health line
+        self.assertNotIn("L" * 20, text)
+
+    def test_status_names_a_held_run_whose_game_does_not_answer(self):
+        code, text = self.status_of_a_live_run({"leaseId": None, "owner": None, "since": "x"},
+                                               attach_error="run 20261209-101500-smoke's game isn't running")
+        self.assertIn("is held for your decision; rp stop 20261209-101500-smoke --yes ends it", text)
+
+    def test_status_of_a_run_that_is_not_held_says_nothing_about_a_hold(self):
+        code, text = self.status_of_a_live_run(None)
+        self.assertNotIn("held", text)
+        self.assertIn("lease owner mcp", text)
+
     def test_status_shows_the_newest_ended_runs_checks_when_nothing_is_live(self):     # saves-files-3
         out = io.StringIO()
         report = ("run 20261209-101500-smoke ended: gone (the guard didn't run). Your saves and settings didn't "
@@ -224,6 +271,17 @@ class StopTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn("collect", calls)
         self.assertIn("hasn't said hello", text)
+
+
+class TestRunnerTests(unittest.TestCase):
+    def test_a_python_that_cannot_start_fails_the_run_with_a_clear_line(self):
+        env = dict(os.environ, RUNPILOT_PYTHON=r"C:\nowhere\python.exe")
+        result = subprocess.run(["powershell", "-NoProfile", "-File", str(REPO / "tools" / "run_tests.ps1"),
+                                 "-Only", "bridge"], env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Python couldn't start", result.stdout)
+        self.assertIn("FAILED: bridge", result.stdout)
+        self.assertNotIn("All suites passed", result.stdout)
 
 
 class EntryTests(unittest.TestCase):
