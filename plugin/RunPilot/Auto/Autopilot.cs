@@ -125,6 +125,11 @@ namespace RunPilot
             var chestPatience = new ChestPatience(TargetPatienceS);
             var items = new ItemErrand();
             var zoneReturn = new ZoneReturn();
+            var ledge = new LedgeFall();
+            string leftAs = null, leftStep = null;
+            Vector3 leftVel = Vector3.zero;
+            bool leftJump = false, leftDodge = false, leftEdge = false, wasGrounded = true;
+            CharacterBody ledgeBody = null;
             string lootSaid = null, fetchSaid = null;
             var leftSaid = new HashSet<string>(StringComparer.Ordinal);
             var sight = new Sight();
@@ -433,6 +438,52 @@ namespace RunPilot
                         }
                     }
                     if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
+
+                    // Off a ledge: where it stood, and what it was doing when it left the ground. Rounds kept ending
+                    // up under the teleporter's plateau in the middle of a charge, and nothing said how.
+                    // Another body, or none: where the last one stood, on this stage or the one before, is not
+                    // where this one fell from.
+                    if (body != ledgeBody)
+                    {
+                        ledgeBody = body;
+                        ledge.Reset();
+                        wasGrounded = true;
+                        leftAs = leftStep = null;
+                        leftJump = leftDodge = leftEdge = false;
+                    }
+                    if (body != null)
+                    {
+                        var m = body.characterMotor;
+                        bool onGround = m == null || m.isGrounded;
+                        Vector3 foot = body.footPosition;
+                        if (wasGrounded && !onGround)
+                        {
+                            leftAs = goal.ToString();
+                            leftVel = m.velocity;
+                            leftJump = mover.JumpAt >= 0f && now - mover.JumpAt < 0.5f;
+                            leftDodge = mover.DodgeAt >= 0f && now - mover.DodgeAt < 1.5f;
+                            leftEdge = fightAt != null && mover.LastEdge;
+                            var st = mover.LastStep;
+                            leftStep = fightAt == null ? "walk" : st.toZone ? "toZone" : (st.radial > 0 ? "in" : st.radial < 0 ? "out" : "hold") + (st.strafe != 0 ? "+strafe" : "");
+                        }
+                        wasGrounded = onGround;
+                        if (ledge.Note(onGround, foot.x, foot.y, foot.z, now))
+                        {
+                            var from = new Vector3((float)ledge.FromX, (float)ledge.FromY, (float)ledge.FromZ);
+                            string fellAs = leftAs ?? goal.ToString(), how = leftStep ?? "walk";
+                            Vector3 vel = leftVel;
+                            bool sawEdge = leftEdge, jumped = leftJump, dodged = leftDodge, dodgedInAir = mover.DodgeAt >= ledge.LeftAt;
+                            double airS = Math.Round(now - ledge.LeftAt, 1);
+                            double zoneAt = sight.View.tpState == TpState.Charging ? Math.Round(sight.View.zoneFrac, 2) : 0;
+                            Events.Emit("autopilot.fall", w =>
+                            {
+                                w.Name("goal"); w.Value(fellAs); w.Name("from"); EventHooks.Vec(w, from); w.Name("pos"); EventHooks.Vec(w, foot);
+                                w.Name("move"); w.Value(how); w.Name("vel"); EventHooks.Vec(w, vel);
+                                w.Name("jumped"); w.Value(jumped); w.Name("dodged"); w.Value(dodged); w.Name("dodgedInAir"); w.Value(dodgedInAir); w.Name("sawEdge"); w.Value(sawEdge); w.Name("airS"); w.Value(airS);
+                                if (zoneAt > 0) { w.Name("zone"); w.Value(zoneAt); }
+                            });
+                        }
+                    }
 
                     // A breadcrumb every ten seconds: where it is, what it is after and whether a path leads there.
                     if (now >= nextWhere && body != null)

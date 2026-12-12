@@ -54,6 +54,10 @@ namespace RunPilot
                 obstructed = local.wasObstructedLastUpdate,
                 retreat = retreat,
             };
+            // Along the way it was last moving, or toward the enemy when it stands: a dodge with no move goes
+            // the way it looks.
+            var going = new Vector3((float)lastMove.X, 0f, (float)lastMove.Z);
+            view.edgeAhead = EdgeAhead(body, going.sqrMagnitude > 0.0001f ? going : to);
             var skills = body.skillLocator;
             view.utilityReady = skills != null && skills.utility != null && skills.utility.IsReady();
             if (zone != null)
@@ -83,6 +87,11 @@ namespace RunPilot
             if (float.IsNaN(mv.x) || float.IsNaN(mv.z)) mv = Vector3.zero;
             lastMove = new V3(mv.x, 0, mv.z);
             VirtualInput.SetMoveWorld(lastMove);
+            // The plan may have turned since the look ahead: the new way is looked along too, or the way to the
+            // enemy when it stands (a dodge with no move goes the way it looks).
+            bool edgeNow = EdgeAhead(body, mv.sqrMagnitude > 0.0001f ? mv : to);
+            if (edgeNow) step.jump = step.dodge = false;
+            LastEdge = view.edgeAhead || edgeNow;
 
             var buttons = VirtualInput.Buttons;
             if (step.sprint != sprinting)
@@ -92,9 +101,42 @@ namespace RunPilot
             }
             var motor = body.characterMotor;
             bool grounded = motor == null || motor.isGrounded;
-            if ((step.jump || local.jumpSpeed > 0f) && grounded && !buttons.Pending(Btn.Jump)) buttons.Tap(Btn.Jump);
-            if (step.dodge && !buttons.Pending(Btn.Utility)) buttons.Tap(Btn.Utility);
+            if ((step.jump || (local.jumpSpeed > 0f && !view.edgeAhead && !edgeNow)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
+            if (step.dodge && !buttons.Pending(Btn.Utility)) { buttons.Tap(Btn.Utility); DodgeAt = now; }
             return step;
+        }
+
+        /// <summary>For autopilot.fall: when it last tapped jump and the utility skill (game seconds, -1 for never),
+        /// the step it is playing and the way it is moving.</summary>
+        public float JumpAt { get; private set; } = -1f;
+        public float DodgeAt { get; private set; } = -1f;
+        public FightStep LastStep { get { return step; } }
+        public V3 LastMove { get { return lastMove; } }
+        /// <summary>Whether the last plan saw a ledge ahead.</summary>
+        public bool LastEdge { get; private set; }
+
+        /// <summary>Whether the ground drops away within FightMove.EdgeLookM of the body along dir: no ground
+        /// within EdgeDropM below the body's feet at one of four points on the way. A wall or ground that rises
+        /// past head height on the way ends the look: it stops a roll too, and a ray that starts inside rock sees
+        /// no ground under it. Something low on the way (the teleporter's rim, a rock) does not: a roll from the
+        /// middle of the teleporter went over the plateau's edge 9 m off when it did.</summary>
+        static bool EdgeAhead(CharacterBody body, Vector3 dir)
+        {
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 0.0001f) return false;
+            dir.Normalize();
+            Vector3 foot = body.footPosition;
+            const float up = 3f;
+            Vector3 knee = foot + Vector3.up, head = foot + Vector3.up * up;
+            for (int i = 1; i <= 4; i++)
+            {
+                float d = (float)(FightMove.EdgeLookM * i / 4);
+                if (Physics.Linecast(knee, knee + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
+                    && Physics.Linecast(head, head + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return false;
+                Vector3 from = foot + dir * d + Vector3.up * up;
+                if (!Physics.Raycast(from, Vector3.down, up + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return true;
+            }
+            return false;
         }
 
         /// <summary>A point 20 m along the planned move, for looking where it runs. Null with no body or no move.</summary>

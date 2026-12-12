@@ -60,6 +60,34 @@ namespace RunPilot.Core
         public void Drop() { on = false; }
     }
 
+    /// <summary>Says once per time in the air that the body has dropped DropM below where it last stood: it went
+    /// off a ledge. A hop or a step down a slope is not that.</summary>
+    public sealed class LedgeFall
+    {
+        public const double DropM = 8;
+        /// <summary>Where it last stood, and when it left the ground.</summary>
+        public double FromX, FromY, FromZ, LeftAt;
+        bool stood, inAir, told;
+
+        /// <summary>A new stage or a new body: where the old one stood says nothing about this one.</summary>
+        public void Reset() { stood = inAir = told = false; }
+
+        public bool Note(bool grounded, double x, double y, double z, double now)
+        {
+            if (grounded)
+            {
+                FromX = x; FromY = y; FromZ = z;
+                stood = true; inAir = false; told = false;
+                return false;
+            }
+            if (!stood) return false;
+            if (!inAir) { inAir = true; LeftAt = now; }
+            if (told || y > FromY - DropM) return false;
+            told = true;
+            return true;
+        }
+    }
+
     public static class AutopilotPolicy
     {
         /// <summary>Below this health, with an enemy in range, the autopilot backs off.</summary>

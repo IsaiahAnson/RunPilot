@@ -9,6 +9,8 @@ namespace RunPilot.Core
         public double dist, hpFrac, now;
         public bool obstructed, utilityReady, retreat;
         public double zoneRadius, zoneDist;
+        /// <summary>The ground drops away within FightMove.EdgeLookM along the way it is moving.</summary>
+        public bool edgeAhead;
     }
 
     /// <summary>How to move in a fight. strafe is -1 or 1 (sideways around the enemy) or 0; radial is 1 toward
@@ -35,6 +37,10 @@ namespace RunPilot.Core
         public const double FlipEveryS = 6, BlockedFlipS = 0.75, JumpEveryS = 1.5, DodgeEveryS = 1;
         /// <summary>Past this share of the teleporter zone's radius it goes back toward the middle.</summary>
         public const double ZoneEdge = 0.7;
+        /// <summary>How far ahead it looks for a ledge before a jump or a dodge, and the drop that counts as one.
+        /// A dodge left the ground at 34 m/s and a jump carries a strafe 10 m: both took it off the stage 2
+        /// teleporter's plateau in the middle of a charge.</summary>
+        public const double EdgeLookM = 16, EdgeDropM = 6;
 
         int side = 1;
         double lastFlip, lastJump = double.NegativeInfinity, lastDodge = double.NegativeInfinity;
@@ -53,12 +59,12 @@ namespace RunPilot.Core
             }
 
             bool close = v.dist > 0 && v.dist < CloseM;
-            if (v.utilityReady && (close || v.retreat || v.hpFrac < DodgeHp) && v.now - lastDodge >= DodgeEveryS)
+            if (!v.edgeAhead && v.utilityReady && (close || v.retreat || v.hpFrac < DodgeHp) && v.now - lastDodge >= DodgeEveryS)
             {
                 s.dodge = true;
                 lastDodge = v.now;
             }
-            if (v.dist > 0 && v.dist < NearM && v.now - lastJump >= JumpEveryS)
+            if (!v.edgeAhead && v.dist > 0 && v.dist < NearM && v.now - lastJump >= JumpEveryS)
             {
                 s.jump = true;
                 lastJump = v.now;
