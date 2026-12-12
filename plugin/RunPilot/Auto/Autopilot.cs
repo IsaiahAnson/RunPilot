@@ -174,6 +174,7 @@ namespace RunPilot
                     sight.View.stageSeconds = StageSeconds(now - stageBegan);
                     errand.Note(run.Goal);
                     sight.View.saving = errand.Saving;
+                    sight.View.holding = run.Goal == Goal.HoldZone;
                     var goal = AutopilotPolicy.Choose(sight.View);
                     if (run.SetGoal(goal, now))
                     {
@@ -429,11 +430,13 @@ namespace RunPilot
                         nextWhere = now + WhereEveryS;
                         Vector3 at = body.footPosition;
                         double hp = Math.Round(sight.View.hpFrac, 2);
+                        double zoneFrac = sight.View.tpState == TpState.Charging ? Math.Round(sight.View.zoneFrac, 2) : 0;
                         bool walking = walkTo != null, reach = nav.LastReachable, boldPlan = nav.Bold;
                         double? pathLeft = walking ? nav.PathLeftTo(walkTo.Value) : null;
                         Events.Emit("autopilot.where", w =>
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
+                            if (zoneFrac > 0) { w.Name("zone"); w.Value(zoneFrac); }
                             if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); if (pathLeft != null) { w.Name("pathLeft"); w.Value(Math.Round(pathLeft.Value)); } }
                         });
                     }
@@ -586,6 +589,9 @@ namespace RunPilot
                 v.tpDist = Walks.InReach(body, tp.gameObject) ? Math.Min(d, 1) : Math.Max(d, AutopilotPolicy.StartRangeM + 0.5);
                 var zone = tp.holdoutZoneController;
                 v.inZone = zone != null && zone.IsBodyInChargingRadius(body);
+                // The game's own measure: from the middle of the body to the middle of the zone, height included.
+                if (zone != null && zone.currentRadius > 0)
+                    v.zoneFrac = Vector3.Distance(body.corePosition, zone.transform.position) / zone.currentRadius;
             }
 
             survey.Begin(tp);
