@@ -730,6 +730,17 @@ class CollectTests(HostTestCase):
         result = launcher.collect(self.P, run_dir.name)
         self.assertTrue(result["diff"]["changed"])
         self.assertTrue((run_dir / "keep").exists())
+
+    def test_collect_records_whether_the_watcher_attached_to_the_game(self):
+        run_dir = self.dead_run()
+        log = run_dir / "watch.jsonl"
+        if log.exists():
+            log.unlink()
+        self.assertIs(launcher.collect(self.P, run_dir.name)["logs"]["watch"], False)       # no watcher log at all
+        log.write_text('{"kind": "watching"}\nnot json\n', encoding="utf-8")
+        self.assertIs(launcher.collect(self.P, run_dir.name)["logs"]["watch"], False)       # it never found the game
+        log.write_text('{"kind": "watching"}\n{"kind": "attached"}\n', encoding="utf-8")
+        self.assertIs(launcher.collect(self.P, run_dir.name)["logs"]["watch"], True)
         start = datetime.now() + timedelta(days=1)
         for i in range(21):
             lab.new_run(self.P, "smoke", now=start + timedelta(seconds=i))

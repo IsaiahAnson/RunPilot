@@ -1070,13 +1070,16 @@ def collect(paths, run_id, terminated=False, failure=None):
     except (baseline.BaselineError, OSError, ValueError) as e:
         diff = {"error": str(e)}
     focus = []
-    watch_log = run_dir / "watch.jsonl"
+    logs["watch"] = False                       # true once the watcher's log shows it found the game: an empty
+    watch_log = run_dir / "watch.jsonl"         # focus list means "nothing was taken" only when it was watching
     if fsutil.plain_file(watch_log):
         for line in watch_log.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 rec = json.loads(line)
             except ValueError:
                 continue
+            if isinstance(rec, dict) and rec.get("kind") == "attached":
+                logs["watch"] = True
             if isinstance(rec, dict) and rec.get("kind") in ("harness.focus_stolen", "harness.cursor_clipped",
                                                              "harness.cursor_released", "focus_user"):
                 focus.append(rec)

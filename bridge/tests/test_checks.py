@@ -18,7 +18,7 @@ REG = {"added": [], "changed": [], "removed": [], "lastWriteChanged": False, "un
        "early": {"added": [], "changed": [], "removed": [], "lastWriteChanged": False}}
 STOP = {"runId": "r1", "exit": {"reason": "quit-requested", "code": 0},
         "diff": {"changed": [], "added": [], "removed": [], "steam": [], "guard": [], "registry": REG},
-        "registry": REG, "steam": [], "focus": []}
+        "registry": REG, "steam": [], "focus": [], "logs": {"watch": True}}
 MARK = {"name": "respawn-a", "seq": 40, "t": 100.0, "eventCursor": 40, "logCursor": 7}
 HOOK = "On_TreebotFlower2RootPulse"
 
@@ -118,6 +118,8 @@ class LogTests(unittest.TestCase):
         row = ev("log", V(logs=[L("x")]), text="x", after="no-such-mark")
         self.assertEqual(row.status, "FAIL")
         self.assertIn("no data: no marker named no-such-mark", row.evidence[0])
+        row = ev("log", V(logs=[]), text="x", after="respawn-a", max=0)        # a marker, but no live records
+        self.assertEqual((row.status, row.evidence), ("FAIL", ["no data: no live log records were read"]))
         row = ev("log", V(), source="Some Patch", phase="startup", max=0)      # nothing was read at all
         self.assertEqual(row.status, "FAIL")
         self.assertIn("no data", row.evidence[0])
@@ -275,6 +277,16 @@ class BuiltInTests(unittest.TestCase):
         took["stop"]["focus"] = [{"kind": "harness.focus_stolen", "wall": "x"}]
         self.assertEqual(ev("pc_untouched", took).status, "FAIL")
         self.assertIn("no data", ev("pc_untouched", V(stop=None)).evidence[0])
+
+    def test_pc_untouched_without_the_watchers_record_is_no_data(self):     # rule 7: an empty list proves nothing
+        for logs in ({"watch": False}, {}, None):
+            blind = V()
+            blind["stop"]["logs"] = logs
+            row = ev("pc_untouched", blind)
+            self.assertEqual((row.status, row.evidence),
+                             ("FAIL", ["no data: the watcher left no record of watching the game"]))
+        blind["events"] = [E("harness.focus_stolen", source="watch", hwnd=1)]      # what was seen still counts
+        self.assertIn("focus_stolen", ev("pc_untouched", blind).evidence[0])
 
     def test_a_missing_marker_keeps_the_rows_name_and_expectation(self):
         # The A/B table joins rows by name: a no-data row under another name splits one check into two rows.

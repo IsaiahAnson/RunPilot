@@ -110,6 +110,8 @@ def _log(args, vr):
             mark = _marker(vr, args["after"])
         except _NoData as e:                    # under the check's own name: the A/B table joins rows by name
             return _no_data(name, expect, str(e))
+        if not vr.get("logs"):                  # a marker alone doesn't show that the lines after it were read
+            return _no_data(name, expect, "no live log records were read")
         pool = [r for r in vr.get("logs") or [] if isinstance(r.get("t"), (int, float)) and r["t"] >= mark["t"]]
     else:
         pool = list(vr.get("startup_logs") or []) + list(vr.get("logs") or [])
@@ -352,6 +354,9 @@ def _pc_untouched(args, vr):
     if seen:
         return Row(name, "FAIL", expect, ["%s at %s" % (e.get("kind"), _at(e)) for e in seen[:EVIDENCE_MAX]],
                    {"count": len(seen)})
+    logs = stop.get("logs")
+    if not (isinstance(logs, dict) and logs.get("watch") is True):      # nothing seen, but was anything watching?
+        return _no_data(name, expect, "the watcher left no record of watching the game")
     return Row(name, "PASS", expect, ["the watcher saw no stolen focus and no clipped cursor"])
 
 
