@@ -1,0 +1,120 @@
+# When the default branch moves and an open pull request now conflicts with it,
+# Claude merges the default branch into the pull request's branch, resolves the
+# conflicts and says what it did in a comment. If the right resolution is not
+# clear, it changes nothing and explains the conflict instead.
+#
+# It runs after each push to the default branch, and by hand from the Actions
+# tab for one pull request number.
+#
+# Limits, on purpose:
+#   - Only pull requests from a branch in this repo. Never from a fork. Drafts are skipped.
+#   - At most 3 pull requests per run.
+#   - A merge commit only: never a rebase, never a force-push, never the default branch.
+#   - It does not build or run the project.
+#
+# This job can write to the repo and holds the API key. Use it only where
+# everyone who can push is trusted.
+#
+# Needs the Claude GitHub App on the repo and the ANTHROPIC_API_KEY Actions
+# secret. Each run is paid from that key; a run that finds no conflict costs nothing.
+name: Claude fixes merge conflicts
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number to fix"
+        required: true
+        type: string
+
+concurrency:
+  group: claude-conflict-fix
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    # Pushes to other branches and tags start this workflow too; they stop here, for free.
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # to push the merge to the pull request's branch
+      pull-requests: write
+      id-token: write
+    steps:
+      - name: Find pull requests that conflict
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
+          INPUT_PR: ${{ inputs.pr }}
+          MAX_PRS: "3"
+        run: |
+          set -euo pipefail
+          fields=number,mergeable,isDraft,isCrossRepository,state
+          if [ -n "${INPUT_PR:-}" ]; then
+            case "$INPUT_PR" in *[!0-9]*) echo "Not a pull request number."; exit 1 ;; esac
+          fi
+          # GitHub works out "mergeable" in the background, so ask again while it is unknown.
+          for try in 1 2 3 4 5; do
+            if [ -n "${INPUT_PR:-}" ]; then
+              json=$(gh pr view "$INPUT_PR" --repo "$REPO" --json "$fields" --jq '[.]')
+            else
+              json=$(gh pr list --repo "$REPO" --state open --base "$BASE" --limit 50 --json "$fields")
+            fi
+            unknown=$(echo "$json" | jq '[.[] | select(.mergeable == "UNKNOWN")] | length')
+            if [ "$unknown" = "0" ]; then break; fi
+            sleep 15
+          done
+          prs=$(echo "$json" | jq -r --argjson max "$MAX_PRS" '
+            [.[] | select(.state == "OPEN" and .mergeable == "CONFLICTING"
+                          and (.isCrossRepository | not) and (.isDraft | not)) | .number]
+            | .[:$max] | map(tostring) | join(" ")')
+          echo "Pull requests with conflicts: ${prs:-none}"
+          echo "prs=$prs" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: steps.find.outputs.prs != ''
+        with:
+          fetch-depth: 0 # the merge needs the full history of both branches
+
+      - uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1
+        if: steps.find.outputs.prs != ''
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            DEFAULT BRANCH: ${{ github.event.repository.default_branch }}
+            PR NUMBERS: ${{ steps.find.outputs.prs }}
+
+            Each of these open pull requests conflicts with the default branch. Read
+            CLAUDE.md first; it holds the project's rules. For each number, one at a time:
+
+            1. `gh pr checkout <number>`, then `git fetch origin` and
+               `git merge origin/<default branch>`.
+            2. For each file with conflicts, read both sides and the commits that made
+               them (`git log`, `git show`) until you know what each side was for. Resolve
+               so that both changes still do what they were meant to do. Do not pick one
+               side wholesale to make the markers go away.
+            3. If a conflict is a judgment call (the two sides want different behaviour,
+               or you cannot tell what one side is for), run `git merge --abort` and
+               change nothing on that pull request.
+            4. Otherwise check that no conflict markers are left (`git diff --check`),
+               `git add` the files, commit the merge, and push it to the pull request's
+               own branch with `git push origin HEAD`. Never force-push, never rebase,
+               never push to the default branch or any other branch, never merge the
+               pull request itself.
+            5. Post one comment on the pull request with `gh pr comment`: the files that
+               conflicted and how you resolved each in a line, or why you left it and
+               what a person has to decide. You did not build or test the result; say so.
+
+            Keep personal values out of code, comments and commit text.
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 80
+            --allowedTools "Read,Edit,Glob,Grep,Bash(gh pr checkout:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(git fetch origin),Bash(git merge:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD)"
+            --disallowedTools "Bash(git push --force:*),Bash(git push -f:*),Bash(git rebase:*),Bash(git reset:*),Bash(gh pr merge:*)"
