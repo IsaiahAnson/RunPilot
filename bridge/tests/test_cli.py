@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from runpilot import baseline, cli, config, jsonio, launcher
+from tests import test_scenario
 from tests.fake_host import HostTestCase, world_env
 
 REPO = Path(__file__).resolve().parents[2]
@@ -293,6 +294,31 @@ class TestRunnerTests(unittest.TestCase):
         self.assertIn("Python couldn't start", result.stdout)
         self.assertIn("FAILED: bridge", result.stdout)
         self.assertNotIn("All suites passed", result.stdout)
+
+
+class ScenarioExitTests(test_scenario.ScenarioTestCase):
+    """rp scenario run exits 0 only when every variant it was asked to run was checked and passed."""
+
+    UNCHECKED = test_scenario.ONE_PHASE.replace("  all:\n    - saves_unchanged: {}\n", "")
+
+    def run_cli(self, *argv):
+        out = io.StringIO()
+        with mock.patch.object(cli.config, "load", lambda env=None: self.P):
+            code = cli.main(list(argv), out=out)
+        return code, out.getvalue()
+
+    def test_a_variant_that_ran_with_no_checks_is_not_a_pass(self):
+        self.assertNotIn("saves_unchanged", self.UNCHECKED)
+        code, text = self.run_cli("scenario", "run", str(self.write(self.UNCHECKED)), "--variant", "mod-off")
+        self.assertIn("mod-off: SKIP (0 of 0 rows pass)", text)
+        self.assertIn("nothing was checked for mod-off, so this set is not a pass", text)
+        self.assertEqual(code, 1, text)
+
+    def test_a_variant_left_out_on_purpose_does_not_fail_the_set(self):
+        code, text = self.run_cli("scenario", "run", str(self.write(test_scenario.ONE_PHASE)), "--variant", "mod-off")
+        self.assertIn("mod-on: SKIP", text)
+        self.assertNotIn("nothing was checked", text)
+        self.assertEqual(code, 0, text)
 
 
 class EntryTests(unittest.TestCase):
