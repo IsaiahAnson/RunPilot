@@ -280,8 +280,9 @@ namespace RunPilot
             LastReachable = reachable;
             LastNext = next;
             // An enemy overhead with the path run out is as near as walking gets: it stands under it. Hopping
-            // there would read as stuck, a give-up every six seconds. An enemy on a ledge still has path left.
-            if (!fixedGoal && hasAgent && reachable && flat.magnitude <= withinM && (next - goal).sqrMagnitude < 0.01f)
+            // there would read as stuck, a give-up every six seconds. An enemy on a ledge still has path left. The
+            // agent's goal is a tick old, so a moving enemy is a little off it: within 2 m is the goal.
+            if (!fixedGoal && hasAgent && reachable && flat.magnitude <= withinM && (next - goal).sqrMagnitude < 4f)
             {
                 Stop();
                 return NavResult.Arrived;
