@@ -146,9 +146,11 @@ class ReportTests(unittest.TestCase):
         rows = [row("r1"), row("r2", stages=1, stage2S=None, charge2S=None), row("r3", autopilot=False)]
         self.assertIn("in 0 of 1 rounds", self.line(rows, 49))
 
-    def test_issue_46_is_time_or_a_chest_given_up_on_twice(self):
-        rows = [row("r1", stage2S=424.0), row("r2", chestGiveUps=2), row("r3", chestGiveUps=1), row("r4")]
-        self.assertIn("in 2 of 4 rounds, last r2; 2 clean in a row", self.line(rows, 46))
+    def test_issue_46_is_a_chest_given_up_on_twice_and_not_a_long_stage(self):
+        # A long stage 2 is fine when it finds more to buy (decided 2026-12-12).
+        rows = [row("r1", stage2S=600.0), row("r2", chestGiveUps=2), row("r3", chestGiveUps=1), row("r4")]
+        self.assertIn("in 1 of 4 rounds, last r2; 2 clean in a row", self.line(rows, 46))
+        self.assertNotIn("400", self.line(rows, 46))
 
     def test_issue_48_is_a_give_up_or_too_many_changes_and_says_the_skips(self):
         rows = [row("r1", pickupGiveUps=1), row("r2", pickupSwitches=4), row("r3", pickupSwitches=2, pickupSkips=1),
