@@ -113,9 +113,11 @@ WATCHES = (
     Watch(49, "stage 2 charge of 120 s or more",
           lambda r: bool(r.get("autopilot")) and r.get("charge2S") is not None,
           lambda r: r["charge2S"] >= 120, 10),
-    Watch(46, "stage 2 of 400 s or more, or a chest given up on twice",
+    # Closed 2026-12-12 and kept as a guard: a long stage 2 is fine when it finds more to buy, a chest given
+    # up on twice is not.
+    Watch(46, "a chest given up on twice",
           lambda r: bool(r.get("autopilot")) and r.get("stage2S") is not None,
-          lambda r: r["stage2S"] >= 400 or _n(r, "chestGiveUps") >= 2, 10),
+          lambda r: _n(r, "chestGiveUps") >= 2, 10),
     Watch(48, "an item given up on with a path to it, or more than two goal changes for one item",
           _two_stage,
           lambda r: _n(r, "pickupGiveUps") > 0 or _n(r, "pickupSwitches") > 2, 10),
