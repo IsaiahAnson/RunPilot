@@ -205,7 +205,7 @@ namespace RunPilot.Core
     public sealed class StuckDetector
     {
         readonly double minMove, windowS;
-        double ax, ay, az, at;
+        double ax, az, at;
         bool has;
 
         public StuckDetector(double minMove = 1.0, double windowS = 1.5)
@@ -226,12 +226,12 @@ namespace RunPilot.Core
             {
                 has = true;
                 InARow = 0;
-                ax = x; ay = y; az = z; at = now;
+                ax = x; az = z; at = now;
                 return false;
             }
             if (now - at < windowS) return false;
             at = now;
-            ax = x; ay = y; az = z;
+            ax = x; az = z;
             InARow++;
             return true;
         }
