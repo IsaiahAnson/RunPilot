@@ -11,7 +11,8 @@ import sys
 import uuid
 from datetime import datetime
 
-from . import baseline, client, config, drafts, jsonio, lab, launcher, procs, profiles, redact, report, ring, scenario
+from . import (baseline, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact, report, ring,
+               scenario)
 
 PROG = "rp"
 
@@ -135,6 +136,7 @@ def _parser(messages=None):
     s.add_argument("file")
     s.add_argument("--variant", action="append", help="run only this variant (repeatable)")
 
+    sub.add_parser("issues", help="issues: what the rounds on file say about the open issues that show only now and then")
     s = sub.add_parser("report", help="report <set> [--ring] [--keep] [--title T] [--note N]: write the report and drafts")
     s.add_argument("set")
     s.add_argument("--ring", action="store_true", help="also put the page on the Agentic OS ring")
@@ -496,6 +498,7 @@ def cmd_scenario(ns, out, stdin):
                 out.say("  %s %s: %s" % (r["status"], r["name"], "; ".join(r["evidence"][:2])))
     if rs["comparable"] is not None:
         out.say("comparable: %s" % ("yes" if rs["comparable"] else "no (%s)" % "; ".join(rs["diffs"][:3])))
+    _say_issue_watch(paths, rs, out)
     bad = any(v["error"] for v in rs["variants"]) or rs["comparable"] is False
     return 1 if bad or any(v in ("FAIL", "INCONCLUSIVE") for v in rs["verdicts"].values()) else 0
 
@@ -532,6 +535,35 @@ def cmd_report(ns, out, stdin):
     return 0
 
 
-COMMANDS = {"report": cmd_report, "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
+def _say_issue_watch(paths, rs, out):
+    """After a set with an autopilot round: where the watched issues stand now."""
+    if rs.get("watch_error"):
+        out.say(rs["watch_error"])
+        return
+    try:
+        rows = issuewatch.rounds(paths)
+    except OSError as e:
+        out.say("the issue watch couldn't read its ledger: %s" % e)
+        return
+    mine = {v["run_id"] for v in rs["variants"]}
+    if any(r["run"] in mine and r.get("autopilot") for r in rows):
+        for line in issuewatch.report(rows):
+            out.say(line)
+
+
+def cmd_issues(ns, out, stdin):
+    paths = config.load()
+    try:
+        issuewatch.backfill(paths)
+        rows = issuewatch.rounds(paths)
+    except OSError as e:
+        out.say("the issue watch couldn't read its ledger: %s" % e)
+        return 1
+    for line in issuewatch.report(rows):
+        out.say(line)
+    return 0
+
+
+COMMANDS = {"issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
             "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "events": cmd_events, "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}

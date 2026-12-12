@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from . import baseline, checks, client, config, jsonio, lab, launcher, procs, profiles, steps
+from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded")
@@ -338,7 +338,8 @@ def _run_variant(paths, sc, variant, attempt):
 
 def run(paths, sc, variants=None):
     """Plays the scenario's variants (all, or those named) and returns the result set, also written to
-    lab/results/<setId>/results.json. A held run ends the set there."""
+    lab/results/<setId>/results.json. A held run ends the set there. Each finished run goes into the issue
+    watch's ledger; when that fails the set says so in watch_error."""
     names = sc.variant_names if not variants else list(variants)
     unknown = [n for n in names if n not in sc.variant_names]
     if unknown:
@@ -362,4 +363,11 @@ def run(paths, sc, variants=None):
     config.assert_writable(paths, out)
     out.parent.mkdir(parents=True, exist_ok=True)
     jsonio.write_atomic(out, rs)
+    try:                                   # every round is evidence for the issues that show only now and then
+        for v in rs["variants"]:
+            if v["run_id"]:
+                issuewatch.record(paths, v["run_id"])
+    except Exception as e:                 # whatever it is, the set is on disk and stands; rp issues reads the
+        rs["watch_error"] = "the issue watch couldn't record this set: %s" % e     # run folders again
+        jsonio.write_atomic(out, rs)
     return rs

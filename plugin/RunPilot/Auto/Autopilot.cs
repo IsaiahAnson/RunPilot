@@ -93,6 +93,9 @@ namespace RunPilot
             public int PickupKind;
             /// <summary>The items in sight this look, by id.</summary>
             public readonly Dictionary<string, SceneTargets.Found> Items = new Dictionary<string, SceneTargets.Found>(StringComparer.Ordinal);
+            /// <summary>The pickups in reach this look that it leaves, because the game only gives them for the
+            /// interact button: id to the pickup's internal name.</summary>
+            public readonly Dictionary<string, string> Left = new Dictionary<string, string>(StringComparer.Ordinal);
             /// <summary>The closed chests it can pay for this look, by id.</summary>
             public readonly Dictionary<string, SceneTargets.Found> Offers = new Dictionary<string, SceneTargets.Found>(StringComparer.Ordinal);
             public readonly List<SceneTargets.Found> Short = new List<SceneTargets.Found>();
@@ -122,6 +125,7 @@ namespace RunPilot
             var chestPatience = new ChestPatience(TargetPatienceS);
             var items = new ItemErrand();
             string lootSaid = null, fetchSaid = null;
+            var leftSaid = new HashSet<string>(StringComparer.Ordinal);
             var sight = new Sight();
             object aimed = null;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
@@ -143,7 +147,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind, e.Data);
-                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; }
+                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; leftSaid.Clear(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
                         if (end != ApEnd.None) break;
@@ -160,6 +164,12 @@ namespace RunPilot
                     {
                         sight.NextSense = now + SenseEveryS;
                         Sense(body, sight, skip, now, nav, survey, items, StageSeconds(now - stageBegan));
+                        foreach (var kv in sight.Left)
+                        {
+                            if (!leftSaid.Add(kv.Key)) continue;        // once per pickup and stage
+                            string leftId = kv.Key, leftItem = kv.Value;
+                            Events.Emit("autopilot.skip", w => { w.Name("target"); w.Value(leftId); w.Name("item"); w.Value(leftItem); w.Name("why"); w.Value("needs the interact button"); });
+                        }
                     }
                     sight.View.stageSeconds = StageSeconds(now - stageBegan);
                     errand.Note(run.Goal);
@@ -523,6 +533,7 @@ namespace RunPilot
             s.ShortDists.Clear();
             s.Offers.Clear();
             s.Items.Clear();
+            s.Left.Clear();
             s.Teleporter = TeleporterInteraction.instance;
             if (body == null || body.healthComponent == null || !body.healthComponent.alive)
             {
@@ -585,15 +596,22 @@ namespace RunPilot
                 double d = Vector3.Distance(foot, f.Object.transform.position);
                 if (f.Info.Kind == "pickup")
                 {
-                    // One the game only gives for the interact button is not the autopilot's to fetch: it would
-                    // stand on it, get nothing and give up. A lunar coin would also change the profile.
-                    if (!TakenOnContact(f.Object, body)) { items.Refuse(f.Info.Id, "needs the interact button"); continue; }
                     // An item comes into question within PickupRangeM; the one it has set out for stays in
                     // question wherever the way to it leads. While the teleporter charges none is fetched.
                     if (v.tpState != TpState.Charging && (d <= PickupRangeM || f.Info.Id == items.Current))
                     {
-                        items.Offer(f.Info.Id, d);
-                        s.Items[f.Info.Id] = f;
+                        // One the game only gives for the interact button is not the autopilot's to fetch: it
+                        // would stand on it, get nothing and give up. A lunar coin would also change the profile.
+                        if (!TakenOnContact(f.Object, body))
+                        {
+                            items.Refuse(f.Info.Id, "needs the interact button");
+                            s.Left[f.Info.Id] = PickupName(f.Object);
+                        }
+                        else
+                        {
+                            items.Offer(f.Info.Id, d);
+                            s.Items[f.Info.Id] = f;
+                        }
                     }
                 }
                 else if (f.Info.Kind == "purchase" && f.Info.Paid && f.Info.Name.IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0)
