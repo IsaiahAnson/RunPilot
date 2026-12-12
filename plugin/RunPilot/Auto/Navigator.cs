@@ -181,6 +181,24 @@ namespace RunPilot
         public bool HasAgent { get { return hasAgent; } }
         public bool LastReachable { get; private set; }
         public float LastHeightGap { get; private set; }
+        /// <summary>Where the last step headed: the agent's next waypoint, or the goal when it gave none.</summary>
+        public Vector3 LastNext { get; private set; }
+
+        /// <summary>Gives the agent back, so the next step asks for a new one and plans from where the body is.
+        /// After a give-up: in issue 61 the walker stood on one spot for 16 minutes with a path in hand, and a
+        /// new walker put on that spot walked off at once. What the old one held is not known, so none of it is
+        /// kept. The falls are: they are about the map, not the agent.</summary>
+        public void Refresh()
+        {
+            Return();
+            noAgentFor = null;
+            stuck.Reset();
+            dropping = false;
+            waitSince = -1f;
+            boostAt = -1f;
+            unreachableSince = -1f;
+            MeasureSoon();
+        }
 
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
@@ -235,6 +253,7 @@ namespace RunPilot
                 jump = o.desiredJumpVelocity;
             }
             LastReachable = reachable;
+            LastNext = next;
             // Only a goal that stays put is measured: nobody reads the path left to an enemy.
             if (fixedGoal) MeasurePath(body, foot, goal, now); else pathLeft = null;
             if (hasAgent && !reachable)
@@ -300,7 +319,8 @@ namespace RunPilot
                 if (grounded && !VirtualInput.Buttons.Pending(Btn.Jump)) VirtualInput.Buttons.Tap(Btn.Jump);
                 if (stuck.InARow >= GiveUpAfter)
                 {
-                    stuck.Reset();
+                    // The next try starts with a new agent: the same one would do the same thing again.
+                    Refresh();
                     return reachable ? NavResult.Stuck : NavResult.NoPath;
                 }
             }

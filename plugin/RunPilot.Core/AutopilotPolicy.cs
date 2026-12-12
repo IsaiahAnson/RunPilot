@@ -200,7 +200,8 @@ namespace RunPilot.Core
         }
     }
 
-    /// <summary>Says once per window that a body hasn't moved minMove metres in windowS seconds.</summary>
+    /// <summary>Says once per window that a body hasn't moved minMove metres in windowS seconds. The metres are
+    /// level ground: a hop on the spot, which is what a stuck walker does, isn't moving on (issue 61).</summary>
     public sealed class StuckDetector
     {
         readonly double minMove, windowS;
@@ -220,8 +221,8 @@ namespace RunPilot.Core
 
         public bool Update(double x, double y, double z, double now)
         {
-            double dx = x - ax, dy = y - ay, dz = z - az;
-            if (!has || dx * dx + dy * dy + dz * dz >= minMove * minMove)
+            double dx = x - ax, dz = z - az;
+            if (!has || dx * dx + dz * dz >= minMove * minMove)
             {
                 has = true;
                 InARow = 0;
