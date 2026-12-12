@@ -50,7 +50,8 @@ def facts(run_id, events, logs=()):
         elif state == "charged" and charging is not None and charged is None:
             charged = g
 
-    chests, stage, pickup_give_ups, skips = {}, 0, 0, 0
+    name = lambda v: v if isinstance(v, str) else None if v is None else json.dumps(v, sort_keys=True, default=str)
+    chests, stage, pickup_give_ups, skips = {}, 0, 0, set()
     periods, current, goal, last_item = [], None, None, None
     for e in events:
         kind, d = e["kind"], data(e)
@@ -58,12 +59,12 @@ def facts(run_id, events, logs=()):
             stage += 1
         elif kind == "autopilot.stuck":
             if d.get("goal") == "Loot":
-                key = (stage, d.get("id") or d.get("target"))
+                key = (stage, name(d.get("id") or d.get("target")))
                 chests[key] = chests.get(key, 0) + 1
             elif d.get("goal") == "Pickup" and d.get("why") != "no path":
                 pickup_give_ups += 1
         elif kind == "autopilot.skip" or (kind == "autopilot.drop" and d.get("why") == INTERACT):
-            skips += 1
+            skips.add(name(d.get("target")))      # left and then dropped is still one pickup
         elif kind == "autopilot.goal":
             new = d.get("goal")
             if current is not None:
@@ -74,7 +75,7 @@ def facts(run_id, events, logs=()):
                 periods.append(current)
             goal = new
         elif kind == "autopilot.fetch":
-            last_item = d.get("target")
+            last_item = name(d.get("target"))
             if current is not None and current["item"] is None:
                 current["item"] = last_item
             elif current is not None and current["item"] != last_item:
@@ -84,6 +85,8 @@ def facts(run_id, events, logs=()):
     switches = {}
     for p in periods:
         item = p["item"] or p["was"]
+        if item is None:                 # no fetch named it: it can't be said which item the changes were for
+            continue
         switches[item] = switches.get(item, 0) + (p["prev"] == "GoToTeleporter") + (p["next"] == "GoToTeleporter")
 
     rebuilds = sum(1 for l in logs if isinstance(l, dict) and "listener" in str(l.get("text"))
@@ -91,7 +94,7 @@ def facts(run_id, events, logs=()):
     return {"run": run_id, "autopilot": any(e["kind"].startswith("autopilot.") for e in events),
             "stages": len(starts), "stage2S": _span(begin, end), "charge2S": _span(charging, charged),
             "chestGiveUps": max(chests.values(), default=0), "pickupGiveUps": pickup_give_ups,
-            "pickupSwitches": max(switches.values(), default=0), "pickupSkips": skips,
+            "pickupSwitches": max(switches.values(), default=0), "pickupSkips": len(skips),
             "listenerRebuilds": rebuilds}
 
 

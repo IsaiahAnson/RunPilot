@@ -359,14 +359,15 @@ def run(paths, sc, variants=None):
             rs["held"] = held
             break
     checks.grade(sc, rs)
-    try:                                   # every round is evidence for the issues that show only now and then
-        for v in rs["variants"]:
-            if v["run_id"]:
-                issuewatch.record(paths, v["run_id"])
-    except (OSError, ValueError) as e:     # the set stands; rp issues reads the run folders again
-        rs["watch_error"] = "the issue watch couldn't record this set: %s" % e
     out = paths.lab_root / "results" / rs["set_id"] / "results.json"
     config.assert_writable(paths, out)
     out.parent.mkdir(parents=True, exist_ok=True)
     jsonio.write_atomic(out, rs)
+    try:                                   # every round is evidence for the issues that show only now and then
+        for v in rs["variants"]:
+            if v["run_id"]:
+                issuewatch.record(paths, v["run_id"])
+    except Exception as e:                 # whatever it is, the set is on disk and stands; rp issues reads the
+        rs["watch_error"] = "the issue watch couldn't record this set: %s" % e     # run folders again
+        jsonio.write_atomic(out, rs)
     return rs

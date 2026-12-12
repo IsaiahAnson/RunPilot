@@ -540,7 +540,11 @@ def _say_issue_watch(paths, rs, out):
     if rs.get("watch_error"):
         out.say(rs["watch_error"])
         return
-    rows = issuewatch.rounds(paths)
+    try:
+        rows = issuewatch.rounds(paths)
+    except OSError as e:
+        out.say("the issue watch couldn't read its ledger: %s" % e)
+        return
     mine = {v["run_id"] for v in rs["variants"]}
     if any(r["run"] in mine and r.get("autopilot") for r in rows):
         for line in issuewatch.report(rows):
@@ -549,8 +553,13 @@ def _say_issue_watch(paths, rs, out):
 
 def cmd_issues(ns, out, stdin):
     paths = config.load()
-    issuewatch.backfill(paths)
-    for line in issuewatch.report(issuewatch.rounds(paths)):
+    try:
+        issuewatch.backfill(paths)
+        rows = issuewatch.rounds(paths)
+    except OSError as e:
+        out.say("the issue watch couldn't read its ledger: %s" % e)
+        return 1
+    for line in issuewatch.report(rows):
         out.say(line)
     return 0
 

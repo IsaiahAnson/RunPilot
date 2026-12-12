@@ -81,6 +81,30 @@ class FactsTests(unittest.TestCase):
                  ev("autopilot.fetch", 22.0, target="a"), ev("autopilot.goal", 23.0, goal="GoToTeleporter")]
         self.assertEqual(issuewatch.facts("r1", two_stages(extra=extra))["pickupSwitches"], 2)
 
+    def test_a_pickup_goal_without_a_known_item_counts_for_no_item(self):
+        extra = []
+        for i, goal in enumerate(["GoToTeleporter", "Pickup", "GoToTeleporter", "Pickup", "GoToTeleporter"]):
+            extra.append(ev("autopilot.goal", 20.0 + i, goal=goal))
+        self.assertEqual(issuewatch.facts("r1", two_stages(extra=extra))["pickupSwitches"], 0)
+
+    def test_a_change_of_item_within_one_pickup_goal_splits_it(self):
+        extra = [ev("autopilot.goal", 20.0, goal="GoToTeleporter"), ev("autopilot.goal", 21.0, goal="Pickup"),
+                 ev("autopilot.fetch", 21.0, target="a"), ev("autopilot.fetch", 22.0, target="b"),
+                 ev("autopilot.goal", 23.0, goal="GoToTeleporter")]
+        self.assertEqual(issuewatch.facts("r1", two_stages(extra=extra))["pickupSwitches"], 1)
+
+    def test_a_pickup_left_and_dropped_is_one_pickup(self):
+        extra = [ev("autopilot.skip", 30.0, target="GenericPickup#-4", item="x", why="needs the interact button"),
+                 ev("autopilot.drop", 30.5, target="GenericPickup#-4", why="needs the interact button")]
+        self.assertEqual(issuewatch.facts("r1", two_stages(extra=extra))["pickupSkips"], 1)
+
+    def test_odd_values_in_events_do_not_raise(self):
+        extra = [ev("autopilot.stuck", 30.0, goal="Loot", target=["a"], id=["b"]),
+                 ev("autopilot.goal", 31.0, goal="Pickup"), ev("autopilot.fetch", 31.0, target=["c"]),
+                 ev("autopilot.skip", 32.0, target={"d": 1})]
+        f = issuewatch.facts("r1", two_stages(extra=extra))
+        self.assertEqual((f["chestGiveUps"], f["pickupSkips"]), (1, 1))
+
     def test_pickups_left_for_the_interact_button_are_counted(self):
         extra = [ev("autopilot.skip", 30.0, target="GenericPickup#-4", item="MiscPickupIndex.LunarCoin1",
                     why="needs the interact button"),
@@ -240,6 +264,51 @@ class RunnerTests(test_scenario.ScenarioTestCase):
         self.assertEqual(rs["watch_error"], "the issue watch couldn't record this set: disk full")
         self.assertEqual(jsonio.read(self.P.lab_root / "results" / rs["set_id"] / "results.json")["watch_error"],
                          rs["watch_error"])
+
+    def test_a_refused_ledger_path_does_not_lose_the_set(self):
+        with mock.patch.object(issuewatch, "record", side_effect=config.UnsafePathError("refusing to write there")):
+            rs = scenario.run(self.P, self.load(test_scenario.ONE_PHASE))
+        self.assertIn("refusing to write there", rs["watch_error"])
+        self.assertIsNotNone(jsonio.read(self.P.lab_root / "results" / rs["set_id"] / "results.json"))
+
+    def test_the_set_is_on_disk_before_the_ledger_is_touched(self):
+        seen = []
+
+        def record(paths, run_id):
+            seen.append(sorted(p.name for p in (self.P.lab_root / "results").glob("*/results.json")))
+            raise TypeError("unhashable")
+        with mock.patch.object(issuewatch, "record", record):
+            rs = scenario.run(self.P, self.load(test_scenario.ONE_PHASE), variants=["mod-off"])
+        self.assertEqual(seen, [["results.json"]])
+        self.assertIn("unhashable", rs["watch_error"])
+
+    def test_a_real_round_goes_from_the_run_folder_to_the_printed_table(self):
+        real_stop = scenario.launcher.stop
+
+        def stop(paths, handle, *a, **kw):
+            result = real_stop(paths, handle, *a, **kw)
+            folder = self.P.lab_root / "runs" / handle.run_id
+            folder.mkdir(parents=True, exist_ok=True)
+            for e in two_stages(charge2=130.0):
+                jsonio.append_jsonl(folder / "events.jsonl", e)
+            jsonio.write_atomic(folder / "stop.json", {"runId": handle.run_id})
+            return result
+        with mock.patch.object(scenario.launcher, "stop", stop):
+            code, text = self.run_cli("scenario", "run", str(self.write(test_scenario.ONE_PHASE)), "--variant", "mod-off")
+        self.assertIn("#49 stage 2 charge of 120 s or more: in 1 of 1 rounds, last 20261209-101500-demo", text)
+
+    def test_a_ledger_that_cannot_be_read_does_not_fail_a_set(self):
+        with mock.patch.object(issuewatch, "record", return_value=None), \
+                mock.patch.object(issuewatch, "rounds", side_effect=PermissionError("in use")):
+            code, text = self.run_cli("scenario", "run", str(self.write(test_scenario.ONE_PHASE)), "--variant", "mod-off")
+        self.assertEqual(code, 0, text)
+        self.assertIn("the issue watch couldn't read its ledger: in use", text)
+
+    def test_rp_issues_says_when_the_ledger_cannot_be_read(self):
+        with mock.patch.object(issuewatch, "backfill", side_effect=PermissionError("in use")):
+            code, text = self.run_cli("issues")
+        self.assertEqual(code, 1)
+        self.assertIn("the issue watch couldn't read its ledger: in use", text)
 
     def test_rp_scenario_run_prints_the_table_after_an_autopilot_round(self):
         rows = lambda paths: [row("20261209-101500-demo")]
