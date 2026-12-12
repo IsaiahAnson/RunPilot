@@ -43,6 +43,10 @@ namespace RunPilot
         CharacterBody aheadBody;
         float waitSince = -1f;
         bool dropping;
+        const float FallWatchS = 8f;
+        float fallWatchUntil = -1f;
+        Vector3 fallGoal;
+        bool lastGrounded = true;
 
         // How much walking is left to the goal, along the path. The straight-line distance says nothing on a
         // winding map: the way to Aphelian Sanctuary's teleporter leads away from it for a minute.
@@ -164,6 +168,24 @@ namespace RunPilot
             return aheadBody.corePosition + lastDir * 15f;
         }
 
+        /// <summary>A new agent in place of the old one, on the same plan. Issue 61: the game's path follower
+        /// keeps its place when a new path comes in, if the new path has the stretch it was on anywhere in it.
+        /// A body that fell off a plateau got a path back up the ramp whose last stretch was the one it had been
+        /// walking, so the follower skipped the ramp and pointed at a node 35 m overhead, for 16 minutes.
+        /// InvalidatePath asks for a new path and leaves that place as it is; only a new agent forgets it.</summary>
+        void Replan(CharacterBody body)
+        {
+            bool wasBold = bold;
+            float since = unreachableSince;
+            Return();
+            Bind(body);
+            unreachableSince = since;
+            if (!hasAgent) { bold = false; return; }
+            if (!wasBold) return;
+            bold = true;
+            agent.maxJumpHeight = Mathf.Max(body.maxJumpHeight, BoldJumpM);
+        }
+
         void SetBold(CharacterBody body, bool on)
         {
             if (bold == on) return;
@@ -181,6 +203,25 @@ namespace RunPilot
         public bool HasAgent { get { return hasAgent; } }
         public bool LastReachable { get; private set; }
         public float LastHeightGap { get; private set; }
+        /// <summary>Where the last step headed: the agent's next waypoint, or the goal when it gave none.</summary>
+        public Vector3 LastNext { get; private set; }
+
+        /// <summary>Gives the agent back, so the next step asks for a new one and plans from where the body is.
+        /// After a give-up nothing the old agent held is kept (see Replan for what it holds). The falls are:
+        /// they are about the map, not the agent.</summary>
+        public void Refresh()
+        {
+            // A bold jump or a drop that is in the air now may still end below the map: that fall is counted.
+            if ((bold || dropping) && !lastGrounded) { fallWatchUntil = Time.time + FallWatchS; fallGoal = lastGoal; }
+            Return();
+            noAgentFor = null;
+            stuck.Reset();
+            dropping = false;
+            waitSince = -1f;
+            boostAt = -1f;
+            unreachableSince = -1f;
+            MeasureSoon();
+        }
 
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
@@ -214,9 +255,11 @@ namespace RunPilot
                 boostAt = -1f;
             }
             // A bold jump that fell short ends below the map, and the game puts the body back somewhere else.
-            if ((bold || dropping) && lastStep > 0f && now - lastStep < 0.5f && (foot - lastFoot).magnitude > TeleportM)
+            if ((bold || dropping || now < fallWatchUntil) && lastStep > 0f && now - lastStep < 0.5f && (foot - lastFoot).magnitude > TeleportM)
             {
-                falls.Fell(goal.x, goal.y, goal.z);
+                Vector3 aimedAt = now < fallWatchUntil ? fallGoal : goal;
+                fallWatchUntil = -1f;
+                falls.Fell(aimedAt.x, aimedAt.y, aimedAt.z);
                 MeasureSoon();
                 if (!falls.Allowed(goal.x, goal.y, goal.z)) SetBold(body, false);
             }
@@ -235,6 +278,15 @@ namespace RunPilot
                 jump = o.desiredJumpVelocity;
             }
             LastReachable = reachable;
+            LastNext = next;
+            // An enemy overhead with the path run out is as near as walking gets: it stands under it. Hopping
+            // there would read as stuck, a give-up every six seconds. An enemy on a ledge still has path left. The
+            // agent's goal is a tick old, so a moving enemy is a little off it: within 2 m is the goal.
+            if (!fixedGoal && hasAgent && reachable && flat.magnitude <= withinM && (next - goal).sqrMagnitude < 4f)
+            {
+                Stop();
+                return NavResult.Arrived;
+            }
             // Only a goal that stays put is measured: nobody reads the path left to an enemy.
             if (fixedGoal) MeasurePath(body, foot, goal, now); else pathLeft = null;
             if (hasAgent && !reachable)
@@ -268,6 +320,7 @@ namespace RunPilot
             }
             var motor = body.characterMotor;
             bool grounded = motor == null || motor.isGrounded;
+            lastGrounded = grounded;
             if (jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
             {
                 // A link the jump alone doesn't clear: the utility skill in the air carries it further, so
@@ -296,11 +349,19 @@ namespace RunPilot
 
             if (stuck.Update(foot.x, foot.y, foot.z, now))
             {
-                if (hasAgent) agent.InvalidatePath();
+                // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
+                if (hasAgent && reachable) Replan(body);
+                else if (hasAgent) agent.InvalidatePath();
                 if (grounded && !VirtualInput.Buttons.Pending(Btn.Jump)) VirtualInput.Buttons.Tap(Btn.Jump);
-                if (stuck.InARow >= GiveUpAfter)
+                // At a ledge over the goal it waits for the drop: giving up there, and starting over, would
+                // set the wait back to nought every time.
+                bool dropToCome = hasAgent && !reachable && !dropping && falls.Allowed(goal.x, goal.y, goal.z)
+                    && DropDown.Awaited(fixedGoal, LastHeightGap, flat.magnitude);
+                if (stuck.InARow >= GiveUpAfter && dropToCome) stuck.Reset();
+                else if (stuck.InARow >= GiveUpAfter)
                 {
-                    stuck.Reset();
+                    // The next try starts with a new agent: the same one would do the same thing again.
+                    Refresh();
                     return reachable ? NavResult.Stuck : NavResult.NoPath;
                 }
             }
@@ -390,6 +451,8 @@ namespace RunPilot
             dropping = false;
             waitSince = -1f;
             pathLeft = null;
+            fallWatchUntil = -1f;
+            LastNext = Vector3.zero;
         }
 
         public void Dispose() { Release(); }

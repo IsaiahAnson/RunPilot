@@ -16,7 +16,14 @@ namespace RunPilot.Core
 
         public static bool Allowed(bool fixedGoal, double goalHeightGap, double levelDist, double unreachableS)
         {
-            return fixedGoal && goalHeightGap <= -MinM && levelDist <= WithinM && unreachableS >= AfterS;
+            return Awaited(fixedGoal, goalHeightGap, levelDist) && unreachableS >= AfterS;
+        }
+
+        /// <summary>The place is one it may step down to once the time is up. Standing at the ledge until then
+        /// is waiting, not being stuck: the walker doesn't give up while this holds and no path is found.</summary>
+        public static bool Awaited(bool fixedGoal, double goalHeightGap, double levelDist)
+        {
+            return fixedGoal && goalHeightGap <= -MinM && levelDist <= WithinM;
         }
     }
 

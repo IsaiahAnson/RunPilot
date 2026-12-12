@@ -271,6 +271,25 @@ namespace RunPilot.Core.Tests
             T.Check("stuck_counts_windows_in_a_row", row.Update(0, 0, 0, 1.6) && row.InARow == 1 && row.Update(0, 0, 0, 3.2) && row.InARow == 2);
             row.Update(5, 0, 0, 3.3);
             T.Check("stuck_moving_on_ends_the_row", row.InARow == 0);
+            // Issue 61: a stuck walker taps jump, and a hop is 3.75 m up. Counted as moving, each hop ended the
+            // row, so a body that hopped on one spot for 16 minutes was never four windows stuck.
+            var hop = new StuckDetector();
+            hop.Update(0, 0, 0, 0);
+            bool first = hop.Update(0, 0, 0, 1.6);
+            hop.Update(0, 3.7, 0, 2.1);
+            hop.Update(0, 0, 0, 2.6);
+            T.Check("stuck_a_hop_on_the_spot_is_not_moving_on", first && hop.InARow == 1);
+            T.Check("stuck_hopping_on_the_spot_adds_up", hop.Update(0.1, 2, 0, 3.2) && hop.InARow == 2);
+            T.Check("stuck_a_step_up_a_slope_still_moves_on", !hop.Update(1.2, 0.8, 0, 3.4) && hop.InARow == 0);
+            // The walker stands at a ledge for DropDown.AfterS before it steps off, and on the way there the
+            // bold plan starts the count once more. Four stuck windows are shorter than that, so a walker that
+            // gave up at the ledge and started over never dropped: while a drop is still to come it doesn't give up.
+            T.Check("drop_is_awaited_at_a_ledge_over_the_goal", DropDown.Awaited(true, -6, 30));
+            T.Check("drop_is_not_awaited_for_a_goal_that_moves", !DropDown.Awaited(false, -6, 30));
+            T.Check("drop_is_not_awaited_on_the_level", !DropDown.Awaited(true, -3, 30));
+            T.Check("drop_is_not_awaited_far_from_the_goal", !DropDown.Awaited(true, -6, 81));
+            T.Check("drop_is_awaited_before_it_is_allowed", DropDown.Awaited(true, -6, 30) && !DropDown.Allowed(true, -6, 30, DropDown.AfterS - 1));
+            T.Check("drop_awaited_agrees_with_allowed", DropDown.Awaited(true, -4, 80) && DropDown.Allowed(true, -4, 80, DropDown.AfterS));
             row.Update(5, 0, 0, 5.0);
             row.Reset();
             T.Check("stuck_reset_ends_the_row", row.InARow == 0 && !row.Update(5, 0, 0, 99));

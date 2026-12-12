@@ -340,7 +340,12 @@ namespace RunPilot
                             if (goal == Goal.HoldZone) zoneReturn.Drop();
                             string what = usingId ?? goal.ToString();
                             string why = gaveUpWhy;
-                            Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(what); w.Name("why"); w.Value(why); });
+                            Vector3 stoodAt = body.footPosition, headedTo = nav.LastNext;
+                            Events.Emit("autopilot.stuck", w =>
+                            {
+                                w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(what); w.Name("why"); w.Value(why);
+                                w.Name("pos"); EventHooks.Vec(w, stoodAt); w.Name("next"); EventHooks.Vec(w, headedTo);
+                            });
                             if (usingId != null && usingId != "teleporter") skip.Skip(usingId, now);
                             if (goal == Goal.Pickup) { items.GaveUp(usingId); patience.Reset(usingId); }
                             arrivedAt = -1f;
@@ -402,11 +407,13 @@ namespace RunPilot
                             run.Stucks++;
                             bool agent = nav.HasAgent, reach = nav.LastReachable;
                             double gap = Math.Round(nav.LastHeightGap, 1), d = Math.Round(tpDist, 1);
-                            Vector3 at = body.footPosition;
+                            Vector3 at = body.footPosition, headedTo = nav.LastNext;
+                            // Half a minute and no closer: whatever the walker holds, it isn't working.
+                            nav.Refresh();
                             Events.Emit("autopilot.stuck", w =>
                             {
                                 w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value("teleporter");
-                                w.Name("pos"); EventHooks.Vec(w, at);
+                                w.Name("pos"); EventHooks.Vec(w, at); w.Name("next"); EventHooks.Vec(w, headedTo);
                                 w.Name("why"); w.Value("no closer in 30 s"); w.Name("dist"); w.Value(d);
                                 w.Name("pathLeft"); if (onPath != null) w.Value(Math.Round(left, 1)); else w.Null(); w.Name("heightGap"); w.Value(gap); w.Name("navAgent"); w.Value(agent); w.Name("reachable"); w.Value(reach);
                             });
