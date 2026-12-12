@@ -124,6 +124,7 @@ namespace RunPilot
             var survey = new ChestSurvey();
             var chestPatience = new ChestPatience(TargetPatienceS);
             var items = new ItemErrand();
+            var zoneReturn = new ZoneReturn();
             string lootSaid = null, fetchSaid = null;
             var leftSaid = new HashSet<string>(StringComparer.Ordinal);
             var sight = new Sight();
@@ -174,7 +175,7 @@ namespace RunPilot
                     sight.View.stageSeconds = StageSeconds(now - stageBegan);
                     errand.Note(run.Goal);
                     sight.View.saving = errand.Saving;
-                    sight.View.holding = run.Goal == Goal.HoldZone;
+                    sight.View.returning = zoneReturn.Note(sight.View.tpState == TpState.Charging, sight.View.inZone, sight.View.zoneFrac);
                     var goal = AutopilotPolicy.Choose(sight.View);
                     if (run.SetGoal(goal, now))
                     {
@@ -335,6 +336,8 @@ namespace RunPilot
                         if (gaveUp)
                         {
                             run.Stucks++;
+                            // No way to the middle of the zone: better to fight where it stands than to walk at a cliff.
+                            if (goal == Goal.HoldZone) zoneReturn.Drop();
                             string what = usingId ?? goal.ToString();
                             string why = gaveUpWhy;
                             Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(what); w.Name("why"); w.Value(why); });

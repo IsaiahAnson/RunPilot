@@ -25,8 +25,8 @@ namespace RunPilot.Core
         /// <summary>While the teleporter charges: the distance to the middle of its zone over the zone's radius,
         /// in all three directions as the game measures it. 0: nobody measured.</summary>
         public double zoneFrac;
-        /// <summary>The goal it is on now is HoldZone.</summary>
-        public bool holding;
+        /// <summary>It is on its way back to the middle of the zone (ZoneReturn).</summary>
+        public bool returning;
         public double money;
         /// <summary>The character's level, 1 at the start of a run.</summary>
         public double level;
@@ -39,6 +39,25 @@ namespace RunPilot.Core
         public double saveUpChestDist;
         /// <summary>The goal it is on now is SaveUp.</summary>
         public bool saving;
+    }
+
+    /// <summary>Whether it is walking back to the middle of the charging teleporter's zone: from when it is outside
+    /// the zone or past AutopilotPolicy.ZoneLeaveFrac of its radius, until it is inside ZoneBackFrac.</summary>
+    public sealed class ZoneReturn
+    {
+        bool on;
+
+        /// <summary>This look's reading; true while it walks back. zoneFrac 0: nobody measured.</summary>
+        public bool Note(bool charging, bool inZone, double zoneFrac)
+        {
+            if (!charging) on = false;
+            else if (!inZone || zoneFrac > AutopilotPolicy.ZoneLeaveFrac) on = true;
+            else if (zoneFrac <= AutopilotPolicy.ZoneBackFrac) on = false;
+            return on;
+        }
+
+        /// <summary>No way to the middle was found: it fights where it stands until it is outside or past the edge again.</summary>
+        public void Drop() { on = false; }
     }
 
     public static class AutopilotPolicy
@@ -97,7 +116,7 @@ namespace RunPilot.Core
             // While the teleporter charges, only standing in its zone moves the run on.
             // A fight near the edge is left for the walk to the middle, and that walk is kept until well inside.
             if (v.tpState == TpState.Charging)
-                return !v.inZone || v.zoneFrac > (v.holding ? ZoneBackFrac : ZoneLeaveFrac) || !enemies ? Goal.HoldZone : Goal.Fight;
+                return !v.inZone || v.zoneFrac > ZoneLeaveFrac || v.returning || !enemies ? Goal.HoldZone : Goal.Fight;
             if (enemies) return Goal.Fight;
             if (v.pickupDist > 0) return Goal.Pickup;
             if (v.tpState == TpState.Charged) return Goal.Leave;

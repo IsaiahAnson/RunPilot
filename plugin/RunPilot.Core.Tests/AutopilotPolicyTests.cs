@@ -28,14 +28,36 @@ namespace RunPilot.Core.Tests
             Eq("ap_zone_fights_inside_the_edge", Goal.Fight, z);
             z = inZone; z.zoneFrac = 0.95;
             Eq("ap_zone_leaves_a_fight_before_the_edge", Goal.HoldZone, z);
-            z = inZone; z.zoneFrac = 0.8; z.holding = true;
-            Eq("ap_zone_walk_back_is_kept_inside_the_edge", Goal.HoldZone, z);
-            z = inZone; z.zoneFrac = 0.55; z.holding = true;
-            Eq("ap_zone_walk_back_is_kept_until_well_inside", Goal.HoldZone, z);
-            z = inZone; z.zoneFrac = 0.45; z.holding = true;
-            Eq("ap_zone_fights_again_well_inside", Goal.Fight, z);
-            z = inZone; z.holding = true;
-            Eq("ap_zone_nobody_measured_goes_by_in_zone", Goal.Fight, z);
+            z = inZone; z.zoneFrac = 0.9;
+            Eq("ap_zone_fights_at_the_line", Goal.Fight, z);
+            z = inZone; z.zoneFrac = 0.6; z.returning = true;
+            Eq("ap_zone_walk_back_is_kept", Goal.HoldZone, z);
+            z = inZone; z.zoneFrac = 1.05;
+            Eq("ap_zone_past_the_radius_is_out_whatever_in_zone_says", Goal.HoldZone, z);
+            z = inZone; z.zoneFrac = 0.3; z.inZone = false;
+            Eq("ap_zone_not_in_it_is_out_whatever_the_number_says", Goal.HoldZone, z);
+            z = inZone; z.zoneFrac = 0.6; z.returning = true; z.hpFrac = 0.1;
+            Eq("ap_zone_retreat_comes_first", Goal.Retreat, z);
+            Eq("ap_zone_nobody_measured_goes_by_in_zone", Goal.Fight, inZone);
+
+            // The walk back is its own state, not "the goal is HoldZone": with nothing to fight the goal is
+            // HoldZone too, and a lull of one look at 0.6 must not cost the fight that follows.
+            var walkBack = new ZoneReturn();
+            T.Check("zone_return_starts_off", !walkBack.Note(true, true, 0.6));
+            T.Check("zone_return_inside_the_edge_stays_off", !walkBack.Note(true, true, 0.9));
+            T.Check("zone_return_starts_past_the_edge", walkBack.Note(true, true, 0.95));
+            T.Check("zone_return_is_kept_inside_the_edge", walkBack.Note(true, true, 0.6));
+            T.Check("zone_return_ends_well_inside", !walkBack.Note(true, true, 0.5));
+            T.Check("zone_return_starts_outside", walkBack.Note(true, false, 0.4));
+            T.Check("zone_return_ends_with_the_charge", !walkBack.Note(false, false, 1.4));
+            walkBack.Note(true, false, 1.2);
+            T.Check("zone_return_unmeasured_inside_ends_it", !walkBack.Note(true, true, 0));
+            // No way to the middle (under a plateau with no path up): it stops walking at the cliff and fights
+            // where it stands, and starts again only from outside or past the edge.
+            walkBack.Note(true, false, 1.2);
+            walkBack.Drop();
+            T.Check("zone_return_dropped_stays_off_inside", !walkBack.Note(true, true, 0.7));
+            T.Check("zone_return_dropped_starts_again_outside", walkBack.Note(true, false, 1.1));
             z = inZone; z.zoneFrac = 0.95; z.tpState = TpState.Idle;
             Eq("ap_zone_edge_means_nothing_before_the_charge", Goal.Fight, z);
             Eq("ap_fight_in_zone", Goal.Fight, new WorldView { hpFrac = 1, tpState = TpState.Charging, inZone = true, enemiesInRange = 2 });
