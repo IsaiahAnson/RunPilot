@@ -22,6 +22,11 @@ namespace RunPilot.Core
         public double chestDetourM;
         public TpState tpState;
         public bool inZone;
+        /// <summary>While the teleporter charges: the distance to the middle of its zone over the zone's radius,
+        /// in all three directions as the game measures it. 0: nobody measured.</summary>
+        public double zoneFrac;
+        /// <summary>It is on its way back to the middle of the zone (ZoneReturn).</summary>
+        public bool returning;
         public double money;
         /// <summary>The character's level, 1 at the start of a run.</summary>
         public double level;
@@ -34,6 +39,25 @@ namespace RunPilot.Core
         public double saveUpChestDist;
         /// <summary>The goal it is on now is SaveUp.</summary>
         public bool saving;
+    }
+
+    /// <summary>Whether it is walking back to the middle of the charging teleporter's zone: from when it is outside
+    /// the zone or past AutopilotPolicy.ZoneLeaveFrac of its radius, until it is inside ZoneBackFrac.</summary>
+    public sealed class ZoneReturn
+    {
+        bool on;
+
+        /// <summary>This look's reading; true while it walks back. zoneFrac 0: nobody measured.</summary>
+        public bool Note(bool charging, bool inZone, double zoneFrac)
+        {
+            if (!charging) on = false;
+            else if (!inZone || zoneFrac > AutopilotPolicy.ZoneLeaveFrac) on = true;
+            else if (zoneFrac <= AutopilotPolicy.ZoneBackFrac) on = false;
+            return on;
+        }
+
+        /// <summary>No way to the middle was found: it fights where it stands until it is outside or past the edge again.</summary>
+        public void Drop() { on = false; }
     }
 
     public static class AutopilotPolicy
@@ -77,13 +101,22 @@ namespace RunPilot.Core
         /// it also waited on stage 2, at level 4 or 5, and that stage took twice as long (rounds 33 and 34).</summary>
         public const double ReadyS = 150, ReadyLevel = 3;
 
+        /// <summary>While the teleporter charges it fights only inside ZoneLeaveFrac of the zone's radius, and once
+        /// it walks back to the middle it walks until it is inside ZoneBackFrac. The zone is a ball: on Aphelian
+        /// Sanctuary the ground 40 m under the teleporter's plateau is at its edge. There the goal changed
+        /// between Fight and HoldZone about forty times in one charge, each change dropped the 150 to 260 m walk
+        /// back up, and the charge took 156 s for 90 (issue 49).</summary>
+        public const double ZoneLeaveFrac = 0.9, ZoneBackFrac = 0.5;
+
         public static Goal Choose(in WorldView v)
         {
             if (v.noBody) return Goal.Wait;
             bool enemies = v.enemiesInRange > 0;
             if (enemies && v.hpFrac < RetreatHp) return Goal.Retreat;
             // While the teleporter charges, only standing in its zone moves the run on.
-            if (v.tpState == TpState.Charging) return !v.inZone ? Goal.HoldZone : enemies ? Goal.Fight : Goal.HoldZone;
+            // A fight near the edge is left for the walk to the middle, and that walk is kept until well inside.
+            if (v.tpState == TpState.Charging)
+                return !v.inZone || v.zoneFrac > ZoneLeaveFrac || v.returning || !enemies ? Goal.HoldZone : Goal.Fight;
             if (enemies) return Goal.Fight;
             if (v.pickupDist > 0) return Goal.Pickup;
             if (v.tpState == TpState.Charged) return Goal.Leave;
