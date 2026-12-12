@@ -358,6 +358,8 @@ def _pc_untouched(args, vr):
 def _no_new_errors(args, vr):
     skip = args.get("except") or []
     name, expect = "no new errors", "no error or fatal line during the run"
+    if not vr.get("logs"):                      # an empty capture proves nothing about the run
+        return _no_data(name, expect, "no live log records were read")
     hits = [r for r in vr.get("logs") or []
             if str(r.get("level")).casefold() in ERROR_LEVELS and not any(s in _entry(r) for s in skip)]
     if hits:

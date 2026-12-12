@@ -499,7 +499,12 @@ def cmd_scenario(ns, out, stdin):
     if rs["comparable"] is not None:
         out.say("comparable: %s" % ("yes" if rs["comparable"] else "no (%s)" % "; ".join(rs["diffs"][:3])))
     _say_issue_watch(paths, rs, out)
-    bad = any(v["error"] for v in rs["variants"]) or rs["comparable"] is False
+    # A variant this command was asked to run and that ends SKIP had nothing checked. That is not a pass.
+    # A variant left out with --variant is SKIP on purpose and doesn't count.
+    unchecked = [name for name in (ns.variant or sc.variant_names) if rs["verdicts"].get(name) == "SKIP"]
+    if unchecked:
+        out.say("nothing was checked for %s, so this set is not a pass" % ", ".join(unchecked))
+    bad = any(v["error"] for v in rs["variants"]) or rs["comparable"] is False or bool(unchecked)
     return 1 if bad or any(v in ("FAIL", "INCONCLUSIVE") for v in rs["verdicts"].values()) else 0
 
 

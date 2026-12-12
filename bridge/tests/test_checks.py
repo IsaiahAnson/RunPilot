@@ -302,6 +302,11 @@ class BuiltInTests(unittest.TestCase):
         self.assertIn("x4", " ".join(row.evidence))
         self.assertEqual(ev("no_new_errors", vr, **{"except": ["Mod.Hook"]}).status, "PASS")
 
+    def test_no_new_errors_without_live_log_records_is_no_data(self):     # rule 7: missing data is a FAIL
+        for vr in (V(logs=[]), V(logs=None), V(logs=[], startup_logs=[L("s", startup=True)])):
+            row = ev("no_new_errors", vr)
+            self.assertEqual((row.status, row.evidence), ("FAIL", ["no data: no live log records were read"]))
+
     def test_plugin_loaded(self):
         self.assertEqual(ev("plugin_loaded", V(), guid="com.Some.Mod").status, "PASS")
         self.assertEqual(ev("plugin_loaded", V(), guid="com.some.mod", version="1.1.38").status, "PASS")
