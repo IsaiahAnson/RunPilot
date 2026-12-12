@@ -115,6 +115,7 @@ jobs:
             Keep personal values out of code, comments and commit text.
           claude_args: |
             --model claude-opus-5-5
+            --effort medium
             --max-turns 80
             --allowedTools "Read,Edit,Glob,Grep,Bash(gh pr checkout:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(git fetch origin),Bash(git merge:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD)"
             --disallowedTools "Bash(git push --force:*),Bash(git push -f:*),Bash(git rebase:*),Bash(git reset:*),Bash(gh pr merge:*)"
