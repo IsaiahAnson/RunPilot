@@ -269,6 +269,21 @@ namespace RunPilot.Core.Tests
             gave.Reset();
             Look(gave, 0, "a", 30, 60);
             T.Check("item_reset_forgets_giving_up", gave.Pick().id == "a");
+
+            // The item it set out for turns into one it won't fetch (an equipment, once every slot is taken):
+            // still in sight, so leaving it is a drop with its reason.
+            var turned = Make("a", 30, 50, "b", 40, 80);
+            T.Check("item_refused_starts_as_the_pick", turned.Pick().id == "a");
+            turned.Begin();
+            turned.Refuse("a", "needs the interact button");
+            turned.Offer("b", 40); turned.Put("b", 80, Careful, 1);
+            got = turned.Pick();
+            T.Check("item_refused_makes_room_for_the_next", got.id == "b" && !got.kept);
+            T.Check("item_refused_is_a_drop_with_its_reason", turned.Dropped == "a" && turned.DroppedWhy == "needs the interact button");
+            Look(turned, 2, "b", 40, 80);
+            turned.Refuse("a", "needs the interact button");
+            turned.Pick();
+            T.Check("item_refused_when_not_set_out_for_is_not_a_drop", turned.Dropped == null && turned.Current == "b");
         }
     }
 }

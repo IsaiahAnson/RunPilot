@@ -96,7 +96,7 @@ namespace RunPilot.Core
         public void Reset()
         {
             rows.Clear();
-            Current = Dropped = DroppedWhy = null;
+            Current = Dropped = DroppedWhy = refusedWhy = null;
         }
 
         /// <summary>A new look around. An item that was not in the last one loses its reading; the time spent on
@@ -119,6 +119,15 @@ namespace RunPilot.Core
             r.offered = true;
             r.line = line;
         }
+
+        /// <summary>An item in sight that is not to be fetched, and why. Said of the one it had set out for, the
+        /// next Pick drops it with that reason; of any other, nothing happens.</summary>
+        public void Refuse(string id, string why)
+        {
+            if (id != null && id == Current) refusedWhy = why;
+        }
+
+        string refusedWhy;
 
         static double Limit(Row r) { return r.gaveUp > 0 ? RetryM : FetchM; }
 
@@ -175,7 +184,8 @@ namespace RunPilot.Core
         {
             var best = new ItemPick();
             var mine = new ItemPick();
-            string was = Current, why = null;
+            string was = Current, why = refusedWhy;
+            refusedWhy = null;
             foreach (var r in rows.Values)
             {
                 if (!r.offered || double.IsNaN(r.here) || r.spent >= BudgetS) continue;

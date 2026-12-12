@@ -14,6 +14,64 @@ namespace RunPilot
     /// It calls no game method that changes state: it walks, aims and presses buttons like a player.</summary>
     internal static class Autopilot
     {
+        /// <summary>What a dropped pickup is, by the game's internal name ("ItemIndex.Mushroom"), or "".</summary>
+        static string PickupName(GameObject pickup)
+        {
+            var g = pickup ? pickup.GetComponent<GenericPickupController>() : null;
+            var def = g != null ? PickupCatalog.GetPickupDef(g.pickup.pickupIndex) : null;
+            return def != null ? def.internalName : "";
+        }
+
+        /// <summary>Whether touching this dropped pickup gets it, by the game's own rule. A read that throws counts as yes.</summary>
+        static bool TakenOnContact(GameObject pickup, CharacterBody body)
+        {
+            try { return ContactPickup.Taken(ContactFacts(pickup, body)); }
+            catch (Exception e)
+            {
+                // A read that fails is no reason to stop fetching items: walk to it as before, and standing on
+                // one the game doesn't give still ends in a give-up. Said once, or it would fill the log.
+                if (!contactWarned)
+                {
+                    contactWarned = true;
+                    RunPilotState.Log?.LogWarning("RunPilot: the pickup rule could not be read, so every dropped pickup counts as fetchable: " + e.GetType().Name + ": " + e.Message);
+                }
+                return true;
+            }
+        }
+
+        static bool contactWarned;
+
+        /// <summary>The facts GenericPickupController.OnTriggerStay decides on. Its rarer reasons (an exclusive item
+        /// group, the junk item) are not read: such a pickup is still found out by standing on it.</summary>
+        static ContactPickup.Facts ContactFacts(GameObject pickup, CharacterBody body)
+        {
+            var f = new ContactPickup.Facts();
+            var g = pickup ? pickup.GetComponent<GenericPickupController>() : null;
+            var def = g != null ? PickupCatalog.GetPickupDef(g.pickup.pickupIndex) : null;
+            if (def == null) { f.Unknown = true; return f; }
+            var inv = body != null ? body.inventory : null;
+            f.CoinValue = (int)def.coinValue;
+            if (def.itemIndex != ItemIndex.None)
+            {
+                f.IsItem = true;
+                var item = ItemCatalog.GetItemDef(def.itemIndex);
+                var tier = item != null ? ItemTierCatalog.GetItemTierDef(item.tier) : null;
+                if (tier != null)
+                    f.Rule = tier.pickupRules == ItemTierDef.PickupRules.ConfirmAll ? ContactPickup.ConfirmAll
+                        : tier.pickupRules == ItemTierDef.PickupRules.ConfirmFirst ? ContactPickup.ConfirmFirst : ContactPickup.Default;
+                f.Held = inv != null ? inv.GetItemCountEffective(def.itemIndex) : 0;
+            }
+            if (def.equipmentIndex != EquipmentIndex.None)
+            {
+                f.IsEquipment = true;
+                var equipment = EquipmentCatalog.GetEquipmentDef(def.equipmentIndex);
+                f.LunarEquipment = equipment != null && equipment.isLunar;
+                f.SlotsFull = inv != null && inv.EquipmentSetFull();
+            }
+            f.Refused = def.keyItemIndex != KeyItemIndex.None && inv != null && inv.keyItemIndex != KeyItemIndex.None;
+            return f;
+        }
+
         const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f;
         const double TargetPatienceS = 30;
         /// <summary>Saving up, it stands this close to the chest: near enough to buy at once, with room to fight.</summary>
@@ -228,12 +286,14 @@ namespace RunPilot
                         if (item != fetchSaid)
                         {
                             fetchSaid = item;
+                            string pickupIs = PickupName(sight.Pickup.Object);
                             double path = Math.Round(sight.View.pickupDist);
                             string how = sight.PickupKind == RouteProgress.Bold ? "bold" : sight.PickupKind == RouteProgress.Careful ? "careful" : "line";
                             Events.Emit("autopilot.fetch", w =>
                             {
                                 w.Name("target"); w.Value(item); w.Name("name"); w.Value(itemName);
                                 w.Name("dist"); w.Value(path); w.Name("how"); w.Value(how);
+                                w.Name("item"); w.Value(pickupIs);
                             });
                         }
                         if (items.Spend(item, Time.deltaTime))
@@ -253,18 +313,20 @@ namespace RunPilot
                         if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
                         var res = nav.Step(body, walkTo.Value, within, !chasing);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
+                        string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
                         {
                             // Next to it, but the interact button still doesn't pick it, or standing on a pickup the
                             // game doesn't grant: give it a few seconds, then move on.
                             if (arrivedAt < 0f) arrivedAt = now;
-                            else if (now - arrivedAt > ArrivedNoUseS) gaveUp = true;
+                            else if (now - arrivedAt > ArrivedNoUseS) { gaveUp = true; gaveUpWhy = "there, not taken"; }
                         }
                         if (gaveUp)
                         {
                             run.Stucks++;
                             string what = usingId ?? goal.ToString();
-                            Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(what); });
+                            string why = gaveUpWhy;
+                            Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(what); w.Name("why"); w.Value(why); });
                             if (usingId != null && usingId != "teleporter") skip.Skip(usingId, now);
                             if (goal == Goal.Pickup) { items.GaveUp(usingId); patience.Reset(usingId); }
                             arrivedAt = -1f;
@@ -523,6 +585,9 @@ namespace RunPilot
                 double d = Vector3.Distance(foot, f.Object.transform.position);
                 if (f.Info.Kind == "pickup")
                 {
+                    // One the game only gives for the interact button is not the autopilot's to fetch: it would
+                    // stand on it, get nothing and give up. A lunar coin would also change the profile.
+                    if (!TakenOnContact(f.Object, body)) { items.Refuse(f.Info.Id, "needs the interact button"); continue; }
                     // An item comes into question within PickupRangeM; the one it has set out for stays in
                     // question wherever the way to it leads. While the teleporter charges none is fetched.
                     if (v.tpState != TpState.Charging && (d <= PickupRangeM || f.Info.Id == items.Current))
