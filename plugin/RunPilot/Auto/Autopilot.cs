@@ -22,12 +22,24 @@ namespace RunPilot
             return def != null ? def.internalName : "";
         }
 
-        /// <summary>Whether touching this dropped pickup gets it, by the game's own rule. A read that throws counts as no.</summary>
+        /// <summary>Whether touching this dropped pickup gets it, by the game's own rule. A read that throws counts as yes.</summary>
         static bool TakenOnContact(GameObject pickup, CharacterBody body)
         {
             try { return ContactPickup.Taken(ContactFacts(pickup, body)); }
-            catch (Exception) { return false; }
+            catch (Exception e)
+            {
+                // A read that fails is no reason to stop fetching items: walk to it as before, and standing on
+                // one the game doesn't give still ends in a give-up. Said once, or it would fill the log.
+                if (!contactWarned)
+                {
+                    contactWarned = true;
+                    RunPilotState.Log?.LogWarning("RunPilot: the pickup rule could not be read, so every dropped pickup counts as fetchable: " + e.GetType().Name + ": " + e.Message);
+                }
+                return true;
+            }
         }
+
+        static bool contactWarned;
 
         /// <summary>The facts GenericPickupController.OnTriggerStay decides on. Its rarer reasons (an exclusive item
         /// group, the junk item) are not read: such a pickup is still found out by standing on it.</summary>
@@ -575,7 +587,7 @@ namespace RunPilot
                 {
                     // One the game only gives for the interact button is not the autopilot's to fetch: it would
                     // stand on it, get nothing and give up. A lunar coin would also change the profile.
-                    if (!TakenOnContact(f.Object, body)) continue;
+                    if (!TakenOnContact(f.Object, body)) { items.Refuse(f.Info.Id, "needs the interact button"); continue; }
                     // An item comes into question within PickupRangeM; the one it has set out for stays in
                     // question wherever the way to it leads. While the teleporter charges none is fetched.
                     if (v.tpState != TpState.Charging && (d <= PickupRangeM || f.Info.Id == items.Current))
