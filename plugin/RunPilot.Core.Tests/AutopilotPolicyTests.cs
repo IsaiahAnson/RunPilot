@@ -266,6 +266,17 @@ namespace RunPilot.Core.Tests
             T.Check("skip_holds", skip.IsSkipped("chest#4", 29.9) && !skip.IsSkipped("chest#5", 11));
             T.Check("skip_expires_after_20s", !skip.IsSkipped("chest#4", 30.1));
             T.Check("skip_null_is_not_skipped", !skip.IsSkipped(null, 11));
+            var ledge = new LedgeFall();
+            T.Check("ledge_in_the_air_before_it_ever_stood_is_no_fall", !ledge.Note(false, 0, -50, 0, 0));
+            ledge.Note(true, 1, 80, 2, 1.0);
+            T.Check("ledge_a_hop_is_no_fall", !ledge.Note(false, 1, 83.7, 2, 1.5) && !ledge.Note(false, 2, 80.5, 2, 2.0));
+            ledge.Note(true, 3, 80, 2, 2.2);
+            T.Check("ledge_a_short_drop_is_no_fall", !ledge.Note(false, 4, 80 - LedgeFall.DropM + 0.5, 2, 2.6));
+            T.Check("ledge_a_drop_past_the_mark_is_a_fall", ledge.Note(false, 5, 80 - LedgeFall.DropM, 2, 3.0));
+            T.Check("ledge_fall_says_where_it_stood_and_when_it_left", ledge.FromX == 3 && ledge.FromY == 80 && ledge.LeftAt == 2.6);
+            T.Check("ledge_fall_is_said_once", !ledge.Note(false, 6, 50, 2, 3.5));
+            ledge.Note(true, 7, 45, 2, 4.0);
+            T.Check("ledge_landing_starts_over", !ledge.Note(false, 7, 44, 2, 4.2) && ledge.Note(false, 7, 36, 2, 4.9) && ledge.FromY == 45);
             var row = new StuckDetector();
             row.Update(0, 0, 0, 0);
             T.Check("stuck_counts_windows_in_a_row", row.Update(0, 0, 0, 1.6) && row.InARow == 1 && row.Update(0, 0, 0, 3.2) && row.InARow == 2);

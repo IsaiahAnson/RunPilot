@@ -60,6 +60,21 @@ namespace RunPilot.Core.Tests
             hurt.hpFrac = FightMove.DodgeHp - 0.05;
             T.Check("dodge_when_hurt", new FightMove().Next(hurt).dodge);
 
+            // A ledge ahead: no dodge and no jump, which would carry it over. It still moves and shoots.
+            var edge = At(5, 0);
+            edge.utilityReady = true;
+            edge.hpFrac = 0.2;
+            edge.edgeAhead = true;
+            s = new FightMove().Next(edge);
+            T.Check("edge_ahead_no_dodge", !s.dodge);
+            T.Check("edge_ahead_no_jump", !s.jump);
+            T.Check("edge_ahead_still_moves_and_shoots", s.fire && (s.strafe != 0 || s.radial != 0));
+            var edgeMove = new FightMove();
+            edgeMove.Next(edge);
+            edge.edgeAhead = false;
+            s = edgeMove.Next(edge);
+            T.Check("edge_gone_dodges_and_jumps_at_once", s.dodge && s.jump);
+
             // Retreat: away from the enemy; run without shooting when it is close, shoot when it is far.
             var r = At(10, 0);
             r.retreat = true;
