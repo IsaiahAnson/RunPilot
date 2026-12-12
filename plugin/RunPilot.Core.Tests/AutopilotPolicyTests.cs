@@ -277,6 +277,10 @@ namespace RunPilot.Core.Tests
             T.Check("ledge_fall_is_said_once", !ledge.Note(false, 6, 50, 2, 3.5));
             ledge.Note(true, 7, 45, 2, 4.0);
             T.Check("ledge_landing_starts_over", !ledge.Note(false, 7, 44, 2, 4.2) && ledge.Note(false, 7, 36, 2, 4.9) && ledge.FromY == 45);
+            // A new stage or a new body: where the old one stood says nothing about this one.
+            ledge.Note(true, 0, 200, 0, 5.0);
+            ledge.Reset();
+            T.Check("ledge_reset_forgets_where_it_stood", !ledge.Note(false, 0, 20, 0, 5.1));
             var row = new StuckDetector();
             row.Update(0, 0, 0, 0);
             T.Check("stuck_counts_windows_in_a_row", row.Update(0, 0, 0, 1.6) && row.InARow == 1 && row.Update(0, 0, 0, 3.2) && row.InARow == 2);

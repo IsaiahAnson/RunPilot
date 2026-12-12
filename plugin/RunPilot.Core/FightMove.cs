@@ -40,7 +40,7 @@ namespace RunPilot.Core
         /// <summary>How far ahead it looks for a ledge before a jump or a dodge, and the drop that counts as one.
         /// A dodge left the ground at 34 m/s and a jump carries a strafe 10 m: both took it off the stage 2
         /// teleporter's plateau in the middle of a charge.</summary>
-        public const double EdgeLookM = 12, EdgeDropM = 6;
+        public const double EdgeLookM = 16, EdgeDropM = 6;
 
         int side = 1;
         double lastFlip, lastJump = double.NegativeInfinity, lastDodge = double.NegativeInfinity;

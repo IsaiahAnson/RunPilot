@@ -69,6 +69,9 @@ namespace RunPilot.Core
         public double FromX, FromY, FromZ, LeftAt;
         bool stood, inAir, told;
 
+        /// <summary>A new stage or a new body: where the old one stood says nothing about this one.</summary>
+        public void Reset() { stood = inAir = told = false; }
+
         public bool Note(bool grounded, double x, double y, double z, double now)
         {
             if (grounded)
