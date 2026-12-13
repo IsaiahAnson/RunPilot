@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, cli, config, jsonio, launcher
+from runpilot import baseline, cli, config, jsonio, launcher, ready
 from tests import test_scenario
 from tests.fake_host import HostTestCase, world_env
 
@@ -115,23 +115,23 @@ class MembersTests(unittest.TestCase):
     """rp doctor --members runs the member suite against the game's files."""
 
     def members(self, **ps):
-        out, recorded = io.StringIO(), []
-        with mock.patch.object(cli.procs, "run_ps", **ps), \
+        said, recorded = [], []
+        with mock.patch.object(ready.procs, "run_ps", **ps), \
                 mock.patch.object(launcher, "app_state", lambda paths: {"buildid": "27247517"}), \
                 mock.patch.object(launcher, "record_members_checked", lambda paths, build: recorded.append(build)):
-            ok = cli._members(mock.Mock(repo_root=Path("C:/repo")), cli.Out(out))
-        return ok, out.getvalue(), recorded
+            build = ready.check_members(mock.Mock(repo_root=Path("C:/repo")), said.append)
+        return build, "\n".join(said), recorded
 
     def test_a_missing_shortcut_is_said_and_stops_nothing(self):
-        ok, text, recorded = self.members(return_value="PASS method RoR2.A\nNOTE field RoR2.B.C: no field C on RoR2.B\n"
-                                                       "RESULT members pass=1 fail=0\nAll suites passed: members")
-        self.assertEqual((ok, recorded), (True, ["27247517"]))
+        build, text, recorded = self.members(return_value="PASS method RoR2.A\nNOTE field RoR2.B.C: no field C on RoR2.B\n"
+                                                          "RESULT members pass=1 fail=0\nAll suites passed: members")
+        self.assertEqual((build, recorded), ("27247517", ["27247517"]))
         self.assertIn("the game changed something RunPilot starts faster with: field RoR2.B.C: no field C on RoR2.B", text)
         self.assertNotIn("PASS", text)
 
     def test_a_missing_member_stops_the_lab(self):
-        ok, text, recorded = self.members(side_effect=cli.procs.ProcError("FAIL method RoR2.A: no method A"))
-        self.assertEqual((ok, recorded), (False, []))
+        build, text, recorded = self.members(side_effect=ready.procs.ProcError("FAIL method RoR2.A: no method A"))
+        self.assertEqual((build, recorded), (None, []))
         self.assertIn("FAIL method RoR2.A: no method A", text)
 
 

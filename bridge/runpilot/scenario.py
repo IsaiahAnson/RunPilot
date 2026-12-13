@@ -21,6 +21,7 @@ BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
 KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "fresh", "phases",
         "steps", "checks"}
+PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload"}
 
 
 class ScenarioError(Exception):
@@ -141,6 +142,9 @@ class Scenario:
 
 def _profile(profile):
     _need(isinstance(profile, dict), "a scenario needs a profile")
+    unknown = sorted(set(profile) - PROFILE_KEYS, key=str)
+    _need(not unknown, "unknown profile keys: %s; it takes %s"
+          % (", ".join(map(str, unknown)), ", ".join(sorted(PROFILE_KEYS))))
     _name(profile.get("name"), "the profile's name")
     _need(profile.get("kind") in ("minimal", "mirror"), "profile.kind is minimal or mirror")
     _need(isinstance(profile.get("source"), str), "profile.source names the mod-manager profile to copy from")
@@ -150,10 +154,14 @@ def _profile(profile):
     home = os.environ.get("USERPROFILE", "")
     sideload = []
     for i, item in enumerate(profile.get("sideload") or []):
-        _need(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ("from", "to", "md5")),
-              "profile.sideload %d needs from, to and md5" % (i + 1))
+        _need(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ("from", "to"))
+              and set(item) <= {"from", "to", "md5"}, "profile.sideload %d is {from, to} and maybe md5" % (i + 1))
+        md5 = "auto" if item.get("md5") is None else item["md5"]         # auto: the file as it is at the run
+        pinned = isinstance(md5, str) and profiles.MD5_RE.fullmatch(md5)
+        _need(pinned or (isinstance(md5, str) and md5.lower() == "auto"),
+              "profile.sideload %d: md5 is the file's md5, in quotes when it is all digits, or auto" % (i + 1))
         sideload.append({"from": str(Path(item["from"].replace("%USERPROFILE%", home))), "to": item["to"],
-                         "md5": item["md5"]})
+                         "md5": md5 if pinned else None})
     return {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
             "packages": list(packages), "sideload": sideload}
 
@@ -195,13 +203,7 @@ def toggles(sc, variant):
 
 def _ensure_profile(paths, sc, variant):
     p = sc.profile
-    if p["name"] not in [entry.get("name") for entry in profiles.list(paths)]:
-        loads = [profiles.Sideload(Path(s["from"]), s["to"], s["md5"]) for s in p["sideload"]]
-        profiles.create(paths, p["name"], p["kind"], p["source"], p["packages"], sideloads=loads)
-    else:
-        ok, problems = profiles.verify(paths, p["name"])
-        if not ok:
-            raise profiles.ProfileError("profile %s doesn't verify: %s" % (p["name"], "; ".join(problems[:5])))
+    # The launch's pre-flight verifies the profile after this, in the state that boots.
     wanted, now = toggles(sc, variant), {}
     for entry in profiles.list(paths):
         if entry.get("name") == p["name"]:
@@ -253,8 +255,13 @@ def _launch_when_free(paths, sc, variant, allow):
             time.sleep(BUSY_POLL_S)
 
 
-def run(paths, sc, variants=None):
+def run(paths, sc, variants=None, say=None, prepare=True):
     """Plays the scenario's variants (all, or those named) and returns the result set, also written to
-    lab/results/<setId>/results.json. rounds.play plays several sets."""
+    lab/results/<setId>/results.json. A ProfileError says why the lab can't be made ready for it (ready.make, which takes
+    say and prepare). rounds.play plays several sets."""
     from . import rounds
-    return rounds.play(paths, [rounds.Job(sc, variants)])[0][0]
+    job = rounds.Job(sc, variants)
+    rounds.play(paths, [job], say=say, prepare=prepare)
+    if job.refused:
+        raise profiles.ProfileError(job.refused)
+    return job.rs

@@ -245,6 +245,46 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("Night", text)
             self.assertNotIn("q" * 600, text)
 
+    def played_with(self, off, on, unread=()):
+        """The line of report.md that says which settings the variants were played with."""
+        rs = make_rs(self.P, self.home)
+        for v, found in zip(rs["variants"], (off, on)):
+            v.update(build={"runpilot": {}, "sideloads": [{"to": "patchers/P/P.dll", "md5": "", "sha256": ""}]},
+                     settings=[dict(file="com.Some.AncientScepter.cfg", key=k, default=d, saved=s) for k, d, s in found],
+                     settings_unread=[*unread])
+        return report._markdown(rs, self.ctx).splitlines()[6]
+
+    def test_settings_that_are_not_the_defaults_are_named(self):
+        one, two = ("[Horn] Mode", "Hold", "Free"), ("[Horn] Length", "", "2")
+        both = ("2 settings differ from this build's defaults: [Horn] Mode = Free (default Hold), "
+                "[Horn] Length = 2 (default empty)")
+        self.assertEqual(self.played_with([], [one, two]), both + ".")
+        self.assertEqual(self.played_with([one, two], [one, two]), both + ".")
+        self.assertEqual(self.played_with([one], [one, two]), "mod-off: 1 setting differs from this build's default: "
+                                                              "[Horn] Mode = Free (default Hold); mod-on: %s." % both)
+        self.assertEqual(self.played_with([], []),
+                         "No setting of what was side-loaded differs from this build's defaults.")
+        self.assertEqual(self.played_with([], [], ["patchers/P/P.dll"]), "Settings not on record: P.dll.")
+        self.assertEqual(self.played_with([], [one], ["patchers/P/P.dll"]),
+                         "1 setting differs from this build's default: [Horn] Mode = Free (default Hold). "
+                         "Settings not on record: P.dll.")
+        self.assertNotIn("setting", report._markdown(make_rs(self.P, self.home), self.ctx).split("## Save safety")[0],
+                         "a set from before they were on record")
+
+    def test_a_long_list_of_settings_is_cut_and_counted(self):
+        line = self.played_with([], [("[S] Key%d" % i, "0", "x" * 500) for i in range(40)])
+        self.assertTrue(line.startswith("40 settings differ from this build's defaults: [S] Key0 = xxx"), line)
+        self.assertRegex(line, r", and \d+ more\.$")
+        shown = line.count("(default 0)")
+        self.assertIn("and %d more" % (40 - shown), line)
+        self.assertGreater(shown, 5)
+        self.assertLess(len(line), 1200)
+
+    def test_settings_are_redacted_before_they_are_cut(self):
+        line = self.played_with([], [("[S] Folder", str(self.home) + "\\a|b", "y" * 55 + " Night Owl said hi")])
+        self.assertIn("(default %USERPROFILE%\\a\\|b)", line)
+        self.assertNotIn("Night", line)
+
     def test_load_refuses_names_outside_results(self):
         for bad in ("..", "../runs/x", "a/b", ""):
             with self.assertRaises(ValueError, msg=bad):

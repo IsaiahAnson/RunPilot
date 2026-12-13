@@ -1,0 +1,217 @@
+"""Gets the lab ready for a scenario before its first launch: the profile its file asks for, with this checkout's
+RunPilot build in it, and the member check on record. Then says what each game really ran. The launcher's pre-flight
+still judges every launch; nothing here stands in for it."""
+
+import contextlib
+import os
+from datetime import datetime
+from pathlib import Path
+
+from . import lab, launcher, procs, profiles
+
+MEMBERS_S = 1800               # the member check builds the C# tests first
+SHOWN = 8                      # characters of a hash in a line
+
+
+def make(paths, sc, say=None, prepare=True):
+    """Puts right what keeps scenario sc from testing what its file asks for, and returns one plain line for each
+    thing it did; say hears them too. The profile is built when there is none, built again when its marker differs
+    from the file, and refreshed when only RunPilot's build is another one. The member check runs when it isn't on
+    record for this game build. With prepare=False nothing changes, and a ProfileError names each difference and the
+    command that puts it right.
+
+    Call it once, before a set's first launch: all variants of a set test one build. The lab lock is held while
+    something changes, so a live run refuses it."""
+    say = say or (lambda line: None)
+    todo = [job for job in (_profile_job(paths, sc.profile), _members_job(paths, say)) if job]
+    if not todo:
+        return []
+    if not prepare:
+        raise profiles.ProfileError("; ".join("%s; %s" % (wrong, command) for wrong, command, _ in todo))
+    done = []
+    with _lab_held(paths, sc.profile["name"]):
+        for _, _, put_right in todo:
+            line = put_right()
+            say(line)
+            done.append(line)
+    return done
+
+
+def tested(paths, sc):
+    """What a game that has just come up runs, for its variant's record: {build, settings, settings_unread}.
+
+    build is what the profile's marker names, or None when it can't be read. The pre-flight has held every file
+    against that, and nobody can change a DLL the game has in use. The other two are profiles.sideload_settings:
+    the plugins have just written their files, and no step has run that could save something else. Nothing here
+    changes a setting."""
+    found = {"build": None, "settings": [], "settings_unread": ["every sideload"]}
+    try:
+        found["build"] = _build(paths, sc)
+        found["settings"], found["settings_unread"] = profiles.sideload_settings(paths, sc.profile["name"])
+    except Exception:                  # whatever it is: the game is up, and has to be played and stopped
+        pass
+    return found
+
+
+def md5s(variants):
+    """The md5 of each sideload in the first build of a set that ran, in the order of the scenario file."""
+    return next(([s["md5"] for s in v["build"]["sideloads"]] for v in variants if v.get("build")), [])
+
+
+def check_members(paths, say):
+    """Runs the member check for this checkout against the installed game and puts it on record. Returns the game
+    build it passed for, or None when it failed; say hears that it starts and how a failure ended."""
+    say("running the member check against this game build")
+    build = launcher.app_state(paths)["buildid"]      # read first: an update meanwhile needs a check of its own
+    script = paths.repo_root / "tools" / "run_tests.ps1"
+    try:
+        said = procs.run_ps("& %s -Only members\nexit $LASTEXITCODE" % procs.ps_quote(str(script)), timeout=MEMBERS_S)
+    except procs.ProcError as e:
+        for line in str(e).strip().splitlines()[-5:]:
+            say(line)
+        say("the member check failed")
+        return None
+    for line in said.splitlines():
+        if line.startswith("NOTE "):
+            say("the game changed something RunPilot starts faster with: %s. Launches still work, more slowly" % line[5:])
+    launcher.record_members_checked(paths, build)
+    return build
+
+
+# ---- what there is to do ---------------------------------------------------------------------------------
+# A job is (what is wrong, the command that puts it right, a function that does and returns the line for it).
+
+def _profile_job(paths, p):
+    name = p["name"]
+    marker = profiles.marker_of(paths, name)
+    loads = [profiles.asked_sideload(paths, item) for item in _sideloads(p)]
+
+    def create(line):
+        packages = p["packages"]
+        if not packages and marker is not None and p["kind"] == "minimal":
+            packages = marker.get("requested") or []          # the file leaves them open, so they stay
+        profiles.create(paths, name, p["kind"], p["source"], packages, sideloads=[load for _, load in loads],
+                        replace=marker is not None)
+        return line
+
+    def refresh(line):
+        profiles.refresh_runpilot(paths, name)
+        return line
+
+    if marker is None:
+        return ("there is no profile %s" % name, "rp scenario run without --as-is builds it",
+                lambda: create("there was no profile %s; built it as the scenario asks" % name))
+    held, asked = _in_words(_differences(paths, p, loads, marker))
+    if held:
+        return ("the profile holds %s and the scenario asks for %s" % (held, asked),
+                "rp scenario run without --as-is rebuilds it",
+                lambda: create("the profile held %s; rebuilt it with %s as the scenario asks" % (held, asked)))
+    held, asked = _in_words(_other_build(paths, marker))
+    if held:
+        return ("the profile holds %s and this checkout's build has %s" % (held, asked),
+                "run rp profile refresh %s" % name,
+                lambda: refresh("the profile held %s; refreshed it with %s from this checkout's build"
+                                % (held, asked)))
+    return None
+
+
+def _members_job(paths, say):
+    build = launcher.app_state(paths)["buildid"]
+    if launcher.members_checked(paths, build):
+        return None
+
+    def check():
+        passed = check_members(paths, say)
+        if passed is None:
+            raise profiles.ProfileError("the member check failed for build %s, so nothing is launched" % build)
+        return "ran the member check: members ok for build %s" % passed
+    return "the member check hasn't run for build %s" % build, "run rp doctor --members", check
+
+
+@contextlib.contextmanager
+def _lab_held(paths, name):
+    """The lab lock, so that no launch starts from a profile that is half way. Its run id says what holds it."""
+    lock = lab.Lock(paths, "%s-%s-prepare" % (datetime.now().strftime("%Y%m%d-%H%M%S"), name))
+    try:
+        lock.acquire()
+    except FileNotFoundError:
+        raise profiles.ProfileError("there is no lab yet; run rp lab init") from None
+    except lab.LabError as e:
+        raise profiles.ProfileError("the lab can't be made ready for profile %s now: %s" % (name, e)) from None
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+# ---- what there is ---------------------------------------------------------------------------------------
+
+def _sideloads(p):
+    return [profiles.Sideload(Path(s["from"]), s["to"], s["md5"]) for s in p["sideload"]]
+
+
+def _build(paths, sc):
+    """{runpilot: {file name: sha256}, sideloads: [{to, md5, sha256}]}, the sideloads as the scenario file has them."""
+    marker = profiles.marker_of(paths, sc.profile["name"])
+    place = {profiles.sideload_dest(item).casefold(): i for i, item in enumerate(_sideloads(sc.profile))}
+    held = sorted(marker["sideloads"], key=lambda record: place.get(record["dest"].casefold(), len(place)))
+    return {"runpilot": {file_name: marker["runpilot"][key] for key, _, file_name in profiles.BUILD_FILES},
+            "sideloads": [{"to": record["dest"], "md5": record["md5"], "sha256": record["sha256"]} for record in held]}
+
+
+# ---- comparing -------------------------------------------------------------------------------------------
+
+def _differences(paths, p, loads, marker):
+    """[(what the profile holds, what the scenario asks for)], empty when they agree. Names and places count as the
+    same whatever their case."""
+    pairs = []
+    held, asked = _copy_of(marker.get("kind"), marker.get("source")), _copy_of(p["kind"], p["source"])
+    if held.casefold() != asked.casefold():
+        pairs.append((held, asked))
+    if p["packages"] and p["kind"] == marker.get("kind") == "minimal":          # a mirror takes no list
+        have, want = ({n.casefold(): n for n in names} for names in (marker.get("requested") or [], p["packages"]))
+        pairs += [("no " + n, n) for key, n in want.items() if key not in have]
+        pairs += [(n, "no " + n) for key, n in have.items() if key not in want]
+    have = {record["dest"].casefold(): record for record in marker.get("sideloads") or []}
+    for dest, load in loads:
+        record = have.pop(dest.casefold(), None)
+        if record is None:
+            pairs.append(("no " + dest, _with_hash(dest, load.md5)))
+            continue
+        holds = _with_hash(dest.rsplit("/", 1)[-1], record["md5"])
+        if record["md5"] != load.md5:
+            pairs.append((holds, load.md5[:SHOWN]))
+        elif _other_file(profiles.source_of(paths, record), load.src) and not profiles.source_holds(paths, record):
+            # The launch would refuse the profile over a source that the scenario no longer names.
+            pairs.append((holds + " from a file that has changed since", "the same from its new place"))
+    pairs += [(_with_hash(record["dest"], record["md5"]), "no " + record["dest"]) for record in have.values()]
+    return pairs
+
+
+def _copy_of(kind, source):
+    return "a mirror of %s" % source if kind == "mirror" else "a %s copy of %s" % (kind, source)
+
+
+def _with_hash(name, digest):
+    return "%s %s" % (name, digest[:SHOWN])
+
+
+def _other_file(a, b):
+    return a is None or os.path.normcase(os.path.realpath(a)) != os.path.normcase(os.path.realpath(b))
+
+
+def _other_build(paths, marker):
+    """The same pairs for RunPilot's own files that aren't the ones of this checkout's build."""
+    held, pairs = marker.get("runpilot") or {}, []
+    for file_name, (key, digest) in profiles.build_shas(paths).items():
+        if held.get(key) != digest:
+            pairs.append((_with_hash(file_name, held[key]) if held.get(key) else "no " + file_name, digest[:SHOWN]))
+    return pairs
+
+
+def _in_words(pairs):
+    """(what is there, what is asked for) as two lists in words, each with what is missing at its end."""
+    def words(items):
+        items = sorted(items, key=lambda item: item.startswith("no "))
+        return " and ".join(filter(None, [", ".join(items[:-1]), items[-1]]))
+    return tuple(words(side) for side in zip(*pairs)) if pairs else ("", "")

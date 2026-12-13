@@ -4,16 +4,24 @@ They are drafts only: nothing here posts, and labels stay his call. They say pla
 bot round on an isolated profile and which evidence level it reached. They are built from fixed fields only
 (check kinds and results, versions, the survivor and the skill), so they carry no check text, log source,
 plugin GUID, package name or profile name, and never name the mod's item: they refer to the issue number, the
-survivor and the skill.
+survivor and the skill. The one thing they quote is the tested mod's settings that weren't at their defaults.
 """
 
 from runpilot import redact, report
 
 ROUND = report.ROUND
+ROUND_SETTINGS = 600            # how many characters of those settings a round lists
+COMMENT_SETTINGS = 200          # and a comment, which has to stay short
 
 
 def _clean(s, ctx):
     return redact.text(s, ctx) if ctx is not None else str(s)
+
+
+def _settings(rs, ctx, room):
+    """" 2 settings differ from this build's defaults: ..." as a sentence to add, or ""."""
+    said = report.settings(rs, lambda s: _clean(s, ctx).replace('"', "'"), room)
+    return " %s." % said if said else ""
 
 
 def _numbers(rs):
@@ -116,10 +124,11 @@ def testing_round(rs, ctx=None):
         "## %s: %s for %s" % (str(rs.get("created") or "")[:10], ROUND, _version(rs)),
         "",
         "%s, not a person playing. Game %s (build %s), %s%s, seed %s, determinism %s. Evidence level: %s. "
-        "It covers %s%s: %s." % (
+        "It covers %s%s: %s.%s" % (
             ROUND, game.get("version") or "unknown", game.get("buildId") or "unknown", kind,
             ", patch DLL md5 `%s`" % md5 if md5 else "", m.get("seed"), m.get("level") or "unknown", level,
-            issue or "no issue", " and re-checks %s" % ", ".join(regression) if regression else "", _subject(rs)),
+            issue or "no issue", " and re-checks %s" % ", ".join(regression) if regression else "", _subject(rs),
+            _settings(rs, ctx, ROUND_SETTINGS)),
         "",
     ] + _kind_table(rs) + [
         "",
@@ -154,8 +163,9 @@ def issue_comment(rs, issue, ctx=None):
     lines = [
         "%s on #%s, evidence level %s." % (ROUND, str(issue).lstrip("#"), report.evidence_level(rs)),
         "",
-        "Setup: %s, seed %s. Result: %s (%s). %s." % (
-            _subject(rs), _manifest(rs).get("seed"), result, _seen(rs), _narrowed(rs).capitalize()),
+        "Setup: %s, seed %s.%s Result: %s (%s). %s." % (
+            _subject(rs), _manifest(rs).get("seed"), _settings(rs, ctx, COMMENT_SETTINGS), result, _seen(rs),
+            _narrowed(rs).capitalize()),
         "",
         "A bot drove this on a lab profile, so it doesn't replace a person seeing it in a normal game.%s" % (
             " " + report.shared(rs) if report.shared(rs) else ""),

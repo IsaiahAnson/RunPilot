@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, client, jsonio, launcher, profiles, scenario, steps
+from runpilot import baseline, client, jsonio, launcher, profiles, ready, scenario, steps
 from tests import fake_game, fixtures
 
 TOKEN = "t" * 43
@@ -99,6 +99,10 @@ class ScenarioTestCase(unittest.TestCase):
             patcher = mock.patch.object(scenario.profiles, fn, getattr(self, "fake_" + fn))
             patcher.start()
             self.addCleanup(patcher.stop)
+        for fn in ("make", "tested"):                                    # test_ready has the real ones
+            patcher = mock.patch.object(ready, fn, getattr(self, "fake_" + fn))
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.existing = []
         self.toggle_state = {}
         patcher = mock.patch.object(steps, "SETTLE_STEADY_S", 0.05)      # the fake's frames are steady at once
@@ -113,6 +117,15 @@ class ScenarioTestCase(unittest.TestCase):
     def fake_create(self, paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None):
         self.existing.append(name)
         self.created = {"name": name, "kind": kind, "source": source, "packages": list(packages), "sideloads": list(sideloads)}
+        return {}
+
+    def fake_make(self, paths, sc, say=None, prepare=True):
+        p = sc.profile
+        if p["name"] not in self.existing:
+            self.fake_create(paths, p["name"], p["kind"], p["source"], p["packages"], p["sideload"])
+        return []
+
+    def fake_tested(self, paths, sc):
         return {}
 
     def fake_verify(self, paths, name, build_dir=None):

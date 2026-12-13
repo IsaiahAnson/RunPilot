@@ -10,7 +10,8 @@ import math
 import time
 from datetime import datetime
 
-from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, scenario, steps
+from . import (baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, ready, scenario,
+               steps)
 
 RUNS_PER_GAME = 4             # more than this in one game hasn't been tried
 FREE_MB = 3000                # below this a game that has grown isn't kept for another run: the PC needs that memory back
@@ -40,6 +41,8 @@ class Job:
 
     def __init__(self, sc, variants=None, phases=None):
         self.sc, self.rs = sc, None
+        self.prepared = None              # what making the lab ready for it did, once that was asked
+        self.refused = None               # why it couldn't be, and so why this job isn't played
         self.variants = _named(variants, sc.variant_names, "variant")
         named = _named(phases, list(sc.phases), "phase")
         wanted = set(named) | ({"setup"} & set(sc.phases))
@@ -71,22 +74,24 @@ class _Game:
         self.handle, self.allowed, self.launch_s = handle, allowed, launch_s
         self.toggles, self.toggled_plugins = toggles, toggled_plugins
         self.played, self.starts, self.runner, self.died = [], [], None, False
+        self.tested = {}                  # the build and the saved settings it runs with, from ready.tested
         try:
             self.hello = handle.client._get("/v1/hello")["result"]
         except client.RunPilotError:
             self.hello = None
 
 
-def play(paths, jobs, fresh=False, say=None):
+def play(paths, jobs, fresh=False, say=None, prepare=True):
     """Plays the jobs, each into its own result set (lab/results/<setId>/results.json), in as few games as they allow;
-    fresh gives every run its own. say gets a line at each stage. Returns the sets that began, in order, and why the
-    rest wasn't played (None when all was)."""
-    return _Player(paths, jobs, fresh, say or (lambda text: None)).play()
+    fresh gives every run its own. say gets a line at each stage. Before a job's first game the lab is made ready for
+    it (ready.make, which takes prepare); a job that it can't be made ready for isn't played, and its refused says why.
+    Returns the sets that began, in order, and what stopped the rest (None when nothing did)."""
+    return _Player(paths, jobs, fresh, say or (lambda text: None), prepare).play()
 
 
 class _Player:
-    def __init__(self, paths, jobs, fresh, say):
-        self.paths, self.jobs, self.fresh, self.say = paths, list(jobs), fresh, say
+    def __init__(self, paths, jobs, fresh, say, prepare):
+        self.paths, self.jobs, self.fresh, self.say, self.prepare = paths, list(jobs), fresh, say, prepare
         self.todo = [_Run(job, name) for job in self.jobs for name in job.variants]
         self.over = None                  # why nothing more is played
         self.failed = {}                  # a run's kind -> its launches that failed in a row
@@ -109,6 +114,8 @@ class _Player:
         if self.over is not None:
             return
         first = self.todo[0]
+        if not self._ready(first.job):
+            return
         sharing = [r for r in self.todo if self._shares(first, r)]
         allowed, others = sorted({c for r in sharing for c in r.job.sc.console_allow}), len(sharing) - 1
         self.say("starting a game for %s%s" % (first, " and up to %d more runs" % min(others, RUNS_PER_GAME - 1)
@@ -123,6 +130,7 @@ class _Player:
             return
         self.failed.pop(first.kind, None)
         game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started)
+        game.tested = ready.tested(self.paths, first.job.sc)
         self.say("at the title after %d s" % game.launch_s)
         try:
             self._runs(game, first)
@@ -130,6 +138,17 @@ class _Player:
             launcher.stop(self.paths, handle, say=self.say)
             raise
         self._stop(game)
+
+    def _ready(self, job):
+        """Makes the lab ready for a job, once and before its first game: all its variants test one build."""
+        if job.prepared is None:
+            try:
+                job.prepared = ready.make(self.paths, job.sc, self.say, self.prepare)
+            except LAUNCH_ERRORS as e:
+                job.refused = str(e)
+                self.todo = [r for r in self.todo if r.job is not job]
+                return False
+        return True
 
     def _shares(self, a, b):
         """Whether two runs may share a game."""
@@ -208,7 +227,7 @@ class _Player:
         handle, nth = game.handle, len(game.played)
         v = self._begin(run)
         v.update(run_id=handle.run_id, hello=game.hello, toggles=game.toggles, toggled_plugins=game.toggled_plugins,
-                 game=dict(_memory(handle), nth=nth))
+                 game=dict(_memory(handle), nth=nth), **game.tested)
         if nth == 1:
             v["times"]["launch"] = round(game.launch_s, 2)
         else:
@@ -364,8 +383,7 @@ class _Player:
             job.rs = {"set_id": set_id, "scenario": job.sc.name, "issue": job.sc.issue, "regression": job.sc.regression,
                       "created": when.isoformat(timespec="seconds"), "variants": [], "rows": {}, "comparable": None,
                       "diffs": [], "held": None, "ended_early": None, "phases": job.phases if job.partial else None,
-                      "profile_kind": job.sc.profile.get("kind"),
-                      "sideload_md5": [s["md5"] for s in job.sc.profile.get("sideload") or []]}
+                      "profile_kind": job.sc.profile.get("kind")}
         v = run.v = blank(run.variant, run.attempt, job.sc.phases)
         for p in job.sc.phases:
             if p not in job.phases:
@@ -380,6 +398,7 @@ class _Player:
         return v
 
     def _write(self, job):
+        job.rs["prepared"], job.rs["sideload_md5"] = job.prepared or [], ready.md5s(job.rs["variants"])
         checks.grade(job.sc, job.rs)
         out = self.paths.lab_root / "results" / job.rs["set_id"] / "results.json"
         config.assert_writable(self.paths, out)

@@ -108,6 +108,20 @@ class SharedGameTests(RoundsTestCase):
         self.assertEqual([rs["variants"][0]["game"] for rs in sets], [{"nth": 1}, {"nth": 2}])
         self.assertEqual(len(self.launches), 1)
 
+    def test_a_scenario_the_lab_cannot_be_made_ready_for_is_left_out(self):
+        """The others still play: their profile has nothing to do with it."""
+        def make(paths, sc, say=None, prepare=True):
+            if sc.name == "broken":
+                raise rounds.profiles.ProfileError("there is no Patch.dll at the place the file names")
+            return ["built it"]
+        broken = self.job(SHORT.replace("name: demo", "name: broken", 1))
+        with mock.patch.object(rounds.ready, "make", make):
+            sets = self.play(broken, self.job())
+        self.assertEqual([(rs["scenario"], rs["prepared"]) for rs in sets], [("demo", ["built it"])])
+        self.assertEqual((self.over, broken.rs), (None, None))
+        self.assertIn("no Patch.dll", broken.refused)
+        self.assertEqual(len(self.launches), 1)
+
     def test_each_variant_of_an_ab_gets_its_own_game(self):
         sets = self.play(self.job(variants=None), self.job(variants=None))
         self.assertEqual([l["variant"] for l in self.launches], ["mod-off", "mod-on"])

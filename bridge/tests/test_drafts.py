@@ -68,6 +68,23 @@ class DraftTests(unittest.TestCase):
         self.RS["sideload_md5"] = []
         self.assertIn("for this build", drafts.testing_round(self.RS).splitlines()[0])
 
+    def test_settings_that_are_not_the_defaults_are_named(self):
+        def drafted(*found):
+            self.RS["variants"][1]["settings"] = [
+                dict(file="com.Some.AncientScepter.cfg", key=k, default=d, saved=s) for k, d, s in found]
+            return drafts.testing_round(self.RS, self.ctx), drafts.issue_comment(self.RS, 3, self.ctx)
+        for d in drafted(("[Horn] Mode", "Hold", "Free"), ("[Horn] Folder", "", str(self.home))):
+            self.assertIn(". 2 settings differ from this build's defaults: [Horn] Mode = Free (default Hold), "
+                          "[Horn] Folder = %USERPROFILE% (default empty).", d)
+            self.assertNotIn("com.Some", d, "the file has the plugin's GUID for a name")
+        text, comment = drafted(*[("[Horn] Key%d" % i, "0", 'say "%s"' % ("x" * 99)) for i in range(30)])
+        self.assertRegex(text, r"30 settings differ from this build's defaults: .*, and \d+ more\.")
+        self.assertRegex(comment, r"30 settings differ from this build's defaults: .*, and \d+ more\.")
+        self.assertLess(len(comment), 900)
+        self.assertNotIn('"', comment)
+        for d in drafted():
+            self.assertNotIn("this build's default", d)
+
     def test_not_comparable_and_held_are_said(self):
         self.RS["comparable"] = False
         self.assertIn("not comparable", drafts.testing_round(self.RS))

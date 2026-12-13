@@ -6,8 +6,11 @@ import hashlib
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -323,6 +326,47 @@ class ReplaceTests(ProfilesTestCase):
         self.assertFalse((self.bx() / "plugins" / "stray.txt").exists())
         self.assertEqual(self.marker(), marker)
         self.assertEqual(sorted(os.listdir(self.lab_profiles)), ["scepter"])      # nothing left beside it
+
+    def generated_hooks(self):
+        """The file HookGenPatcher writes into a profile on its first boot."""
+        hooks = self.prof() / profiles.MMHOOK_FILE
+        fixtures.put(hooks, b"MZ hooks generated in the lab")
+        return hooks
+
+    def test_replace_keeps_the_generated_hooks(self):
+        """A rebuilt profile without them spends 5 to 21 s of its next boot on making them again."""
+        self.create()
+        hooks = self.generated_hooks()
+        before = os.stat(hooks)
+        marker = self.create(replace=True)
+        self.assertEqual(hooks.read_bytes(), b"MZ hooks generated in the lab")
+        self.assertEqual(os.stat(hooks).st_ino, before.st_ino, "moved, not written again")
+        self.assertEqual([rel for rel in marker["files"] if "MMHOOK" in rel.upper()], [])
+        self.assertEqual(self.verify(), (True, []))
+        self.assertEqual(sorted(os.listdir(self.lab_profiles)), ["scepter"])
+
+    def test_a_rebuild_goes_on_without_the_hooks(self):
+        self.create()
+        hooks = self.generated_hooks()
+        real = os.rename
+
+        def rename(src, dst):
+            if Path(src).name == hooks.name:
+                raise PermissionError(13, "Access is denied")
+            real(src, dst)
+        with mock.patch.object(os, "rename", rename):
+            marker = self.create(replace=True)
+        self.assertEqual(self.marker(), marker)
+        self.assertFalse(hooks.exists())
+        self.assertEqual(sorted(os.listdir(self.lab_profiles)), ["scepter"])
+
+    def test_hooks_that_came_with_a_sideload_are_left_alone(self):
+        own = self.patch_file("Projects", "Hooks", "MMHOOK_RoR2.dll")
+        self.create()
+        hooks = self.generated_hooks()
+        self.create(replace=True, sideloads=[profiles.Sideload(own, "plugins/MMHOOK", None)])
+        self.assertEqual(hooks.read_bytes(), PATCH)
+        self.assertEqual(self.verify(), (True, []))
 
     def test_failed_replace_keeps_the_old_profile(self):
         self.create()
@@ -739,9 +783,174 @@ class VerifyTests(ProfilesTestCase):
         self.assertEqual(sorted(self.verify()[1]), sorted(["sideload source changed: " + DEST + "/Patch.dll",
                                                            "sideload changed: " + DEST + "/Patch.dll"]))
 
+    def test_the_problems_keep_their_order_and_wording(self):
+        """Every kind of problem in one profile. A refusal quotes the first few, so their order counts."""
+        patch = self.patch_file("Projects", "Patch", "Patch.dll")
+        mod = self.patch_file("Projects", "Mod", "Mod.dll")
+        self.mirror(sideloads=[profiles.Sideload(patch, DEST, None),
+                               profiles.Sideload(mod, "plugins/Mentalize-Mod", None)])
+        profiles.toggle(self.P, "everything", "plugins/Fake-StartInBazaar", False)
+        prof, bx = self.prof("everything"), self.bx("everything")
+        (bx / "core" / "BepInEx.dll").write_bytes(b"MZ tampered")
+        (prof / SCEPTER).unlink()
+        (bx / "plugins" / "Fake-StartInBazaar" / "StartInBazaar.dll.old").write_bytes(b"MZ tampered")
+        (bx / "plugins" / "Some-Mod" / "SomeMod.dll").write_bytes(b"MZ tampered")
+        (bx / "patchers" / "RunPilot" / "RunPilot.Guard.dll").unlink()
+        (bx / "plugins" / "RunPilot" / "RunPilot.Core.dll").write_bytes(b"MZ tampered")
+        fixtures.put(self.build / "RunPilot.dll", b"MZ newer plugin")
+        (bx / DEST / "Patch.dll").unlink()
+        patch.write_bytes(b"MZ rebuilt patch")
+        (bx / "plugins" / "Mentalize-Mod" / "Mod.dll").write_bytes(b"MZ tampered")
+        mod.unlink()
+        fixtures.put(bx / "patchers" / "Extra" / "BepInEx_GUI.exe", b"MZ gui")
+        (bx / "config" / "BepInEx.cfg").unlink()
+        (bx / "config" / "BepInEx.GUI.cfg").write_bytes(fixtures.GUI_CFG)
+
+        def change(entries):
+            by_name = {e["name"]: e for e in entries}
+            by_name["RiskofThunder-R2API_Core"]["versionNumber"]["patch"] = 6
+            by_name["IHarbHD-DebugToolkit"]["enabled"] = False
+            entries[:] = [e for e in entries if e["name"] != "Other-CoreLib"]
+            entries.append(fixtures.mods_entry("Owner-New", "1.0.0"))
+        edit_mods(self.src, change)
+        (self.src / R2API).write_bytes(b"MZ newer")                     # its package's version change covers it
+        (self.src / "winhttp.dll").write_bytes(b"MZ other doorstop")
+        (self.src / "BepInEx" / "plugins" / "Some-Mod" / "SomeMod.dll").unlink()
+        (self.src / "BepInEx" / "patchers" / "Mentalize-SomePatch" / "SomePatch.dll").write_bytes(b"MZ newer")
+        self.assertEqual(self.verify("everything"), (False, [
+            "file changed: BepInEx/core/BepInEx.dll",
+            "file missing: " + SCEPTER,
+            "file changed: BepInEx/plugins/Fake-StartInBazaar/StartInBazaar.dll",
+            "file changed: BepInEx/plugins/Some-Mod/SomeMod.dll",
+            "file missing: BepInEx/patchers/RunPilot/RunPilot.Guard.dll",
+            "file changed: BepInEx/plugins/RunPilot/RunPilot.Core.dll",
+            "RunPilot build changed; run rp profile refresh everything",
+            "sideload missing: " + DEST + "/Patch.dll",
+            "sideload source changed: " + DEST + "/Patch.dll",
+            "sideload changed: plugins/Mentalize-Mod/Mod.dll",
+            "sideload source changed: plugins/Mentalize-Mod/Mod.dll",
+            "bepinex_gui.exe is in the profile",
+            "lab config changed: BepInEx.cfg is missing",
+            "lab config changed: BepInEx.GUI.cfg [Settings] Enable BepInEx GUI",
+            "source profile changed: RiskofThunder-R2API_Core 5.1.5 " + ARROW + " 5.1.6",
+            "source profile changed: IHarbHD-DebugToolkit 3.15.0 " + ARROW + " (disabled)",
+            "source profile changed: Other-CoreLib 1.0.0 " + ARROW + " (removed)",
+            "source profile changed: Owner-New (none) " + ARROW + " 1.0.0",
+            "source profile changed: winhttp.dll",
+            "source profile changed: BepInEx/plugins/Some-Mod/SomeMod.dll (removed)",
+            "source profile changed: BepInEx/patchers/Mentalize-SomePatch/SomePatch.dll"]))
+
+    def test_every_file_is_hashed_once_with_eight_at_a_time(self):
+        patch = self.patch_file("Projects", "Patch", "Patch.dll")
+        marker = self.create(sideloads=[profiles.Sideload(patch, DEST, None)])
+        real, hashed = profiles._sha_or_none, []
+        together = threading.Barrier(8, timeout=20)                 # the first 8 files have to be read side by side
+
+        def sha_or_none(path):
+            hashed.append(Path(path))
+            if len(hashed) <= 8:
+                together.wait()
+            return real(path)
+        with mock.patch.object(profiles, "_sha_or_none", sha_or_none):
+            self.assertEqual(self.verify(), (True, []))
+        rels = [*marker["files"]]
+        expected = [self.prof() / rel for rel in rels] + [self.src / rel for rel in rels]
+        expected += [self.bx() / root / "RunPilot" / name for _, root, name in profiles.BUILD_FILES]
+        expected += [self.bx() / DEST / "Patch.dll", patch]
+        self.assertEqual(sorted(hashed), sorted(expected))
+
+    def test_hash_files_gives_the_digest_of_each_path(self):
+        fixtures.put(self.root / "a.bin", b"a")
+        fixtures.put(self.root / "b.bin", b"b")
+        a, b, gone = self.root / "a.bin", self.root / "b.bin", self.root / "gone.bin"
+        self.assertEqual(profiles.hash_files([b, a, gone, a]), {b: sha(b"b"), a: sha(b"a"), gone: None})
+        self.assertEqual(profiles.hash_files([]), {})
+
     def test_verify_needs_a_profile(self):
         with self.assertRaises(profiles.ProfileError):
             self.verify("nothing")
+
+
+class ReadAheadTests(ProfilesTestCase):
+    """read_ahead reads what a cold boot waits for, on the side. It decides nothing and holds nothing up."""
+
+    def setUp(self):
+        super().setUp()
+        self.create()
+        self.hooks = self.bx() / "plugins" / "MMHOOK" / "MMHOOK_RoR2.dll"
+        fixtures.put(self.hooks, b"MZ generated hooks")
+        for i in range(12):                                         # more files than threads
+            fixtures.put(self.P.managed_dir / ("Lib%d.dll" % i), b"MZ managed")
+        fixtures.put(self.P.managed_dir / "notes.txt", b"not a DLL")
+
+    def test_it_reads_the_games_dlls_and_the_generated_hooks(self):
+        wanted = {self.hooks} | set(self.P.managed_dir.glob("*.dll"))
+        read, all_read = [], threading.Event()
+
+        def read_through(path, stop):
+            read.append(path)
+            if len(read) == len(wanted):
+                all_read.set()
+        with mock.patch.object(profiles, "_read_through", read_through), profiles.read_ahead(self.P, "scepter"):
+            self.assertTrue(all_read.wait(20), read)
+        self.assertEqual(len(read), len(wanted))
+        self.assertEqual(set(read), wanted)
+        with mock.patch.object(profiles, "_read_through", read_through), profiles.read_ahead(self.P, None):
+            pass
+        self.assertEqual(len(read), len(wanted), "no profile, no boot: nothing to read")
+
+    def test_the_check_never_waits_for_it(self):
+        with mock.patch.object(profiles, "_read_through", lambda path, stop: stop.wait(60)):   # every thread is stuck
+            before = time.monotonic()
+            with profiles.read_ahead(self.P, "scepter"):
+                self.assertEqual(self.verify(), (True, []))
+            self.assertLess(time.monotonic() - before, 30)
+
+    def test_leaving_ends_the_reads_and_closes_the_files(self):
+        test, files, reading = self, [], threading.Event()
+
+        class Endless:
+            def __init__(self, path, *args, **kw):
+                self.path, self.closed, self.end = path, False, time.monotonic() + 30
+                files.append(self)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.closed = True
+
+            def read(self, n):
+                reading.set()
+                test.assertLess(time.monotonic(), self.end)
+                return b"x"
+        with mock.patch.object(profiles, "open", Endless, create=True):
+            before = time.monotonic()
+            with profiles.read_ahead(self.P, "scepter"):
+                self.assertTrue(reading.wait(20))
+            self.assertLess(time.monotonic() - before, 25)
+        self.assertEqual([f.path for f in files if not f.closed], [])
+        self.assertLess(len(files), 13, "the files still waiting for a thread are left alone")
+
+    def test_the_real_files_are_free_again(self):
+        with profiles.read_ahead(self.P, "scepter"):
+            pass
+        os.rename(self.hooks, self.hooks.with_name("moved.dll"))    # refused while anything has the file open
+
+    def test_its_errors_are_ignored(self):
+        def refused(*args, **kw):
+            raise PermissionError(13, "Permission denied")
+        with mock.patch.object(profiles, "open", refused, create=True), profiles.read_ahead(self.P, "scepter"):
+            pass
+        for broken in (RuntimeError("can't start new thread"), OSError("no such folder")):
+            with mock.patch.object(profiles, "_boot_files", mock.Mock(side_effect=broken)), \
+                    profiles.read_ahead(self.P, "scepter"):
+                self.assertEqual(self.verify(), (True, []))
+        with mock.patch.object(profiles, "_read_through", mock.Mock(side_effect=ValueError("broken"))), \
+                profiles.read_ahead(self.P, "scepter"):
+            pass
+        with self.assertRaisesRegex(KeyError, "from inside"), profiles.read_ahead(self.P, "scepter"):
+            raise KeyError("from inside")                          # what it wraps still fails as itself
 
 
 class LabConfigTests(ProfilesTestCase):

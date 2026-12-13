@@ -23,6 +23,8 @@ MAX_LOGS = 40
 KEY_EVENT_PREFIXES = ("harness.", "run.", "stage.", "character.death", "projectile.", "state.")
 ROUND = "RunPilot bot round (isolated profile)"
 EVIDENCE_CHARS = 400            # how much of one evidence line a report shows
+SETTINGS_CHARS = 1000           # and of the list of settings
+SETTING_CHARS = 60              # and of one name or value in it
 EVIDENCE = {"minimal": "Isolated: minimal lab profile", "mirror": "Seen: mirror of the full profile"}
 
 CSS = """
@@ -135,6 +137,38 @@ def shared(rs):
         return ""
     return "%s. A run in a game of its own (--fresh) is the final proof." % "; ".join(
         "%s %d in its game: %s" % ("run" if i else "Run", nth, name) for i, (nth, name) in enumerate(later))
+
+
+def settings(rs, clean, room=SETTINGS_CHARS):
+    """"2 settings differ from this build's defaults: [Horn] Mode = Free (default Hold), ..." for what was
+    side-loaded, or "" when none does. Variants that had different ones are told apart. clean redacts, and what it
+    returns is cut, never the other way round."""
+    groups = {}
+    for v in rs.get("variants") or []:
+        if v.get("settings"):
+            groups.setdefault(json.dumps(v["settings"]), []).append(v["variant"])
+    said = []
+    for found, names in groups.items():
+        text = _differing(json.loads(found), clean, room // len(groups))
+        said.append(text if len(groups) == 1 else "%s: %s" % (clean(", ".join(names)), text))
+    return "; ".join(said)
+
+
+def _differing(found, clean, room):
+    def short(value):
+        value = clean(value) or "empty"
+        return value if len(value) <= SETTING_CHARS else value[:SETTING_CHARS] + "..."
+    shown = []
+    for s in found:
+        item = "%s = %s (default %s)" % (short(s["key"]), short(s["saved"]), short(s["default"]))
+        room -= len(item)
+        if shown and room < 0:
+            shown.append("and %d more" % (len(found) - len(shown)))
+            break
+        shown.append(item)
+    what = "1 setting differs from this build's default" if len(found) == 1 \
+        else "%d settings differ from this build's defaults" % len(found)
+    return "%s: %s" % (what, ", ".join(shown))
 
 
 def frame_file(paths, run_id, record):
@@ -253,6 +287,7 @@ def _markdown(rs, ctx):
     out = ["# RunPilot: %s" % r(rs.get("scenario")), "", r(sentence), "",
            "%s. Evidence level: %s. Ran %s.%s" % (ROUND, evidence_level(rs), day(rs.get("created")),
                                                   " " + r(shared(rs)) if shared(rs) else ""), ""]
+    out += _settings_note(rs, r)
     names = _row_names(rs, variants)
     if names:
         out += ["| Check | Expectation | " + " | ".join(r(v) for v in variants) + " |",
@@ -272,6 +307,19 @@ def _markdown(rs, ctx):
         for what, plugin, n in guard_blocks(v):
             out.append("  - blocked %s from %s (%d)" % (r(what), r(plugin), n))
     return "\n".join(out) + "\n"
+
+
+def _settings_note(rs, clean):
+    """The line on the settings of what was side-loaded, and the empty one after it. A set that side-loaded nothing,
+    or is from before they were on record, has none."""
+    variants = [v for v in rs.get("variants") or [] if "settings" in v]
+    said = list(filter(None, [settings(rs, clean)]))
+    unread = dict.fromkeys(to.rsplit("/", 1)[-1] for v in variants for to in v["settings_unread"])
+    if unread:
+        said.append("Settings not on record: %s" % clean(", ".join(unread)))
+    elif not said and any(v["build"]["sideloads"] for v in variants):
+        said.append("No setting of what was side-loaded differs from this build's defaults")
+    return [". ".join(said) + ".", ""] if said else []
 
 
 def _cut(s):

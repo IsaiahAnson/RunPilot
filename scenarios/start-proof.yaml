@@ -51,7 +51,7 @@ checks:
     - single_player: {}
     - pc_untouched: {}
     - log: {contains: "Loaded scene intro", max: 0}
-    - log: {text: "Loaded scene title loadSceneMode=Single", min: 1, max: 1}
+    - log: {text: "Loaded scene title loadSceneMode=Single", max: 1}     # none in a later run of the same game
     - event: {kind: harness.startup_unfinished, max: 0}
     - state: {path: manifest.ready, op: eq, value: true}
     - event: {kind: state.entered, match: {state: FirePistol2}, after: pressed-first, within_s: 1, min: 1}

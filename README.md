@@ -49,7 +49,7 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 
 1. `rp doctor <profile>`: every pre-flight check, launching nothing. Carry on when it ends `ready to launch`.
 2. `rp profile create <name> --kind minimal --source Default --packages <Package-Folder> --sideload "<dll>|<folder under BepInEx>|<md5>"`: a lab profile with one mod set.
-3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. `run` takes several files, `--times <n>` to repeat them, and `--variant` and `--phase` to play part of one (below).
+3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. `run` takes several files, `--times <n>` to repeat them, and `--variant` and `--phase` to play part of one (below). Before the first launch it makes the lab ready for the file (below).
 4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
 5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
 
@@ -67,6 +67,20 @@ A `screen` check hands a captured frame to a person: its row says LOOK and names
 - The pictures are compared at 640x360, and a pixel has changed when its red, green or blue differs by more than 24. The row's evidence names the share and both files.
 - A picture that is missing, black, unreadable or still under the game's fade is `no data`, never a pass, and so is a comparison without Pillow.
 - A reference is a captured frame that a person looked at and copied out of its run folder. Its path starts with `%USERPROFILE%` (in quotes) or is relative to the scenario file. It has to lie outside every git tree, because a picture of the game stays out of a repo. `rp scenario check` refuses one that doesn't, and says when the picture isn't there yet.
+
+Before its first launch, `rp scenario run` makes the lab ready for the file:
+
+- It builds the profile when there is none, and builds it again when its kind, source, packages or sideloads differ from what the file asks for. An empty `packages` list isn't compared.
+- It puts this checkout's RunPilot build in.
+- It runs the member check when that isn't on record for this game build.
+
+Each thing it does is one line on screen and one entry in the set's `prepared`. It refuses while a run is live, and between two variants only their toggles change. A file that the lab can't be made ready for isn't played; the others are. With `--as-is` it changes nothing: when something differs the file isn't played, and a line says what differs and names the command for it. Use that for a series of rounds that must all test one build.
+
+Each variant's `build` in `results.json` says which files ran: the hashes of RunPilot's own files and of every sideload, read from the profile's marker once the game was up. The md5 in the drafts comes from there, not from the scenario file. Two variants with different builds are not comparable.
+
+A variant's `settings` lists the settings of the sideloaded plugins whose saved value isn't the build's default, as that boot wrote them; the report and the drafts name them. A lab profile gets its config files from the source profile, so a scenario plays the settings saved there, not what a new player gets. `settings_unread` names the DLLs this can't cover, such as a patcher, which has no plugin GUID.
+
+A sideload in a scenario file has `from` (the DLL), `to` (a folder under the profile's `BepInEx`) and `md5`, which pins the build. Leave `md5` out, or write `auto`, to test the file as it is when the run starts.
 
 `rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
 

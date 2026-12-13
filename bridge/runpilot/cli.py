@@ -10,7 +10,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from . import (baseline, checks, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact,
+from . import (baseline, checks, client, config, drafts, issuewatch, jsonio, lab, launcher, profiles, ready, redact,
                report, ring, rounds, scenario)
 
 PROG = "rp"
@@ -135,7 +135,7 @@ def _parser(messages=None):
     s.add_argument("run")
     s.add_argument("--yes", action="store_true")
     s = sub.add_parser("scenario", help="scenario check <file...> | scenario run <file...> [--times N] "
-                                        "[--variant NAME] [--phase NAME] [--fresh]")
+                                        "[--variant NAME] [--phase NAME] [--fresh] [--as-is]")
     s.add_argument("action", choices=["check", "run"])
     s.add_argument("file", nargs="+")
     s.add_argument("--variant", action="append", help="run only this variant (repeatable)")
@@ -143,6 +143,9 @@ def _parser(messages=None):
     s.add_argument("--times", type=_count, default=1, help="play it this often, one result set each")
     s.add_argument("--fresh", action="store_true", help="give every run its own launch; otherwise runs that need the "
                                                         "same game share one")
+    s.add_argument("--as-is", action="store_true",
+                   help="change nothing before the first launch: stop and say what differs when the lab profile isn't "
+                        "what the file asks for, holds another RunPilot build, or the member check is due")
 
     sub.add_parser("issues", help="issues: what the rounds on file say about the open issues that show only now and then")
     s = sub.add_parser("report", help="report <set> [--ring] [--keep] [--title T] [--note N]: write the report and drafts")
@@ -249,29 +252,13 @@ def hopoo_views(paths):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _members(paths, out):
-    out.say("running the member check against this game build")
-    script = paths.repo_root / "tools" / "run_tests.ps1"
-    try:
-        said = procs.run_ps("& %s -Only members\nexit $LASTEXITCODE" % procs.ps_quote(str(script)), timeout=1800)
-    except procs.ProcError as e:
-        for line in str(e).strip().splitlines()[-5:]:
-            out.say(line)
-        out.say("the member check failed")
-        return False
-    for line in said.splitlines():
-        if line.startswith("NOTE "):
-            out.say("the game changed something RunPilot starts faster with: %s. Launches still work, more slowly" % line[5:])
-    build = launcher.app_state(paths)["buildid"]
-    launcher.record_members_checked(paths, build)
-    out.say("members ok for build %s" % build)
-    return True
-
-
 def cmd_doctor(ns, out, stdin):
     paths = config.load()
-    if ns.members and not _members(paths, out):
-        return 1
+    if ns.members:
+        build = ready.check_members(paths, out.say)
+        if build is None:
+            return 1
+        out.say("members ok for build %s" % build)
     views = hopoo_views(paths)
     if views is not None and views["inside"] != views["outside"]:
         out.say("warning: this app's view of the Hopoo registry key is a stale copy; RunPilot reads the real key "
@@ -503,7 +490,9 @@ def cmd_scenario(ns, out, stdin):
             named = [p for p in job.phases if p not in job.brought]
             out.say("playing %s, and %s, which %s on" % (", ".join(named), ", ".join(job.brought),
                                                          "it stands" if len(named) == 1 else "they stand"))
-    sets, over = rounds.play(paths, jobs, fresh=ns.fresh, say=out.progress)
+    sets, over = rounds.play(paths, jobs, fresh=ns.fresh, say=out.progress, prepare=not ns.as_is)
+    for line in dict.fromkeys("%s wasn't played: %s" % (job.sc.name, job.refused) for job in jobs if job.refused):
+        out.say(line)
     words = [_word(job) for job in jobs if job.rs is not None]
     if len(jobs) > 1:
         out.say("%d result sets: %s" % (len(sets), ", ".join("%d %s" % (words.count(w), w)

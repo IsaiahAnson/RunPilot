@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, jsonio, lab, launcher, procs, watch
+from runpilot import baseline, jsonio, lab, launcher, procs, profiles, watch
 from tests import fixtures
 from tests.fake_game import GameError
 from tests.fake_host import (BUILD_ID, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline, mark_members_ok,
@@ -403,6 +403,24 @@ class PreflightTests(HostTestCase):
         self.profile_problems = ["file changed: BepInEx/plugins/X.dll"]
         self.assertIn("file changed: BepInEx/plugins/X.dll", launcher.preflight(self.P, "smoke"))
 
+    def test_preflight_reads_ahead_for_the_boot_while_it_checks(self):
+        order = []
+
+        @contextlib.contextmanager
+        def read_ahead(paths, name):
+            order.append("read ahead for %s" % name)
+            yield
+            order.append("stopped")
+
+        def steam_running():
+            order.append("checks")
+            return True
+        self._patch(profiles, "read_ahead", read_ahead)
+        self._patch(self.fake, "steam_running", steam_running)
+        self.profile_problems = ["file changed: BepInEx/plugins/X.dll"]
+        self.assertEqual(launcher.preflight(self.P, "smoke"), self.profile_problems)
+        self.assertEqual(order, ["read ahead for smoke", "checks", "stopped"])
+
     def test_preflight_refuses_contaminated_for_l1(self):
         fixtures.put(profile_dir(self.P) / "runpilot.profile.json",
                      b'{"name": "smoke", "kind": "mirror", "contaminated": ["ProperSave"]}')
@@ -502,6 +520,55 @@ class AttachStopTests(HostTestCase):
         self.assertIsNone(lab.lock_info(self.P))
         # the watcher reads this to tell a game rp stop is ending from a crash (M2 review)
         self.assertEqual(jsonio.read(handle.run_dir / "stopping.json"), {"by": "rp stop"})
+
+    def let_go_after(self, seconds):
+        """The watcher lets go of the lab this long after it wrote stop.json (None: never). Live it takes about
+        50 ms; the fake one does both in one step."""
+        real = watch.Run._release
+
+        def release(run):
+            run.done = True                                        # collected: there is nothing left to do but let go
+            if seconds is None:
+                return
+            due = self.clock.monotonic() + seconds
+
+            def let_go():
+                if self.clock.monotonic() >= due:
+                    self.clock.remove(let_go)
+                    real(run)
+            self.clock.add(let_go)
+        self._patch(watch.Run, "_release", release)
+
+    def test_stop_waits_until_the_watcher_has_let_go_of_the_lab(self):
+        """stop.json is there a moment before the lock is gone, and a launch in that moment was refused."""
+        self.let_go_after(2.0)
+        handle = self.launch()
+        result = launcher.stop(self.P, handle)
+        self.assertEqual(result["exit"], {"reason": "quit-requested", "code": 0})
+        self.assertIsNone(lab.lock_info(self.P), "the next launch would be refused")
+        self.assertEqual(launcher.preflight(self.P, "smoke"), [])
+
+    def test_stop_gives_up_on_a_lock_that_stays(self):
+        self.let_go_after(None)
+        handle = self.launch()
+        self.addCleanup(lambda: self.watchers[0].lock.release())
+        before = self.clock.monotonic()
+        result = launcher.stop(self.P, handle)
+        waited = self.clock.monotonic() - before
+        self.assertEqual(result["exit"], {"reason": "quit-requested", "code": 0})
+        self.assertIs(lab.lock_info(self.P)["alive"], True)
+        self.assertGreaterEqual(waited, launcher.UNLOCK_WAIT_S)
+        self.assertLess(waited, launcher.UNLOCK_WAIT_S + 5)
+
+    def test_stop_does_not_wait_for_a_watcher_that_keeps_the_lab_on_purpose(self):
+        """After a failure the watcher holds the lab until Steam has settled: 5 minutes, not a moment."""
+        handle = self.launch()
+        self.watchers[0].failure = "the game ended without an exit record (a crash or a kill)"
+        before = self.clock.monotonic()
+        result = launcher.stop(self.P, handle)
+        self.assertIn("crash", result["failure"])
+        self.assertIs(lab.lock_info(self.P)["alive"], True)
+        self.assertLess(self.clock.monotonic() - before, 5)
 
     def test_a_game_that_closes_slowly_is_waited_for(self):
         """Issue 73: on a busy PC the process lived two minutes past its exit record. Only the watcher, which waits
