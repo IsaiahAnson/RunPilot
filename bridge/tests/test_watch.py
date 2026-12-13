@@ -452,6 +452,15 @@ class RunTests(HostTestCase):
         self.assertEqual(self.fake.terminated, [])
         self.assertTrue(self.fake.table[handle.pid].alive)
 
+    def test_the_longer_wait_begins_again_after_hookgen(self):
+        """A new profile's first boot on a busy PC: HookGenerator is done, and BepInEx patches on for a minute."""
+        self.script.log_text = self.PATCHING + "[Info] Starting HookGenerator\r\n"
+        self.script.log_later = (100, self.PATCHING + self.HOOKGEN_DONE)
+        self.script.guard_at, self.script.hello_at = 160, 165
+        handle = self.launch()
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue(self.fake.table[handle.pid].alive)
+
     def test_the_longer_wait_ends_at_its_own_limit(self):
         self.script.log_text = self.PATCHING
         self.script.guard_at = self.script.hello_at = None
