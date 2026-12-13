@@ -3,6 +3,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net6.0</TargetFramework>
+    <RollForward>Major</RollForward>
     <AssemblyName>RunPilot.Core.Tests</AssemblyName>
     <RootNamespace>RunPilot.Core.Tests</RootNamespace>
     <!-- The mod manager's copies of RoR2BepInExPack, a folder for each version (read only). -->

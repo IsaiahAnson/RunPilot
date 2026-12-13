@@ -248,12 +248,14 @@ The `autopilot` tool starts a job that plays by itself: it fights what it can se
 
 See `docs/superpowers/specs/2026-12-08-runpilot-design.md` for the design. `docs/PROTOCOL.md` is the game API, and `docs/gotchas.md` is the running list of things that went wrong and their fixes.
 
-## Pull request review
+## GitHub workflows
 
-Each pull request gets one automatic review from Claude when it is opened, reopened or marked ready (`.github/workflows/claude-review.yml`). Drafts are skipped, and later pushes to the same pull request don't start another review. A pull request that changes the workflow file itself is skipped too.
+- `.github/workflows/tests.yml` (`Tests`): runs `tools/run_tests.ps1 -Only bridge` on `windows-latest` for every pull request, push to `main` and manual run; writes nothing and needs no game install or API key.
+- `.github/workflows/claude-review.yml` (`Claude review`): posts one automatic review comment checking the diff against `CLAUDE.md` and for bugs when a non-draft pull request is opened, reopened or marked ready (drafts are skipped, and later pushes don't start another review).
+- `.github/workflows/claude.yml` (`Claude on request`): answers `@claude` mentions in comments or reviews from someone with write access (on their own or Claude's issues and non-fork pull requests); comments and can push fixes to the pull request's own branch (or a new branch for an issue), never to `main`, and can't run builds or tests.
+- `.github/workflows/claude-ci-fix.yml` (`Claude fixes failed checks`): runs when a `CI`, `Tests` or `Build` workflow fails on a non-fork pull request (at most one try per push by a person); comments on the pull request and pushes a fix to its branch when the pull request caused the failure and the fix is clear.
+- `.github/workflows/claude-conflict-fix.yml` (`Claude fixes merge conflicts`): checks open non-draft pull requests after each push to `main` (up to 3 per push, no Claude run when none conflict) and runs by hand for one pull request number; merges `main` into a conflicting pull request's branch and comments when clear, or aborts and comments on a judgment call.
+- `.github/workflows/claude-issue-review.yml` (`Claude issue review`): runs when someone with write access opens an issue, weekly on Mondays at 14:00 UTC for open issues with new activity and by hand (skips `roadmap` issues and the repo-audit issue); posts a review comment as `github-actions[bot]` and changes no code, labels or issues.
+- `.github/workflows/claude-audit.yml` (`Claude repo audit`): runs weekly on Mondays at 13:00 UTC and by hand; reads `main` and opens or comments on the single repo-audit issue without changing code, branches or labels.
 
-The review checks the change against the rules in `CLAUDE.md`, then looks for bugs.
-
-For another look, or a fix, write a comment on the pull request or issue that mentions `@claude`, for example `@claude review this again` or `@claude fix this` (`.github/workflows/claude.yml`). Each mention is one paid run. A fix is pushed to the pull request's own branch, never to `main`. Claude answers only on issues and pull requests opened by someone with access to the repo, and it can't run builds or tests.
-
-Both need the Claude GitHub App on the repo and an Actions secret named `ANTHROPIC_API_KEY`.
+Each Claude workflow run is paid from the `ANTHROPIC_API_KEY` Actions secret. All of them except `claude-issue-review.yml` also need the Claude GitHub App installed on the repo.

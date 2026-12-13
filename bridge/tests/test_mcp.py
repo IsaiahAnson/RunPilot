@@ -52,6 +52,9 @@ class McpTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="rp-mcp-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        env = fixtures.world_env(self.tmp)
+        Path(env["TEMP"]).mkdir(parents=True, exist_ok=True)
+        self.enterContext(mock.patch.dict(os.environ, env))
         self.P = fixtures.make_world(self.tmp)
         self.limits = fake_game.patient(self)
         self.game = fake_game.FakeGame(TOKEN)
