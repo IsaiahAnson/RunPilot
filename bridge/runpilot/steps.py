@@ -30,7 +30,7 @@ UNTIL_CONDITIONS = ("alive", "ready", "riding", "grounded", "still", "vulnerable
                     "no_buff", "hp_below", "hp_above", "near")
 UNTIL_OTHERS = ("who", "any", "for_s", "timeout_s", "optional")
 UNTIL_TIMEOUT_S = 30       # a condition's timeout_s when it gives none (UntilSpec.DefaultTimeoutS)
-AUTOPILOT_KEYS = ("until", "loot", "speed", "timeout_s")      # autopilot.start's args (a test compares them) and the job's deadline
+AUTOPILOT_KEYS = ("until", "loot", "speed", "timeout_s")    # autopilot.start's args, and the job's deadline
 AUTOPILOT_LOOT = ("full", "near", "none")
 AUTOPILOT_SPEED = (1, 3)
 AUTOPILOT_UNTIL = ("seconds", "stage", "event", "match")

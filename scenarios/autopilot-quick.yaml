@@ -7,8 +7,8 @@ profile:
   packages: []
 run: {survivor: CommandoBody, seed: 7, stage: golemplains, pod: false, difficulty: Easy, level: L0}
 phases:
-  # Both stages in a third of the time, for a test that needs a played run but not the charge or the loot. It takes
-  # shortcuts, so it isn't a round for the issue watch: autopilot-stage2 is.
+  # Both stages with every shortcut on, for a test that needs a played run but not the whole charge or the loot. The
+  # issue watch leaves such a round out; autopilot-stage2 is the one it counts.
   clear-two-stages:
     - wait: {seconds: 2}
     - mark: start
