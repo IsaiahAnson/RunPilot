@@ -1,0 +1,177 @@
+name: wildborn-chaos
+issue: IsaiahAnson/Wildborn#147
+# Round 59: with Artifact of Chaos on, the beast and the player never hurt each other: in a fight, when its pounce lands on
+# the player, from the saddle (the crash of Wildborn#108), and when the Plunge lands on the beast. No god mode: it would
+# hide a hit that got through. Knurls keep both alive instead. Last, the beast refuses the Solus Extractor's Extract.
+profile:
+  name: wildborn59
+  kind: minimal
+  source: ItemConcepts Test
+  packages: [RiskofThunder-R2API_Core, RiskofThunder-R2API_ContentManagement, RiskofThunder-R2API_Language,
+             RiskofThunder-R2API_Networking, RiskofThunder-R2API_Prefab, RiskofThunder-RoR2BepInExPack,
+             IHarbHD-DebugToolkit]
+  sideload:
+    - from: "%USERPROFILE%/Projects/wildborn-worktrees/round-59-merge/mod/WildbornSpike/bin/Release/WildbornSpike.dll"
+      to: plugins/Mentalize-WildbornSpike
+      md5: e8d60e4fa3ed32e36b208cf46374a67c
+    - from: "%USERPROFILE%/Projects/GameGuards/bin/Release/netstandard2.1/GameGuards.dll"
+      to: patchers/Mentalize-GameGuards
+      md5: fa1f099b908e3cf62ea85f20b573f1f0
+    # The artwork: the Chief (him) and the Brute (the beast). Without these files both play as stand-ins.
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/WildbornLooks.dll"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 7355f38095d763138f1769eb6d732f17
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 73afd99beea0bf86b81cb717b91310d0
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: d7e365dd2849e9cb50f4286820fb0e38
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 6c6c6be1840b82aa94b257970dc497e4
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 09bdb3e395a746dc4decc2d84aec53b1
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: a9346a9950f864326b53a6168ac608f6
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 63cc4e9d9061274df658d7c8b3bfce84
+run: {survivor: WildbornBody, seed: 4242, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: "off", artifacts: [FriendlyFire]}
+console_allow: [wildborn_clear, wildborn_refresh, wildborn_steal, wildborn_wound]
+phases:
+  setup:
+    - call: {command: director.set, args: {combat: "off"}}
+    - give: {item: Knurl, count: 60}
+    - wait: {seconds: 5}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - wait: {seconds: 3}
+    - capture: {name: artwork, hud: true}
+  fight-side-by-side:   # one look per wave: the beast can kill a whole wave before a second one
+    - mark: fight-side-by-side
+    - spawn: {master: LemurianMaster, count: 4, distance: 7, spread: 3}
+    - spawn: {master: BeetleGuardMaster, count: 1, distance: 6}
+    - act: [{wait: {s: 0.5}}, {look: {target: enemy, track: true}}, {hold: primary, for_s: 6}, {tap: secondary}, {wait: {s: 1}}]
+    - spawn: {master: LemurianMaster, count: 4, distance: 7, spread: 3}
+    - spawn: {master: BeetleGuardMaster, count: 1, distance: 6}
+    - act: [{wait: {s: 0.5}}, {look: {target: enemy, track: true}}, {hold: primary, for_s: 6}, {tap: secondary}, {wait: {s: 1}}]
+    - spawn: {master: LemurianMaster, count: 4, distance: 7, spread: 3}
+    - spawn: {master: BeetleGuardMaster, count: 1, distance: 6}
+    - act: [{wait: {s: 0.5}}, {look: {target: enemy, track: true}}, {hold: primary, for_s: 6}, {tap: secondary}, {wait: {s: 1}}]
+    - spawn: {master: LemurianMaster, count: 4, distance: 7, spread: 3}
+    - spawn: {master: BeetleGuardMaster, count: 1, distance: 6}
+    - act: [{wait: {s: 0.5}}, {look: {target: enemy, track: true}}, {hold: primary, for_s: 6}, {tap: secondary}, {wait: {s: 1}}]
+  pounce-onto-the-player:
+    - mark: pounce-onto-the-player
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - spawn: {master: GolemMaster, count: 1, distance: 4.5, braindead: true}
+    - act: [{wait: {s: 1}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 4}}]
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - spawn: {master: GolemMaster, count: 1, distance: 4.5, braindead: true}
+    - act: [{wait: {s: 1}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 4}}]
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - spawn: {master: GolemMaster, count: 1, distance: 4.5, braindead: true}
+    - act: [{wait: {s: 1}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 4}}]
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - spawn: {master: GolemMaster, count: 1, distance: 4.5, braindead: true}
+    - act: [{wait: {s: 1}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 4}}]
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - spawn: {master: GolemMaster, count: 1, distance: 4.5, braindead: true}
+    - act: [{wait: {s: 1}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 4}}]
+  ride-and-fight:   # no track from the saddle: an enemy right beside it swings the aim round (docs/gotchas.md)
+    - mark: ride-and-fight
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.5}}, {tap: special}, {wait_for: {riding: true, for_s: 0.3, timeout_s: 5}}]
+    - spawn: {master: LemurianMaster, count: 4, distance: 8, spread: 4}
+    - spawn: {master: BeetleGuardMaster, count: 2, distance: 8, spread: 3}
+    - act: [{wait: {s: 0.5}}, {look: {target: enemy}}, {hold: primary, for_s: 4}, {tap: jump}, {wait: {s: 1}}, {tap: utility}, {wait: {s: 1.5}}]
+    - spawn: {master: LemurianMaster, count: 4, distance: 8, spread: 4}
+    - act: [{wait: {s: 0.5}}, {look: {target: enemy}}, {hold: primary, for_s: 4}, {tap: special}, {wait: {s: 1.5}}]
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.5}}, {tap: special}, {wait_for: {riding: true, for_s: 0.3, timeout_s: 5}}]
+    - spawn: {master: LemurianMaster, count: 4, distance: 8, spread: 4}
+    - spawn: {master: BeetleGuardMaster, count: 2, distance: 8, spread: 3}
+    - act: [{wait: {s: 0.5}}, {look: {target: enemy}}, {hold: primary, for_s: 4}, {tap: jump}, {wait: {s: 1}}, {tap: utility}, {wait: {s: 1.5}}]
+    - spawn: {master: LemurianMaster, count: 4, distance: 8, spread: 4}
+    - act: [{wait: {s: 0.5}}, {look: {target: enemy}}, {hold: primary, for_s: 4}, {tap: special}, {wait: {s: 1.5}}]
+  plunge-onto-the-beast:   # on and off the saddle puts the beast next to the player
+    - mark: plunge-onto-the-beast
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - act: [{wait: {s: 1}}, {tap: special}, {wait: {s: 2.5}}, {tap: special}, {wait: {s: 0.4}}]
+    - teleport: {pos: [63.3, -117, 115.2]}
+    - act: [{hold: primary, for_s: 2.5}, {wait: {s: 1}}]
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - act: [{wait: {s: 1}}, {tap: special}, {wait: {s: 2.5}}, {tap: special}, {wait: {s: 0.4}}]
+    - teleport: {pos: [63.3, -117, 115.2]}
+    - act: [{hold: primary, for_s: 2.5}, {wait: {s: 1}}]
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - act: [{wait: {s: 1}}, {tap: special}, {wait: {s: 2.5}}, {tap: special}, {wait: {s: 0.4}}]
+    - teleport: {pos: [63.3, -117, 115.2]}
+    - act: [{hold: primary, for_s: 2.5}, {wait: {s: 1}}]
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - act: [{wait: {s: 1}}, {tap: special}, {wait: {s: 2.5}}, {tap: special}, {wait: {s: 0.4}}]
+    - teleport: {pos: [63.3, -117, 115.2]}
+    - act: [{hold: primary, for_s: 2.5}, {wait: {s: 1}}]
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - act: [{wait: {s: 1}}, {tap: special}, {wait: {s: 2.5}}, {tap: special}, {wait: {s: 0.4}}]
+    - teleport: {pos: [63.3, -117, 115.2]}
+    - act: [{hold: primary, for_s: 2.5}, {wait: {s: 1}}]
+  solus-extractor:
+    - mark: solus-extractor
+    - console: wildborn_clear
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - spawn: {master: ExtractorUnitMaster, count: 1, distance: 10, braindead: true}
+    - wait: {seconds: 2}
+    - console: wildborn_wound 0.2
+    - act: [{look: {target: enemy, track: true}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 7}}]
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - spawn: {master: ExtractorUnitMaster, count: 1, distance: 10, braindead: true}
+    - wait: {seconds: 2}
+    - console: wildborn_wound 0.2
+    - act: [{look: {target: enemy, track: true}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 7}}]
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_refresh
+    - spawn: {master: ExtractorUnitMaster, count: 1, distance: 10, braindead: true}
+    - wait: {seconds: 2}
+    - console: wildborn_wound 0.2
+    - act: [{look: {target: enemy, track: true}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 7}}]
+    - console: wildborn_steal ExtractorUnitBody 0
+    - wait: {seconds: 2}
+    - capture: {name: refused, hud: true}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - plugin_loaded: {guid: com.Mentalize.WildbornSpike}
+    - plugin_loaded: {guid: com.Mentalize.WildbornLooks}
+    - log: {source: WildbornLooks, contains: "chief on WildbornBody", min: 1}
+    - log: {source: WildbornLooks, contains: "brute on WildbornSpikeCompanionBody", min: 1}
+    - log: {contains_any: ["WildbornSpike."], level: error, max: 0}
+    - log: {source: WildbornSpike, contains: "Blocked a same-team hit", min: 1}
+    - log: {source: WildbornSpike, contains: "Trace: BepInEx", min: 1}   # Wildborn#148: no home folder in the log
+    - log: {source: WildbornSpike, contains: ':\Users\', max: 0}
