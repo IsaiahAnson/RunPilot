@@ -308,7 +308,9 @@ namespace RunPilot
         // ---- pins -------------------------------------------------------------------------------------------
 
         static string resolution;
-        static MethodInfo splashFinish;
+        static MethodInfo splashFinish, introFinish;
+        static readonly IntroEnd introEnd = new IntroEnd();
+        static object intro;
 
         static string Pins()
         {
@@ -324,6 +326,8 @@ namespace RunPilot
             splashFinish = (MethodInfo)Bind.Method(PluginRows.SplashFinish);
             harmony.Patch(Bind.Method(PluginRows.SplashStart), prefix: First(nameof(SkipSplash)));
             Bind.Property(PluginRows.IntroShouldSkip).SetValue(null, true);
+            introFinish = (MethodInfo)Bind.Method(PluginRows.IntroFinish);
+            harmony.Patch(Bind.Method(PluginRows.IntroStart), postfix: new HarmonyMethod(typeof(Layers), nameof(IntroStarted)));
 
             var pins = RunPilotState.Pins;
             lock (pins)
@@ -359,6 +363,18 @@ namespace RunPilot
         {
             splashFinish.Invoke(__instance, null);
             return false;
+        }
+
+        static void IntroStarted(object __instance) { intro = __instance; }
+
+        /// <summary>The game loads the intro's scene whatever shouldSkip says, and the cutscene acts only on a change
+        /// to shouldSkip after it has started, so setting it at arming never ends it. Called every frame by the pump:
+        /// ends the cutscene through its own Finish, which goes to the title.</summary>
+        internal static void EndIntro()
+        {
+            if (intro == null || !introEnd.Frame(Readiness.Alive(intro), GameReads.LoadFinished())) return;
+            introFinish.Invoke(intro, null);
+            intro = null;
         }
 
         // ---- prefs_block ------------------------------------------------------------------------------------
