@@ -431,6 +431,9 @@ class AttachStopTests(HostTestCase):
         self.handles.append(again)
         self.assertIsNotNone(again.keeper.lease_id)
         self.assertEqual(again.pid, handle.pid)
+        with mock.patch.object(launcher, "LEASE_WAIT_S", 0), self.assertRaises(launcher.LaunchError) as cm:
+            launcher.attach(self.P, handle.run_id)
+        self.assertIn("couldn't take run %s's lease" % handle.run_id, str(cm.exception), "somebody else drives it")
         newest = launcher.attach(self.P, lease=False)
         self.assertEqual((newest.run_id, newest.keeper), (handle.run_id, None))
 

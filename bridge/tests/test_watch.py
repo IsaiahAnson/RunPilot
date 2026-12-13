@@ -561,8 +561,9 @@ class ReviewFixTests(HostTestCase):
     def test_held_run_survives_watcher_errors(self):            # review #3
         handle = self.hold()
         game = self.fake.table[handle.pid]
-        with mock.patch.object(real_procs, "listener_pid", side_effect=real_procs.ProcError("access denied")):
+        with mock.patch.object(self.fake, "listener_pid", side_effect=real_procs.ProcError("access denied")):
             self.clock.advance(5)                                 # a renew hits a Win32 error
+        self.assertIn("renew_skipped", self.kinds(handle.run_dir))
         tmm = self.P.tmm_profiles / "Default" / "BepInEx" / "core" / "BepInEx.Preloader.dll"
         self.add_game(4321, ["--doorstop-enable", "true", "--doorstop-target", str(tmm)])
         self.clock.advance(2)                                     # his own game starts during the hold
@@ -589,6 +590,21 @@ class ReviewFixTests(HostTestCase):
         self.assertEqual(held, dict(before, leaseId=live["id"]), "rp stop --yes quits with the lease in held.json")
         result = launcher.stop(self.P, launcher.attach(self.P, handle.run_id, lease=False), yes=True)
         self.assertEqual((result["exit"]["reason"], self.fake.terminated), ("quit-requested", []))
+
+    def test_a_hold_says_once_why_it_could_not_renew(self):
+        """And again when the trouble comes back. In between the lease lived on, and there was nothing to say."""
+        handle = self.hold()
+        for why, answer in (("access denied", {"side_effect": real_procs.ProcError("access denied")}),
+                            ("the API listener isn't the game's", {"return_value": None}),
+                            ("the API listener isn't the game's", {"return_value": handle.pid + 1})):
+            seen, asked = len(self.watch_log(handle.run_dir)), len(self.api.calls)
+            with mock.patch.object(self.fake, "listener_pid", **answer):
+                self.clock.advance(7)
+            self.assertEqual(len(self.api.calls), asked, "whoever listens there isn't asked")
+            self.clock.advance(20)
+            said = [(r["kind"], r["data"]) for r in self.watch_log(handle.run_dir)[seen:]]
+            self.assertEqual(said, [("renew_skipped", {"why": why})])
+            self.assertIn(len(self.api.calls) - asked, (10, 11), "every 2 s")
 
     def test_a_hold_waits_for_a_lease_that_somebody_else_has(self):
         handle = self.hold()
