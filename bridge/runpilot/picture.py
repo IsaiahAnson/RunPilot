@@ -123,7 +123,11 @@ def judge(args, frames):
         other = _shows({"path": args["matches"]})
         _comparable(frame)
     against = other.get("path")
-    share = changed(load(path), load(against), args.get("region"))
+    pictures = load(path), load(against)
+    if "differs_from" in args and pictures[0].size != pictures[1].size:      # scaling alone changes fine detail
+        raise NoPicture("the two pictures have different sizes, %dx%d and %dx%d, and differ for that alone"
+                        % (pictures[0].size + pictures[1].size), path)
+    share = changed(*pictures, args.get("region"))
     ok = share >= args["min_changed"] if "differs_from" in args else share <= args["max_changed"]
     evidence = ["%.2f%% of %s changed" % (100 * share, "the region" if "region" in args else "the picture"),
                 "frame %s against %s" % (path, against)]
