@@ -279,10 +279,10 @@ When a run is collected, the bridge adds one line to the lab's `boots.jsonl`, wh
 { "run": "20261213-020102-smoke", "profile": "smoke", "created": "2026-12-13T02:01:02.114-05:00", "build": "0.2.0+1a2b3c4d", "plugins": 3, "start": null, "missing": [],
   "at": { "process": 1.9, "claim": 4.3, "guard": 9.8, "hello": 16.2, "loaded": 38.1, "late-steps": 38.6, "logbook": 38.7, "title-asked": 38.7, "title": 39.9, "assets": 40.6, "ready": 41.2,
           "run": 60.0, "host": 60.2, "lobby": 63.6, "pregame": 64.9, "stage": 66.4, "player": 68.0 },
-  "gap": { "s": 0.8, "next": "RunPilot: armed; listening on 127.0.0.1:17630" }, "cpu": 34 }
+  "gap": { "s": 0.8, "next": "RunPilot: RunPilot: armed; listening on 127.0.0.1:17630" }, "cpu": 34 }
 ```
 - `at` is in seconds since the Steam command (`created` in `run.json`). `process` is when Windows made the game's process. `claim` and `hello` are the creation times of `guard.json` and `hello.json`, and `guard` is the last change of `guard.json`: both files are created once and then replaced with `File.Replace`, which keeps the creation time. The others are the marks above and `harness.ready`; from `run` on they belong to the game's first `run.start` that got as far as the host command.
-- `gap` is the longest silence between two log lines before `RunPilot: armed`, with the line that ended it (redacted).
+- `gap` is the longest silence between two log lines before `RunPilot: armed`. `next` is the line that ended it: the log's source, then the first line of the text, redacted and cut to 160 characters. It is null when nothing could redact it.
 - `cpu` is how much of the PC's processor time was in use from the Steam command to ready, in percent; for a start that never got ready, to its end.
 - `build` is the plugin's version and the first 8 characters of its DLL's SHA-256.
 - `start` is what `session.json` asked for, and `missing` names the shortcuts this game build had no place for. Medians and warnings only compare launches of one profile with the same `start`.

@@ -131,6 +131,15 @@ class LineTests(Case):
         self.run_folder()
         self.assertEqual(self.line()["gap"], {"s": 0.8, "next": "BepInEx: RunPilot: armed; listening on 127.0.0.1:17630"})
 
+    def test_the_protocol_shows_a_line_as_it_is_written(self):
+        said = (REPO / "docs" / "PROTOCOL.md").read_text(encoding="utf-8").split("### 5.1 ")[1].split("\n## ")[0]
+        example = json.loads(said.split("```json")[1].split("```")[0])
+        self.run_folder(logs=[log(15.4, "RunPilot: layer save ok"),
+                              log(16.2, "RunPilot: armed; listening on 127.0.0.1:17630", source="RunPilot")])
+        line = self.line()
+        self.assertEqual((list(line), line["gap"]), (list(example), example["gap"]))
+        self.assertIn("cut to %d characters" % boots.LINE_CHARS, said)
+
     def test_a_run_is_on_file_once(self):
         self.run_folder()
         boots.record(self.P, RUN)
