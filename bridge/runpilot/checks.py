@@ -34,11 +34,12 @@ STARTS = "Awake|Start|OnEnable"
 START_FRAME = re.compile(
     r"^\s*(?:at )?(?:\(wrapper [^)]*\) )?(?:[^\s(<]*<([^\s<>]+)::(%s)>|([^\s(<]+)[.:](%s) ?\(|"
     r"([^\s(<]+)[+/]<(%s)>d__\d+[.:]MoveNext ?\()" % (STARTS, STARTS, STARTS))
-# How the names of types that aren't a mod's begin: the game's and those of what ships with it, and the loader's, which is
-# under everything a plugin does in Awake. The game has types without a namespace too. Those count as a mod's: a plugin
-# owns the record, and a scenario can say that it expects the error.
+# How the names of types that aren't a mod's begin: the game's and those of what ships with it, .NET's (a process, a
+# listener and every async method have a Start), and the loader's, which is under everything a plugin does in Awake. The
+# game has types without a namespace too. Those count as a mod's: a plugin owns the record, and a scenario can say that
+# it expects the error.
 NOT_A_MODS = frozenset(("RoR2", "EntityStates", "HG", "ThreeEyedGames", "VultureHunter", "KinematicCharacterController", "AK",
-                        "Tayx", "UnityEngine", "Unity", "TMPro", "Rewired", "BepInEx"))
+                        "Tayx", "UnityEngine", "Unity", "TMPro", "Rewired", "BepInEx", "System"))
 LOADING = re.compile(r"Loading \[(.+)\]$")                                   # the loader's line before it starts a plugin
 BY_LOADER = re.compile(r"BepInEx\.Bootstrap\.Chainloader(?:\.|::?)Start\b")      # and its frame while it does
 NOT_APPLIED = ("not applied", "was skipped")

@@ -651,6 +651,8 @@ class StartupTests(unittest.TestCase):
                 ("UnityEngine.UI.Graphic.OnEnable () (at <431094b8>:IL_003A)", False),
                 ("TMPro.TextMeshProUGUI.OnEnable () (at <431094b8>:IL_003A)", False),
                 ("Rewired.InputManager_Base.Awake () (at <431094b8>:IL_003A)", False),
+                ("System.Diagnostics.Process.Start (System.Diagnostics.ProcessStartInfo info) (at <1b2c>:IL_0010)", False),
+                ("System.Runtime.CompilerServices.AsyncVoidMethodBuilder:Start(<Check>d__3&)", False),
                 ("Some.Mod.Module.SetupAll_PluginStart () (at <08513dc8>:IL_0000)", False),
                 ("Some.Mod.Hooks.MainMenuController_Start (On.RoR2.UI.MainMenu.MainMenuController+orig_Start orig)", False),
                 ("Some.Mod.SomePlugin.StartRound ()", False),
