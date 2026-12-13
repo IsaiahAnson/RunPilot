@@ -9,12 +9,16 @@ only that file could tell, and nothing else.
 `at` counts every moment from the Steam command. What a stage took counts from the last stage before it that is known,
 so the stages of one start add up to the whole of it, and two starts are compared only where both count from the same
 stage.
+
+A start is also one of several kinds: the usual one uses every one of the lab's start-up shortcuts, and a run can ask
+for the game's own start or for one without some of them (choice()). Only launches of one kind are compared.
 """
 
 import json
 import math
 import os
 import time
+from collections import Counter
 from datetime import datetime
 from statistics import median
 
@@ -42,6 +46,56 @@ NAMES = dict(START + RUN)
 FROM_FILES = ("process", "claim", "guard", "hello", "ready")
 MARKS = tuple(name for name in NAMES if name not in FROM_FILES)      # the plugin tells these (boot.mark)
 PLAIN = (("process", "to the process"), ("hello", "to patch"), ("loaded", "to load"), ("ready", "to the title"))
+
+SHORTCUTS = ("title", "intro", "splash", "late-steps", "logbook", "assets")       # StartParts.Names, in its order
+ANY = object()                 # every kind of start
+
+
+# ---- which start a run asks for -----------------------------------------------------------------------------
+
+def choice(asked):
+    """The start asked for, in the one form session.json has it: None for the usual one, "game" for the game's own, or
+    {"without": [names]}. ValueError says what is wrong with anything else."""
+    if asked is None or asked == "game":
+        return asked
+    names = asked["without"] if isinstance(asked, dict) and set(asked) == {"without"} else None
+    if not isinstance(names, list):
+        raise ValueError("start is game, or {without: [...]} with some of %s; it can't be %r" % (", ".join(SHORTCUTS), asked))
+    unknown = [str(n) for n in names if n not in SHORTCUTS]
+    if unknown:
+        raise ValueError("start is without %s, but there is no such shortcut; there are %s"
+                         % (", ".join(unknown), ", ".join(SHORTCUTS)))
+    return {"without": [n for n in SHORTCUTS if n in names]} if names else None
+
+
+def words(start):
+    return "the usual one" if start is None else "the game's own start" if start == "game" \
+        else "without " + ", ".join(start["without"])
+
+
+def taken(asked, hello):
+    """Whether the game started as it was asked to. A build of RunPilot from before the choice, or from before one of the
+    names, takes no notice of it."""
+    if asked is None:
+        return True
+    start = hello.get("start")
+    if not isinstance(start, dict):
+        return False
+    return start.get("mode") == "game" if asked == "game" else set(asked["without"]) <= set(start.get("leftOut") or ())
+
+
+def start_note(hello):
+    """How a game's start differed from the usual one, or None."""
+    start = hello.get("start") if isinstance(hello, dict) else None
+    if not isinstance(start, dict):
+        return None                        # a build from before the choice has only the usual start
+    if start.get("mode") == "game":
+        return "The game's own start, with none of RunPilot's shortcuts"
+    left, gone = start.get("leftOut"), start.get("missing")
+    said = " without " + ", ".join(left) if left else ""
+    if gone:
+        said += ", where this game build has no place for " + ", ".join("%s (%s)" % (m["name"], m["why"]) for m in gone)
+    return "The lab's start" + said if said else None
 
 
 # ---- reading what a run left --------------------------------------------------------------------------------
@@ -172,7 +226,10 @@ def _line(paths, run_dir, cpu=None):
     plugins = hello.get("plugins")
     return {"run": run_dir.name, "profile": text(run.get("profile")), "created": text(run.get("created")),
             "build": "+".join(x for x in (version, build) if x) or None,
-            "plugins": len(plugins) if isinstance(plugins, list) else None, "at": _known(_moments, run_dir, run) or {},
+            "plugins": len(plugins) if isinstance(plugins, list) else None,
+            "start": _known(lambda: choice(run["boot"].get("start"))),
+            "missing": _known(lambda: [str(m["name"]) for m in hello["start"]["missing"]]),
+            "at": _known(_moments, run_dir, run) or {},
             "gap": _known(_gap, run_dir, _known(redact.Context.load, paths)), "cpu": cpu}
 
 
@@ -183,10 +240,10 @@ def _build(paths, profile):
     return marker["runpilot"]["dll"][:8]
 
 
-def at_start(paths, profile):
+def at_start(paths, profile, start=None):
     """What only the moment before the Steam command can tell, for run.json: which build of RunPilot the profile holds,
-    and the PC's processor times so far."""
-    found = {"build": _known(_build, paths, profile), "pc": _known(procs.pc_times)}
+    the start asked for, and the PC's processor times so far."""
+    found = {"build": _known(_build, paths, profile), "start": start, "pc": _known(procs.pc_times)}
     return {k: v for k, v in found.items() if v is not None}
 
 
@@ -207,7 +264,8 @@ def _at_ready(paths, run_dir, clock):
         clock.sleep(0.05)
     line = _line(paths, run_dir, cpu)
     line["at"].setdefault("ready", round(clock.time() - _unix(run["created"]), 2))
-    return [plain(line["at"])] + _unusual(line, like(_launches(paths), line))
+    note = _known(start_note, _dict(run_dir / "hello.json"))
+    return [plain(line["at"])] + ([note] if note else []) + _unusual(line, like(_launches(paths), line))
 
 
 def record(paths, run_id):
@@ -255,15 +313,15 @@ def took(at):
     return found
 
 
-def _launches(paths, profile=None):
+def _launches(paths, profile=None, start=ANY):
     """The launches on file, oldest first, each once."""
     rows = {r["run"]: r for r in _rows(paths.lab_root / LEDGER) if isinstance(r.get("run"), str) and isinstance(r.get("at"), dict)}
-    return [r for r in rows.values() if profile is None or r.get("profile") == profile]
+    return [r for r in rows.values() if profile in (None, r.get("profile")) and (start is ANY or r.get("start") == start)]
 
 
 def like(launches, line, last=LAST):
-    """The launches a line can be held against: the newest ones of its profile."""
-    return [r for r in launches if r.get("profile") == line.get("profile")][-last:]
+    """The launches a line can be held against: the newest ones of its profile that started the same way."""
+    return [r for r in launches if (r.get("profile"), r.get("start")) == (line.get("profile"), line.get("start"))][-last:]
 
 
 def _unusual(line, earlier):
@@ -283,17 +341,24 @@ def _unusual(line, earlier):
     return said
 
 
-def table(paths, profile=None, last=LAST):
+def _called(line):
+    return _known(words, line.get("start")) or "an unknown start"
+
+
+def table(paths, profile=None, last=LAST, start=ANY):
     """rp boots: what each stage took in the last launch, the median of the launches like it, and how many gave one.
     None when no such launch is on file."""
-    launches = _launches(paths, profile)
+    launches = _launches(paths, profile, start)
     if not launches:
         return None
     newest = launches[-1]
     of = like(launches, newest, last)
-    lines = ["%s: the last of %d launch%s was run %s (RunPilot %s, %s plugins)" % (
-        newest.get("profile") or "unknown profile", len(of), "" if len(of) == 1 else "es", newest["run"],
-        newest.get("build") or "unknown", newest.get("plugins") if newest.get("plugins") is not None else "unknown")]
+    gone = _known(", ".join, newest.get("missing"))
+    lines = ["%s%s: the last of %d launch%s was run %s (RunPilot %s, %s plugins%s)" % (
+        newest.get("profile") or "unknown profile", ", " + _called(newest) if newest.get("start") else "",
+        len(of), "" if len(of) == 1 else "es", newest["run"],
+        newest.get("build") or "unknown", newest.get("plugins") if newest.get("plugins") is not None else "unknown",
+        "; missing in this game build: " + gone if gone else "")]
     lines.append("%-44s %7s %7s %9s" % ("seconds to each stage", "last", "median", "launches"))
 
     def row(label, value, values):
@@ -314,6 +379,9 @@ def table(paths, profile=None, last=LAST):
         row(total, whole(newest), [whole(r) for r in of])
     row("longest silence in the log before armed", _field(newest, "gap", "s"), [_field(r, "gap", "s") for r in of])
     row("PC busy, %", newest.get("cpu"), [r.get("cpu") for r in of])
+    others = Counter(_called(r) for r in _launches(paths, newest.get("profile")) if r.get("start") != newest.get("start"))
+    if others:
+        lines.append("other starts on file: " + ", ".join("%s (%d)" % kv for kv in others.items()))
     return lines
 
 

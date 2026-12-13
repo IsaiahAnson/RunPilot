@@ -470,6 +470,10 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
     if expect not in ("ours", "lab"):
         raise ValueError("expect is ours or lab")
     scenario = scenario or {}
+    try:
+        asked = boots.choice(scenario.get("start"))
+    except ValueError as e:
+        raise LaunchError(str(e)) from None
     problems = preflight(paths, profile, l1=bool(scenario.get("l1")))
     if problems:
         raise LaunchError("; ".join(problems))
@@ -498,14 +502,14 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
             "cloudDir": str(run_dir / "cloud"), "persistDir": str(run_dir / "persist"),
             "testProfileGuid": template.get("testGuid"), "port": PORT, "leaseTtlMs": LEASE_TTL_MS,
             "orphanExitMinutes": orphan_minutes, "consoleAllow": list(scenario.get("consoleAllow", [])),
-            "selftest": bool(selftest), "window": dict(WINDOW), "returnFocusHwnd": hwnd,
+            "selftest": bool(selftest), "start": asked, "window": dict(WINDOW), "returnFocusHwnd": hwnd,
             "expectPlugins": [{"guid": PLUGIN_GUID, "version": PLUGIN_VERSION}]}
         _write(paths, run_dir / "session.json", session)
         _write(paths, run_dir / "run.json", {
             "runId": run_id, "profile": profile, "reason": reason, "label": label, "created": _iso(now, "milliseconds"),
             "token": token, "expect": expect, "paths": config.to_json(paths),
             "doorstopIniSha256": _sha(paths.game_dir / "doorstop_config.ini"),
-            "boot": boots.at_start(paths, profile)})
+            "boot": boots.at_start(paths, profile, asked)})
         if before_start is not None:
             before_start(run_dir)
         if _games_running():
@@ -633,6 +637,10 @@ def _await_ready(paths, s):
         raise LaunchError("steam init failed")
     if h.get("armed") is not True:
         raise LaunchError("the game isn't armed: %s" % (h.get("why") or "no reason given"))
+    asked = (run.get("boot") or {}).get("start")
+    if not boots.taken(asked, h):
+        raise LaunchError("the game took no notice of the start it was asked for (%s): the profile has an older build of "
+                          "RunPilot, and rp profile refresh %s gives it this one" % (boots.words(asked), run.get("profile")))
     handle = attach(paths, s.run_id)
     try:
         def ready():

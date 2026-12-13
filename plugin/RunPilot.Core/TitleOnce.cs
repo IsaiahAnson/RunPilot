@@ -12,10 +12,21 @@ namespace RunPilot.Core
         /// never ends.</summary>
         public const double AssetsStuckS = 2;
 
+        /// <summary>The late steps are over after this many frames, when nothing watches them: the game runs at least one
+        /// a frame, and has 42 of its own.</summary>
+        public const int LateFrames = 120;
+
         double? loadedS, assetsS;
         double fellS;
-        int fewest;
+        int fewest, frames;
         bool asked;
+
+        /// <summary>Call once a frame while nothing watches the late steps: whether they have had their frames.</summary>
+        public bool Counted(bool loadFinished)
+        {
+            if (loadFinished && frames <= LateFrames) frames++;
+            return frames > LateFrames;
+        }
 
         /// <summary>True once the late steps are done, or have had their time.</summary>
         public bool Settled { get; private set; }

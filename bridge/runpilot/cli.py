@@ -91,15 +91,24 @@ def _parser(messages=None):
     s.add_argument("profile", nargs="?")
     s.add_argument("--members", action="store_true")
 
-    s = sub.add_parser("launch", help="launch <profile> --reason <text>: start a lab run and attach")
+    s = sub.add_parser("launch", help="launch <profile> --reason <text> [--start game | --without a,b]: start a lab run and attach")
     s.add_argument("profile")
     s.add_argument("--reason", required=True)
     s.add_argument("--label", default="")
     s.add_argument("--orphan-minutes", type=float, default=10)
+    s = s.add_mutually_exclusive_group()
+    s.add_argument("--start", choices=["game"], help="the game's own start, with none of RunPilot's shortcuts")
+    s.add_argument("--without", dest="start", type=_without, metavar="a,b",
+                   help="leave these start-up shortcuts out: " + ", ".join(boots.SHORTCUTS))
 
-    s = sub.add_parser("boots", help="boots [--profile P] [--last N]: what each stage of a start takes")
+    s = sub.add_parser("boots", help="boots [--profile P] [--last N] [--start lab|game | --without a,b]: what each stage of "
+                                     "a start takes")
     s.add_argument("--profile", help="the newest launch's profile when left out")
     s.add_argument("--last", type=_count, default=boots.LAST, help="how many launches the median is taken over")
+    s = s.add_mutually_exclusive_group()
+    s.add_argument("--start", choices=["lab", "game"], default=boots.ANY,
+                   help="the lab's usual start or the game's own; the newest launch's when left out")
+    s.add_argument("--without", dest="start", type=_without, metavar="a,b", help="launches that left these shortcuts out")
 
     s = sub.add_parser("stop", help="stop [<run>] [--yes]: quit the run and check the saves")
     s.add_argument("run", nargs="?")
@@ -295,8 +304,9 @@ def cmd_launch(ns, out, stdin):
     warning = launcher.settle_warning(paths)
     if warning is not None:
         out.say(warning)                     # this launch takes a fresh baseline, so say it before it is gone
-    out.say("checking the PC and starting profile %s" % ns.profile)
-    handle = launcher.launch(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes)
+    out.say("checking the PC and starting profile %s%s" % (ns.profile, ", " + boots.words(ns.start) if ns.start else ""))
+    handle = launcher.launch(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes,
+                             scenario={"start": ns.start})
     try:
         out.say("run %s is ready (game pid %d)" % (handle.run_id, handle.pid))
         out.say("rp call, rp stop %s and the MCP tools attach to it" % handle.run_id)
@@ -308,10 +318,12 @@ def cmd_launch(ns, out, stdin):
 
 
 def cmd_boots(ns, out, stdin):
-    lines = boots.table(config.load(), ns.profile, ns.last)
+    start = None if ns.start == "lab" else ns.start
+    lines = boots.table(config.load(), ns.profile, ns.last, start)
     if lines is None:
-        out.say("no launch %sis on file; a run is filed when it is collected" % (
-            "of profile %s " % ns.profile if ns.profile else ""))
+        out.say("no launch %s%sis on file; a run is filed when it is collected" % (
+            "of profile %s " % ns.profile if ns.profile else "",
+            "" if start is boots.ANY else "with %s " % boots.words(start) if start in (None, "game") else boots.words(start) + " "))
         return 1
     for line in lines:
         out.raw(line)
@@ -489,6 +501,13 @@ def cmd_registry(ns, out, stdin):
     else:
         out.say("dry run only; rp registry restore %s --yes applies it" % ns.run)
     return 0
+
+
+def _without(text):
+    try:
+        return boots.choice({"without": [n.strip() for n in text.split(",") if n.strip()]})
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def _count(text):

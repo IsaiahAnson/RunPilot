@@ -8,8 +8,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, jsonio, lab, launcher, procs, watch
-from tests import fixtures
+from runpilot import baseline, jsonio, lab, launcher, procs, scenario, watch
+from tests import fixtures, test_scenario
 from tests.fake_game import GameError
 from tests.fake_host import (BUILD_ID, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline, mark_members_ok,
                              profile_dir, set_launch_options, set_manifest)
@@ -63,6 +63,40 @@ class LaunchTests(HostTestCase):
         self.assertEqual(run["reason"], "test")
         self.assertEqual(run["paths"]["lab_root"], str(self.P.lab_root))
         self.assertEqual(len(run["doorstopIniSha256"]), 64)
+
+    def test_the_start_a_scenario_asks_for_reaches_the_game(self):
+        """From the scenario file to session.json, to the game's hello."""
+        path = self.root / "scenario.yaml"
+        path.write_text(test_scenario.ONE_PHASE.replace("profile: {name: demo", "profile: {name: smoke")
+                        + "start: {without: [assets, splash]}\n", encoding="utf-8")
+        handle = scenario._launch_when_free(self.P, scenario.Scenario.load(path), "mod-on", [])
+        self.handles.append(handle)
+        want = {"without": ["splash", "assets"]}
+        self.assertEqual(jsonio.read(handle.run_dir / "session.json")["start"], want)
+        self.assertEqual(jsonio.read(handle.run_dir / "run.json")["boot"]["start"], want)
+        self.assertEqual(handle.client.hello()["start"]["leftOut"], want["without"])
+
+    def test_the_usual_start_asks_for_nothing(self):
+        self.script.hello = {"start": None}                      # a build from before the choice
+        handle = self.launch()
+        self.assertIsNone(jsonio.read(handle.run_dir / "session.json")["start"])
+        self.assertNotIn("start", jsonio.read(handle.run_dir / "run.json")["boot"])
+
+    def test_an_unknown_shortcut_is_refused_before_anything_starts(self):
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch(scenario={"start": {"without": ["nitro"]}})
+        self.assertIn("nitro", str(cm.exception))
+        self.assertIn("late-steps", str(cm.exception))
+        self.assertEqual(self.steam_creates(), [])
+        self.assertIsNone(lab.lock_info(self.P))
+
+    def test_a_game_that_takes_no_notice_of_the_choice_is_ended(self):
+        """An older build in the profile would use every shortcut, and its times would go on file as the other start's."""
+        self.script.hello = {"start": None}
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch(scenario={"start": "game"})
+        self.assertIn("rp profile refresh smoke", str(cm.exception))
+        self.assertEqual(self.fake.terminated, [self.game_pid()])
 
     def test_faildead_cmdline_drops_only_runpilot(self):
         run_dir = self.P.lab_root / "runs" / "20261209-101500-smoke"

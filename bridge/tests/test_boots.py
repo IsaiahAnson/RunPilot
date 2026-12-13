@@ -212,6 +212,18 @@ class LineTests(Case):
         with mock.patch.object(jsonio, "append_jsonl", side_effect=OSError("disk full")):
             self.assertIsNone(boots.record(self.P, RUN))
 
+    def test_which_start_it_was(self):
+        """Only launches that started the same way can be held against each other."""
+        self.run_folder()
+        self.assertEqual((self.line()["start"], self.line()["missing"]), (None, None), "a build that can't tell")
+        folder = self.run_folder("20261209-101600-smoke", run={"boot": {"build": "1a2b3c4d", "start": {"without": ["splash"]}}})
+        jsonio.write_atomic(folder / "hello.json", {"start": {"mode": "lab", "on": ["title"], "leftOut": ["splash"],
+                                                              "missing": [{"name": "assets", "why": "no property X"}]}})
+        line = self.line("20261209-101600-smoke")
+        self.assertEqual((line["start"], line["missing"]), ({"without": ["splash"]}, ["assets"]))
+        self.run_folder("20261209-101700-smoke", run={"boot": {"start": "game"}})
+        self.assertEqual(self.line("20261209-101700-smoke")["start"], "game")
+
     def test_a_start_that_never_got_ready_is_measured_until_it_ended(self):
         now = datetime.now().astimezone()
         for minutes, cpu in ((2, 70), (90, None)):           # one collected the next time the lab is used says nothing
@@ -284,6 +296,17 @@ class SaidTests(Case):
         self.put_lines(self.ledger, rows)
         self.assertEqual(len(self.said(self.run_folder(run=self.PC))), 1)
 
+    def test_another_starts_launches_say_nothing_about_this_one(self):
+        self.history(loaded=17.0)
+        rows = [dict(r, start="game") for r in self.lines()]
+        self.put_lines(self.ledger, rows)
+        self.assertEqual(len(self.said(self.run_folder(run=self.PC))), 1)
+
+    def test_a_start_that_wasnt_the_usual_one_says_so(self):
+        folder = self.run_folder(run=self.PC)
+        jsonio.write_atomic(folder / "hello.json", {"start": {"mode": "lab", "on": [], "leftOut": ["splash", "assets"], "missing": []}})
+        self.assertEqual(self.said(folder)[1:], ["The lab's start without splash, assets"])
+
     def test_a_long_silence_before_armed_names_the_next_line(self):
         logs = [log(12.0, "RunPilot: hooking"), log(15.1, "layer lobby ok", source="RunPilot"), log(16.2, "RunPilot: armed; x")]
         said = self.said(self.run_folder(logs=logs, run=self.PC))
@@ -353,10 +376,11 @@ class TableTests(Case):
             code = cli.main(["boots"] + list(argv), out=out)
         return code, out.getvalue()
 
-    def add(self, run_id, profile="smoke", cpu=30, gap=0.4, **changes):
+    def add(self, run_id, profile="smoke", cpu=30, gap=0.4, start=None, missing=None, **changes):
         at = {k: v for k, v in dict(AT, **changes).items() if v is not None}
         jsonio.append_jsonl(self.ledger, {"run": run_id, "profile": profile, "created": CREATED, "build": "0.2.0+1a2b3c4d",
-                                          "plugins": 3, "at": at, "gap": {"s": gap, "next": "x"}, "cpu": cpu})
+                                          "plugins": 3, "start": start, "missing": missing, "at": at,
+                                          "gap": {"s": gap, "next": "x"}, "cpu": cpu})
 
     def row(self, text, name):
         [line] = [x for x in text.splitlines() if x.startswith(name + " ")]
@@ -385,6 +409,27 @@ class TableTests(Case):
         code, text = self.boots("--profile", "smoke", "--last", "2")
         self.assertIn("smoke: the last of 2 launches was run a3", text)
         self.assertEqual(self.row(text, "loading finished"), ["6.8", "6.3", "2"])
+
+    def test_one_table_is_one_way_to_start(self):
+        """This is how a shortcut is timed: some launches with it, some without, and a table of each."""
+        self.add("a", hello=14.2)
+        self.add("b", hello=15.2, start={"without": ["splash"]})
+        self.add("c", hello=16.2, start="game", missing=["assets"])
+        self.add("d", hello=13.2, start={"without": ["splash"]})
+        _, text = self.boots()
+        self.assertIn("smoke, without splash: the last of 2 launches was run d", text, "the newest launch's start")
+        self.assertEqual(self.row(text, "hello"), ["3.4", "4.4", "2"])
+        self.assertIn("other starts on file: the usual one (1), the game's own start (1)", text)
+        _, text = self.boots("--start", "lab")
+        self.assertIn("smoke: the last of 1 launch was run a", text)
+        _, text = self.boots("--start", "game")
+        self.assertIn("smoke, the game's own start: the last of 1 launch was run c", text)
+        self.assertIn("missing in this game build: assets", text)
+        _, text = self.boots("--without", "splash")
+        self.assertIn("was run d", text)
+        code, text = self.boots("--without", "assets")
+        self.assertEqual(code, 1)
+        self.assertIn("no launch without assets is on file", text)
 
     def test_a_stage_nobody_timed_is_a_dash_and_the_next_says_since_when(self):
         self.add("a")
@@ -420,9 +465,63 @@ class TableTests(Case):
         code, text = self.boots("--profile", "smoke")
         self.assertEqual(code, 0)
         self.assertEqual(self.row(text, "hello"), ["-", "6.4", "1"])
+        self.add("c", start=5, missing=5)
+        code, text = self.boots()
+        self.assertEqual(code, 0)
+        self.assertIn("smoke, an unknown start: the last of 1 launch was run c", text)
+        self.add("d")
+        self.assertIn("other starts on file: an unknown start (1)", self.boots()[1])
+
+
+class ChoiceTests(unittest.TestCase):
+    """start: which of the lab's shortcuts a game goes without."""
+
+    def test_a_choice_has_one_form(self):
+        """Two runs that ask for the same start in other words share a game and are timed together."""
+        self.assertIsNone(boots.choice(None))
+        self.assertIsNone(boots.choice({"without": []}))
+        self.assertEqual(boots.choice("game"), "game")
+        self.assertEqual(boots.choice({"without": ["assets", "splash", "assets"]}), {"without": ["splash", "assets"]})
+
+    def test_anything_else_is_refused_with_the_names_there_are(self):
+        for bad in ("fast", 5, True, [], ["splash"], {}, {"with": ["splash"]}, {"without": "splash"}, {"without": [5]},
+                    {"without": ["splash", "nitro"]}, {"without": ["splash"], "more": 1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as cm:
+                boots.choice(bad)
+            self.assertIn("late-steps", str(cm.exception))
+            self.assertIn("nitro" if "nitro" in str(bad) else "start is", str(cm.exception))
+
+    def test_what_hello_says_in_a_few_words(self):
+        block = lambda **kw: {"start": dict({"mode": "lab", "on": [], "leftOut": [], "missing": []}, **kw)}
+        gone = [{"name": "assets", "why": "no property X"}]
+        for hello, said in ((None, None), ({}, None), ({"start": 5}, None), (block(), None),
+                            (block(mode="game", leftOut=["splash"]), "The game's own start, with none of RunPilot's shortcuts"),
+                            (block(leftOut=["splash", "intro"]), "The lab's start without splash, intro"),
+                            (block(missing=gone), "The lab's start, where this game build has no place for assets (no property X)"),
+                            (block(leftOut=["splash"], missing=gone),
+                             "The lab's start without splash, where this game build has no place for assets (no property X)")):
+            with self.subTest(hello=hello):
+                self.assertEqual(boots.start_note(hello), said)
+
+    def test_whether_the_game_did_as_it_was_asked(self):
+        hello = {"start": {"mode": "lab", "on": [], "leftOut": ["title", "intro", "splash"], "missing": []}}
+        self.assertTrue(boots.taken({"without": ["title"]}, hello), "what a shortcut needs goes along with it")
+        self.assertFalse(boots.taken({"without": ["title", "assets"]}, hello))
+        self.assertFalse(boots.taken("game", hello))
+        self.assertTrue(boots.taken("game", {"start": {"mode": "game"}}))
+        for old in ({}, {"start": None}):
+            self.assertTrue(boots.taken(None, old), "the usual start is all a build from before the choice has")
+            self.assertFalse(boots.taken("game", old))
+            self.assertFalse(boots.taken({"without": ["splash"]}, old))
 
 
 class NamesTests(unittest.TestCase):
+    def test_the_shortcuts_are_the_plugins_own(self):
+        text = (REPO / "plugin" / "RunPilot.Core" / "StartParts.cs").read_text(encoding="utf-8")
+        consts = dict(re.findall(r'(\w+) = "([a-z-]+)"', text))
+        [names] = re.findall(r"string\[\] Names = \{([^}]+)\}", text)
+        self.assertEqual(tuple(consts[n.strip()] for n in names.split(",")), boots.SHORTCUTS)
+
     def test_the_plugin_tells_every_stage_this_side_knows(self):
         text = (REPO / "plugin" / "RunPilot.Core" / "BootMoments.cs").read_text(encoding="utf-8")
         told = set(re.findall(r'= "([a-z-]+)"', text))

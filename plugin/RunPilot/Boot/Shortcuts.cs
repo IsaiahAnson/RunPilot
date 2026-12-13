@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using RunPilot.Core;
@@ -9,62 +8,88 @@ namespace RunPilot
 {
     /// <summary>What the lab's start-up leaves out that a player's has: the splash's own clock, the intro, and the first
     /// of two titles. The title is loaded once, when the game has nothing left to start up.
-    /// None of this guards anything, so each part is applied by itself. A part whose member a game update took away is
-    /// left out and said, and the game does it its own way: the start is slower, never refused.</summary>
+    /// None of this guards anything, so each part is applied by itself, and a start can do without any of them: on
+    /// request, or because a game update took its member away. The game does it its own way then, only slower.
+    /// Of the game's own start nothing here changes anything. It only reads, so that ready means the same.</summary>
     internal static class Shortcuts
     {
         static readonly TitleOnce title = new TitleOnce();
+        static StartParts parts;
         static MethodInfo introFinish;
         static object intro;
         static Func<bool> logbookBuilt;
         static Func<int> assetLoads;
         static int lateSteps;
-        static bool lateStepsDone;
+        static bool lateStepsWatched, lateStepsDone;
 
         /// <summary>The intro cutscene's scene, as RoR2Application asks for it.</summary>
         const string IntroScene = "330d792ae1727574e969e68ce8e966d2";
 
-        /// <summary>Applies every part it can and returns what it left out and why, or null.</summary>
-        public static string Apply(Harmony harmony)
+        /// <summary>Applies the parts this start uses, as far as this game build has them.</summary>
+        public static void Apply(Harmony harmony, StartParts start)
         {
-            var missing = new List<string>();
-            Try(missing, "the splash ends by its own clock", () =>
+            parts = start;
+            Part(StartParts.Title, () =>
+            {
+                // An intro is up by then only when the splash wasn't held. One that can't be ended is cut off by the title.
+                if (!Quietly(() => introFinish = (MethodInfo)Bind.Method(PluginRows.IntroFinish))) return;
+                Quietly(() => harmony.Patch(Bind.Method(PluginRows.IntroStart),
+                    postfix: new HarmonyMethod(typeof(Shortcuts), nameof(IntroStarted))));
+            });
+            Part(StartParts.Intro, () => harmony.Patch(Bind.Method(PluginRows.StartLoadScene), prefix: First(nameof(SkipIntroLoad))));
+            Part(StartParts.Splash, () =>
             {
                 harmony.Patch(Bind.Method(PluginRows.SplashStart), prefix: First(nameof(HoldSplash)));
                 harmony.Patch(Bind.Method(PluginRows.SplashFinish), prefix: First(nameof(HoldSplash)));
             });
-            Try(missing, "the intro is loaded", () => harmony.Patch(Bind.Method(PluginRows.StartLoadScene), prefix: First(nameof(SkipIntroLoad))));
-            Try(missing, "an intro that comes up isn't ended", () =>
-            {
-                introFinish = (MethodInfo)Bind.Method(PluginRows.IntroFinish);
-                harmony.Patch(Bind.Method(PluginRows.IntroStart), postfix: new HarmonyMethod(typeof(Shortcuts), nameof(IntroStarted)));
-            });
-            Try(missing, "the title waits its full time for the last start-up steps", () =>
-            {
-                lateSteps = Convert.ToInt32(Bind.Field(PluginRows.LateStartupPhase).GetRawConstantValue());
-                harmony.Patch(Bind.Method(PluginRows.StartupSteps), prefix: First(nameof(LateStepsFaster)), postfix: new HarmonyMethod(typeof(Shortcuts), nameof(LateStepsWatched)));
-            });
-            Try(missing, "the title doesn't wait for the logbook", () => logbookBuilt = Bind.StaticThen<bool>(PluginRows.Logbook, PluginRows.Available));
-            Try(missing, "ready doesn't wait for the last asset loads", () =>
-            {
-                Assembly.Load("LegacyResourcesAPI");
-                assetLoads = Bind.Static<int>(PluginRows.AssetLoads);
-            });
-            return missing.Count == 0 ? null : string.Join("; ", missing);
+            Part(StartParts.LateSteps, () => WatchLateSteps(harmony, First(nameof(LateStepsFaster))));
+            Part(StartParts.Logbook, BindLogbook);
+            Part(StartParts.Assets, BindAssetLoads);
+
+            // What was left out is still looked at, for the marks and so that the wait for the steps ends when they do.
+            if (!lateStepsWatched && !start.Game) Quietly(() => WatchLateSteps(harmony, null));
+            if (logbookBuilt == null) Quietly(BindLogbook);
+            if (assetLoads == null) Quietly(BindAssetLoads);
         }
 
-        static void Try(List<string> missing, string without, Action apply)
+        static void Part(string name, Action apply)
         {
-            try { apply(); }
-            catch (Exception e) { missing.Add(without + " (" + (e is LayerFailed ? "" : e.GetType().Name + ": ") + e.Message + ")"); }
+            parts.Apply(name, apply, e => (e is LayerFailed ? "" : e.GetType().Name + ": ") + e.Message);
         }
+
+        static bool Quietly(Action bind)
+        {
+            try { bind(); }
+            catch (Exception) { return false; }
+            return true;
+        }
+
+        static void WatchLateSteps(Harmony harmony, HarmonyMethod faster)
+        {
+            lateSteps = Convert.ToInt32(Bind.Field(PluginRows.LateStartupPhase).GetRawConstantValue());
+            harmony.Patch(Bind.Method(PluginRows.StartupSteps), prefix: faster,
+                postfix: new HarmonyMethod(typeof(Shortcuts), nameof(LateStepsWatched)));
+            lateStepsWatched = true;
+        }
+
+        static void BindLogbook() { logbookBuilt = Bind.StaticThen<bool>(PluginRows.Logbook, PluginRows.Available); }
+
+        static void BindAssetLoads()
+        {
+            Assembly.Load("LegacyResourcesAPI");
+            assetLoads = Bind.Static<int>(PluginRows.AssetLoads);
+        }
+
+        /// <summary>Whether the start is over only once this is done. The game's own start waits for everything that can
+        /// be read: a player comes to the title long after it, but a run could begin the moment ready turns true.</summary>
+        static bool WaitsFor(string name) { return parts.Game || parts.Has(name); }
 
         static HarmonyMethod First(string method)
         {
             return new HarmonyMethod(typeof(Shortcuts), method) { priority = Priority.First };
         }
 
-        /// <summary>The splash stays up until LoadTitle: its own clock (and splash_skip) would leave it for the intro
+        /// <summary>The splash stays up until the title is loaded: its own clock (and splash_skip) would leave it for the intro
         /// or for a title with nobody signed in, while the game still loads behind it.</summary>
         static bool HoldSplash() { return false; }
 
@@ -105,28 +130,30 @@ namespace RunPilot
         // What really happened, for the start's marks: no time limit, and false while nothing can tell.
         internal static bool LateStepsDone { get { return lateStepsDone; } }
         internal static bool LogbookBuilt { get { return logbookBuilt != null && GameReads.LoadFinished() && logbookBuilt(); } }
-        internal static bool AssetsCounted { get { return assetLoads != null && title.AssetsIn; } }
+        internal static bool AssetsCounted { get { return assetLoads != null && WaitsFor(StartParts.Assets) && title.AssetsIn; } }
 
-        /// <summary>Called every frame by the pump: goes to the title once the game is ready for a run, as the end of
-        /// the intro would. An intro that came up after all (a game update can move its scene) is ended instead.</summary>
-        internal static void LoadTitle()
+        /// <summary>Called every frame by the pump: says when the start is over, and goes to the title then, as the end of
+        /// the intro would. An intro that is up is ended instead. The game's own start gets there by itself.</summary>
+        internal static void Frame()
         {
             if (title.Settled)
             {
-                if (!title.AssetsIn) title.Assets(Clock.Ms / 1000.0, assetLoads == null ? 0 : assetLoads());
+                if (title.AssetsIn) return;
+                title.Assets(Clock.Ms / 1000.0, assetLoads == null || !WaitsFor(StartParts.Assets) ? 0 : assetLoads());
                 return;
             }
             bool loaded = GameReads.LoadFinished();
-            bool logbook = loaded && (logbookBuilt == null || logbookBuilt());
-            bool go = title.Frame(Clock.Ms / 1000.0, loaded, lateStepsDone && logbook, GameReads.MainMenuInitialized());
+            bool steps = lateStepsWatched ? lateStepsDone : title.Counted(loaded);
+            bool logbook = loaded && (logbookBuilt == null || !WaitsFor(StartParts.Logbook) || logbookBuilt());
+            bool go = title.Frame(Clock.Ms / 1000.0, loaded, steps && logbook, GameReads.MainMenuInitialized());
             if (title.GaveUp)
                 Events.Emit("harness.startup_unfinished", w =>
                 {
-                    w.Name("steps"); w.Value(lateStepsDone);
+                    w.Name("steps"); w.Value(steps);
                     w.Name("logbook"); w.Value(logbook);
                     w.Name("waitedS"); w.Value(TitleOnce.LateLimitS);
                 });
-            if (!go) return;
+            if (!go || !parts.Has(StartParts.Title)) return;
             BootMarks.Now(BootMoments.TitleAsked);
             if (introFinish != null && Readiness.Alive(intro)) introFinish.Invoke(intro, null);
             else ToTitle();

@@ -61,9 +61,11 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 
 `rp boots` says what each stage of a start takes: the last launch, the median of the launches on file, and how many launches that is (`--profile <name>`, `--last <n>`). Every launch leaves its line in the lab's `boots.jsonl` when its run is collected. `rp launch` ends with the short form, `ready in 41 s: 2 to the process, 14 to patch, 22 to load, 3 to the title`. It also says when a stage took much longer than that profile's median, when the log stood still for over 3 s before RunPilot was armed (with the line that came next), and when the PC was more than 85% busy.
 
+The lab's start takes shortcuts a player's doesn't: no intro, one title instead of two, and so on (`docs/PROTOCOL.md`, section 1, lists them). `rp launch <profile> --reason "<why>" --start game` starts the game its own way, with none of them, and `--without splash,assets` leaves some out. A scenario says the same with `start: game` or `start: {without: [splash, assets]}`, for a problem that shows only in a normal start. The result set and its report then say so. `rp boots --start game`, `--without splash,assets` or `--start lab` shows the launches of one kind, which is how a shortcut is timed.
+
 ### Several runs in one game
 
-A launch takes the better part of a minute and the next run in the same game a few seconds. So `rp scenario run` plays runs that need the same profile, files and level in one game, one after another: the repeats of `--times`, and variants of several files that have the same toggles. `run.end` leaves the run for the title and puts back what it was given.
+A launch takes the better part of a minute and the next run in the same game a few seconds. So `rp scenario run` plays runs that need the same profile, files, level and start in one game, one after another: the repeats of `--times`, and variants of several files that have the same toggles. `run.end` leaves the run for the title and puts back what it was given.
 
 - The next run gets a fresh game after 4 runs in one, an error, an inconclusive phase, a death, an unlock, a plugin setting that won't go back, a change in Steam's cloud copy, or when the PC is low on memory.
 - A scenario that checks something a mod does once per game says `fresh: true`. One with `console_allow` gets its own launches unless it says `fresh: false`, because a mod's own commands can leave something switched on that nothing puts back.

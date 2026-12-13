@@ -94,7 +94,7 @@ namespace RunPilot
         {
             long now = Clock.Ms;
             WindowKeeper.Frame();
-            Shortcuts.LoadTitle();
+            Shortcuts.Frame();
             BootMarks.Frame();
             Events.Frame = Events.Frame + 1;
             FrameSnapshot.LastFrameMs = now;

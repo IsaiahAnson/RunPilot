@@ -346,9 +346,10 @@ namespace RunPilot
                 pins["resolution"] = resolution;
                 pins["fps_max"] = "60";
             }
-            string slower = Shortcuts.Apply(harmony);
-            if (slower != null) RunPilotState.Log?.LogWarning("RunPilot: the game starts slower than it could: " + slower);
-            return "6 ConVars pinned; " + (slower == null ? "no intro, and one title, after loading" : "slower start: " + slower);
+            var start = RunPilotState.Start;
+            Shortcuts.Apply(harmony, start);
+            if (start.Missing.Count > 0) RunPilotState.Log?.LogWarning("RunPilot: the game starts slower than it could: " + start);
+            return "6 ConVars pinned; " + start;
         }
 
         static void PinProfileMain(ref string newValue) { newValue = session.TestProfileGuid; }

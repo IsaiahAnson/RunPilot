@@ -55,6 +55,9 @@ namespace RunPilot
         /// <summary>The session, token included. The token never leaves memory.</summary>
         public static SessionFile Session;
 
+        /// <summary>The start-up shortcuts this start uses: what the session asked for, then what the pins layer found.</summary>
+        public static StartParts Start = StartParts.Parse("{}");
+
         public static PluginMode Mode = PluginMode.Inert;
         public static volatile bool Armed;
 

@@ -193,6 +193,20 @@ class ReportTests(unittest.TestCase):
         for path in report.write(self.P, rs, redact.Context.load(self.P, self.env)):
             self.assertIn(said, path.read_text(encoding="utf-8"))
 
+    def test_a_game_that_started_another_way_says_so(self):
+        rs, _, _ = self.build()
+        for v in rs["variants"]:
+            v["start"] = "The lab's start without splash, assets"
+        said = "The lab's start without splash, assets: mod-off, mod-on."
+        self.assertEqual(report.shared(rs), said)
+        rs["variants"][1].update(game={"nth": 2}, start="The game's own start")
+        self.assertEqual(report.shared(rs), "Run 2 in its game: mod-on. A run in a game of its own (--fresh) is the final proof. "
+                         "The lab's start without splash, assets: mod-off. The game's own start: mod-on.")
+        rs["variants"][1].update(game={"nth": 1}, start=rs["variants"][0]["start"])
+        md, page = report.write(self.P, rs, redact.Context.load(self.P, self.env))
+        self.assertIn(said, md.read_text(encoding="utf-8"))
+        self.assertIn(said.replace("'", "&#x27;"), page.read_text(encoding="utf-8"))
+
     def test_held_set_verdict(self):
         rs, md, page = self.build(held=True)
         word, sentence = report.overall(rs)
