@@ -262,7 +262,63 @@ class DamageTests(unittest.TestCase):
         self.assertEqual((row.name, row.expect), ("damage: no body on anyone, no crits, in the whole run", "at most 1 hit"))
 
 
-class DamageArgTests(ScenarioTestCase):
+class SeriesNumberTests(unittest.TestCase):
+    """Numbers in the series check, next to the words it knows."""
+    HP = {"GolemBody#7": [[99.0, 500], [100.5, 480], [105.0, 430.5], [119.0, 380.2], [121.0, 10]]}
+
+    def row(self, samples=None, **args):
+        return ev("series", V(markers=MARKS, samples=[S("beast", samples or self.HP)]), of="beast.hp",
+                  **dict(dict(after="fight", before="end"), **args))
+
+    def test_each_number(self):
+        for args, status in ((dict(min=380.2, max=480), "PASS"), (dict(min=381), "FAIL"), (dict(max=479.9), "FAIL"),
+                             (dict(first={"min": 480, "max": 480}), "PASS"), (dict(first={"max": 479}), "FAIL"),
+                             (dict(last={"min": 380.2, "max": 380.2}), "PASS"), (dict(last={"min": 400}), "FAIL"),
+                             (dict(change={"min": -99.8, "max": -99.8}), "PASS"), (dict(change={"max": -100}), "FAIL"),
+                             (dict(change={"min": -50}), "FAIL"), (dict(min=0, change={"max": -90}), "PASS"),
+                             (dict(min=400, change={"max": -90}), "FAIL")):
+            self.assertEqual(self.row(**args).status, status, args)
+
+    def test_every_member_has_to_fit(self):
+        two = dict(self.HP, **{"GolemBody#8": [[100.5, 480], [119.0, 480]]})
+        row = self.row(two, change={"max": -90})
+        self.assertEqual((row.status, row.data["failed"]), ("FAIL", ["GolemBody#8"]))
+        self.assertEqual(self.row(two, min=380).status, "PASS")
+
+    def test_before_is_an_edge_like_after(self):
+        self.assertEqual(self.row(min=300).status, "PASS")
+        self.assertEqual(self.row(before="later", last={"min": 430.5, "max": 430.5}).status, "PASS")
+        self.assertEqual(ev("series", V(markers=MARKS, samples=[S("beast", self.HP)]), of="beast.hp", before="fight",
+                            expect="constant").status, "PASS")
+        self.assertEqual(self.row(after="later", before="fight", min=0).evidence,
+                         ["no data: no samples of beast.hp for GolemBody#7 in that window"])
+        self.assertEqual(self.row(before="nope", min=0).evidence, ["no data: no marker named nope"])
+
+    def test_the_evidence_shows_the_values(self):
+        row = self.row(change={"max": -90})
+        self.assertEqual(row.evidence, ["GolemBody#7: first 480, last 380.2, change -99.8, lowest 380.2, highest 480 "
+                                        "over 3 samples"])
+        row = self.row(min=400, max=450, last={"max": 300})
+        self.assertEqual(row.evidence, ["GolemBody#7: first 480, last 380.2, change -99.8, lowest 380.2, highest 480 "
+                                        "over 3 samples; outside: every sample, last"])
+        self.assertEqual(row.name, "series: beast.hp min max last after fight before end")
+        self.assertEqual(row.expect, "every sample 400 to 450; last at most 300")
+
+    def test_a_word_and_numbers_both_count(self):
+        self.assertEqual(self.row(expect="decreasing", change={"min": -100}).status, "PASS")
+        self.assertEqual(self.row(expect="decreasing", change={"max": -100}).status, "FAIL")
+        self.assertEqual(self.row(expect="increasing", change={"min": -100}).status, "FAIL")
+        row = self.row(expect="decreasing", change={"min": -100})
+        self.assertEqual((row.name, row.expect), ("series: beast.hp decreasing change after fight before end",
+                                                  "every member ends below its baseline; change at least -100"))
+        # A word alone reads as it always did.
+        row = self.row(before=None, expect="decreasing")
+        self.assertEqual((row.name, row.expect), ("series: beast.hp decreasing after fight",
+                                                  "every member ends below its baseline"))
+        self.assertEqual(row.evidence, ["GolemBody#7: baseline 480, min 10, max 480, last 10 over 4 samples"])
+
+
+class ArgTests(ScenarioTestCase):
     """rp scenario check reads every argument, so a typo is found before a game is launched."""
     STEPS = """
 steps:
@@ -284,14 +340,34 @@ checks:
             return str(e)
         return None
 
-    def test_good_ones_load(self):
+    def test_good_series_load(self):
+        for args in ("{of: beast.hp, expect: never}", "{of: player.hp, min: 0, max: 3.5}",
+                     "{of: beast.hp, after: fight, before: end, for_s: 2, first: {min: 1}, last: {max: 5}, "
+                     "change: {min: -3, max: -1}}"):
+            self.assertIsNone(self.wrong(args, "series"), args)
+
+    def test_bad_series_say_why(self):
+        for args, why in (("{of: beast.hp}", "expect"), ("{expect: never}", "of"), ("{of: beast, min: 1}", "of"),
+                          ("{of: beast.shield, min: 1}", "beast.hp"), ("{of: enemies.hp, min: 1}", "beast.hp"),
+                          ("{of: beast.pos, min: 1}", "beast.hp, player.hp"),      # a place isn't a number
+                          ("{of: beast.hp, expect: sideways}", "never, present_on_all"),
+                          ("{of: beast.hp, expect: never, befor: end}", "doesn't know befor"),
+                          ("{of: beast.hp, min: 1, after: nope}", "no step marks nope"),
+                          ("{of: beast.hp, min: {min: 1}}", "min"), ("{of: beast.hp, min: 3, max: 2}", "more than max"),
+                          ("{of: beast.hp, change: -3}", "change"), ("{of: beast.hp, last: {min: 2, max: 1}}", "last"),
+                          ("{of: beast.hp, min: 1, for_s: 0}", "for_s")):
+            said = self.wrong(args, "series") or "(it loaded)"
+            self.assertIn("checks.all 1 (series): ", said, args)
+            self.assertIn(why, said, args)
+
+    def test_good_damage_loads(self):
         for args in ("{}", "{after: fight, before: end}", "{before: end, hits: {max: 0}}",
                      "{after: fight, attacker: player, victim: GolemBody, skill: special, inflictor: '*Javelin*', "
                      "dot: none, crit: true, hits: {min: 1, max: 3}, each: {min: 9.5}, total: {max: 100}, proc: {min: 0}}",
                      "{attacker: any, victim: '*Body', skill: any, dot: Bleed, crit: false, health_lost_by: beast}"):
             self.assertIsNone(self.wrong(args), args)
 
-    def test_bad_ones_say_why(self):
+    def test_bad_damage_says_why(self):
         for args, why in (("{atacker: player}", "doesn't know atacker"), ("{after: figth}", "no step marks figth"),
                           ("{before: 3}", "before"), ("{after: end, before: fight}", "comes before"),
                           ("{after: fight, before: fight}", "comes before"), ("{attacker: 3}", "attacker"),

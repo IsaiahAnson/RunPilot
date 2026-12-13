@@ -8,7 +8,7 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from . import launcher
-from .sight import DAMAGE_RANGES, END_MARK
+from .sight import DAMAGE_RANGES, END_MARK, SERIES_EXPECT, SERIES_RANGES
 from .steps import _num, matches
 
 BLOCKING_GUARD = "OutputBadFileResults"       # the lab's own profile files were bad
@@ -19,8 +19,6 @@ EVIDENCE_MAX = 6
 SAME_S = 0.001                                # two times this close are the same edge
 NEAR = 0.01                                   # the game rounds its sums to 0.001; a limit allows for that
 IGNORED_MANIFEST_KEYS = ("runId", "plugins", "profile", "ready", "notReady")      # the last two are about timing
-SERIES_EXPECT = ("never", "present_on_all", "dropped_on_all", "unchanged", "decreasing", "increasing", "constant",
-                 "present", "absent")
 OPS = {"eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b,
        "gt": lambda a, b: a > b, "ge": lambda a, b: a >= b, "contains": lambda a, b: b in a,
        "in": lambda a, b: a in b}
@@ -196,26 +194,54 @@ def _points(vr, target, fld):
     return {m: sorted(pts) for m, pts in members.items()}
 
 
+def _series_ranges(args):
+    """The numbers a series check gives, as ranges by what they hold for."""
+    every = {k: args[k] for k in ("min", "max") if args.get(k) is not None}
+    return dict({"every sample": every} if every else {}, **{k: args[k] for k in SERIES_RANGES if args.get(k)})
+
+
+def _series_texts(args, ranges):
+    """The row's name and its expectation: the word, then the numbers."""
+    want = args.get("expect")
+    words = {"never": "0 in every sample of every member", "absent": "0 in every sample of every member",
+             "present_on_all": "above 0 at least once on every member", "present": "above 0 at least once",
+             "dropped_on_all": "every member falls at least 1% below its baseline",
+             "unchanged": "no member falls more than 1% below its baseline",
+             "decreasing": "every member ends below its baseline",
+             "increasing": "every member ends above its baseline",
+             "constant": "every member stays within 1% of its baseline"}
+    asked, expect = ([], []) if want is None and ranges else ([str(want)], [words.get(want, "a known expectation")])
+    asked += [k for k in ("min", "max") + SERIES_RANGES if args.get(k) is not None]
+    asked += ["%s %s" % (k, args[k]) for k in ("after", "before") if args.get(k)]
+    expect += ["%s %s" % (k, _range_text(r)) for k, r in ranges.items()]
+    return "series: %s %s" % (args.get("of"), " ".join(asked)), "; ".join(expect)
+
+
+def _series_line(member, s, numbers, outside):
+    if not numbers:
+        return "%s: baseline %s, min %s, max %s, last %s over %d samples" % (
+            member, s["baseline"], s["min"], s["max"], s["last"], s["samples"])
+    return "%s: first %s, last %s, change %s, lowest %s, highest %s over %d samples%s" % (
+        member, s["baseline"], s["last"], s["change"], s["min"], s["max"], s["samples"],
+        "; outside: " + ", ".join(outside) if outside else "")
+
+
 def _series(args, vr):
-    of, want = str(args.get("of")), args.get("expect")
+    of, want, ranges = str(args.get("of")), args.get("expect"), _series_ranges(args)
     target, _, fld = of.partition(".")
-    name = "series: %s %s%s" % (of, want, " after %s" % args["after"] if args.get("after") else "")
-    expect = {"never": "0 in every sample of every member", "absent": "0 in every sample of every member",
-              "present_on_all": "above 0 at least once on every member", "present": "above 0 at least once",
-              "dropped_on_all": "every member falls at least 1% below its baseline",
-              "unchanged": "no member falls more than 1% below its baseline",
-              "decreasing": "every member ends below its baseline",
-              "increasing": "every member ends above its baseline",
-              "constant": "every member stays within 1% of its baseline"}.get(want, "a known expectation")
-    if want not in SERIES_EXPECT:
+    name, expect = _series_texts(args, ranges)
+    if want not in SERIES_EXPECT and not (want is None and ranges):
         return Row(name, "FAIL", expect, ["unknown expect %r; it is one of %s" % (want, ", ".join(SERIES_EXPECT))])
     try:
         start = _marker(vr, args["after"])["t"] if args.get("after") else None
+        end = _marker(vr, args["before"])["t"] if args.get("before") else None
     except _NoData as e:
         return _no_data(name, expect, str(e))
     members = _points(vr, target, fld)
     if start is not None:
         members = {m: [p for p in pts if p[0] >= start] for m, pts in members.items()}
+    if end is not None:
+        members = {m: [p for p in pts if p[0] <= end] for m, pts in members.items()}
     if args.get("for_s") is not None:
         for m, pts in members.items():
             t0 = start if start is not None else (pts[0][0] if pts else 0)
@@ -226,23 +252,26 @@ def _series(args, vr):
     if empty:
         return _no_data(name, expect, "no samples of %s for %s in that window" % (of, ", ".join(empty)))
 
-    bad, summary = [], {}
+    bad, summary, outside = [], {}, {}
     for m, pts in sorted(members.items()):
         values = [v for _, v in pts]
         base, low, high, last = values[0], min(values), max(values), values[-1]
-        summary[m] = {"baseline": base, "min": low, "max": high, "last": last, "samples": len(values)}
+        change = round(last - base, 6)                         # 380.2 - 480 is -99.80000000000001
+        summary[m] = {"baseline": base, "min": low, "max": high, "last": last, "change": change, "samples": len(values)}
+        found = {"every sample": (low, high), "first": (base, base), "last": (last, last), "change": (change, change)}
+        outside[m] = [k for k, r in ranges.items() if found[k][0] < r.get("min", found[k][0])
+                      or found[k][1] > r.get("max", found[k][1])]
         ok = {"never": high <= 0, "absent": high <= 0, "present_on_all": high > 0, "present": high > 0,
               "dropped_on_all": low <= base * DROP, "unchanged": low >= base * DROP,
               "decreasing": last < base, "increasing": last > base,
-              "constant": low >= base * DROP and high <= base * (2 - DROP)}[want]
+              "constant": low >= base * DROP and high <= base * (2 - DROP)}.get(want, True)
         if not ok:
             bad.append(m)
     if want == "present":
         bad = [] if len(bad) < len(members) else bad           # one member is enough
+    bad = sorted(m for m in members if m in bad or outside[m])
     shown = bad if bad else sorted(members)
-    evidence = ["%s: baseline %s, min %s, max %s, last %s over %d samples"
-                % (m, summary[m]["baseline"], summary[m]["min"], summary[m]["max"], summary[m]["last"],
-                   summary[m]["samples"]) for m in shown[:EVIDENCE_MAX]]
+    evidence = [_series_line(m, summary[m], bool(ranges), outside[m]) for m in shown[:EVIDENCE_MAX]]
     if len(shown) > EVIDENCE_MAX:
         evidence.append("and %d more" % (len(shown) - EVIDENCE_MAX))
     return Row(name, "FAIL" if bad else "PASS", expect, evidence, {"members": summary, "failed": bad})

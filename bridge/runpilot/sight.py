@@ -9,6 +9,10 @@ END_MARK = "variant-end"       # closes a variant's last window; it isn't one of
 SKILLS = ("primary", "secondary", "utility", "special", "equipment", "dot", "hazard", "none")
 DAMAGE_NAMES = ("attacker", "victim", "inflictor", "dot")
 DAMAGE_RANGES = ("hits", "each", "total", "proc")
+SERIES_EXPECT = ("never", "present_on_all", "dropped_on_all", "unchanged", "decreasing", "increasing", "constant",
+                 "present", "absent")
+SERIES_RANGES = ("first", "last", "change")
+NOT_NUMBERS = ("pos", "velocity", "buffs")       # the sample fields a series check can't read
 
 
 class _Wrong(Exception):
@@ -35,6 +39,8 @@ def wrong_args(kind, args, phases):
     try:
         if kind == "damage":
             _damage_args(args, phases)
+        elif kind == "series":
+            _series_args(args, phases)
     except _Wrong as e:
         return str(e)
     return None
@@ -59,9 +65,25 @@ def _damage_args(a, phases):
     for key in DAMAGE_RANGES:
         _range(a, key, whole=key == "hits")
     if "health_lost_by" in a:
-        sampled = [t for s in _steps(phases, "sample") if "hp" in s["arg"]["fields"] for t in _targets(s)]
+        sampled = [of[:-3] for of in _sampled(phases) if of.endswith(".hp")]
         _need(a["health_lost_by"] in sampled, "health_lost_by names a target a sample step reads hp of: %s"
               % (", ".join(sampled) or "there is none"))
+
+
+def _series_args(a, phases):
+    _known(a, ("of", "expect", "after", "before", "for_s", "min", "max") + SERIES_RANGES)
+    _edges(a, phases)
+    sampled = [of for of in _sampled(phases) if of.partition(".")[2] not in NOT_NUMBERS]
+    _need(a.get("of") in sampled, "of is <target>.<field>, a number that a sample step reads: %s"
+          % (", ".join(sampled) or "there is none"))
+    _need(a.get("expect") in SERIES_EXPECT or ("expect" not in a and set(a) & {"min", "max", *SERIES_RANGES}),
+          "expect is one of %s; without it, give min, max, first, last or change" % ", ".join(SERIES_EXPECT))
+    _need("for_s" not in a or (steps._num(a["for_s"]) and a["for_s"] > 0), "for_s is seconds above 0")
+    every = {k: a[k] for k in ("min", "max") if k in a}
+    if every:
+        _range({"min and max": every}, "min and max")
+    for key in SERIES_RANGES:
+        _range(a, key)
 
 
 def _known(a, keys):
@@ -73,9 +95,14 @@ def _steps(phases, kind):
     return [s for plist in phases.values() for s in plist if s["kind"] == kind]
 
 
-def _targets(sample):
-    targets = sample["arg"]["targets"]
-    return [targets] if isinstance(targets, str) else targets
+def _sampled(phases):
+    """Every `<target>.<field>` that a sample step reads, in file order."""
+    found = {}
+    for s in _steps(phases, "sample"):
+        targets = s["arg"]["targets"]
+        for target in [targets] if isinstance(targets, str) else targets:
+            found.update(dict.fromkeys("%s.%s" % (target, field) for field in s["arg"]["fields"]))
+    return list(found)
 
 
 def _edges(a, phases):

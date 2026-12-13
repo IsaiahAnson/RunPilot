@@ -72,6 +72,7 @@ steps:
 checks:
   mod-on:
     - damage: {after: fight, before: end, attacker: player, victim: GolemBody, skill: special, hits: {min: 1, max: 3}, each: {min: 50, max: 60}}
+    - series: {of: beast.hp, after: fight, before: end, change: {min: -180, max: -50}}
 ```
 
 `damage` grades the hits that fit all of these, each of them optional:
@@ -87,6 +88,8 @@ In a name `*` stands for anything, and upper and lower case are the same. What i
 - `hits`: how many, as `{min, max}`. At least one unless it says otherwise; `hits: {max: 0}` is none.
 - `each`: the damage of every single hit. `total`: all of it. `proc`: the sum of the proc coefficients. Damage is after armour.
 - `health_lost_by: <target>`: these hits took the health that the samples of that target lose between the marks (within 1, or 1%).
+
+`series` grades a number that a `sample` step read, here the health of the spawn group `beast`, for every body in it. It takes a word (`never`, `present`, `present_on_all`, `dropped_on_all`, `unchanged`, `constant`, `decreasing`, `increasing`, `absent`), numbers, or both: `min` and `max` hold for every sample, and `first`, `last` and `change` (the last less the first) take `{min, max}`. `before` is an edge like `after`.
 
 A window that isn't on record is a FAIL, `no data`. So is a check on hits the game doesn't report: it raises none for a body in god mode, so use `god: buddha` to see hits on the player. `rp scenario check` reads every argument. `docs/PROTOCOL.md` section 5 has the windows as the game sends them.
 
