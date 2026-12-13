@@ -1,9 +1,10 @@
 # Runs RunPilot's offline test suites.
 #   core, members, guard  the C# suites in plugin\RunPilot.Core.Tests
-#   bridge         the Python bridge tests (python -B -I -m unittest)
-# Usage: tools/run_tests.ps1 [-Only core|members|guard|bridge[,...]]
+#   bridge         the Python bridge tests, their files side by side (tools\bridge_tests.py)
+# Usage: tools/run_tests.ps1 [-Only core|members|guard|bridge[,...]] [-Files test_rounds[,...]]
+#   -Files         only these files of the bridge suite, and no other suite unless -Only names it
 # Exits 0 only when every suite it ran passed.
-param([string[]]$Only)
+param([string[]]$Only, [string[]]$Files)
 
 # Native tools report through exit codes; never let their stderr stop the script.
 $ErrorActionPreference = 'Continue'
@@ -12,14 +13,25 @@ $known = @('core', 'members', 'guard', 'bridge')
 
 # powershell -File binds "-Only core,members" as the one string "core,members",
 # so every item is split on commas.
-$suites = @()
-if ($Only) {
-    foreach ($item in $Only) {
+function Split-Names($Items) {
+    foreach ($item in $Items) {
         foreach ($name in ($item -split ',')) {
-            $name = $name.Trim().ToLowerInvariant()
-            if ($name) { $suites += $name }
+            if ($name.Trim()) { $name.Trim() }
         }
     }
+}
+
+$named = $PSBoundParameters.ContainsKey('Files')
+$testFiles = @(Split-Names $Files)
+if ($named -and $testFiles.Count -eq 0) {
+    Write-Host "-Files names no bridge test file."
+    exit 1
+}
+
+if ($Only) {
+    $suites = @(Split-Names $Only | ForEach-Object { $_.ToLowerInvariant() })
+} elseif ($named) {
+    $suites = @('bridge')
 } else {
     $suites = $known
 }
@@ -31,6 +43,10 @@ if ($unknown.Count -gt 0) {
 }
 if ($suites.Count -eq 0) {
     Write-Host ("No test suite named. Known suites: " + ($known -join ', ') + ".")
+    exit 1
+}
+if ($named -and $suites -notcontains 'bridge') {
+    Write-Host "-Files names bridge test files, but -Only leaves the bridge out."
     exit 1
 }
 
@@ -65,7 +81,7 @@ if ($suites -contains 'bridge') {
     $global:LASTEXITCODE = $null
     $started = $true
     try {
-        & $python -B -I -m unittest discover -s bridge/tests -t bridge
+        & $python -B -I tools/bridge_tests.py @testFiles
     } catch {
         $started = $false
     }
@@ -82,5 +98,7 @@ if ($failed.Count -gt 0) {
     Write-Host ("FAILED: " + ($failed -join ', '))
     exit 1
 }
-Write-Host ("All suites passed: " + ($suites -join ', '))
+$part = ''
+if ($named) { $part = " (only " + ($testFiles -join ', ') + ")" }       # a part of the bridge suite isn't the suite
+Write-Host ("All suites passed: " + ($suites -join ', ') + $part)
 exit 0
