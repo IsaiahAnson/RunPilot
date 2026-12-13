@@ -39,6 +39,9 @@ class RoundsTestCase(test_scenario.ScenarioTestCase):
     def setUp(self):
         super().setUp()
         self.said = []
+        patcher = mock.patch.object(rounds.procs, "free_mb", return_value=16000)      # not what this PC has left
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def play(self, *jobs, **kw):
         sets, self.over = rounds.play(self.P, list(jobs), say=self.said.append, **kw)

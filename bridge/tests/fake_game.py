@@ -68,7 +68,9 @@ class FakeGame:
     and each GET /v1/jobs/{id} takes the next state (the last one stays). fn may raise GameError. calls records
     every request, answered or not, as {method, path, query, headers, body, status}."""
 
-    def __init__(self, token, lease_ttl_ms=5000, mutating=DEFAULT_MUTATING):
+    def __init__(self, token, lease_ttl_ms=60000, mutating=DEFAULT_MUTATING):
+        """A lease of the game lapses after 5 s. Here it lasts longer: on a busy PC a test's renewing thread can come
+        that late, and a test about a lapsed lease says how long its leases last."""
         self.token = token
         self.lease_ttl_ms = lease_ttl_ms
         self.mutating = set(mutating)

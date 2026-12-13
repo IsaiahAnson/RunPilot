@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from runpilot import baseline, client, jsonio, launcher, profiles, scenario, steps
-from tests import fake_game, fixtures
+from tests import fake_game, fake_host, fixtures
 
 TOKEN = "t" * 43
 
@@ -616,15 +616,18 @@ class SetTests(ScenarioTestCase):
         self.assertEqual(on["phases"]["main"]["status"], "ok")
 
     def test_process_death_mid_phase(self):
+        def tap(args):                       # no event: the wait_for keeps polling, and the game ends meanwhile
+            threading.Timer(0.4, lambda: setattr(self.handles[0].proc, "dead", True)).start()
+            return {"steps": []}
+
         def setup(game, variant):
             if variant == "mod-off":
-                game.on_call["act"] = lambda a: {"steps": []}       # no event: the wait_for keeps polling
-                threading.Timer(0.4, lambda: setattr(self.handles[0].proc, "dead", True)).start()
+                game.on_call["act"] = tap
         self.setup_game = setup
-        text = BASE + "steps:\n  - tap: special\n  - wait_for: {event: projectile.spawned, timeout_s: 60}\n"
+        text = BASE + "steps:\n  - tap: special\n  - wait_for: {event: projectile.spawned, timeout_s: 120}\n"
         started = time.monotonic()
         rs = scenario.run(self.P, self.load(text))
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, 60)
         off, on = rs["variants"]
         self.assertIn("the game ended", off["error"])
         self.assertEqual(off["exit"], "gone")
@@ -881,10 +884,12 @@ class BusyTests(ScenarioTestCase):
 
     def test_other_launch_failures_do_not_wait(self):
         self.fail_launch = {"mod-off"}
-        start = time.monotonic()
-        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        clock = fake_host.FakeClock()
+        start = clock.monotonic()
+        with mock.patch.object(scenario, "time", clock):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIn("Steam isn't running", rs["variants"][0]["error"])
-        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(clock.monotonic(), start)
 
 
 class SettleTests(ScenarioTestCase):

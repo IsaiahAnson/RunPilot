@@ -6,6 +6,9 @@ It runs every bridge/tests/test*.py, or only the ones named, N at a time: half t
 --jobs says otherwise. The slowest of the last runs start first. Their times are kept in
 data/bridge-test-times.json, which git ignores; without it the longest files go first.
 
+A file whose tests need something there is only one of on the PC, or measure time, has a line of its own that says
+so: ALONE = "why". Such files run one at a time, in a queue next to the others.
+
 Each file gets a line when it ends: its name, tests and seconds. Its output is shown only when it fails, and then
 all of it. A file fails when a test does, but also when it can't be imported, runs no test, ends without unittest's
 summary or is still running after LIMIT_S. Exit 0 when every file passed, else 1.
@@ -35,6 +38,7 @@ LOOK_S = 0.05          # how often the running files are looked at
 
 # unittest's last lines. The last match counts: a test may print the summary of a run of its own.
 _SUMMARY = re.compile(r"^Ran (\d+) tests? in [\d.]+s\n\n(OK|FAILED|NO TESTS RAN)(?: \((.*)\))?$", re.M)
+_ALONE = re.compile(r"^ALONE\s*=", re.M)
 
 _KILL_ON_JOB_CLOSE = 0x2000
 _EXTENDED_LIMITS = 9   # JobObjectExtendedLimitInformation
@@ -147,15 +151,30 @@ def slowest_first(names, times):
     return sorted(names, key=lambda n: (n in times, -times.get(n, (TESTS / (n + ".py")).stat().st_size)))
 
 
+def alone_files(names):
+    """The ones among names with an ALONE = "why" line. It is read from the text: importing a test file here could
+    do anything."""
+    return {n for n in names if _ALONE.search((TESTS / (n + ".py")).read_text(encoding="utf-8", errors="replace"))}
+
+
+def next_file(waiting, running, alone):
+    """The file to start now, or None when the ones left have to wait for the one of alone that is running. The queue
+    of those goes first: running more files at once can't make it shorter."""
+    if any(file.name in alone for file in running):
+        waiting = [name for name in waiting if name not in alone]
+    return next((name for name in waiting if name in alone), waiting[0] if waiting else None)
+
+
 def play(names, jobs):
     """Runs the files, at most jobs at a time. Returns their Results, or None after Ctrl+C. Whatever ends this ends
     the files that still run."""
-    waiting, running, results = slowest_first(names, read_times()), [], []
+    waiting, running, results, alone = slowest_first(names, read_times()), [], [], alone_files(names)
     with tempfile.TemporaryDirectory(prefix="rp-tests-", ignore_cleanup_errors=True) as folder:
         try:
             while waiting or running:
-                while waiting and len(running) < jobs:
-                    running.append(TestFile(waiting.pop(0), Path(folder)))
+                while len(running) < jobs and (name := next_file(waiting, running, alone)):
+                    waiting.remove(name)
+                    running.append(TestFile(name, Path(folder)))
                 time.sleep(LOOK_S)
                 for file in list(running):
                     result = file.result()
@@ -201,7 +220,8 @@ def pick(asked):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="bridge_tests", description="Runs the bridge's test files side by side.")
     ap.add_argument("names", nargs="*", metavar="test_x", help="only these files")
-    ap.add_argument("--jobs", type=int, default=default_jobs(os.cpu_count()), help="how many run at a time (%(default)s)")
+    ap.add_argument("--jobs", type=int, default=default_jobs(os.cpu_count()),
+                    help="how many run at a time (%(default)s)")
     args = ap.parse_args(argv)
     names, problem = pick(args.names)
     if problem:

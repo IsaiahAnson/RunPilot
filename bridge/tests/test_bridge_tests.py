@@ -105,7 +105,8 @@ class RunTests(ToolTestCase):
         return process.returncode, out
 
     def test_a_line_for_each_file_and_the_totals(self):
-        self.plant(test_one=planted("print('noise')", "pass"), test_three=planted("pass", "self.skipTest('no pad')", "pass"))
+        self.plant(test_one=planted("print('noise')", "pass"),
+                   test_three=planted("pass", "self.skipTest('no pad')", "pass"))
         code, out = self.finish(self.start())
         self.assertEqual(code, 0, out)
         self.assertRegex(self.line(out, "test_one"), r"^test_one +2 tests +\d+\.\d s$")
@@ -218,6 +219,36 @@ class OrderTests(ToolTestCase):
         # One that never ran may be slow, so it comes first; the longest of those is the best guess at the slowest.
         self.assertEqual(runner.slowest_first(names, times), ["test_newer", "test_new", "test_b", "test_c", "test_a"])
 
+    def test_files_that_must_be_alone_go_one_at_a_time_next_to_the_others(self):
+        runner, running, seen = self.runner(), [], []
+        alone = 'ALONE = "there is one such registry key on a PC"\n'
+        self.plant(test_a="import nowhere_at_all\n" + alone, test_b=alone, test_c="# ALONE = 'not a line of its own'\n",
+                   test_d='"""Says\n  ALONE = "why"."""\n', test_e="", test_f="")
+
+        class File:
+            """Ends at the fourth look at it when it has to be alone, else at the first."""
+
+            def __init__(self, name, folder):
+                self.name, self.looks = name, 4 if name in ("test_a", "test_b") else 1
+                running.append(name)
+                seen.append(set(running))
+
+            def result(self):
+                self.looks -= 1
+                if self.looks:
+                    return None
+                running.remove(self.name)
+                return runner.Result(self.name, 1, 0, 1.0, None, "")
+
+        with mock.patch.object(runner, "TestFile", File), mock.patch.object(runner, "LOOK_S", 0), \
+                contextlib.redirect_stdout(io.StringIO()):
+            results = runner.play(["test_%s" % x for x in "abcdef"], 3)
+        self.assertEqual(len(results), 6)
+        self.assertEqual([s for s in seen if {"test_a", "test_b"} <= s], [])
+        # Their queue starts first, since running more at once can't shorten it, and takes one place of the three.
+        self.assertEqual(seen, [{"test_a"}, {"test_a", "test_c"}, {"test_a", "test_c", "test_d"},
+                                {"test_a", "test_e"}, {"test_a", "test_e", "test_f"}, {"test_b"}])
+
     def test_the_times_are_kept_and_a_broken_list_is_no_reason_to_fail(self):
         runner = self.runner()
         self.assertEqual(runner.read_times(), {})
@@ -249,9 +280,10 @@ class ScriptTests(ToolTestCase):
                  (("-Files", ","), 1, "-Files names no bridge test file.", set()),
                  (("-Only", "core", "-Files", "test_good"), 1, refused, set()))
         env = dict(os.environ, RUNPILOT_PYTHON=sys.executable)
-        started = [subprocess.Popen(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "run_tests.ps1"), *args],
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                    env=env) for args, _, _, _ in cases]
+        script = str(self.root / "tools" / "run_tests.ps1")
+        started = [subprocess.Popen(["powershell", "-NoProfile", "-File", script, *args], env=env, text=True,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                   for args, _, _, _ in cases]
         for process, (args, code, last, ran) in zip(started, cases):
             out = process.communicate(timeout=300)[0]
             with self.subTest(args):
@@ -260,10 +292,11 @@ class ScriptTests(ToolTestCase):
 
     def test_the_whole_bridge_suite_ends_with_the_same_line_as_ever(self):
         self.plant(test_good=planted("pass"))
-        result = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "run_tests.ps1"), "-Only",
-                                 "bridge"], env=dict(os.environ, RUNPILOT_PYTHON=sys.executable), capture_output=True,
-                                text=True, timeout=300)
-        self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (0, "All suites passed: bridge"), result.stdout)
+        result = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "run_tests.ps1"),
+                                 "-Only", "bridge"], env=dict(os.environ, RUNPILOT_PYTHON=sys.executable),
+                                capture_output=True, text=True, timeout=300)
+        self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (0, "All suites passed: bridge"),
+                         result.stdout)
 
 
 if __name__ == "__main__":

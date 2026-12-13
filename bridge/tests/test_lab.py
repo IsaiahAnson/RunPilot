@@ -46,7 +46,7 @@ class LabTestCase(unittest.TestCase):
         warnings.simplefilter("error", lab.LabWarning)      # a warning no test expects fails it
 
     def sleeper(self):
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL)
 
         def end():
             if child.poll() is None:
