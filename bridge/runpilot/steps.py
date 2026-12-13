@@ -242,6 +242,7 @@ class Runner:
         self._dedupe = None
         self.lease = handle.keeper.lease_id if handle.keeper is not None else None
         self.events, self.logs = [], []
+        self.events_dropped, self.logs_dropped = 0, 0
         self.event_cursor = after.event_cursor if after is not None else 0
         self.log_cursor = after.log_cursor if after is not None else 0
         self.log_at = after.log_at if after is not None else (0, 0)    # the newest line read: (its record, its repeat)
@@ -349,7 +350,8 @@ class Runner:
         """Reads every new event and log record into events and logs and moves the cursors."""
         try:
             while True:
-                got, nxt, _ = self.api.events(after=self.event_cursor, limit=500)
+                got, nxt, lost = self.api.events(after=self.event_cursor, limit=500)
+                self.events_dropped += lost or 0
                 self.events += got
                 done = nxt == self.event_cursor or len(got) < 500
                 self.event_cursor = max(self.event_cursor, nxt)
@@ -357,7 +359,8 @@ class Runner:
                     break
             while True:
                 # The newest record is read again: the same line within a second only counts up its repeat.
-                got, nxt, _, _ = self.api.logs(after=max(0, self.log_cursor - 1), limit=500)
+                got, nxt, lost, _ = self.api.logs(after=max(0, self.log_cursor - 1), limit=500)
+                self.logs_dropped += lost or 0
                 new, again = got, self.log_at
                 if got:
                     self.log_at = (got[-1]["seq"], got[-1].get("repeat") or 1)
