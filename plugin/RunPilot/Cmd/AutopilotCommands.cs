@@ -1,5 +1,7 @@
+using System;
 using System.Collections;
 using RunPilot.Core;
+using UnityEngine;
 
 namespace RunPilot
 {
@@ -14,13 +16,13 @@ namespace RunPilot
                 Summary = "plays the run by itself until a stage number, a number of game seconds or an event kind: fights, picks up, buys chests, starts the teleporter, holds its zone and leaves. A job; it ends cancelled when its lease or the input is taken",
                 Mutates = true,
                 Needs = Needs.Body,
-                Args = new[] { A("until", "object"), A("loot", "string", AutopilotOptions.LootModes) },
+                Args = new[] { A("until", "object"), A("loot", "string", AutopilotOptions.LootModes), A("speed", "number") },
             }, args =>
             {
                 var options = AutopilotOptions.Parse(args);
                 if (AutopilotRun.Current != null)
                     throw new ApiException(ErrorKind.Conflict, "the autopilot is already running; stop it first (autopilot.stop)");
-                return Autopilot.Start(options);
+                return options.Speed == 1 ? Autopilot.Start(options) : AtSpeed(options.Speed, Autopilot.Start(options));
             }, drivesInput: true);
 
             CommandRegistry.Register(new CommandDescriptor
@@ -48,6 +50,21 @@ namespace RunPilot
                 args.Done();
                 return Status();
             });
+        }
+
+        /// <summary>The round at its speed. Setting the time scale is a setup command's business, so it sits here: the
+        /// autopilot itself only presses buttons.</summary>
+        static IEnumerator AtSpeed(double speed, IEnumerator round)
+        {
+            if (Time.timeScale == 0f)
+                throw new ApiException(ErrorKind.Conflict, "the game is paused, and a round with a speed would start the clock; resume it first (time.scale 1)");
+            GameSpeed.Set(speed);
+            try { while (round.MoveNext()) yield return round.Current; }
+            finally
+            {
+                (round as IDisposable)?.Dispose();
+                GameSpeed.RoundOver(speed);
+            }
         }
 
         static IEnumerator Stop()

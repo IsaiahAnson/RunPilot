@@ -93,6 +93,32 @@ namespace RunPilot.Core.Tests
             T.Check("ap_policy_arg_refused", Throws(ErrorKind.InvalidRequest, () => reader.Done()));
 
             Options();
+            Speed();
+        }
+
+        /// <summary>Who puts the time scale back after a fast round: the round, unless the scale isn't its own any more.</summary>
+        static void Speed()
+        {
+            T.Check("speed_goes_back_to_one", new RoundSpeed().Over(2, 2) && new RoundSpeed().Over(1.1, 1.1f));
+            T.Check("speed_of_a_plain_round_is_left_alone", !new RoundSpeed().Over(1, 1) && !new RoundSpeed().Over(1, 2));
+            T.Check("speed_somebody_chose_meanwhile_stays", !new RoundSpeed().Over(2, 1) && !new RoundSpeed().Over(2, 3));
+            T.Check("speed_a_paused_game_stays_paused", !new RoundSpeed().Over(2, 0));
+
+            // The pause screen brings back the scale from before it, which is the finished round's.
+            var paused = new RoundSpeed();
+            paused.Over(2, 0);
+            T.Check("speed_goes_back_when_the_pause_ends", paused.Resumed(2) && !paused.Resumed(2));
+            T.Check("speed_no_round_left_it", !new RoundSpeed().Resumed(2));
+            var running = new RoundSpeed();
+            running.Over(2, 2);
+            T.Check("speed_a_round_that_put_it_back_owes_nothing", !running.Resumed(2));
+            var chosen = new RoundSpeed();
+            chosen.Over(2, 0);
+            chosen.Chosen();
+            T.Check("speed_chosen_after_the_round_stays", !chosen.Resumed(2));
+            var other = new RoundSpeed();
+            other.Over(2, 0);
+            T.Check("speed_of_the_pause_is_another_one", !other.Resumed(1));
         }
 
         static AutopilotOptions Parse(string json)
@@ -114,7 +140,11 @@ namespace RunPilot.Core.Tests
                 T.Check("options_" + old + "_is_refused_and_names_loot", T.Throws<ApiException>(() => Parse(old), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("loot")
                     && e.Message.Contains("near") && e.Message.Contains("none")));
             T.Check("options_unknown_names_say_what_it_takes", T.Throws<ApiException>(() => Parse("{\"policy\":\"greedy\"}"), e => e.Kind == ErrorKind.InvalidRequest
-                && e.Message.Contains("until, loot") && !e.Message.Contains("goals")));
+                && e.Message.Contains("until, loot, speed") && !e.Message.Contains("goals")));
+            T.Check("options_speed", plain.Speed == 1 && Parse("{\"speed\":1}").Speed == 1 && Parse("{\"speed\":2.5}").Speed == 2.5 && Parse("{\"speed\":3}").Speed == 3);
+            foreach (string bad in new[] { "0", "0.5", "3.1", "\"2\"", "true" })
+                T.Check("options_speed_" + bad + "_is_refused", T.Throws<ApiException>(() => Parse("{\"speed\":" + bad + "}"), e => e.Kind == ErrorKind.InvalidRequest
+                    && e.Message.Contains("speed") && e.Message.Contains("1") && e.Message.Contains("3")));
             T.Check("options_until_stage", !Parse("{\"until\":{\"stage\":2}}").Until.Done(0, 1, null) && Parse("{\"until\":{\"stage\":2}}").Until.Done(0, 2, null));
             T.Check("options_until_event", Parse("{\"until\":{\"event\":\"boss.defeated\"}}").Until.Done(0, 1, "boss.defeated"));
             var secs = Parse("{\"until\":{\"seconds\":5}}").Until;

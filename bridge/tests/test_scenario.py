@@ -284,13 +284,15 @@ class LoadTests(ScenarioTestCase):
         for bad, why in (("{goals: [Loot], timeout_s: 9}", "goals"), ("{seed: 7, timeout_s: 9}", "seed"),
                          ("{loot: some, timeout_s: 9}", "full, near, none"), ("{until: {stage: 2}}", "timeout_s"),
                          ("{until: {evnt: boss.defeated}, timeout_s: 9}", "evnt"), ("{until: 3, timeout_s: 9}", "until"),
+                         ("{speed: 0.5, timeout_s: 9}", "1 to 3"), ("{speed: 4, timeout_s: 9}", "1 to 3"),
+                         ("{speed: fast, timeout_s: 9}", "1 to 3"),
                          ("{until: {stage: 2, match: {state: finished}}, timeout_s: 9}", "match"),
                          ("{until: {event: teleporter.state, match: finished}, timeout_s: 9}", "match")):
             with self.assertRaises(scenario.ScenarioError, msg=bad) as cm:
                 self.load(BASE + "steps:\n  - autopilot: %s\n" % bad)
             self.assertIn(why, str(cm.exception), bad)
-        for good in ("full", "near", "none"):
-            self.load(BASE + "steps:\n  - autopilot: {loot: %s, timeout_s: 9}\n" % good)
+        for good in ("loot: full", "loot: near", "loot: none", "speed: 1", "speed: 2.5", "speed: 3"):
+            self.load(BASE + "steps:\n  - autopilot: {%s, timeout_s: 9}\n" % good)
         self.load(BASE + "steps:\n  - autopilot: {until: {event: teleporter.state, match: {state: finished}}, timeout_s: 9}\n")
 
     def test_the_autopilots_options_are_the_games(self):
@@ -299,6 +301,10 @@ class LoadTests(ScenarioTestCase):
         found = re.search(r"LootModes = \{(.*?)\};", source)
         self.assertIsNotNone(found, "AutopilotRun.cs has no LootModes")
         self.assertEqual(re.findall(r'"(\w+)"', found.group(1)), list(steps.AUTOPILOT_LOOT))
+        speed = re.search(r'Num\("speed", def: 1, min: (\d+), max: RoundSpeed\.Max\)', source)
+        self.assertIsNotNone(speed, "AutopilotRun.cs doesn't read a speed")
+        self.assertEqual((int(speed.group(1)), re.search(r"double Max = (\d+);", source).group(1)),
+                         (steps.AUTOPILOT_SPEED[0], str(steps.AUTOPILOT_SPEED[1])))
         commands = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot" / "Cmd" / "AutopilotCommands.cs")
         taken = re.search(r'"autopilot\.start".*?Args = new\[\] \{(.*?)\},\s*\}', commands.read_text(encoding="utf-8"), re.S)
         self.assertIsNotNone(taken, "AutopilotCommands.cs has no args for autopilot.start")

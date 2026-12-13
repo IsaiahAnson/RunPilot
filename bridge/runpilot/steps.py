@@ -30,8 +30,9 @@ UNTIL_CONDITIONS = ("alive", "ready", "riding", "grounded", "still", "vulnerable
                     "no_buff", "hp_below", "hp_above", "near")
 UNTIL_OTHERS = ("who", "any", "for_s", "timeout_s", "optional")
 UNTIL_TIMEOUT_S = 30       # a condition's timeout_s when it gives none (UntilSpec.DefaultTimeoutS)
-AUTOPILOT_KEYS = ("until", "loot", "timeout_s")      # autopilot.start's args (a test compares them) and the job's deadline
+AUTOPILOT_KEYS = ("until", "loot", "speed", "timeout_s")      # autopilot.start's args (a test compares them) and the job's deadline
 AUTOPILOT_LOOT = ("full", "near", "none")
+AUTOPILOT_SPEED = (1, 3)
 AUTOPILOT_UNTIL = ("seconds", "stage", "event", "match")
 LOG_POLL_S = 0.25          # the game holds no request open for a log line, so wait_for asks again this often
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
@@ -148,6 +149,8 @@ def _check(kind, a):
         unknown = [str(k) for k in d if k not in AUTOPILOT_KEYS]
         _need(not unknown, "it doesn't know %s; it takes %s" % (", ".join(unknown), ", ".join(AUTOPILOT_KEYS)))
         _need(d.get("loot", "full") in AUTOPILOT_LOOT, "loot is one of %s" % ", ".join(AUTOPILOT_LOOT))
+        speed, (low, high) = d.get("speed", 1), AUTOPILOT_SPEED
+        _need(_num(speed) and low <= speed <= high, "speed is a number from %d to %d" % (low, high))
         until = d.get("until", {})
         _need(isinstance(until, dict) and all(k in AUTOPILOT_UNTIL for k in until),
               "until takes %s, not %s" % (", ".join(AUTOPILOT_UNTIL), until))

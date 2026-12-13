@@ -7,6 +7,7 @@ namespace RunPilot
     /// <summary>The game's time scale, set through its own timescale ConVar.</summary>
     internal static class GameSpeed
     {
+        static readonly RoundSpeed round = new RoundSpeed();
         static bool pauseAsked;
 
         public static void Set(double value)
@@ -16,7 +17,15 @@ namespace RunPilot
             if (cv == null) throw new ApiException(ErrorKind.Internal, "the timescale ConVar isn't there");
             cv.SetString(value.ToString("R", CultureInfo.InvariantCulture));
             pauseAsked = value == 0;
+            round.Chosen();
+            Events.Emit("time.scale", w => { w.Name("value"); w.Value(value); });
         }
+
+        /// <summary>An autopilot round that was asked to run at speed is over.</summary>
+        public static void RoundOver(double speed) { if (round.Over(speed, Time.timeScale)) Set(1); }
+
+        /// <summary>The pause screen closed. The game has set the scale from before it by now.</summary>
+        public static void Resumed() { if (round.Resumed(Time.timeScale)) Set(1); }
 
         /// <summary>The game stands still and time.scale didn't ask for it: somebody opened the pause screen, or a mod
         /// stopped the clock. Asked every frame, so that a pause of ours that is long over doesn't cover for the

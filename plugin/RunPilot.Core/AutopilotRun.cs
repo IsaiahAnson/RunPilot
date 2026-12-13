@@ -17,6 +17,9 @@ namespace RunPilot.Core
         public UntilClock Until = new UntilClock(null, null, null);
         public LootMode Loot;
 
+        /// <summary>The time scale the round is played at; 1 leaves it as it is.</summary>
+        public double Speed = 1;
+
         public string LootName { get { return LootModes[(int)Loot]; } }
 
         /// <summary>Reads autopilot.start's args. It runs on the request's thread, so it looks at nothing else.</summary>
@@ -27,6 +30,7 @@ namespace RunPilot.Core
                     throw ArgReader.Invalid(name, "left out", "the autopilot never used it; loot (full, near or none) says how much it collects");
             var o = new AutopilotOptions { Until = ParseUntil(args.Obj("until")) };
             o.Loot = (LootMode)Array.IndexOf(LootModes, args.Enum("loot", LootModes, LootModes[0]));
+            o.Speed = args.Num("speed", def: 1, min: 1, max: RoundSpeed.Max);
             args.Done();
             return o;
         }
@@ -43,6 +47,39 @@ namespace RunPilot.Core
             if (match != null && ev == null) throw ArgReader.Invalid("match", "given with an event", "match compares the fields of the event until waits for");
             return new UntilClock(seconds, stage, ev, match);
         }
+    }
+
+    /// <summary>When the time scale goes back to 1 after a round that was asked to run faster: as it ends, but only
+    /// while the scale is still the round's own. A paused or held game stays paused, and a scale somebody chose
+    /// meanwhile stays theirs.</summary>
+    public sealed class RoundSpeed
+    {
+        /// <summary>At 60 frames a second, 3 is 50 ms of game in a frame. A recorded round cleared both stages at 83 ms.</summary>
+        public const double Max = 3;
+
+        /// <summary>The speed of a round that ended in a pause, or 0: the pause screen will bring it back.</summary>
+        double owed;
+
+        /// <summary>The round that ran at speed is over, and the scale is now: does 1 go back?</summary>
+        public bool Over(double speed, double now)
+        {
+            owed = speed != 1 && now == 0 ? speed : 0;
+            return speed != 1 && Same(speed, now);
+        }
+
+        /// <summary>The pause screen closed and the game brought back the scale from before it: does 1 go back now?</summary>
+        public bool Resumed(double now)
+        {
+            double was = owed;
+            owed = 0;
+            return was != 0 && Same(was, now);
+        }
+
+        /// <summary>Somebody set a scale.</summary>
+        public void Chosen() { owed = 0; }
+
+        /// <summary>The game keeps the scale as a float.</summary>
+        static bool Same(double a, double b) { return Math.Abs(a - b) < 0.0001; }
     }
 
     /// <summary>Whether an autopilot round still gets anywhere. Three recorded rounds didn't and ran on to the job's
@@ -163,6 +200,9 @@ namespace RunPilot.Core
 
         public AutopilotOptions Options { get; private set; }
 
+        /// <summary>The time scale it began at.</summary>
+        public double Speed = 1;
+
         public Goal Goal { get; private set; }
 
         /// <summary>The game time the goal was last changed at.</summary>
@@ -247,8 +287,8 @@ namespace RunPilot.Core
             return team == "Monster" || team == "Lunar" || team == "Void";
         }
 
-        /// <summary>Every frame and for every event, then with the event's data. Losing the input owner (a person or a lapsed lease took it) cancels; then a stop
-        /// request; then the until clock; then the run being over.</summary>
+        /// <summary>Every frame and for every event, then with the event's data. Losing the input owner (a person or a
+        /// lapsed lease took it) cancels; then a stop request; then the until clock; then the run being over.</summary>
         public ApEnd Check(bool ownerIsAutopilot, double gameTime, int stage, string lastEvent, JsonValue data = null)
         {
             if (!ownerIsAutopilot) return ApEnd.Cancelled;

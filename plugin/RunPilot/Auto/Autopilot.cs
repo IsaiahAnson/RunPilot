@@ -115,6 +115,7 @@ namespace RunPilot
             // Take first: when input control is off it throws, and no run may be left behind to block the next start.
             VirtualInput.Take();
             var run = AutopilotRun.Begin(options, Time.time);
+            run.Speed = Math.Round(Time.timeScale, 2);
             var nav = new Navigator();
             var mover = new FightMover();
             var skip = new SkipList();
@@ -572,6 +573,7 @@ namespace RunPilot
             o["goal"] = new JsonString(run.Goal.ToString());
             o["stage"] = new JsonNumber(Stage());
             o["loot"] = new JsonString(run.Options.LootName);
+            o["speed"] = new JsonNumber(run.Speed);
             o["kills"] = new JsonNumber(run.Kills);
             o["items"] = new JsonNumber(run.Items);
             o["purchases"] = new JsonNumber(run.Purchases);
