@@ -7,7 +7,7 @@ import re
 import unittest
 from unittest import mock
 
-from runpilot import cli, redact, report, scenario
+from runpilot import cli, picture, redact, report, scenario
 from tests import fixtures, test_redact, test_scenario
 
 RUNS = {"mod-off": "20261209-234200-demo", "mod-on": "20261209-234300-demo"}
@@ -137,6 +137,21 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(page.count("data:image/jpeg;base64,"), 2, "one HUD-off frame per variant")
         self.assertIn("234202-with-hud.jpg", page)
         self.assertIn("HUD on, so it is named only", page)
+
+    def test_every_screen_check_has_its_own_row(self):
+        """Two references called view.png in two folders: the one that fails was missing from the report."""
+        rs = make_rs(self.P, self.home)
+        for folder, status in (("stage1", "PASS"), ("stage2", "FAIL")):
+            name, expect = picture.title({"frame": "after", "matches": str(self.home / folder / "view.png"), "max_changed": 0.08})
+            rs["rows"]["mod-on"].append({"name": name, "kind": "screen", "status": status, "expect": expect,
+                                         "evidence": ["compared with %s" % folder], "data": {}})
+        files = report.write(self.P, rs, self.ctx)
+        md, page = (f.read_text(encoding="utf-8") for f in files)
+        for text in (md, page):
+            self.assertIn("compared with stage1", text)
+            self.assertIn("compared with stage2", text)
+            self.assertNotIn(str(self.home).casefold(), text.casefold())
+        self.assertIn("FAIL: compared with stage2", md)
 
     def test_a_black_frame_is_called_black(self):
         rs = make_rs(self.P, self.home)

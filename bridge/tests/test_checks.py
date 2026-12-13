@@ -313,7 +313,7 @@ class ScreenGradeTests(unittest.TestCase):
         before, after = self.shot("before"), self.shot("after", lines=72)
         row = self.grade(before, after, differs_from="before")
         self.assertEqual((row.name, row.status, row.expect),
-                         ("screen: after differs from before", "PASS", "at least 8% of the picture changed"))
+                         ("screen: after differs from before, at least 8%", "PASS", "at least 8% of the picture changed"))
         self.assertEqual(row.evidence, ["10.00% of the picture changed",
                                         "frame %s against %s" % (after["path"], before["path"])])
         self.assertEqual(json.loads(json.dumps(row.data)),
@@ -335,15 +335,15 @@ class ScreenGradeTests(unittest.TestCase):
         self.assertEqual(right.expect, "at least 90% of the region changed")
         left = self.grade(before, after, differs_from="before", region=[0, 0, 0.5, 1])
         self.assertEqual((left.status, left.evidence[0]), ("FAIL", "0.00% of the region changed"))
-        self.assertEqual((right.name, left.name), ("screen: after differs from before in [0.5, 0, 0.5, 0.1]",
-                                                   "screen: after differs from before in [0, 0, 0.5, 1]"),
+        self.assertEqual((right.name, left.name), ("screen: after differs from before in [0.5, 0, 0.5, 0.1], at least 90%",
+                                                   "screen: after differs from before in [0, 0, 0.5, 1], at least 8%"),
                          "a report shows one row per name")
 
     def test_a_reference_picture_is_matched(self):
         near = self.shot("reference", lines=36)["path"]
         row = self.grade(self.shot("after"), matches=near)
         self.assertEqual((row.name, row.status, row.expect),
-                         ("screen: after matches reference.png", "PASS", "at most 8% of the picture changed"))
+                         ("screen: after matches %s, at most 8%%" % near, "PASS", "at most 8% of the picture changed"))
         self.assertEqual(row.evidence, ["5.00% of the picture changed",
                                         "frame %s against %s" % (self.tmp / "after.png", near)])
         far = self.shot("reference", lines=72)["path"]

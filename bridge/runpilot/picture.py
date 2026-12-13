@@ -94,14 +94,13 @@ def title(args):
     because a report shows one row per name."""
     name, what = "screen: %s" % args.get("frame"), "the region" if "region" in args else "the picture"
     if "differs_from" in args:
-        name += " differs from %s" % args["differs_from"]
-        expect = "at least %g%% of %s changed" % (100 * args["min_changed"], what)
-    elif "matches" in args:
-        name += " matches %s" % Path(args["matches"]).name
-        expect = "at most %g%% of %s changed" % (100 * args["max_changed"], what)
+        name, share = name + " differs from %s" % args["differs_from"], "at least %g%%" % (100 * args["min_changed"])
+    elif "matches" in args:      # the whole path: two folders can each hold a view.jpg
+        name, share = name + " matches %s" % args["matches"], "at most %g%%" % (100 * args["max_changed"])
     else:
         return name, "a reviewer looks at the frame"
-    return name + (" in %s" % args["region"] if "region" in args else ""), expect
+    where = " in %s" % args["region"] if "region" in args else ""
+    return "%s%s, %s" % (name, where, share), "%s of %s changed" % (share, what)
 
 
 def judge(args, frames):
