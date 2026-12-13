@@ -71,7 +71,7 @@ class SharedGameTests(RoundsTestCase):
     def test_the_same_scenario_three_times_is_one_game(self):
         sets = self.play(self.job(), self.job(), self.job())
         self.assertEqual(len(self.launches), 1)
-        one = ["events.watch", "run.start", "act"]
+        one = ["events.watch", "run.start", "act", "harness.mark"]       # the mark closes the run's last window
         self.assertEqual(self.commands(self.games[0]), (one + ["run.end"]) * 2 + one)
         self.assertEqual(self.stops, [FIRST])
         self.assertEqual(len({rs["set_id"] for rs in sets}), 3)

@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 
 from . import (baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, ready, scenario,
-               steps)
+               sight, steps)
 
 RUNS_PER_GAME = 4             # more than this in one game hasn't been tried
 FREE_MB = 3000                # below this a game that has grown isn't kept for another run: the PC needs that memory back
@@ -239,11 +239,11 @@ class _Player:
         runner = game.runner = steps.Runner(handle, after=game.runner, borrowed=borrowed)
         try:
             self._steps(run, runner)
-            runner.pull()
+            sight.finish(runner)
         except steps.StepFailed as e:
             v["error"] = str(e)
             try:
-                runner.pull()
+                sight.finish(runner, failed=True)
             except (steps.StepFailed, steps.Died):
                 pass
         except steps.Died as e:
@@ -259,7 +259,7 @@ class _Player:
         sc, v = run.job.sc, run.v
         started = time.monotonic()
         if sc.watch:                       # at the title: it needs no run, and its scan would stall the first steps
-            runner.call("events.watch", dict(sc.watch), timeout_s=scenario.WATCH_S)
+            sight.start_watch(runner, sc.watch, scenario.WATCH_S)
         v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=scenario.RUN_START_S)
         if not (isinstance(v["manifest"], dict) and v["manifest"].get("ready") is True):
             runner.settle()

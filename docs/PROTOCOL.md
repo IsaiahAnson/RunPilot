@@ -163,19 +163,23 @@ A failure at any point ends the game through LabExit; `exit.json` says why, and 
 
 v0.1 commands. Args marked ? are optional. `needs`: run = a run exists, body = the player has a body, title = the title screen is up.
 
-Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` and `state.sample`, must match `^[a-z0-9][a-z0-9-]{0,39}$`. Anything else gets 400 `invalid_request`.
+Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn`, `state.sample` and the methods of `calls.watch`, must match `^[a-z0-9][a-z0-9-]{0,39}$`. Anything else gets 400 `invalid_request`.
 
 | command | needs | args | result |
 |---|---|---|---|
 | `game.status` | | | scene, stage, run, body, paused, timeScale, input owner, autopilot, `lastProjectile` (the last watched projectile's position) |
 | `console.run` | | `line` | `{lines:[...]}`, the console output it caused. The console filter applies to every source: a vanilla command or ConVar passes only if it is on the vanilla allow list (one on neither the allow nor the deny list is denied as unclassified), a mod command passes only if allow-listed (DebugToolkit's vetted set plus `consoleAllow`), and every `sv_*` ConVar is denied. Mod ConVars built from RoR2's ConVar classes count as vanilla, because the filter decides by the ConVar type's assembly. So they are denied as unclassified, and `consoleAllow` can't enable them; set mod values with `config.set` instead. A block answers 403 and emits `harness.console_blocked` |
 | `events.watch` | | `projectiles?[prefab names], states?[state type names]` | what is watched; unknown names fail |
-| `harness.mark` | | `name` | `{seq, frame, t}`; emits `harness.mark`, which log and series checks use as an `after:` window start |
+| `harness.mark` | | `name` | `{seq, frame, t}`; emits `harness.mark`, which checks use as an `after:` or `before:` edge, then closes the open damage window and the open calls window, and opens the next ones under this name (section 5) |
+| `combat.read` | | | `{open, closed:[...], dropped}`: the open damage window so far and the closed ones still in memory, oldest first (the newest 32, at most 256 KB of them); `dropped` counts the older ones, which are only in the event stream. Each is a window as `damage.window` writes it (section 5) |
+| `calls.watch` | | `methods?[{as, type, method, params?}], presets?[sounds]` | counts the calls of up to 16 methods of the game or a mod, and the sounds the game asks for (section 4.2): `{methods:[{as, short, type, method, params}], sounds, failed:[{as, why}]}`. Each call replaces the whole set, and an empty list clears it |
+| `calls.read` | | | `{open, closed:[...], dropped, on, off}`: the open calls window so far (null while nothing is counted) and the closed ones still in memory, as `combat.read` gives the damage ones. `on` says whether anything is counted, and `off` why not |
 | `run.start` | title | `survivor, seed, stage, pod?(default false), difficulty?(short name such as Easy), loadout?{slot:skill def name}, artifacts?[...], rules?{name:choice}, level?(L0/L1), god?(off/master/buddha)` | the manifest (section 7). Before it answers it waits, up to 20 s, until the player's body has spawned in (until then the game reads no input) and the frames are steady; the manifest's `ready` says whether both came. Every run starts from the profile's first loadout, so skills picked for one run aren't in the next |
 | `run.end` | | | back to the title in the same game: `{left, stage, seconds, settingsRestored:[...], settingsStuck:[...], unlocks}`. It stops the autopilot and every other job, lets go of all input, leaves through the game's own `disconnect`, waits up to 60 s for the title, and puts back what a run was given: time scale 1, the director, god mode, spawn groups, `events.watch` and each plugin setting changed since `run.start` (named in `settingsRestored`; `settingsStuck` names those that changed again). After it, `run.start` works again in the same game. At the title it answers at once, so it is safe to ask twice. It can't see settings a mod keeps outside its BepInEx config, or toggles inside the mod |
 | `state.get` | | `sections?[...], detail?(brief/full)` | the snapshot (section 8) |
 | `state.sample` | run | `targets(player/enemies/allies/body names/group names), fields[hp, hpFrac, shield, barrier, pos, alive, velocity, buffs, buffs.<BuffDef name>], everyS(min 0.05), forS, as?` | `{series:{"<target>":{"<BodyName>#<netId>":{"<field>":[[t,v],...]}}}}`: one series per entity, with `t` on the event clock so samples line up with `harness.mark`; a member that dies keeps its series plus one `alive=false` point. Also written to trace.jsonl |
 | `state.wait` | run | a condition: the keys of the act step `wait_for` without `event` (section 4.1) | waits until it's true: `{who, met, living, waitedS, frame, t}`. It fails with `timeout`, saying what was still missing; with `optional` it answers `met: false` and `notMet` instead. A condition that is already true answers at once |
+| `state.peek` | | `of, path` | one field, public or private, read without running any code of the game or of a mod (section 4.3): `{t, entity?, type, value, fields?, count?, gone?, truncated?}`, or `why` and no `value`. For several bodies it is `{t, rows:[...], count}` |
 | `input.set` | body | `move?{x,y}\|{world:[x,y,z]}, hold?[btn], release?[btn], tap?[btn], look?{...}, ttlMs?` | the input state |
 | `input.release` | | | `{}` (all buttons up, move 0, look off, owner Human) |
 | `look.at` | body | `target?(enemy/pickup/interactable/body name/"teleporter"/"<group>.center"), point?[x,y,z], yaw?, pitch?, track?(bool)` | the camera's yaw and pitch, the error to target, and `settled`. It answers once the aim is on the target (a moving target may be one frame's movement off), or with `settled: false` when the aim stops getting closer, 1.5 s at most. While `time.scale` is 0, it answers 412 `precondition_failed` "time is paused" |
@@ -232,6 +236,43 @@ One step is one object. A step that waits fails if its deadline passes, and ever
 
 Buttons (the 10 the game reads in `PollInputToButtonBuffers`): `primary, secondary, utility, special, jump, sprint, interact, equipment, ping, key_item`. `key_item` activates the key item. There is no `info` button.
 
+### 4.2 `calls.watch`
+
+```json
+{ "methods": [ { "as": "barrage", "type": "EntityStates.Commando.CommandoWeapon.FireBarrage", "method": "OnEnter" } ], "presets": [ "sounds" ] }
+```
+Each method gets a Harmony prefix that does nothing but count, under an id of its own. The counts go out as `calls.window` events (section 5). The watch ends with an empty list, at the run's end, and when a lease lapses; a lease that is released leaves it on.
+
+- **Names**: `type` is the type's full name, with a `+` before a nested type (`Outer+Inner`). `method` is one that this type declares itself: an inherited one is counted on the type that declares it, for every type that shares it. A property is counted by its accessor (`get_Name`) and a constructor as `.ctor`. `params` are the full names of the parameters' types (`System.Int32`, `RoR2.DamageInfo`, `System.Int32&` for `ref` and `out`, `Outer/Inner`). Only a method with several overloads needs it, and the error then lists them.
+- **What can't be counted** is in `failed` with the reason, while the other methods are watched: a method that isn't there, and one that is generic, abstract or extern, has no code, or is a static constructor. Arguments of the wrong shape get 400 and change nothing.
+- **Off limits** are RunPilot and its guard, Harmony, MonoMod, BepInEx, .NET and Unity, and every type that has to do with saves, the user profile or the platform account (Steam, Epic). So no safety layer can be patched from here. A type that derives from one of those is off limits too.
+- **What a count means**: how often the method's own code was entered.
+  - `short: true` marks a method with less than 20 bytes of code, or one marked for inlining. The runtime may have copied it into a caller that was compiled before the watch, and such a call can't be seen. So set the watch at the title, before the run, and pick a longer method where there is one. The `calls` check takes such a count as a lower limit.
+  - A MonoMod hook (`On.`) that answers without calling the original hides that call. A Harmony prefix that skips the original doesn't.
+  - To patch a method the runtime compiles it, and that can run its type's static constructor earlier than the game would.
+  - Harmony can't undo a patch completely: once the counter is off, the method runs a copy of its own code. Don't compare frame times with those of a game that had a watch.
+- **`sounds`** counts the calls of every `AkSoundEngine.PostEvent` overload, where all the game's sounds go through. It says which sounds the game asked for, not which ones could be heard.
+
+### 4.3 `state.peek`
+
+```json
+{ "of": "player", "path": "EntityStateMachine[Body].state" }
+```
+It looks at one thing in the game as it is now. The answer to this one has the body's state as its `type`, such as `EntityStates.GenericCharacterMain`, and the state's own numbers under `fields`.
+
+- **`of`** is where the path starts: `player`, or several bodies by the names `state.sample` takes (`enemies`, `allies`, a spawn group, a body name), or a type by its full name, with a `+` before a nested type.
+- **`path`** is names joined by dots, with at most 8 steps; a `[key]` is a step too.
+  - On a body the first name is one of its components, by its type or a type it derives from. Where there are several, `[Body]` takes the one that carries that name (the `customName` of an `EntityStateMachine` or an `AISkillDriver`, the `skillName` of a `GenericSkill`, the `groupName` of a `HitBoxGroup`) and `[0]` the first one.
+  - Any other name is a field of the value so far, its type's own or one of a type it derives from. On a type the first name is a static field.
+  - `[2]` takes an item of an array or a `List`, counted from 0.
+  - A game object or a Transform goes on with one of its components: `ModelLocator._modelTransform.CharacterModel.baseRendererInfos[0]`.
+- **The answer**: `type` is the value's own type. `value` is a number, a flag, a text, an enum by its name, `[x, y, z]` for a vector or a color, or the first 20 items of a list, with the length in `count`. For any other object it is `{type, object}`: `object` is the name of an engine object, and the first 40 fields are in `fields`, also by the names of automatic properties. `gone: true` is an object that was destroyed.
+- **Several bodies** answer in `rows`, one `{entity, type, value, ...}` for each, at most 20, with their number in `count`. `entity` is written as in `state.sample`.
+- **No value**: then `why` has the reason, and there is no `value`: a null on the way, a name that nothing has (with the closest ones), several components and no key, or one of the next two points. An `of` that names nothing, or a path that isn't one, gets 400.
+- **No code runs**: no property, method or static constructor of the game or of a mod. An automatic property (`{ get; set; }`) is read from the field behind it, and any other is `computed, not read`. A type whose static constructor hasn't run yet keeps its static fields to itself, because reading one would run it.
+- **Off limits** is what `calls.watch` refuses (section 4.2), at every step of the path. Such a value is answered by its type alone, and a vector and the name of an engine object are the only things told of Unity's types.
+- A number of 17 digits (an account's id), the run's token and the home folder are masked. A text holds 200 characters. `truncated` says that something was left out. An answer holds 12 KB, and `trimmed` counts what a list lost for that, as in `state.get`.
+
 ## 5. Events
 
 ```json
@@ -242,6 +283,15 @@ Buttons (the 10 the game reads in `PollInputToButtonBuffers`): `primary, seconda
 v0.1 kinds:
 - **Run and stage**: `run.start`, `run.end`, `run.gameover`, `stage.start`, `stage.complete`, `scene.changed`, `pause.changed`, `time.scale {value}` (RunPilot set the time scale: the `time.scale` command, or an autopilot round with a `speed`).
 - **Combat**: `character.death` (victim, killer, team, damage type), `damage.player` (one hit at least 20% of the player's health), `damage.summary` (every second while the player deals or takes damage).
+- **Damage windows**: `damage.window {window, fromT, toT, rows, truncated, lost, god}`, every hit between two edges, added up. An edge is a `harness.mark`, or a run's start or end. It closes the open window, which goes out as one event, and opens the next one, named after the mark (`run.start` and `run.end` for a run's own edges, `game.start` for the first window). `fromT` and `toT` are on the event clock and windows follow each other without a gap: a mark's window starts at the `t` the mark answered. A window without hits is sent too, with `rows: []`. A crash loses only the open one, and `combat.read` shows that one while it is open. The bridge marks `variant-end` before it stops the game, so the last window of a finished variant is on record.
+  - A row is `{attacker, byPlayer, victim, onPlayer, skill, inflictor, dot, crit, hits, dealt, raw, toHealth, min, max, proc, kills}`: one for each combination of the first eight, in the order their first hits came. `attacker` and `victim` are body names; `attacker` is null when no body dealt it, as with fall damage. `byPlayer`: the player dealt it, or something the player owns (a turret, a drone). `onPlayer`: the player took it. `skill` is the game's own tag: `Primary`, `Secondary`, `Utility`, `Special`, `Equipment`, `DOT`, `Hazard`, or `NoneSpecified`, which most item damage has. `inflictor` is the object that dealt it: a projectile's prefab, and for most other hits the attacker's own body, or null. `dot` is the dot's name, or null.
+  - `dealt` is the damage after armour and `raw` before it. `toHealth` is what the health bar lost: it leaves out shield and barrier, and on a killing hit it counts the overkill. `min` and `max` are the smallest and the largest single hit (`dealt`), and `proc` is the sum of the proc coefficients. A number is null when a hit of infinite damage spoiled it. `kills` counts the hits that took the last of the health; a body in the game's Buddha mode, which stays at 1, isn't killed.
+  - A window holds 500 rows. Hits that would need another one add up in a last row, `{other: true, hits, ...}`, and `truncated` is true. `lost` counts the hits RunPilot couldn't read (0 unless something is wrong; the log has the first one).
+  - `god` lists the bodies that were in god mode at some time in the window, as `{body, player}`. The game raises no report for a hit on such a body, so there no row means nothing. To see hits on the player, use `buddha`.
+- **Calls windows**: `calls.window {window, fromT, toT, methods, failed, sounds, truncated}`, while `calls.watch` counts something (section 4.2). They are cut at the same edges as the damage windows and have the same names. The first one is named `calls.watch` and starts when the counters are on. A new set, an empty one or a lapsed lease closes the open window, and the run's end closes the last one.
+  - `methods`: every watched method as `{as, short, count, firstT, lastT, firstGt, lastGt}`, also with a count of 0. The times of the first and the last call are on the event clock (`T`) and the run's stopwatch (`Gt`), and null when there was none.
+  - `failed`: the `{as, why}` of what isn't counted, so that a missing count is never taken for 0.
+  - `sounds`: null without the preset, else every sound as `{name, id, count, firstT, lastT, firstGt, lastGt}`, in the order they first came. `id` is the sound engine's number for the name. `name` is null when the game asked by number and has no name for it. A window holds 300 different sounds; the others add up in a last row, `{other: true, count, ...}`, and `truncated` is true.
 - **Items and interactions**: `item.pickup`, `inventory.changed` (diff), `purchase`, `interact {object, id, player}`, `equipment.used`. `id` is the used object's instance id; the act `interact` step accepts only an `interact` event by the player on its own target. The autopilot's `kills` count the deaths of enemies (team Monster, Lunar or Void), not the player's, an ally's or a drone's.
 - **Buffs**: `buff.added`, `buff.removed` (player only, by catalog name such as `bdEntangle`; other bodies' buffs come from `state.sample`).
 - **Teleporter and boss**: `teleporter.state {state, charge}` (state: idle/charging/charged/finished), `boss.start`, `boss.defeated` (any boss group, not only the teleporter's), `teleporter.filled {charge}` when `director.set charge: after_boss` filled the zone: `charge` (0 to 1) is how far it had got by itself.

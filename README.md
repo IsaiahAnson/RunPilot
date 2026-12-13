@@ -51,7 +51,7 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 2. `rp profile create <name> --kind minimal --source Default --packages <Package-Folder> --sideload "<dll>|<folder under BepInEx>|<md5>"`: a lab profile with one mod set.
 3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. `run` takes several files, `--times <n>` to repeat them, and `--variant` and `--phase` to play part of one (below). Before the first launch it makes the lab ready for the file (below).
 4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
-5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
+5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`. `rp call combat.read` shows who hit whom, with what and for how much since the last mark.
 
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
 
@@ -95,6 +95,65 @@ A launch takes the better part of a minute and the next run in the same game a f
 - `--fresh` gives every run its own game. The report says when a run wasn't the first in its game, and a run in a fresh game is the final proof.
 
 `--phase <name>` plays that phase and the ones it stands on: a phase called `setup` always, and those its `needs` names, as in `throw: {needs: [grab], steps: [...]}`. A set with phases left out says so and is never a pass for the scenario.
+
+## See what a mod did
+
+A log line says that a mod's hook ran, not what it did. The game side also counts every hit: who dealt it, to whom, with what and for how much. On request it counts the calls of a method and the sounds too. Each `mark` step closes a window of those counts, and a check adds up the windows between two marks:
+
+```yaml
+watch:
+  calls:
+    - {as: barrage, type: EntityStates.Commando.CommandoWeapon.FireBarrage, method: OnEnter}
+    - sounds
+steps:
+  - mark: fight
+  - sample: {targets: [beast], fields: [hp], every_s: 0.1, for_s: 0.5}
+  - tap: special
+  - wait: {seconds: 3}
+  - sample: {targets: [beast], fields: [hp], every_s: 0.1, for_s: 0.5}
+  - mark: end
+checks:
+  mod-on:
+    - damage: {after: fight, before: end, attacker: player, victim: GolemBody, skill: special, hits: {min: 6, max: 6}, each: {min: 12, max: 24}}
+    - series: {of: beast.hp, after: fight, before: end, change: {min: -144, max: -72}}
+    - calls: {of: barrage, after: fight, before: end, min: 1, max: 1}
+    - calls: {of: 'sounds.Play_commando_*', after: fight, before: end}
+```
+
+`damage` grades the hits that fit all of these, each of them optional:
+
+- `after`, `before`: two marks. Without them the check runs from the run's start to the variant's end.
+- `attacker`, `victim`: `player`, a body name such as `GolemBody`, or `none`. `attacker: player` includes what the player owns, such as turrets and drones.
+- `skill`: the game's own tag: `primary`, `secondary`, `utility`, `special`, `equipment`, `dot`, `hazard`, or `none`, which most item damage has.
+- `inflictor`: the object that dealt the hit, such as a projectile's prefab. `dot`: the dot's name. Both take `none`.
+- `crit`: `true` or `false`.
+
+In a name `*` stands for anything, and upper and lower case are the same. What it expects:
+
+- `hits`: how many, as `{min, max}`. At least one unless it says otherwise; `hits: {max: 0}` is none.
+- `each`: the damage of every single hit. `total`: all of it. `proc`: the sum of the proc coefficients. Damage is after armour.
+- `health_lost_by: <target>`: these hits took the health that the samples of that target lose between the marks (within 1, or 1%).
+
+`series` grades a number that a `sample` step read, here the health of the spawn group `beast`, for every body in it. It takes a word (`never`, `present`, `present_on_all`, `dropped_on_all`, `unchanged`, `constant`, `decreasing`, `increasing`, `absent`), numbers, or both: `min` and `max` hold for every sample, and `first`, `last` and `change` (the last less the first) take `{min, max}`. `before` is an edge like `after`.
+
+`calls` grades how often something in `watch: {calls: [...]}` ran: `of` is a method's `as`, or `sounds.<name>` for a sound the game asked for (`*` stands for anything). It takes the same two edges, and `min` and `max`; at least one call unless it says otherwise. A method is named by its type's full name, its own name, and `params`, the types of its parameters, when it has several overloads. It can be the game's or a mod's. One that can't be counted fails its checks with the reason, and no calls pass only while the counter was in place. `docs/PROTOCOL.md` section 4.2 says what a count can't see.
+
+To look at one field of the game or of a mod, public or private, call `state.peek` and grade what it found with a `state` check:
+
+```yaml
+steps:
+  - call: {command: state.peek, args: {of: player, path: 'EntityStateMachine[Weapon].state'}}
+    id: weapon
+checks:
+  mod-on:
+    - state: {path: results.weapon.type, op: eq, value: EntityStates.Commando.CommandoWeapon.FireBarrage}
+```
+
+`of` is `player`, `enemies`, a spawn group, a body name, or the full name of a type for its static fields. The path goes through components, fields and the items of a list. Nothing of the game's or a mod's code runs for it, so a property that computes its value can't be read. The answer says why when there is no value, and a check on it is then a FAIL. `docs/PROTOCOL.md` section 4.3 has the details.
+
+A window that isn't on record is a FAIL, `no data`. So is a check on hits the game doesn't report: it raises none for a body in god mode, so use `god: buddha` to see hits on the player. `rp scenario check` reads every argument. `docs/PROTOCOL.md` section 5 has the windows as the game sends them.
+
+`scenarios/sight-proof.yaml` checks all of this on the unmodded game: ten shots at a Golem, whose numbers are known.
 
 ## MCP server
 

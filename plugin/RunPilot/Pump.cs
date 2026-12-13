@@ -27,11 +27,15 @@ namespace RunPilot
         };
         static readonly Action StopAutopilot = () => AutopilotRun.RequestStop();
         static readonly Action SetOwnerHuman = () => VirtualInput.Owner = InputOwner.Human;   // emits input.owner
-        static readonly Action<Lease> EmitExpired = l => Events.Emit("harness.lease_expired", w =>
+        static readonly Action<Lease> EmitExpired = l =>
         {
-            w.Name("leaseId"); w.Value(l.Id);
-            w.Name("owner"); w.Value(l.Owner);
-        });
+            Events.Emit("harness.lease_expired", w =>
+            {
+                w.Name("leaseId"); w.Value(l.Id);
+                w.Name("owner"); w.Value(l.Owner);
+            });
+            CallWatch.Off("the lease lapsed");
+        };
 
         long windowMs, secondMs, lastErrorMs = -60000;
         int frames;

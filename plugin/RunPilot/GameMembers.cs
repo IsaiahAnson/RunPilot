@@ -416,6 +416,7 @@ namespace RunPilot
         // state.get and state.sample (Task 18)
         public static readonly GameMember ObjectiveTrackers = Fld("RoR2.UI.ObjectivePanelController", "objectiveTrackers", "state.get objectives: the panel's live tracker list (private)");
         public static readonly GameMember FindBuffIndex = M(R, "RoR2.BuffCatalog", "FindBuffIndex", Str, "state.sample: buffs.<name> resolves through the catalog");
+        public static readonly GameMember SoundPostEvent = M("AK.Wwise.Unity.API.dll", "AkSoundEngine", "PostEvent", null, "calls.watch: the sounds preset counts every overload");
 
         // run.start and the setup commands (Task 19)
         const string Master = "RoR2.CharacterMaster", Summon = "RoR2.MasterSummon", NetUser = "RoR2.NetworkUser";
@@ -512,7 +513,7 @@ namespace RunPilot
             ChatChanged, ChatLog, BuffFirstStackGained, BuffFinalStackLost, BodyStartGlobal, BossGroupStart, BossGroupDefeated,
             EquipmentActivated, PauseStart, PauseEnd,
             ProjectileStart, ProjectileCatalogIndex, FindProjectileIndex, StateMachineSetState, StateMachineCustomName,
-            ObjectiveTrackers, FindBuffIndex,
+            ObjectiveTrackers, FindBuffIndex, SoundPostEvent,
             MasterGodMode, MasterUpdateBodyGodMode, MasterAiComponents, MasterMoney, MasterLoadout, MasterRespawn,
             InventorySetEquipment, InventoryGivePermanent, InventoryRemovePermanent, InventoryCountEffective,
             SummonMasterPrefab, SummonPosition, SummonRotation, SummonTeam, SummonIgnoreLimit, SummonAmbientLevel, SummonPerform, FindMasterPrefab,
