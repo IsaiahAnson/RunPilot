@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, jsonio, lab, launcher, procs, watch
+from runpilot import baseline, jsonio, lab, launcher, procs, redact, watch
 from tests import fixtures
 from tests.fake_game import GameError
 from tests.fake_host import (BUILD_ID, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline, mark_members_ok,
@@ -56,6 +56,7 @@ class LaunchTests(HostTestCase):
         self.assertEqual(session["cloudDir"], str(handle.run_dir / "cloud"))
         self.assertEqual(session["testProfileGuid"], jsonio.read(self.P.lab_root / "cloud-template" / "template.json")["testGuid"])
         self.assertEqual((session["port"], session["leaseTtlMs"], session["orphanExitMinutes"]), (17630, 5000, 10))
+        self.assertTrue(redact.TOKENLIKE.fullmatch(session["token"]), "redact.Lazy wouldn't look for this token")
         self.assertEqual((session["selftest"], session["consoleAllow"]), (False, []))
         self.assertEqual(session["returnFocusHwnd"], 657442)
         self.assertEqual(session["window"], {"width": 1280, "height": 720})

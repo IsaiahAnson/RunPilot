@@ -1,13 +1,19 @@
 """rp: the RunPilot command line (plan Task 15). Each subcommand prints one short line per step, each starting
-with a 12-hour time. `call` prints its result as JSON on the last line."""
+with a 12-hour time. `call` prints its result as JSON on the last line.
+
+All of it goes through redact first, unless --raw is given. --tail and --fields cut it down, so nothing has to be
+piped through another program, which would swallow the exit code."""
 
 import argparse
+import collections
+import functools
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+import traceback
 import uuid
 from datetime import datetime
 
@@ -15,6 +21,9 @@ from . import (baseline, checks, client, config, drafts, issuewatch, jsonio, lab
                report, ring, rounds, scenario)
 
 PROG = "rp"
+PAGE = 5000                    # records to ask for at once when only the newest are wanted
+PAGED = ("events", "logs")     # they print records: --tail counts those, and the cursor line stays
+ANSWERS = ("call", "job")      # they print one JSON value: --tail cuts the lists in it
 
 
 def stamp():
@@ -23,21 +32,75 @@ def stamp():
 
 
 class Out:
-    def __init__(self, stream, progress=None):
-        self.stream, self.to = stream, progress
+    """What a command prints, after clean (a function of cleaner). With tail only the last lines are printed, once
+    close() says that the command is over."""
+
+    def __init__(self, stream, progress=None, clean=str, tail=None):
+        self.stream, self.to, self.clean = stream, progress, clean
+        self.kept = None if tail is None else collections.deque(maxlen=tail)
 
     def progress(self, text):
         """A line about where a long command is. A caller that wants only the outcome takes these apart."""
         (self.to or self.say)(text)
 
     def say(self, text):
-        for line in str(text).splitlines() or [""]:
-            self.stream.write("%s %s\n" % (stamp(), line))
+        for line in self.clean(text).splitlines() or [""]:
+            self._line("%s %s" % (stamp(), line))
+
+    def json(self, value):
+        """value on a line of its own, without a time."""
+        self._line(json.dumps(redact.value(value, self.clean), ensure_ascii=False))
+
+    def bare(self, text):
+        """text on a line of its own, without a time."""
+        self._line(self.clean(text))
+
+    def _line(self, line):
+        if self.kept is None:
+            self.stream.write(line + "\n")
+            self.stream.flush()
+        else:
+            self.kept.append(line)
+
+    def close(self):
+        for line in self.kept or ():
+            self.stream.write(line + "\n")
         self.stream.flush()
 
-    def raw(self, text):
-        self.stream.write(text + "\n")
-        self.stream.flush()
+
+def pick(value, names):
+    """(value cut down to the fields called names, the names it has nothing for). A name goes down with dots, a list on
+    the way is cut item by item, and the shape stays as it was. A key may have dots itself, as a plugin's GUID does."""
+    if isinstance(value, list):
+        got = [pick(item, names) for item in value]
+        return ([cut for cut, missing in got if len(missing) < len(names)],
+                [n for n in names if got and all(n in missing for _, missing in got)])
+    if not isinstance(value, dict):
+        return value, list(names)
+    cut, found = {}, set()
+    for key, inner in value.items():
+        below = {n: n[len(key) + 1:] for n in names if n.startswith(key + ".")}
+        if key in names:
+            cut[key] = inner
+            found.add(key)
+        if below:
+            part, missing = pick(inner, list(below.values()))
+            there = [n for n, rest in below.items() if rest not in missing]
+            found.update(there)
+            if there and key not in names:
+                cut[key] = part
+    return cut, [n for n in names if n not in found]
+
+
+def ends(value, n):
+    """value with each list in it cut to its last n entries. A list of numbers (a position, a colour) stays whole."""
+    if isinstance(value, dict):
+        return {key: ends(inner, n) for key, inner in value.items()}
+    if not isinstance(value, list):
+        return value
+    if not all(isinstance(item, (int, float)) for item in value):
+        value = value[-n:]
+    return [ends(item, n) for item in value]
 
 
 TOGGLE_EXAMPLE = "plugins/IHarbHD-DebugToolkit/DebugToolkit.dll"
@@ -52,17 +115,16 @@ def parse_sideload(spec):
     return profiles.Sideload(parts[0], parts[1], parts[2].lower())
 
 
-def _parser(messages=None):
-    """The command line's parser. With messages (a text stream), argparse's own help, usage and error text goes
-    there instead of to the process's stdout and stderr; the subparsers inherit the class, so theirs does too."""
-    kind = argparse.ArgumentParser
-    if messages is not None:
-        class kind(argparse.ArgumentParser):
-            def _print_message(self, message, file=None):
-                if message:
-                    messages.write(message)
+def _parser(messages=None, clean=str):
+    """The command line's parser. argparse's own help, usage and error text goes through clean (it quotes the
+    arguments it refuses), and with messages (a text stream) to that instead of the process's stdout and stderr; the
+    subparsers inherit the class, so theirs does too."""
+    class kind(argparse.ArgumentParser):
+        def _print_message(self, message, file=None):
+            super()._print_message(clean(message) if message else message, file if messages is None else messages)
     p = kind(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
-                                                       "on a separate test profile.")
+                                                       "on a separate test profile.",
+             epilog="Every command takes --tail N and --raw; call, job, events and logs take --fields A,B.C as well.")
     sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,job,events,logs,"
                                                "selftest,registry,scenario}")
     sub.required = True
@@ -159,16 +221,64 @@ def _parser(messages=None):
     s.add_argument("--keep", action="store_true", help="a milestone page: no time stamp in the ring file name")
     s.add_argument("--title")
     s.add_argument("--note")
+
+    raw = "print names, ids and home paths as they are: for your own eyes only"
+    p.add_argument("--raw", action="store_true", help=raw)
+    for name, s in sub.choices.items():
+        s.add_argument("--raw", action="store_true", default=argparse.SUPPRESS, help=raw)
+        s.add_argument("--tail", type=_count, metavar="N", help=(
+            "print only the newest N records" if name in PAGED else
+            "keep only the last N entries of each list in the answer" if name in ANSWERS else
+            "print only the last N lines, once the command is over"))
+        if name in PAGED + ANSWERS:
+            s.add_argument("--fields", type=_fields, metavar="A,B.C", help="print only these fields of the JSON")
     return p
 
 
-def main(argv=None, out=None, stdin=None, messages=None, progress=None):
-    out = Out(out if out is not None else sys.stdout, progress)
-    stdin = stdin if stdin is not None else sys.stdin
+def _fields(text):
+    names = [name.strip() for name in text.split(",") if name.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("name the fields, as in player.hp,enemies.name")
+    return names
+
+
+def cleaner(raw):
+    """The function every text rp prints goes through. It drops personal values, or with --raw only run tokens. It
+    reads nothing before the first text."""
+    def load():
+        try:
+            return config.load()
+        except config.ConfigError:               # this PC isn't set up, and the line to print says so
+            return None
+    return functools.partial(redact.tokens if raw else redact.text, ctx=redact.Lazy(load))
+
+
+def entry():
+    """rp as a program of its own: it writes UTF-8 whatever reads it, and a crash shows no personal values either."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    sys.excepthook = _crash
+    return main()
+
+
+def _crash(kind, error, trace):
     try:
-        ns = _parser(messages).parse_args(sys.argv[1:] if argv is None else argv)
+        text = cleaner("--raw" in sys.argv)("".join(traceback.format_exception(kind, error, trace)))
+    except Exception:                            # with no values to look for, the text stays unsaid
+        text = "%s: rp can't clean this error's text, so it isn't shown\n" % kind.__name__
+    sys.stderr.write(text)
+
+
+def main(argv=None, out=None, stdin=None, messages=None, progress=None):
+    argv = sys.argv[1:] if argv is None else argv
+    stdin = stdin if stdin is not None else sys.stdin
+    clean = cleaner("--raw" in argv)
+    try:
+        ns = _parser(messages, clean).parse_args(argv)
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else 2
+    out = Out(out if out is not None else sys.stdout, progress, clean, None if ns.cmd in PAGED + ANSWERS else ns.tail)
     try:
         return COMMANDS[ns.cmd](ns, out, stdin)
     except (launcher.LaunchError, lab.LabError, profiles.ProfileError, baseline.BaselineError, client.RunPilotError,
@@ -176,6 +286,8 @@ def main(argv=None, out=None, stdin=None, messages=None, progress=None):
             config.ConfigError, config.UnsafePathError) as e:
         out.say("failed: %s" % e)
         return 1
+    finally:
+        out.close()
 
 
 # ---- commands ----------------------------------------------------------------------------------------------
@@ -438,7 +550,45 @@ def cmd_call(ns, out, stdin):
             result = send(ns.command, args, lease_id=handle.take_lease(), **how)
     finally:
         handle.close()
-    out.raw(result if ns.no_wait else json.dumps(result, ensure_ascii=False))
+    if ns.no_wait:
+        out.bare(result)
+    else:
+        _print_answer(ns, out, result)
+    return 0
+
+
+def _print_answer(ns, out, value):
+    """One JSON value on the last line, cut down to --fields and --tail. A field it doesn't have is said before it."""
+    if ns.fields:
+        there = ", ".join(list(value)[:20]) if isinstance(value, dict) else ""
+        value, missing = pick(value, ns.fields)
+        if missing:
+            out.say("no field %s%s" % (", ".join(missing), "; there is %s" % there if there else ""))
+    out.json(value if ns.tail is None else ends(value, ns.tail))
+
+
+def _print_records(ns, out, read):
+    """Records one to a line, then the cursor to go on from. read(after, limit) gives (records, next, dropped), the
+    oldest first, so for the newest (--tail) every page up to the end is read."""
+    kept, bare, dropped, after = collections.deque(maxlen=ns.tail), 0, 0, ns.after
+    limit = 500 if ns.tail is None else PAGE
+    while True:
+        records, nxt, lost = read(after, limit)
+        dropped += lost
+        for record in records:
+            if ns.fields:
+                record, missing = pick(record, ns.fields)
+                if len(missing) == len(ns.fields):
+                    bare += 1
+                    continue
+            kept.append(record)
+        if ns.tail is None or len(records) < limit:
+            break
+        after = nxt
+    for record in kept:
+        out.json(record)
+    out.say("next %d%s%s" % (nxt, ", %d dropped" % dropped if dropped else "",
+                             ", %d without these fields" % bare if bare else ""))
     return 0
 
 
@@ -462,7 +612,7 @@ def cmd_job(ns, out, stdin):
         job, over = {"id": ns.id, "state": "cancelled"}, True
     finally:
         handle.close()
-    out.raw(json.dumps(job, ensure_ascii=False))
+    _print_answer(ns, out, job)
     return 0 if over or not (ns.wait or ns.cancel) else 1
 
 
@@ -470,26 +620,20 @@ def cmd_events(ns, out, stdin):
     paths = config.load()
     handle = launcher.attach(paths, ns.run, lease=False)
     try:
-        events, nxt, dropped = handle.client.events(after=ns.after, wait_ms=ns.wait)
+        return _print_records(ns, out, lambda after, limit: handle.client.events(
+            after=after, wait_ms=ns.wait if after == ns.after else 0, limit=limit))
     finally:
         handle.close()
-    for e in events:
-        out.raw(json.dumps(e, ensure_ascii=False))
-    out.say("next %d%s" % (nxt, ", %d dropped" % dropped if dropped else ""))
-    return 0
 
 
 def cmd_logs(ns, out, stdin):
     paths = config.load()
     handle = launcher.attach(paths, ns.run, lease=False)
     try:
-        logs, nxt, dropped, summary = handle.client.logs(after=ns.after, min=ns.min, sig=ns.sig)
+        return _print_records(ns, out, lambda after, limit: handle.client.logs(
+            after=after, min=ns.min, sig=ns.sig, limit=limit)[:3])
     finally:
         handle.close()
-    for rec in logs:
-        out.raw(json.dumps(rec, ensure_ascii=False))
-    out.say("next %d%s" % (nxt, ", %d dropped" % dropped if dropped else ""))
-    return 0
 
 
 def cmd_selftest(ns, out, stdin):
