@@ -5,6 +5,7 @@ profile, files and level share a game, through run.end. Whatever leaves doubt ge
 error, a death, an unlock, a setting that won't go back. Nothing is played after a save check that isn't clean. Each
 set is graded and written after every run, and again when its game has stopped and the save check is in."""
 
+import contextlib
 import hashlib
 import json
 import math
@@ -184,6 +185,7 @@ class _Player:
             runner.pull()
         except steps.StepFailed as e:
             why = "the way back to the title failed: %s" % e
+            _catch_up(runner)
         except steps.Died:
             game.died, why = True, "the game ended on the way back to the title"
             v["error"] = why
@@ -224,13 +226,11 @@ class _Player:
             runner.pull()
         except steps.StepFailed as e:
             v["error"] = str(e)
-            try:
-                runner.pull()
-            except (steps.StepFailed, steps.Died):
-                pass
+            _catch_up(runner)
         except steps.Died as e:
             game.died = True
             v["error"] = "%s during the run" % e
+            _catch_up(runner)
         v["logs"] = [r for r in runner.logs if not r.get("startup")]
         if nth == 1:
             v["startup_logs"] = [r for r in runner.logs if r.get("startup")]
@@ -281,6 +281,11 @@ class _Player:
         handle, last, started = game.handle, game.played[-1], time.monotonic()
         died = game.died or handle.proc.wait(0)
         if died:
+            runner, into = game.runner, last.v.get("after") or last.v
+            logs, events = len(runner.logs), len(runner.events)
+            _catch_up(runner)              # it ended on the way back or after the last read
+            into["logs"] += runner.logs[logs:]
+            into["events"] += runner.events[events:]
             handle.close(release=False)
             result = launcher.collect(self.paths, handle.run_id)
             last.v["error"] = last.v["error"] or "the game ended during the run"
@@ -443,6 +448,21 @@ def _wall(rec):
         return datetime.fromisoformat(rec.get("wall")).timestamp()
     except (TypeError, ValueError):
         return math.inf
+
+
+def _catch_up(runner):
+    """Reads on after a run broke off: the reason often came last. A game that is gone or hangs doesn't answer, but each
+    record is in its run folder as well."""
+    with contextlib.suppress(steps.StepFailed, steps.Died):
+        runner.alive()
+        runner.pull()
+        return
+    for name, cursor in (("events", "event_cursor"), ("logs", "log_cursor")):
+        seen, new = getattr(runner, cursor), []
+        with contextlib.suppress(OSError):
+            new = [r for r in issuewatch._lines(runner.handle.run_dir / (name + ".jsonl")) if r.get("seq", 0) > seen]
+        getattr(runner, name).extend(new)
+        setattr(runner, cursor, max([seen] + [r["seq"] for r in new]))
 
 
 def _watched(run_dir):

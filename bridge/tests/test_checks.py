@@ -821,8 +821,11 @@ class LeadTests(unittest.TestCase):
         vr = started(threw(), variant="patch-on", manifest=None, events=[], error="run.start failed: internal (500)")
         self.assertEqual([r["name"] for r in self.rows(vr)["patch-on"]][1:], ["the variant ran"])
         self.assertEqual(self.rows(vr)["patch-on"][0]["kind"], "startup_threw")
-        vr = V("patch-on", manifest=None, error="the launch failed: Steam isn't running")
+        vr = V("patch-on", manifest=None, error="the launch failed: Steam isn't running", run_id=None)
         self.assertEqual([r["name"] for r in self.rows(vr)["patch-on"]], ["the variant ran"], "there was no start to read")
+        rows = self.rows(V("patch-on", manifest=None, error="the game ended during the run"))["patch-on"]
+        self.assertEqual([r.get("kind") for r in rows], [None, "startup_threw"], "there was one, and nobody read it")
+        self.assertIn("no data", rows[1]["evidence"][0])
 
     def test_a_scenario_that_asks_for_them_gets_one_row_each(self):
         text = self.SIDELOAD.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n    - startup_threw: {}\n"

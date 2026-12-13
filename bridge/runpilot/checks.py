@@ -652,10 +652,8 @@ def _told(sc, check, variant):
 
 def _start_row(sc, kind, vr):
     """One of CAUSES for a variant, whether or not the scenario asks for it. None when it can't apply: the variant has no
-    side-loaded mod on, or no game came up to read."""
-    if kind == "mod_applied" and not sc.mods(vr["variant"]):
-        return None
-    if not isinstance(vr.get("manifest"), dict) and not (vr.get("startup_logs") or vr.get("logs")):
+    side-loaded mod on, or its launch failed, so that no start is there to read."""
+    if vr.get("run_id") is None or (kind == "mod_applied" and not sc.mods(vr["variant"])):
         return None
     return _graded(_told(sc, {"kind": kind, "args": {}}, vr["variant"]), vr)
 
