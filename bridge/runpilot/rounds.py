@@ -2,8 +2,8 @@
 
 A launch takes the better part of a minute and the next run in the same game a few seconds, so runs that need the same
 profile, files and level share a game, through run.end. Whatever leaves doubt gets a fresh launch: an
-error, a death, an unlock, a setting that won't go back. Nothing is played after a save check that isn't clean. Each
-set is graded and written after every run, and again when its game has stopped and the save check is in. A game that
+error, a death, an unlock. Nothing is played after a save check that isn't clean, nor after a run whose plugin settings
+may not be back: the mods keep them in the lab's profile, so the next launch would start with them. Each set is graded and written after every run, and again when its game has stopped and the save check is in. A game that
 crashed gets a second save check minutes later, and that one counts for every run it played."""
 
 import json
@@ -21,6 +21,7 @@ FAILED_LAUNCHES = 2           # after this many in a row for the same game, the 
 RUN_END_S = 120               # run.end itself gives the title 60 s
 SETTLE_WAIT_S = launcher.QUIET_S + 120       # a crashed run's last save check comes about QUIET_S after it
 SETTLE_POLL_S = 2
+CLOUD_CHANGED = "Steam's cloud copy changed"
 TO_COME = "the last one, after Steam settles, hasn't come yet"
 LAUNCH_ERRORS = (launcher.LaunchError, profiles.ProfileError, lab.LabError, baseline.BaselineError,
                  client.RunPilotError, procs.ProcError, config.ConfigError, config.UnsafePathError)
@@ -62,6 +63,8 @@ class _Run:
     def __init__(self, job, variant, attempt=1):
         self.job, self.variant, self.attempt, self.v = job, variant, attempt, None
         self.done = False                 # it was played to its end, or to its error
+        self.runner = None                # what plays it
+        self.back = False                 # run.end was sent for it
         sc = job.sc
         self.kind = json.dumps([sc.profile, sc.run.get("level") == "L1", sorted(scenario.toggles(sc, variant).items())],
                                sort_keys=True)
@@ -141,6 +144,7 @@ class _Player:
         self.say("at the title after %d s" % game.launch_s)
         try:
             self._runs(game, first)
+            self._put_back(game)
         except BaseException as e:         # a bug here, or Ctrl+C: the game still has to go, and its saves be checked
             self._cut_short(game, e)
             raise
@@ -155,6 +159,8 @@ class _Player:
         last = game.played[-1]
         if not last.done and not last.v["error"]:
             last.v["error"] = "the play was interrupted (%s)" % type(e).__name__
+        if not last.back:
+            self._left(last, "the play was interrupted")
         self._stop(game, wait=False)
         if self.over is not None:
             self.say(self.over)
@@ -190,7 +196,8 @@ class _Player:
                 return
             why = self._doubt(game, run) or self._back(game, run)
             if why is not None:
-                self.say("the next run gets a fresh game: %s" % why)
+                if self.over is None and why != CLOUD_CHANGED:         # after that one the stop holds the run
+                    self.say("the next run gets a fresh game: %s" % why)
                 return
             run = following
 
@@ -201,7 +208,8 @@ class _Player:
             return "this run ended with an error"
         if _inconclusive(v):
             return "a phase was inconclusive"
-        if any(e.get("kind") == "run.gameover" for e in v["events"]):
+        if any(e.get("kind") == "run.gameover" or (e.get("kind") == "character.death"
+                                                   and (e.get("data") or {}).get("player") is True) for e in v["events"]):
             return "the player died"
         if len(game.played) >= RUNS_PER_GAME:
             return "%d runs in one game are enough" % RUNS_PER_GAME
@@ -209,15 +217,43 @@ class _Player:
         grown = now.get("privateMb", 0) - first.get("privateMb", now.get("privateMb", 0))
         if now.get("freeMb", FREE_MB) < FREE_MB and grown >= GROWN_MB:
             return "the PC is low on memory and the game has grown by %d MB" % grown
+        return self._cloud(game)
+
+    def _cloud(self, game):
+        """What is wrong with Steam's cloud copy, or None."""
         try:
             changed = baseline.steam_check(self.paths, game.handle.run_dir)
         except Exception as e:             # what can't be checked counts as changed: the stop looks again, and holds
             return "Steam's cloud copy couldn't be checked: %s" % e
-        return "Steam's cloud copy changed" if changed else None
+        return CLOUD_CHANGED if changed else None
+
+    def _end(self, why):
+        """Nothing more is played, for this reason too."""
+        self.over = why if self.over is None else "%s; %s" % (self.over, why)
+
+    def _left(self, run, why):
+        """Ends the play when the run set plugin settings, which weren't put back because of why."""
+        names = _settings_set(run)
+        if names:
+            self._end("%s may still be as the run %s set it, and the next launch would start with that: %s"
+                      % (", ".join(names), run, why))
+
+    def _put_back(self, game):
+        """Sends the last run of a game back to the title when it set a plugin setting, because only run.end puts that
+        back. It takes some seconds, so no other run is sent back before its game stops."""
+        run = game.played[-1]
+        if run.back or not _settings_set(run):
+            return
+        why = "the game ended first" if game.died or game.handle.proc.wait(0) else self._cloud(game)
+        if why is None:
+            self._back(game, run)
+        else:
+            self._left(run, why)
 
     def _back(self, game, run):
-        """Ends the run and goes back to the title. Why the game can't be used again, or None."""
-        v, runner, started = run.v, game.runner, time.monotonic()
+        """Ends the run and goes back to the title. Why the game can't be used again, or None. It ends the play when a
+        plugin setting is, or may be, still as the run set it."""
+        v, runner, started = run.v, run.runner, time.monotonic()
         logs, events = len(runner.logs), len(runner.events)
         why, r = None, {}
         try:
@@ -227,16 +263,21 @@ class _Player:
             why = "the way back to the title failed: %s" % e
         except steps.Died:
             game.died, why = True, "the game ended on the way back to the title"
-            v["error"] = why
+            v["error"] = v["error"] or why
+        run.back = True
         v["times"]["back"] = round(time.monotonic() - started, 2)
         # What the game and the mods wrote while the run was torn down belongs to this run, not to the next.
         v["after"] = {"logs": runner.logs[logs:], "events": runner.events[events:],
                       "settings": r.get("settingsRestored") or []}
         self._write(run.job)
         if why is not None:
+            self._left(run, why)
             return why
         if r.get("settingsStuck"):
-            return "settings that wouldn't go back: %s" % ", ".join(r["settingsStuck"])
+            why = "settings that wouldn't go back, and the next launch would start with them: %s" \
+                % ", ".join(r["settingsStuck"])
+            self._end(why)
+            return why
         had = v["manifest"].get("unlocks") if isinstance(v["manifest"], dict) else None
         if had is not None and r.get("unlocks") != had:
             return "the run unlocked something, so the next one could find other items"
@@ -258,7 +299,7 @@ class _Player:
         # The game allows every command a run in it needs. One that isn't this scenario's own would fail it when it
         # plays alone, so it fails here too.
         borrowed = set(game.allowed) - set(run.job.sc.console_allow)
-        runner = game.runner = steps.Runner(handle, after=game.runner, borrowed=borrowed)
+        runner = game.runner = run.runner = steps.Runner(handle, after=game.runner, borrowed=borrowed)
         try:
             self._steps(game, run, runner)
             sight.finish(runner)
@@ -336,11 +377,11 @@ class _Player:
             last.v["error"] = last.v["error"] or "a lobby appeared, so the game ended itself"
         owed = False                       # whether the watcher still has to check the saves once more
         if result.get("held"):
-            self.over = "run %s is held for your decision" % handle.run_id
+            self._end("run %s is held for your decision" % handle.run_id)
         elif result.get("closing"):
-            self.over = "run %s's game is still closing, so its save check is still to come" % handle.run_id
+            self._end("run %s's game is still closing, so its save check is still to come" % handle.run_id)
         elif not launcher.unchanged(result.get("diff")):
-            self.over = "the save check of run %s isn't clean" % handle.run_id
+            self._end("the save check of run %s isn't clean" % handle.run_id)
         else:
             owed = bool(result.get("failure")) or (died and reason not in watch.CLEAN_EXITS)
             self.unsettled = None if owed else (handle.run_id, False)
@@ -369,8 +410,8 @@ class _Player:
                 run.v["stop"] = dict(run.v["stop"], diff=diff)
                 run.v["registry"], run.v["steam"] = diff.get("registry"), diff.get("steam")
             self._write_all(game)
-        if reason == "lobby" and self.over is None:
-            self.over = "a lobby appeared in run %s" % handle.run_id
+        if reason == "lobby":
+            self._end("a lobby appeared in run %s" % handle.run_id)
         self._ledger(game)
 
     def _write_all(self, game):
@@ -387,8 +428,9 @@ class _Player:
                 break
             waited = time.monotonic() - started
             if waited >= SETTLE_WAIT_S:
-                self.over = "the last save check of run %s didn't come within %d s" % (run_id, waited)
-                return {"error": self.over}
+                why = "the last save check of run %s didn't come within %d s" % (run_id, waited)
+                self._end(why)
+                return {"error": why}
             if not said:
                 self.say("waiting for the last save check of run %s (%d minutes after a crash)"
                          % (run_id, launcher.QUIET_S // 60))
@@ -397,10 +439,11 @@ class _Player:
         stop = jsonio.read(self.paths.lab_root / "runs" / run_id / "stop.json")
         found = stop.get("diffAfterSettle") if isinstance(stop, dict) else None
         if found is None and owed:
-            self.over = "the last save check of run %s never came" % run_id
-            return {"error": self.over}
+            why = "the last save check of run %s never came" % run_id
+            self._end(why)
+            return {"error": why}
         if found is not None and not launcher.unchanged(found):
-            self.over = "the last save check of run %s isn't clean" % run_id
+            self._end("the last save check of run %s isn't clean" % run_id)
         return found if isinstance(found, dict) else {"error": "it can't be read"}
 
     def _no_game(self, run, e, before):
@@ -412,7 +455,7 @@ class _Player:
         info, stop = lab.lock_info(self.paths), getattr(e, "stop", None)
         if isinstance(stop, dict) and not (launcher.unchanged(stop.get("diff"))
                                            and launcher.unchanged(stop.get("diffAfterSettle", stop.get("diff")))):
-            self.over = "the save check of run %s isn't clean" % stop.get("runId")
+            self._end("the save check of run %s isn't clean" % stop.get("runId"))
         elif isinstance(info, dict) and info.get("alive") and "locked by run" not in str(e) \
                 and info.get("runId") != (before or {}).get("runId"):
             self.unsettled = info.get("runId"), True        # the game came up: its watcher has the lab
@@ -480,6 +523,17 @@ def blank(variant, attempt, phases):
             "times": {}, "game": None, "toggles": {}, "toggled_plugins": [],
             "phases": {p: {"status": "not_run", "why": None} for p in phases},
             "exit": None, "registry": None, "steam": None, "focus": [], "stop": None, "error": None}
+
+
+def _settings_set(run):
+    """The plugin settings that the steps played of a run set, by name."""
+    found = []
+    for s in run.runner.steps if run.runner is not None else []:
+        arg = run.job.sc.phases[s["phase"]][s["step"] - 1]["arg"]
+        if s["kind"] == "call" and arg["command"] == "config.set":
+            a = arg.get("args") or {}
+            found.append("%s [%s] %s" % (a.get("file") or a.get("guid"), a.get("section"), a.get("key")))
+    return list(dict.fromkeys(found))
 
 
 def _memory(handle):

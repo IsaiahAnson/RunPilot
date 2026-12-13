@@ -205,16 +205,19 @@ class FreshGameTests(RoundsTestCase):
         self.play(self.job(), self.job())
         self.fresh_after("died")
 
+    def test_after_a_death_the_game_did_not_end_over(self):
+        """A respawn step brings the body back, or the run was over first. An enemy's death is no reason."""
+        for player, launches in ((True, 2), (False, 1)):
+            with self.subTest(player=player):
+                self.launches.clear()
+                self.each_run("act", lambda n, game, args: game.push_event("character.death", {"player": player}))
+                self.play(self.job(), self.job())
+                self.assertEqual(len(self.launches), launches, self.said)
+
     def test_after_an_unlock(self):
         self.each_run("run.start", lambda n, game, args: {"seed": 1, "unlocks": 480, "ready": True})
         self.play(self.job(), self.job())                                    # the fake's run.end counts UNLOCKS
         self.fresh_after("unlocked")
-
-    def test_after_a_setting_that_will_not_go_back(self):
-        self.each_run("run.end", lambda n, game, args: {"stage": "title", "seconds": 2,
-                                                        "settingsStuck": ["Some.cfg [A] leash"], "unlocks": 485})
-        self.play(self.job(), self.job())
-        self.fresh_after("Some.cfg [A] leash")
 
     def test_after_a_way_back_that_fails(self):
         def end(n, game, args):
@@ -271,6 +274,112 @@ class FreshGameTests(RoundsTestCase):
         self.assertEqual(len(sets), 1, "the second run was never played")
         self.assertEqual(sets[0]["held"]["run_id"], FIRST)
         self.assertIn("held", self.over)
+        self.assertFalse(any("fresh game" in s for s in self.said), "nothing more is played, so none follows")
+
+
+class SettingTests(RoundsTestCase):
+    """BepInEx writes a changed setting to the lab's profile at once, so it has to be back before the next launch."""
+    SETS = SHORT.replace("  - tap: special\n", "  - call: {command: config.set, args: {guid: com.some.mod, section: A, "
+                         "key: leash, value: 99}}\n  - tap: special\n", 1)
+
+    def setUp(self):
+        super().setUp()
+        self.leash, self.read = 10, []                         # what the lab's profile holds, and what each run began with
+
+        def setup(game, variant):
+            start, end = game.on_call["run.start"], game.on_call["run.end"]
+            memory = {}
+
+            def run_start(args):
+                memory["leash"] = self.leash
+                self.read.append(self.leash)
+                return start(args)
+
+            def run_end(args):
+                self.leash = memory["leash"]
+                return end(args)
+            game.on_call.update({"run.start": run_start, "run.end": run_end, "config.set": self.set_leash})
+        self.setup_game = setup
+
+    def set_leash(self, args):
+        self.leash = args["value"]
+        return {"value": args["value"], "appliesAt": "now"}
+
+    def test_the_next_game_starts_with_the_setting_as_it_was(self):
+        for fresh in (False, True):
+            with self.subTest(fresh=fresh):
+                self.read.clear()
+                sets = self.play(*[self.job(self.SETS) for _ in range(5)], fresh=fresh)
+                self.assertEqual((self.read, self.leash), ([10] * 5, 10))
+                self.assertEqual({rs["verdicts"]["mod-on"] for rs in sets}, {"PASS"})
+                self.assertIsNone(self.over)
+
+    def test_a_run_that_failed_puts_it_back_too(self):
+        real = self.setup_game
+
+        def setup(game, variant):
+            real(game, variant)
+
+            def act(args):
+                raise fake_game.GameError("internal", 500, "no body")
+            game.on_call["act"] = act
+        self.setup_game = setup
+        self.play(self.job(self.SETS), self.job(self.SETS))
+        self.assertEqual((self.read, self.leash), ([10, 10], 10))
+
+    def test_a_run_that_set_nothing_is_not_sent_back_first(self):
+        """It costs several seconds a game."""
+        self.play(self.job())
+        self.assertNotIn("run.end", self.commands(self.games[0]))
+
+    def test_a_setting_that_will_not_go_back_ends_everything(self):
+        stuck = {"stage": "title", "seconds": 2, "settingsStuck": ["Some.cfg [A] leash"], "unlocks": self.UNLOCKS}
+        for text in (SHORT, self.SETS):
+            for fresh in (False, True):
+                if fresh and text is SHORT:
+                    continue                                       # nothing is known to have changed
+                with self.subTest(sets=text is self.SETS, fresh=fresh):
+                    self.launches.clear()
+                    self.setup_game = lambda game, variant: game.on_call.update(
+                        {"run.end": lambda args: stuck, "config.set": self.set_leash})
+                    self.play(self.job(text), self.job(text), fresh=fresh)
+                    self.assertEqual(len(self.launches), 1)
+                    self.assertIn("Some.cfg [A] leash", self.over)
+
+    def test_a_way_back_that_fails_after_a_setting_was_changed_ends_everything(self):
+        def end(args):
+            raise fake_game.GameError("timeout", 408, "waited 60 s for the title screen")
+        for fresh in (False, True):
+            with self.subTest(fresh=fresh):
+                self.launches.clear()
+                self.setup_game = lambda game, variant: game.on_call.update({"run.end": end, "config.set": self.set_leash})
+                sets = self.play(self.job(self.SETS), self.job(self.SETS), fresh=fresh)
+                self.assertEqual(len(self.launches), 1)
+                self.assertIn("com.some.mod [A] leash", self.over)
+                self.assertIn("title screen", self.over)
+                self.assertEqual(sets[0]["verdicts"]["mod-on"], "PASS", "the run itself was played")
+
+    def test_a_crash_after_a_setting_was_changed_ends_everything(self):
+        def act(args):
+            self.handles[-1].proc.dead = True
+        self.setup_game = lambda game, variant: game.on_call.update({"act": act, "config.set": self.set_leash})
+        self.play(self.job(self.SETS), self.job(self.SETS))
+        self.assertEqual(len(self.launches), 1)
+        self.assertIn("com.some.mod [A] leash", self.over)
+
+    def test_ctrl_c_says_which_setting_is_left(self):
+        with mock.patch.object(steps.Runner, "_tap", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.play(self.job(self.SETS))
+        self.assertTrue(any("com.some.mod [A] leash" in s for s in self.said), self.said)
+
+    def test_a_changed_cloud_copy_goes_first(self):
+        """The stop holds that game, and nothing is done in it before."""
+        self.steam_changed = ["UserProfiles/x.xml"]
+        self.stop_answers[FIRST] = {"steam_changed": ["UserProfiles/x.xml"], "paused": True, "held": True}
+        self.play(self.job(self.SETS))
+        self.assertNotIn("run.end", self.commands(self.games[0]))
+        self.assertIn("held for your decision", self.over)
+        self.assertIn("com.some.mod [A] leash", self.over)
 
 
 class SafetyTests(RoundsTestCase):
