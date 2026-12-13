@@ -92,7 +92,8 @@ def play(paths, jobs, fresh=False, say=None, prepare=True):
     """Plays the jobs, each into its own result set (lab/results/<setId>/results.json), in as few games as they allow;
     fresh gives every run its own. say gets a line at each stage. Before a job's first game the lab is made ready for
     it (ready.make, which takes prepare); a job that it can't be made ready for isn't played, and its refused says why.
-    Returns the sets that began, in order, and what stopped the rest (None when nothing did)."""
+    Returns the sets that began, in order, and why nothing more may be played (None when nothing is wrong). That can
+    come from the very last game as well, with everything played."""
     return _Player(paths, jobs, fresh, say or (lambda text: None), prepare).play()
 
 

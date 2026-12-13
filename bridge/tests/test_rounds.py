@@ -134,6 +134,15 @@ class SharedGameTests(RoundsTestCase):
         self.assertEqual([[v["game"]["nth"] for v in rs["variants"]] for rs in sets], [[1, 1], [2, 2]])
         self.assertEqual([rs["comparable"] for rs in sets], [True, True])
 
+    def test_an_unlock_of_the_mod_under_test_keeps_an_ab_comparable(self):
+        """The game drops an earned unlock whose mod isn't loaded, so the two variants count differently."""
+        def setup(game, variant):
+            real = game.on_call["run.start"]
+            game.on_call["run.start"] = lambda args: dict(real(args), unlocks=self.UNLOCKS - (variant == "mod-off"))
+        self.setup_game = setup
+        rs = self.play(self.job(variants=None))[0]
+        self.assertEqual((rs["comparable"], rs["diffs"]), (True, []))
+
     def test_only_runs_that_need_the_same_game_share_one(self):
         other = SHORT.replace("name: demo\n", "name: other\n", 1)
         sets = self.play(self.job(), self.job(other.replace("level: L1", "level: L0")),
@@ -924,6 +933,29 @@ class CliTests(RoundsTestCase):
         code, text = self.run_cli("scenario", "run", str(self.write(PHASES)), "--variant", "mod-on", "--phase", "grab")
         self.assertIn("not a pass", text)
         self.assertEqual(code, 0, text)
+
+    def test_a_partial_run_that_checked_nothing_exits_1(self):
+        text = PHASES.replace("    - log: {text: the axe is here}\n", "")          # what is left looks after `thrown`
+        code, said = self.run_cli("scenario", "run", str(self.write(text)), "--variant", "mod-on", "--phase", "grab")
+        self.assertIn("nothing was checked for mod-on", said)
+        self.assertEqual(code, 1, said)
+
+    def test_sets_that_are_not_comparable_are_counted_as_failed(self):
+        def setup(game, variant):
+            real = game.on_call["run.start"]
+            game.on_call["run.start"] = lambda args: dict(real(args), survivor=variant)
+        self.setup_game = setup
+        code, said = self.run_cli("scenario", "run", str(self.write(SHORT)), "--times", "2")
+        self.assertIn("comparable: no", said)
+        self.assertIn("2 result sets: 2 FAIL", said)
+        self.assertEqual(code, 1)
+
+    def test_nothing_is_called_unplayed_when_all_was_played(self):
+        self.stop_answers[FIRST] = {"runId": FIRST, "exit": None, "diff": None}
+        code, said = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on")
+        self.assertEqual(code, 1)
+        self.assertIn("isn't clean", said)
+        self.assertNotIn("the rest", said)
 
     def test_what_a_phase_brought_is_said(self):
         text = PHASES.replace("  throw:\n    - mark: thrown\n    - tap: primary\n",

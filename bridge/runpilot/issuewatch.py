@@ -339,8 +339,7 @@ def record(paths, run_id, known=None):
     rows = [facts(run_id if n == 1 else "%s#%02d" % (run_id, n), mine, logs)
             for n, (mine, logs) in enumerate(_runs(events, _lines(run_dir / "logs.jsonl")), 1)]
     target = config.assert_writable(paths, ledger(paths))
-    for row in rows:
-        jsonio.append_jsonl(target, row)
+    jsonio.append_jsonl(target, *rows)          # all or none: with its first row there, the game counts as on file
     return rows[0]
 
 

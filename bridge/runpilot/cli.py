@@ -498,8 +498,9 @@ def cmd_scenario(ns, out, stdin):
         out.say("%d result sets: %s" % (len(sets), ", ".join("%d %s" % (words.count(w), w)
                                                              for w in dict.fromkeys(words))))
     if over is not None:
-        unplayed = len(jobs) - len(sets)
-        out.say("%s; the rest wasn't played%s" % (over, ", %d sets of it" % unplayed if unplayed else ""))
+        unplayed = sum(job.rs is None and not job.refused for job in jobs)
+        rest = unplayed or any(rs["ended_early"] for rs in sets)
+        out.say(over + ("; the rest wasn't played" if rest else "") + (", %d sets of it" % unplayed if unplayed else ""))
     codes = [_say_set(job, out) for job in jobs if job.rs is not None]
     if 3 not in codes:                       # a held run is what matters then
         _say_issue_watch(paths, sets, out)
@@ -510,6 +511,8 @@ def _word(job):
     """What a set came to, for the variants this command was asked to play."""
     if job.rs["held"]:
         return "held"
+    if job.rs["comparable"] is False:
+        return "FAIL"                        # as the report grades it
     got = [job.rs["verdicts"].get(name) for name in job.variants]
     return next((word for word in ("FAIL", "INCONCLUSIVE", "SKIP") if word in got), "PASS")
 
@@ -556,8 +559,10 @@ def _say_set(job, out):
     if any((v.get("game") or {}).get("nth", 1) > 1 and rs["verdicts"].get(v["variant"]) == "FAIL" for v in rs["variants"]):
         out.say("it failed in a game that had played other runs; --fresh plays it in its own")
     # A variant this command was asked to run and that ends SKIP had nothing checked. That is not a pass.
-    # A variant left out with --variant is SKIP on purpose and doesn't count.
-    unchecked = [name for name in job.variants if rs["verdicts"].get(name) == "SKIP"]
+    # A variant left out with --variant is SKIP on purpose and doesn't count. The row of a run with phases left out is
+    # no check, so it doesn't count as one here.
+    unchecked = [name for name in job.variants
+                 if all(r["status"] == "SKIP" for r in rs["rows"].get(name, []) if r["name"] != checks.PARTIAL)]
     if unchecked:
         out.say("nothing was checked for %s, so this set is not a pass" % ", ".join(unchecked))
     bad = any(v["error"] for v in rs["variants"]) or rs["comparable"] is False or bool(unchecked)

@@ -45,6 +45,28 @@ class DraftTests(unittest.TestCase):
         self.assertIn("mod-off didn't run", c)
         self.assertNotIn("didn't reach the condition", c)
 
+    def partial(self, **phases):
+        """The set as --phase grab leaves it; phases are the states of the phases played."""
+        row = {"name": "every phase was played", "status": "INCONCLUSIVE", "expect": "", "evidence": ["x"], "data": {}}
+        variants = [dict(v, phases=dict({"throw": {"status": "not_run", "why": "left out"}},
+                                        **{p: {"status": s, "why": None} for p, s in phases.items()}))
+                    for v in self.RS["variants"]]
+        more = [dict(row, name="INCONCLUSIVE %s: it landed too far" % p) for p, s in phases.items() if s == "inconclusive"]
+        rows = {v["variant"]: [row] + more + [{"name": "e", "kind": "event", "status": "PASS", "expect": "", "evidence": [],
+                                     "data": {}}] for v in variants}
+        return dict(self.RS, phases=["grab"], variants=variants, rows=rows, comparable=True,
+                    verdicts={v["variant"]: "INCONCLUSIVE" for v in variants})
+
+    def test_a_set_of_some_phases_says_so(self):
+        rs = self.partial(grab="ok")
+        for d in (drafts.testing_round(rs), drafts.issue_comment(rs, 3)):
+            self.assertIn("only grab was played and throw was left out", d)
+        self.assertNotIn("didn't reach the condition", drafts.issue_comment(rs, 3))
+        c = drafts.issue_comment(self.partial(grab="inconclusive"), 3)
+        self.assertIn("didn't reach the condition", c, "that is true as well then")
+        self.assertIn("only grab was played", c)
+        self.assertNotIn("left out", drafts.testing_round(self.RS) + drafts.issue_comment(self.RS, 3))
+
     def test_round_layout(self):
         d = drafts.testing_round(self.RS).splitlines()
         self.assertEqual(d[0], "## 2026-12-09: RunPilot bot round (isolated profile) for v2.1.0")

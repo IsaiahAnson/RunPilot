@@ -18,7 +18,8 @@ DROP = 0.99                                   # "dropped" and "unchanged" turn o
 EVIDENCE_MAX = 6
 SAME_S = 0.001                                # two times this close are the same edge
 NEAR = 0.01                                   # the game rounds its sums to 0.001; a limit allows for that
-IGNORED_MANIFEST_KEYS = ("runId", "plugins", "profile", "ready", "notReady")      # the last two are about timing
+# ready and notReady are about timing. unlocks counts those of a mod under test only while the mod is loaded.
+IGNORED_MANIFEST_KEYS = ("runId", "plugins", "profile", "ready", "notReady", "unlocks")
 HAPPENS = ("present", "present_on_all", "dropped_on_all", "decreasing", "increasing")     # these want something to happen
 OPS = {"eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b,
        "gt": lambda a, b: a > b, "ge": lambda a, b: a >= b, "contains": lambda a, b: b in a,
