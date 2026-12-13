@@ -38,6 +38,8 @@ LOOK_S = 0.05          # how often the running files are looked at
 
 # unittest's last lines. The last match counts: a test may print the summary of a run of its own.
 _SUMMARY = re.compile(r"^Ran (\d+) tests? in [\d.]+s\n\n(OK|FAILED|NO TESTS RAN)(?: \((.*)\))?$", re.M)
+# What unittest -v writes once a test has run: that it passed, or, two spaces in, that one of its subtests was skipped.
+_RAN = re.compile(r"^(?:.* \.\.\. )?(?:ok|expected failure)$|^  \w+ \(.* \.\.\. skipped ", re.M)
 _ALONE = re.compile(r"^ALONE\s*=", re.M)
 
 _KILL_ON_JOB_CLOSE = 0x2000
@@ -75,13 +77,14 @@ class TestFile:
         if not self._job or not _k32.SetInformationJobObject(self._job, _EXTENDED_LIMITS, ctypes.byref(limits),
                                                              ctypes.sizeof(limits)):
             raise ctypes.WinError(ctypes.get_last_error())
-        # -u, so that what a test printed is in the log, and in its place, even when the file has to be ended. A log
-        # file rather than a pipe, because a program that a test left behind would keep a pipe open.
+        # -u, so that what a test printed is in the log, and in its place, even when the file has to be ended, and -v,
+        # so that the log names the test it was in. A log file rather than a pipe, because a program that a test left
+        # behind would keep a pipe open.
         with open(self.log, "wb") as out:
             self._process = subprocess.Popen(
-                [sys.executable, "-B", "-I", "-u", "-m", "unittest", "discover", "-s", "bridge/tests", "-t", "bridge",
-                 "-p", name + ".py"], cwd=ROOT, env=dict(os.environ, NO_COLOR="1"), stdin=subprocess.DEVNULL,
-                stdout=out, stderr=subprocess.STDOUT)
+                [sys.executable, "-B", "-I", "-u", "-m", "unittest", "discover", "-v", "-s", "bridge/tests",
+                 "-t", "bridge", "-p", name + ".py"], cwd=ROOT, env=dict(os.environ, NO_COLOR="1"),
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         if not _k32.AssignProcessToJobObject(self._job, int(self._process._handle)):
             error = ctypes.WinError(ctypes.get_last_error())
             self._process.kill()
@@ -115,7 +118,7 @@ def verdict(output, code):
         why = "no summary, exit code %d" % code
     elif word == "FAILED":
         why = notes
-    elif tests <= skipped:
+    elif not tests or tests <= skipped and not _RAN.search(output):     # a class or a subtest is one more skip, no test
         why = "no test ran"
     else:
         why = "exit code %d" % code if code else None

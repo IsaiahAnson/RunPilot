@@ -29,6 +29,16 @@ print("waiting for a program")
 (ROOT / "pid.tmp").rename(ROOT / "pid.txt")
 child.wait()
 """
+# A class that skips itself. unittest counts that as one skip and no test.
+NO_PAD = """
+class Rest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise unittest.SkipTest("no pad")
+
+    def test_rest(self):
+        pass
+"""
 # Two tests with this body pass only while both files run: each waits for the other one's mark.
 MEETS = """
 (ROOT / "{me}").touch()
@@ -173,6 +183,7 @@ class RunTests(ToolTestCase):
             "test_unimportable": ("import nowhere_at_all\n", "No module named 'nowhere_at_all'", "errors=1"),
             "test_empty": ("import unittest\n", "NO TESTS RAN", "no test ran"),
             "test_skips_all": (planted("self.skipTest('no pad')"), "OK (skipped=1)", "no test ran"),
+            "test_skips_class": (planted("self.skipTest('no pad')", top=NO_PAD), "OK (skipped=2)", "no test ran"),
             "test_dies": (planted("print('half way')\nos._exit(0)"), "half way", "no summary, exit code 0"),
             "test_dies_late": (planted("pass", top="import atexit; atexit.register(os._exit, 3)"), "OK", "exit code 3"),
         }
@@ -187,6 +198,15 @@ class RunTests(ToolTestCase):
                 self.assertIn(shown, out)
                 self.assertNotIn("FAILED", self.line(out, "test_good"))
                 self.assertEqual(out.splitlines()[-1], "Failed files: %s (%s)" % (name, why))
+
+    def test_skips_that_are_no_tests_dont_hide_the_ones_that_ran(self):
+        self.plant(test_class=planted("pass", top=NO_PAD), test_print=planted("print('noise')", top=NO_PAD),
+                   test_known=planted("self.fail('planted')", top=NO_PAD + "@unittest.expectedFailure"),
+                   test_subs=planted("for i in 1, 2:\n    with self.subTest(i=i):\n        self.skipTest('no pad')"))
+        code, out = self.finish(self.start())
+        self.assertEqual(code, 0, out)
+        for name, skipped in ("test_class", 1), ("test_print", 1), ("test_known", 1), ("test_subs", 2):
+            self.assertRegex(self.line(out, name), r" 1 test +\d+\.\d s +%d skipped$" % skipped)
 
     def test_files_run_at_the_same_time(self):
         self.plant(test_a=planted(MEETS.format(me="a", other="b")), test_b=planted(MEETS.format(me="b", other="a")))
@@ -241,7 +261,7 @@ class EndTests(ToolTestCase):
     def test_a_file_that_hangs_is_ended_at_the_limit(self):
         code, out = self.run_with(Clock(self.begun, late_s=600))
         self.assertEqual(code, 1, out)
-        self.assertIn("waiting for a program", out)
+        self.assertIn("test_0 (tests.test_hangs.T.test_0) ... waiting for a program", out)
         self.assertEqual(out.splitlines()[-1], "Failed files: test_hangs (ended after 600 s)")
 
     def test_ctrl_c_ends_the_files(self):
