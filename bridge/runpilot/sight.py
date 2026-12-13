@@ -4,6 +4,7 @@ the checks on them when a scenario loads. Grading is in the checks module."""
 import math
 
 from . import client, steps
+from .catalog import near
 
 END_MARK = "variant-end"       # closes a variant's last window; it isn't one of the scenario's own marks
 SOUNDS = "sounds"              # the preset of calls.watch that counts the sounds the game asks for
@@ -173,7 +174,8 @@ def _watched_method(c, where):
 
 def _known(a, keys):
     unknown = [str(k) for k in a if k not in keys]
-    _need(not unknown, "it doesn't know %s; it takes %s" % (", ".join(unknown), ", ".join(keys)))
+    _need(not unknown, "it doesn't know %s%s; it takes %s"
+          % (", ".join(unknown), near(unknown[0], keys) if unknown else "", ", ".join(keys)))
 
 
 def _steps(phases, kind):
@@ -195,7 +197,7 @@ def _edges(a, phases):
     marks = [s["arg"] for s in _steps(phases, "mark")]
     _need(END_MARK not in marks, "a step marks %s, the bridge's own name for the variant's end" % END_MARK)
     for key in ("after", "before"):
-        _need(key not in a or a[key] in marks, "%s: no step marks %s" % (key, a.get(key)))
+        _need(key not in a or a[key] in marks, "%s: no step marks %s%s" % (key, a.get(key), near(a.get(key), marks)))
     if "after" in a and "before" in a:
         _need(marks.index(a["after"]) < marks.index(a["before"]),
               "before: the mark %s comes before %s, or is the same one" % (a["before"], a["after"]))

@@ -93,15 +93,15 @@ class DoTests(HostTestCase):
         self.assertIn("skill special wasn't ready within 1 s: cooldown", lines[-1])
 
     def test_only_what_happens_from_now_on_counts(self):
-        self.api.push_event("kill", {"victim": "LemurianBody"})
+        self.api.push_event("chat", {"victim": "LemurianBody"})
         self.api.push_log({"text": "the boss is here"})
-        code, lines = self.do([{"wait_for": {"event": "kill", "timeout_s": 0.2}}])
-        self.assertEqual((code, lines[-1]), (1, "failed: step 1 of 1 (wait_for): no kill event within 0.2 s"))
+        code, lines = self.do([{"wait_for": {"event": "chat", "timeout_s": 0.2}}])
+        self.assertEqual((code, lines[-1]), (1, "failed: step 1 of 1 (wait_for): no chat event within 0.2 s"))
         self.assertEqual(self.do([{"wait_for": {"log": "the boss is here", "timeout_s": 0.2}}])[0], 1)
-        self.api.on_call["act"] = lambda args: self.api.push_event("kill", {"victim": "LemurianBody"}) or {}
-        code, lines = self.do([{"tap": "special"}, {"wait_for": {"event": "kill", "timeout_s": 5}}])
+        self.api.on_call["act"] = lambda args: self.api.push_event("chat", {"victim": "LemurianBody"}) or {}
+        code, lines = self.do([{"tap": "special"}, {"wait_for": {"event": "chat", "timeout_s": 5}}])
         self.assertEqual(code, 0, lines)
-        self.assertRegex(lines[1], r'^2 wait_for \{"event": "kill", "timeout_s": 5\}: \d+\.\d\d s$')
+        self.assertRegex(lines[1], r'^2 wait_for \{"event": "chat", "timeout_s": 5\}: \d+\.\d\d s$')
 
     def test_a_game_somebody_else_drives_is_left_alone(self):
         self.handle.take_lease()

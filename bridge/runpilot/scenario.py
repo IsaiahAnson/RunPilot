@@ -8,7 +8,8 @@ from pathlib import Path
 
 import yaml
 
-from . import boots, lab, launcher, picture, profiles, sight, steps
+from . import boots, lab, launcher, lint, picture, profiles, sight, steps
+from .catalog import near
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded", "damage", "calls", "startup_threw", "mod_applied")
@@ -110,8 +111,8 @@ class Scenario:
             raise ScenarioError("the scenario isn't valid YAML: %s" % str(e).replace("\n", " ")) from None
         _need(isinstance(raw, dict), "a scenario is a mapping")
         unknown = sorted(set(raw) - KEYS, key=str)
-        _need(not unknown, "unknown scenario keys: %s; it takes %s"
-              % (", ".join(map(str, unknown)), ", ".join(sorted(KEYS))))
+        _need(not unknown, "unknown scenario keys: %s%s; it takes %s"
+              % (", ".join(map(str, unknown)), near(unknown[0], KEYS) if unknown else "", ", ".join(sorted(KEYS))))
         _name(raw.get("name"), "the scenario's name")
         issue = raw.get("issue")
         _need(issue is None or isinstance(issue, str), "issue is text like Owner/Repo#3")
@@ -134,10 +135,18 @@ class Scenario:
 
         run = raw.get("run")
         _need(isinstance(run, dict), "a scenario needs run: the run.start args")
+        try:
+            lint.run(run)
+        except lint.Wrong as e:
+            raise ScenarioError("run: %s" % e) from None
         watch = raw.get("watch") or {}
         _need(isinstance(watch, dict) and set(watch) <= {"projectiles", "states", "calls"},
               "watch takes projectiles, states and calls")
         _need(sight.wrong_watch(watch) is None, sight.wrong_watch(watch))
+        try:
+            lint.watch_lists(watch)
+        except lint.Wrong as e:
+            raise ScenarioError("watch: %s" % e) from None
         console_allow = raw.get("console_allow") or []
         _need(isinstance(console_allow, list) and all(isinstance(c, str) for c in console_allow),
               "console_allow is a list of commands")
@@ -163,6 +172,8 @@ class Scenario:
                 phases[pname] = [steps.parse(s, "phase %s step %d" % (pname, i + 1)) for i, s in enumerate(plist)]
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
+        wrong = lint.names(phases, watch)
+        _need(wrong is None, wrong)
         # A console command can leave something switched on that nothing here knows how to put back (DebugToolkit keeps its
         # toggles to itself), so a scenario that sends or allows any gets its own launches unless it says it leaves the
         # game as it found it.
@@ -233,7 +244,7 @@ def _checks(raw_checks, variants, phases, folder, watch):
                   "%s: a check is a one-key mapping like {log: {...}}" % where)
             kind, args = next(iter(row.items()))
             _need(kind in CHECK_KINDS,
-                  "%s: unknown check %r; a check is one of %s" % (where, kind, ", ".join(CHECK_KINDS)))
+                  "%s: unknown check %r%s; a check is one of %s" % (where, kind, near(kind, CHECK_KINDS), ", ".join(CHECK_KINDS)))
             _need(args is None or isinstance(args, dict), "%s: a %s check's value is a mapping" % (where, kind))
             args = dict(args or {})
             args.update((key, _texts(args[key], "%s: %s" % (where, key))) for key in TEXTS.get(kind, ()) if key in args)
@@ -242,6 +253,10 @@ def _checks(raw_checks, variants, phases, folder, watch):
                     args = picture.parse(args, phases, folder)
                 except ValueError as e:
                     raise ScenarioError("%s: %s" % (where, e)) from None
+            try:
+                lint.check(kind, args, phases, watch)
+            except lint.Wrong as e:
+                raise ScenarioError("%s (%s): %s" % (where, kind, e)) from None
             wrong = sight.wrong_args(kind, args, phases, watch)
             _need(wrong is None, "%s (%s): %s" % (where, kind, wrong))
             parsed.append({"kind": kind, "args": args})
