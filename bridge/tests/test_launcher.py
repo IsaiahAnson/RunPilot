@@ -1,6 +1,7 @@
 """The launcher: preflight, launch, attach, stop and collect (design section 8, plan Task 15), on the fake host
 with the fake game's API on a real 127.0.0.1 port."""
 
+import _winapi
 import contextlib
 import json
 import os
@@ -1153,6 +1154,216 @@ class CollectTests(HostTestCase):
         for i in range(21):
             lab.new_run(self.P, "smoke", now=start + timedelta(seconds=i))
         self.assertTrue(run_dir.exists())
+
+    def junction(self, target, link):
+        Path(target).mkdir(parents=True, exist_ok=True)
+        Path(link).parent.mkdir(parents=True, exist_ok=True)
+        _winapi.CreateJunction(str(target), str(link))
+
+        def unlink():
+            if os.path.lexists(link):
+                os.rmdir(link)
+        self.addCleanup(unlink)
+
+    def test_launch_and_stop_collects_only_new_mod_files(self):
+        """Issue 71: pre-existing files in the lab profile stay behind; newly written ones land next to LogOutput.log."""
+        prof = profile_dir(self.P)
+        trace_dir = prof / "BepInEx" / "WildbornSpike"
+        fixtures.put(trace_dir / "trace-old.jsonl", b'{"old":1}\n')
+        pattern = "BepInEx/WildbornSpike/trace-*.jsonl"
+
+        handle = self.launch(scenario={"collect": [pattern]})
+        run_json = jsonio.read(handle.run_dir / "run.json")
+        self.assertEqual(run_json["collect"], [pattern])
+        self.assertIn("bepinex/wildbornspike/trace-old.jsonl", run_json["collectBefore"])
+
+        fixtures.put(trace_dir / "trace-new.jsonl", b'{"run":1}\n')
+        result = launcher.stop(self.P, handle)
+        self.assertTrue((handle.run_dir / "LogOutput.log").is_file())
+        self.assertEqual((handle.run_dir / "trace-new.jsonl").read_bytes(), b'{"run":1}\n')
+        self.assertFalse((handle.run_dir / "trace-old.jsonl").exists())
+        self.assertEqual(result["collectedFiles"],
+                         [{"source": "BepInEx/WildbornSpike/trace-new.jsonl", "file": "trace-new.jsonl"}])
+        self.assertEqual(result["collectMissing"], [])
+        self.assertNotIn("collectErrors", result)
+
+        # A second run on the same profile ignores trace-new.jsonl from the first run and copies only its own trace.
+        self.script.done.clear()
+        self.script.quit_at = self.script.gone_at = None
+        self.api.quit_requested = False
+        self.api.lapse()
+        self.clock.advance(2)
+        handle2 = self.launch(label="second", scenario={"collect": [pattern]})
+        fixtures.put(trace_dir / "trace-run2.jsonl", b'{"run":2}\n')
+        result2 = launcher.stop(self.P, handle2)
+        self.assertEqual((handle2.run_dir / "trace-run2.jsonl").read_bytes(), b'{"run":2}\n')
+        self.assertFalse((handle2.run_dir / "trace-new.jsonl").exists())
+        self.assertFalse((handle2.run_dir / "trace-old.jsonl").exists())
+        self.assertEqual(result2["collectedFiles"],
+                         [{"source": "BepInEx/WildbornSpike/trace-run2.jsonl", "file": "trace-run2.jsonl"}])
+        self.assertEqual(result2["collectMissing"], [])
+
+    def test_collect_copies_modified_preexisting_file_even_same_size(self):
+        prof = profile_dir(self.P)
+        trace = prof / "BepInEx" / "WildbornSpike" / "trace.jsonl"
+        fixtures.put(trace, b"old")
+        st = os.lstat(trace)
+        handle = self.launch(scenario={"collect": ["BepInEx/WildbornSpike/trace.jsonl"]})
+        trace.write_bytes(b"new")
+        os.utime(trace, ns=(st.st_atime_ns, st.st_mtime_ns))         # same size and mtime, different bytes
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((handle.run_dir / "trace.jsonl").read_bytes(), b"new")
+        self.assertEqual(result["collectedFiles"],
+                         [{"source": "BepInEx/WildbornSpike/trace.jsonl", "file": "trace.jsonl"}])
+        self.assertEqual(result["collectMissing"], [])
+
+    def test_collect_records_missing_patterns(self):
+        prof = profile_dir(self.P)
+        fixtures.put(prof / "BepInEx" / "WildbornSpike" / "trace-old.jsonl", b"old")
+        patterns = ["BepInEx/WildbornSpike/trace-*.jsonl", "BepInEx/NeverCreated/*.log"]
+        handle = self.launch(scenario={"collect": patterns})
+        result = launcher.stop(self.P, handle)
+        self.assertEqual(result["collectedFiles"], [])
+        self.assertEqual(result["collectMissing"], patterns)
+        self.assertFalse((handle.run_dir / "trace-old.jsonl").exists())
+
+    def test_collect_handles_name_collisions_and_never_overwrites_artifacts(self):
+        prof = profile_dir(self.P)
+        handle = self.launch(scenario={"collect": [
+            "BepInEx/**/trace.jsonl",
+            "BepInEx/ModA/LogOutput.log",
+            "BepInEx/ModA/run.json",
+            "BepInEx/ModA/stop.json",
+            "BepInEx/ModA/keep",
+        ]})
+        fixtures.put(prof / "BepInEx" / "LogOutput.log", b"real bepinex log")
+        fixtures.put(prof / "BepInEx" / "ModA" / "trace.jsonl", b"from-a")
+        fixtures.put(prof / "BepInEx" / "ModB" / "trace.jsonl", b"from-b")
+        fixtures.put(prof / "BepInEx" / "ModA" / "LogOutput.log", b"mod log")
+        fixtures.put(prof / "BepInEx" / "ModA" / "run.json", b"mod run")
+        fixtures.put(prof / "BepInEx" / "ModA" / "stop.json", b"mod stop")
+        fixtures.put(prof / "BepInEx" / "ModA" / "keep", b"mod keep")
+        (prof / "BepInEx" / "ModA" / "subdir").mkdir(parents=True, exist_ok=True)
+        self.verify.return_value = dict(self.CLEAN)
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((handle.run_dir / "LogOutput.log").read_bytes(), b"real bepinex log")
+        self.assertEqual(jsonio.read(handle.run_dir / "run.json")["runId"], handle.run_id)
+        self.assertEqual(jsonio.read(handle.run_dir / "stop.json")["runId"], handle.run_id)
+        self.assertFalse((handle.run_dir / "keep").exists(), "a mod file named keep must not mark the run kept")
+        by_source = {entry["source"]: entry["file"] for entry in result["collectedFiles"]}
+        self.assertEqual(by_source, {
+            "BepInEx/ModA/trace.jsonl": "trace.jsonl",
+            "BepInEx/ModB/trace.jsonl": "trace-2.jsonl",
+            "BepInEx/ModA/LogOutput.log": "LogOutput-2.log",
+            "BepInEx/ModA/run.json": "run-2.json",
+            "BepInEx/ModA/stop.json": "stop-2.json",
+            "BepInEx/ModA/keep": "keep-2",
+        })
+        self.assertEqual((handle.run_dir / "trace.jsonl").read_bytes(), b"from-a")
+        self.assertEqual((handle.run_dir / "trace-2.jsonl").read_bytes(), b"from-b")
+        self.assertEqual((handle.run_dir / "LogOutput-2.log").read_bytes(), b"mod log")
+        self.assertEqual((handle.run_dir / "run-2.json").read_bytes(), b"mod run")
+        self.assertEqual((handle.run_dir / "stop-2.json").read_bytes(), b"mod stop")
+        self.assertEqual((handle.run_dir / "keep-2").read_bytes(), b"mod keep")
+        self.assertEqual(result["collectMissing"], [])
+
+    def test_collect_deduplicates_file_matched_by_multiple_patterns(self):
+        prof = profile_dir(self.P)
+        handle = self.launch(scenario={"collect": [
+            "BepInEx/WildbornSpike/*.jsonl",
+            "BepInEx/WildbornSpike/trace-*.jsonl",
+        ]})
+        fixtures.put(prof / "BepInEx" / "WildbornSpike" / "trace-1.jsonl", b"one")
+        result = launcher.stop(self.P, handle)
+        self.assertEqual(result["collectedFiles"],
+                         [{"source": "BepInEx/WildbornSpike/trace-1.jsonl", "file": "trace-1.jsonl"}])
+        self.assertEqual(result["collectMissing"], [])
+        self.assertFalse((handle.run_dir / "trace-1-2.jsonl").exists())
+
+    def test_collect_skips_junctions_and_symlinks(self):
+        prof = profile_dir(self.P)
+        outside = self.root / "outside-secret"
+        fixtures.put(outside / "secret.jsonl", b"secret")
+        self.junction(outside, prof / "BepInEx" / "WildbornSpike" / "linked")
+        handle = self.launch(scenario={"collect": ["BepInEx/WildbornSpike/**/*.jsonl"]})
+        fixtures.put(prof / "BepInEx" / "WildbornSpike" / "real.jsonl", b"real")
+        fixtures.put(outside / "new-secret.jsonl", b"new-secret")
+        result = launcher.stop(self.P, handle)
+        self.assertEqual(result["collectedFiles"],
+                         [{"source": "BepInEx/WildbornSpike/real.jsonl", "file": "real.jsonl"}])
+        self.assertFalse((handle.run_dir / "secret.jsonl").exists())
+        self.assertFalse((handle.run_dir / "new-secret.jsonl").exists())
+
+        # A reparse-point file inside a plain folder is skipped too.
+        run_dir = self.dead_run()
+        run = jsonio.read(run_dir / "run.json")
+        run["collect"] = ["BepInEx/WildbornSpike/fake-link.jsonl"]
+        run["collectBefore"] = {}
+        jsonio.write_atomic(run_dir / "run.json", run)
+        fake_link = prof / "BepInEx" / "WildbornSpike" / "fake-link.jsonl"
+        fixtures.put(fake_link, b"linked bytes")
+        real_plain = launcher.fsutil.plain_file
+        with mock.patch.object(launcher.fsutil, "plain_file",
+                               lambda p: False if os.path.normcase(str(p)) == os.path.normcase(str(fake_link))
+                               else real_plain(p)):
+            res = launcher.collect(self.P, run_dir.name)
+        self.assertEqual(res["collectedFiles"], [])
+        self.assertEqual(res["collectMissing"], ["BepInEx/WildbornSpike/fake-link.jsonl"])
+        self.assertFalse((run_dir / "fake-link.jsonl").exists())
+
+    def test_start_and_collect_reject_unsafe_collect_patterns(self):
+        with self.assertRaisesRegex(launcher.LaunchError, "collect:"):
+            launcher.start(self.P, "smoke", scenario={"collect": ["../outside.log"]})
+        run_dir = self.dead_run()
+        outside = profile_dir(self.P).parent / "outside.log"
+        fixtures.put(outside, b"do not copy")
+        run = jsonio.read(run_dir / "run.json")
+        run["collect"] = ["../outside.log"]
+        jsonio.write_atomic(run_dir / "run.json", run)
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertEqual(result["collectedFiles"], [])
+        self.assertEqual(result["collectMissing"], ["../outside.log"])
+        self.assertTrue(result["collectErrors"])
+        self.assertFalse((run_dir / "outside.log").exists())
+
+    def test_collect_falls_back_to_created_mtime_without_snapshot(self):
+        run_dir = self.dead_run()
+        created = datetime.fromisoformat(jsonio.read(run_dir / "run.json")["created"]).timestamp()
+        prof = profile_dir(self.P)
+        old = prof / "BepInEx" / "WildbornSpike" / "trace-old.jsonl"
+        new = prof / "BepInEx" / "WildbornSpike" / "trace-new.jsonl"
+        fixtures.put(old, b"old")
+        fixtures.put(new, b"new")
+        os.utime(old, (created - 3600, created - 3600))
+        os.utime(new, (created + 10, created + 10))
+        run = jsonio.read(run_dir / "run.json")
+        run["collect"] = ["BepInEx/WildbornSpike/trace-*.jsonl"]
+        jsonio.write_atomic(run_dir / "run.json", run)
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertEqual(result["collectedFiles"],
+                         [{"source": "BepInEx/WildbornSpike/trace-new.jsonl", "file": "trace-new.jsonl"}])
+        self.assertEqual((run_dir / "trace-new.jsonl").read_bytes(), b"new")
+        self.assertFalse((run_dir / "trace-old.jsonl").exists())
+
+    def test_collect_records_copy_error_without_machine_path(self):
+        run_dir = self.dead_run()
+        prof = profile_dir(self.P)
+        trace = prof / "BepInEx" / "WildbornSpike" / "trace-1.jsonl"
+        fixtures.put(trace, b"locked")
+        run = jsonio.read(run_dir / "run.json")
+        run["collect"] = ["BepInEx/WildbornSpike/trace-*.jsonl"]
+        run["collectBefore"] = {}
+        jsonio.write_atomic(run_dir / "run.json", run)
+
+        def fail_copy(src, dst):
+            raise PermissionError(13, "Permission denied", str(src))
+
+        with mock.patch.object(launcher.fsutil, "retrying", lambda fn, *a: fail_copy(*a) if fn is launcher.shutil.copyfile else fn(*a)):
+            result = launcher.collect(self.P, run_dir.name)
+        self.assertEqual(result["collectedFiles"], [])
+        self.assertEqual(result["collectMissing"], ["BepInEx/WildbornSpike/trace-*.jsonl"])
+        self.assertEqual(result["collectErrors"], [{"source": "BepInEx/WildbornSpike/trace-1.jsonl", "error": "Permission denied"}])
+        self.assertNotIn(str(self.root), json.dumps(result["collectErrors"]))
 
 
 class ProcsAdditionsTests(unittest.TestCase):

@@ -271,6 +271,42 @@ class SharedGameTests(RoundsTestCase):
         self.assertEqual(rs["verdicts"]["mod-on"], "PASS")
         self.assertEqual(len(self.launches), 1)
 
+    def test_scenarios_pass_collect_and_record_their_own_collected_files(self):
+        one = SHORT.replace("name: demo\n", "name: one\n", 1).replace(
+            "watch:", "collect: [BepInEx/ModA/trace-*.jsonl]\nwatch:")
+        two = SHORT.replace("name: demo\n", "name: two\n", 1).replace(
+            "watch:", "collect: [BepInEx/ModB/trace-*.jsonl, BepInEx/ModB/missing-*.log]\nwatch:")
+        three = SHORT.replace("name: demo\n", "name: three\n", 1)
+
+        def fake_stop(paths, handle, yes=False, say=None):
+            self.stops.append(handle.run_id)
+            return {
+                "runId": handle.run_id, "exit": {"reason": "quit-requested", "code": 0}, "diff": dict(self.CLEAN),
+                "registry": None, "steam": None, "focus": [],
+                "collectedFiles": [
+                    {"source": "BepInEx/ModA/trace-1.jsonl", "file": "trace-1.jsonl"},
+                    {"source": "BepInEx/ModB/trace-2.jsonl", "file": "trace-2.jsonl"},
+                ],
+                "collectMissing": ["BepInEx/ModB/missing-*.log"],
+            }
+
+        with mock.patch.object(scenario.launcher, "stop", fake_stop):
+            sets = self.play(self.job(one), self.job(two), self.job(three))
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(self.launches[0]["scenario"]["collect"], [
+            "BepInEx/ModA/trace-*.jsonl",
+            "BepInEx/ModB/trace-*.jsonl",
+            "BepInEx/ModB/missing-*.log",
+        ])
+        self.assertEqual(sets[0]["variants"][0]["collected_files"],
+                         [{"source": "BepInEx/ModA/trace-1.jsonl", "file": "trace-1.jsonl"}])
+        self.assertEqual(sets[0]["variants"][0]["collect_missing"], [])
+        self.assertEqual(sets[1]["variants"][0]["collected_files"],
+                         [{"source": "BepInEx/ModB/trace-2.jsonl", "file": "trace-2.jsonl"}])
+        self.assertEqual(sets[1]["variants"][0]["collect_missing"], ["BepInEx/ModB/missing-*.log"])
+        self.assertEqual(sets[2]["variants"][0]["collected_files"], [])
+        self.assertEqual(sets[2]["variants"][0]["collect_missing"], [])
+
 
 class FreshGameTests(RoundsTestCase):
     def test_after_an_error(self):
