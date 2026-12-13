@@ -605,8 +605,8 @@ SETTLE_PENDING = ("The check after Steam settles is still to come (about %d minu
 
 def failure_text(reason, stop, run_id):
     diff = stop.get("diff") if isinstance(stop, dict) else None
-    if isinstance(stop, dict) and (stop.get("closing") or stop.get("running")):
-        return "run %s isn't collected yet. %s" % (run_id, STILL_CLOSING if stop.get("closing") else STILL_RUNNING)
+    if still_there(stop):
+        return "run %s isn't collected yet. %s" % (run_id, still_there(stop))
     if not isinstance(diff, dict):
         return reason
     if "error" in diff:
@@ -618,6 +618,13 @@ STILL_CLOSING = ("The save check is not known yet: the game has ended its run bu
                  "The watcher checks the saves once it is gone; rp status prints the result")
 STILL_RUNNING = ("The save check is not known yet: the game is still running. It didn't quit and couldn't be stopped. "
                  "The watcher checks the saves once it is gone; rp status prints the result")
+
+
+def still_there(stop):
+    """Why the save check of a stop isn't known yet: its game is closing, or still running. None when it is gone."""
+    if not isinstance(stop, dict):
+        return None
+    return STILL_CLOSING if stop.get("closing") else STILL_RUNNING if stop.get("running") else None
 
 
 def exit_text(result):

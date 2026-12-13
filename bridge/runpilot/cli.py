@@ -836,8 +836,8 @@ def _say_set(job, out):
         if isinstance(diff, dict):               # the save check of every game that ran, whatever the scenario checks
             out.say("%s saves: %s" % (v["variant"], "the save check failed: %s" % diff["error"] if "error" in diff
                                       else baseline.describe(diff, v["run_id"])))
-        elif isinstance(stop, dict) and stop.get("closing"):
-            out.say("%s saves: %s" % (v["variant"], launcher.STILL_CLOSING))
+        elif launcher.still_there(stop):
+            out.say("%s saves: %s" % (v["variant"], launcher.still_there(stop)))
         elif v["run_id"]:
             out.say("%s saves: no save check was recorded for run %s" % (v["variant"], v["run_id"]))
     if rs["held"]:

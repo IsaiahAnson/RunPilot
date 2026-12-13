@@ -748,8 +748,9 @@ def _saves_unchanged(args, vr):
     data = {"blocked": blocked}
     stop = vr.get("stop")
     diff = stop.get("diff") if isinstance(stop, dict) else None
-    if isinstance(stop, dict) and stop.get("closing"):
-        return Row(name, "FAIL", expect, ["not known yet: the game's process was still closing"], data)
+    if isinstance(stop, dict) and (stop.get("closing") or stop.get("running")):
+        return Row(name, "FAIL", expect, ["not known yet: the game%s" % (
+            "'s process was still closing" if stop.get("closing") else " was still running")], data)
     if not isinstance(diff, dict):
         return Row(name, "FAIL", expect, ["no data: the run has no save check"], data)
     if "error" in diff:
@@ -1121,6 +1122,9 @@ def _rows(sc, vr, partial):
     if vr.get("error"):
         out.append(Row("the variant ran", "FAIL", "the run plays every phase", [str(vr["error"])]))
         cut = "the run broke off first"
+    if vr.get("run_id") and vr.get("build", "no such key in an old set") is None:
+        out.append(Row("the build that ran is the one asked for", "FAIL", "the profile holds what the scenario asks for",
+                       ["no data: nobody could read what the profile held once the game was up"]))
     if partial:
         out.append(Row(PARTIAL, "INCONCLUSIVE", "a whole run of the scenario", ["played %s; left out %s" % (
             ", ".join(partial), ", ".join(p for p in sc.phases if p not in partial))]))

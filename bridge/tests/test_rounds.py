@@ -494,6 +494,36 @@ class SafetyTests(RoundsTestCase):
         self.assertEqual(len(self.launches), 1)
         self.assertIn("still closing", self.over)
 
+    def test_a_game_that_could_not_be_stopped_ends_everything(self):
+        """It holds the lab. A save check that isn't clean is another thing, and would send a person to the saves."""
+        self.stop_answers[FIRST] = {"runId": FIRST, "running": True}
+        rs = self.play(self.job(), self.job(variants=("mod-off",)))[0]
+        self.assertEqual((len(self.launches), rs["verdicts"]["mod-on"]), (1, "FAIL"))
+        self.assertEqual(self.over, "run %s's game is still running: it didn't quit and couldn't be stopped" % FIRST)
+
+    def test_every_set_is_made_ready_before_one_of_its_runs_is_played(self):
+        """Also when its first run shares the game of another set. Later on, its variants could test two builds."""
+        made, both = [], ("mod-off", "mod-on")
+        with mock.patch.object(rounds.ready, "make", lambda *args: made.append(len(self.launches)) or []):
+            self.play(self.job(variants=both), self.job(variants=both))
+        self.assertEqual((made, len(self.launches)), ([0, 0], 2))
+
+    def test_a_set_that_cannot_be_made_ready_shares_no_game(self):
+        for nth in (0, 1):
+            with self.subTest(nth=nth):
+                jobs = [self.job(), self.job()]
+                started = len(self.launches)
+
+                def make(paths, sc, *rest):
+                    if sc is jobs[nth].sc:
+                        raise rounds.profiles.ProfileError("another build is asked for")
+                    return []
+                with mock.patch.object(rounds.ready, "make", make):
+                    sets = self.play(*jobs)
+                self.assertEqual([job.refused for job in jobs], ["another build is asked for", None][::1 - 2 * nth])
+                self.assertEqual((len(sets), len(self.launches) - started), (1, 1))
+                self.assertEqual(self.commands(self.games[-1]).count("run.start"), 1)
+
     def crash(self, games=1):
         """The first games die in their first run."""
         def act(n, game, args):
@@ -1163,6 +1193,13 @@ class CliTests(RoundsTestCase):
         self.assertEqual(code, 1)
         self.assertIn("isn't clean", said)
         self.assertNotIn("the rest", said)
+
+    def test_a_game_that_could_not_be_stopped_is_said(self):
+        self.stop_answers[FIRST] = {"runId": FIRST, "running": True}
+        code, said = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on")
+        self.assertEqual(code, 1)
+        self.assertIn("mod-on saves: %s" % launcher.STILL_RUNNING, said)
+        self.assertNotIn("isn't clean", said)
 
     def test_what_a_phase_brought_is_said(self):
         text = PHASES.replace("  throw:\n    - mark: thrown\n    - tap: primary\n",

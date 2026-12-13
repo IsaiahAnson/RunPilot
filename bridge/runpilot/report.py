@@ -224,8 +224,8 @@ def safety(v):
         return "No stop record: the save check didn't run for this variant."
     if stop.get("held"):
         return "Held: the stop found Steam changes and left the decision to you."
-    if stop.get("closing"):
-        return launcher.STILL_CLOSING + "."
+    if launcher.still_there(stop):
+        return launcher.still_there(stop) + "."
     try:
         return baseline.describe(stop["diff"], v.get("run_id"))
     except (KeyError, TypeError):

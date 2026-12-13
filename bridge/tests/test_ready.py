@@ -711,6 +711,10 @@ class TestedTests(ReadyTestCase):
         self.assertEqual((v["error"], v["phases"]["main"]["status"], self.stops), (None, "ok", [v["run_id"]]))
         self.assertEqual((v["build"], rs["sideload_md5"]), (None, []), "not what the file asks for")
         self.assertEqual((v["settings"], v["settings_unread"]), ([], ["every sideload"]))
+        self.assertEqual([(r["name"], r["evidence"]) for r in rs["rows"]["patch-on"] if r["status"] != "PASS"],
+                         [("the build that ran is the one asked for",
+                           ["no data: nobody could read what the profile held once the game was up"])])
+        self.assertEqual(rs["verdicts"]["patch-on"], "FAIL")
 
     def test_a_set_has_the_settings_its_sideloaded_plugin_started_with(self):
         """Read right after the boot. Until then the file can hold the defaults of another build, and a run can change

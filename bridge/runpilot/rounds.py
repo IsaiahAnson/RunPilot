@@ -130,9 +130,11 @@ class _Player:
         if self.over is not None:
             return
         first = self.todo[0]
-        if not self._ready(first.job):
+        for job in dict.fromkeys(r.job for r in list(self.todo) if self._shares(first, r)):
+            self._ready(job)
+        if first.job.refused:
             return
-        sharing = [r for r in self.todo if self._shares(first, r)]
+        sharing = [r for r in self.todo if self._shares(first, r)]      # without the jobs that were refused
         allowed, others = sorted({c for r in sharing for c in r.job.sc.console_allow}), len(sharing) - 1
         self.say("starting a game for %s%s" % (first, " and up to %d more runs" % min(others, RUNS_PER_GAME - 1)
                                                if others else ""))
@@ -173,15 +175,14 @@ class _Player:
         self.over = self.over or "the play was interrupted"
 
     def _ready(self, job):
-        """Makes the lab ready for a job, once and before its first game: all its variants test one build."""
+        """Makes the lab ready for a job, once and before the first game that plays one of its runs: all its variants test
+        one build."""
         if job.prepared is None:
             try:
                 job.prepared = ready.make(self.paths, job.sc, self.say, self.prepare)
             except LAUNCH_ERRORS as e:
                 job.refused = str(e)
                 self.todo = [r for r in self.todo if r.job is not job]
-                return False
-        return True
 
     def _shares(self, a, b):
         """Whether two runs may share a game."""
@@ -405,6 +406,8 @@ class _Player:
             self._end("run %s is held for your decision" % handle.run_id)
         elif result.get("closing"):
             self._end("run %s's game is still closing, so its save check is still to come" % handle.run_id)
+        elif result.get("running"):
+            self._end("run %s's game is still running: it didn't quit and couldn't be stopped" % handle.run_id)
         elif not launcher.unchanged(result.get("diff")):
             self._end("the save check of run %s isn't clean" % handle.run_id)
         else:

@@ -227,7 +227,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn("No stop record: the save check didn&#x27;t run", text)
 
     def test_a_game_still_closing_is_not_an_unchecked_one(self):
-        self.assertIn("not known yet", report.safety({"stop": {"closing": True, "diff": None}}))
+        self.assertIn("still closing", report.safety({"stop": {"closing": True, "diff": None}}))
+        self.assertIn("still running", report.safety({"stop": {"runId": "r1", "running": True}}))
 
     def test_what_broke_the_start_leads_the_checks(self):
         """One variant's mod threw while the game started. Nothing below that row means much, so it isn't below them."""
