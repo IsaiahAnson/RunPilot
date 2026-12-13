@@ -137,9 +137,9 @@ namespace RunPilot
             object aimed = null;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
             string usingId = null;
-            long cursor = Events.Ring.LastSeq;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
             int stage = Stage();
+            run.OnStage(stage, Time.time);
             float stageBegan = Time.time;
             ApEnd end = ApEnd.None;
             var still = new Standstill(Time.time, options.Until.Timed);
@@ -149,6 +149,14 @@ namespace RunPilot
             VirtualInput.Hold();
             try
             {
+                Events.Emit("autopilot.begin", w =>
+                {
+                    w.Name("stage"); w.Value(stage);
+                    options.Write(w);
+                    w.Name("speed"); w.Value(run.Speed);
+                    w.Name("charge"); w.Value(Director.Charge);
+                });
+                long cursor = Events.Ring.LastSeq;
                 while (true)
                 {
                     string lastEvent = null;
@@ -157,7 +165,7 @@ namespace RunPilot
                         cursor = e.Seq;
                         run.Count(e.Kind, e.Data);
                         still.Note(e.Kind, e.Data, Time.time);
-                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; leftSaid.Clear(); }
+                        if (e.Kind == "stage.start") { stage = Stage(); run.OnStage(stage, Time.time); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; leftSaid.Clear(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind, e.Data);
                         if (end != ApEnd.None) break;
@@ -581,6 +589,7 @@ namespace RunPilot
             o["goalChanges"] = new JsonNumber(run.GoalChanges);
             o["seconds"] = new JsonNumber(Math.Round(Time.time - run.Began, 1));
             if (sight != null) o["money"] = new JsonNumber(sight.View.money);
+            if (ended != null) o["stages"] = run.Stages(Time.time);
             return o;
         }
 

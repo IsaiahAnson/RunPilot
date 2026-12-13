@@ -94,6 +94,28 @@ namespace RunPilot.Core.Tests
 
             Options();
             Speed();
+            Spent();
+        }
+
+        /// <summary>Where the seconds of a round went, stage by stage and goal by goal.</summary>
+        static void Spent()
+        {
+            var run = AutopilotRun.Begin(new UntilClock(null, null, null), 100);
+            T.Equal("ap_no_stage_no_seconds", "[]", Json.Write(run.Stages(100)));
+            run.OnStage(1, 100);
+            run.SetGoal(Goal.Fight, 102);
+            run.SetGoal(Goal.Loot, 112);
+            run.OnStage(2, 115.04);
+            const string one = "{\"stage\":1,\"seconds\":15,\"goals\":{\"Fight\":10,\"Loot\":3,\"Wait\":2}}";
+            T.Equal("ap_seconds_by_stage_and_goal", "[" + one + ",{\"stage\":2,\"seconds\":5,\"goals\":{\"Loot\":5}}]", Json.Write(run.Stages(120.04)));
+            run.SetGoal(Goal.Fight, 120.04);
+            run.SetGoal(Goal.Loot, 127.04);
+            run.SetGoal(Goal.Fight, 128.04);
+            T.Equal("ap_seconds_of_a_goal_add_up", "[" + one + ",{\"stage\":2,\"seconds\":14,\"goals\":{\"Fight\":8,\"Loot\":6}}]", Json.Write(run.Stages(129.04)));
+            T.Equal("ap_asking_twice_changes_nothing", Json.Write(run.Stages(129.04)), Json.Write(run.Stages(129.04)));
+            run.OnStage(2, 130.04);
+            T.Equal("ap_the_same_stage_goes_on", 2, run.Stages(131.04).Count);
+            run.End();
         }
 
         /// <summary>Who puts the time scale back after a fast round: the round, unless the scale isn't its own any more.</summary>
@@ -154,6 +176,18 @@ namespace RunPilot.Core.Tests
             T.Check("options_until_match", !left.Done(0, 1, "teleporter.state", Json.Parse("{\"state\":\"charged\"}")) && left.Done(0, 1, "teleporter.state", Json.Parse("{\"state\":\"finished\"}")));
             T.Check("options_until_match_goes_with_an_event", T.Throws<ApiException>(() => Parse("{\"until\":{\"stage\":2,\"match\":{\"state\":\"finished\"}}}"), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("event"))
                 && T.Throws<ApiException>(() => Parse("{\"until\":{\"event\":\"boss.defeated\",\"match\":\"x\"}}"), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("match")));
+            // autopilot.begin says what was asked for, so a report doesn't have to guess which kind of round it was.
+            Func<string, string> said = json =>
+            {
+                var w = new JsonWriter();
+                w.BeginObject();
+                Parse(json).Write(w);
+                w.EndObject();
+                return w.ToString();
+            };
+            T.Equal("options_say_what_was_asked", "{\"until\":{\"event\":\"teleporter.state\",\"match\":{\"state\":\"finished\"}},\"loot\":\"near\"}",
+                said("{\"loot\":\"near\",\"until\":{\"event\":\"teleporter.state\",\"match\":{\"state\":\"finished\"}},\"speed\":2}"));
+            T.Equal("options_say_the_default", "{\"loot\":\"full\"}", said("{}"));
             T.Check("options_until_refuses_what_it_doesnt_know", T.Throws<ApiException>(() => Parse("{\"until\":{\"boss\":1}}"), e => e.Message.Contains("boss"))
                 && T.Throws<ApiException>(() => Parse("{\"until\":{\"seconds\":0}}"), e => e.Kind == ErrorKind.InvalidRequest)
                 && T.Throws<ApiException>(() => Parse("{\"until\":{\"stage\":1.5}}"), e => e.Kind == ErrorKind.InvalidRequest));

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace RunPilot.Core
 {
@@ -15,6 +17,10 @@ namespace RunPilot.Core
         static readonly string[] Gone = { "goals", "seed" };
 
         public UntilClock Until = new UntilClock(null, null, null);
+
+        /// <summary>until as the caller wrote it, or null.</summary>
+        JsonObject asked;
+
         public LootMode Loot;
 
         /// <summary>The time scale the round is played at; 1 leaves it as it is.</summary>
@@ -22,13 +28,21 @@ namespace RunPilot.Core
 
         public string LootName { get { return LootModes[(int)Loot]; } }
 
+        /// <summary>until (when there is one) and loot, as names in the object that is open: what autopilot.begin says.</summary>
+        public void Write(JsonWriter w)
+        {
+            if (asked != null) { w.Name("until"); w.Value(asked); }
+            w.Name("loot"); w.Value(LootName);
+        }
+
         /// <summary>Reads autopilot.start's args. It runs on the request's thread, so it looks at nothing else.</summary>
         public static AutopilotOptions Parse(ArgReader args)
         {
             foreach (string name in Gone)
                 if (args.All.Has(name))
                     throw ArgReader.Invalid(name, "left out", "the autopilot never used it; loot (full, near or none) says how much it collects");
-            var o = new AutopilotOptions { Until = ParseUntil(args.Obj("until")) };
+            var o = new AutopilotOptions { asked = args.Obj("until") };
+            o.Until = ParseUntil(o.asked);
             o.Loot = (LootMode)Array.IndexOf(LootModes, args.Enum("loot", LootModes, LootModes[0]));
             o.Speed = args.Num("speed", def: 1, min: 1, max: RoundSpeed.Max);
             args.Done();
@@ -217,6 +231,18 @@ namespace RunPilot.Core
         public int StageChests { get; private set; }
         public int Stucks;
 
+        /// <summary>Game seconds on one stage, by goal.</summary>
+        sealed class StageTime
+        {
+            public readonly int Stage;
+            public readonly double[] Goals = new double[Enum.GetValues(typeof(Goal)).Length];
+
+            public StageTime(int stage) { Stage = stage; }
+        }
+
+        readonly List<StageTime> stages = new List<StageTime>();
+        double bookedTo;
+
         AutopilotRun(AutopilotOptions options, double now)
         {
             Options = options;
@@ -255,10 +281,45 @@ namespace RunPilot.Core
 
         public void End() { lock (gate) if (current == this) current = null; }
 
+        /// <summary>The stage it plays from now on.</summary>
+        public void OnStage(int stage, double now)
+        {
+            Book(now);
+            if (stages.Count == 0 || stages[stages.Count - 1].Stage != stage) stages.Add(new StageTime(stage));
+        }
+
+        /// <summary>Puts the time since the last booking under the stage and the goal it has had since then.</summary>
+        void Book(double now)
+        {
+            if (stages.Count > 0) stages[stages.Count - 1].Goals[(int)Goal] += now - bookedTo;
+            bookedTo = now;
+        }
+
+        /// <summary>Where its game seconds went: [{stage, seconds, goals: {goal: seconds}}], the longest goal first. A
+        /// stage it only just reached (until: {stage}) isn't one it played.</summary>
+        public JsonArray Stages(double now)
+        {
+            Book(now);
+            var all = new JsonArray();
+            foreach (var s in stages.Where(x => Math.Round(x.Goals.Sum(), 1) > 0))
+            {
+                var goals = new JsonObject();
+                foreach (int g in Enumerable.Range(0, s.Goals.Length).Where(i => Math.Round(s.Goals[i], 1) > 0).OrderByDescending(i => s.Goals[i]))
+                    goals[((Goal)g).ToString()] = new JsonNumber(Math.Round(s.Goals[g], 1));
+                var o = new JsonObject();
+                o["stage"] = new JsonNumber(s.Stage);
+                o["seconds"] = new JsonNumber(Math.Round(s.Goals.Sum(), 1));
+                o["goals"] = goals;
+                all.Add(o);
+            }
+            return all;
+        }
+
         /// <summary>True when the goal changed, which is when autopilot.goal is emitted.</summary>
         public bool SetGoal(Goal goal, double now)
         {
             if (goal == Goal) return false;
+            Book(now);
             Goal = goal;
             Since = now;
             GoalChanges++;
