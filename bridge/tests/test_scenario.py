@@ -234,6 +234,11 @@ class LoadTests(ScenarioTestCase):
         self.assertEqual(sc.check_count, 2)
         self.assertEqual(sc.run["seed"], 4242)
 
+    def test_start_says_which_shortcuts_to_go_without(self):
+        self.assertIsNone(self.load(ONE_PHASE).start)
+        self.assertEqual(self.load(ONE_PHASE + "start: game\n").start, "game")
+        self.assertEqual(self.load(ONE_PHASE + "start: {without: [assets, splash]}\n").start, {"without": ["splash", "assets"]})
+
     def test_load_rejects_unknown_step(self):
         with self.assertRaises(scenario.ScenarioError) as cm:
             self.load(BASE + "steps:\n  - dance: {}\n")
@@ -985,7 +990,7 @@ class SetTests(ScenarioTestCase):
     def test_launch_gets_console_allow(self):
         text = ONE_PHASE.replace("watch:", "console_allow: [kill_all]\nwatch:")
         scenario.run(self.P, self.load(text), variants=["mod-on"])
-        self.assertEqual(self.launches[0]["scenario"], {"consoleAllow": ["kill_all"], "l1": True})
+        self.assertEqual(self.launches[0]["scenario"], {"consoleAllow": ["kill_all"], "l1": True, "start": None})
 
 
 class CliTests(ScenarioTestCase):
@@ -1020,6 +1025,12 @@ class CliTests(ScenarioTestCase):
         (self.tmp / "view.jpg").write_bytes(b"x")
         code, text = self.run_cli("scenario", "check", str(path))
         self.assertNotIn("reference picture", text)
+
+    def test_scenario_check_refuses_a_shortcut_there_isnt(self):
+        for start in ("{without: [nitro]}", "fast", "{without: splash}"):
+            code, text = self.run_cli("scenario", "check", str(self.write(ONE_PHASE + "start: %s\n" % start)))
+            self.assertEqual(code, 1, text)
+            self.assertIn("late-steps", text, "it names the ones there are")
 
     def test_scenario_run_prints_the_set_and_the_hold(self):
         self.stop_answers["20261209-101500-demo"] = {"steam_changed": ["a"], "paused": True, "held": True}

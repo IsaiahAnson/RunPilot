@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from . import lab, launcher, picture, profiles, sight, steps
+from . import boots, lab, launcher, picture, profiles, sight, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded", "damage", "calls")
@@ -19,8 +19,8 @@ WATCH_S = 30                  # events.watch lists state types in about 1 s (it 
 BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-screen app to leave the front
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
-KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "fresh", "phases",
-        "steps", "checks"}
+KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "fresh", "start",
+        "phases", "steps", "checks"}
 PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload"}
 
 
@@ -50,12 +50,13 @@ class Scenario:
     """A loaded, checked scenario. phases keeps file order; a file with top-level steps has one phase, main."""
 
     def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, fresh, phases, needs,
-                 checks, path):
+                 checks, path, start=None):
         self.name, self.issue, self.regression, self.profile = name, issue, regression, profile
         self.variants, self.run, self.watch, self.console_allow = variants, run, watch, console_allow
         self.fresh = fresh                     # every run needs its own launch
         self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
+        self.start = start                     # the start it asks for (boots.choice); None is the lab's usual one
 
     @property
     def check_count(self):
@@ -115,6 +116,11 @@ class Scenario:
         console_allow = raw.get("console_allow") or []
         _need(isinstance(console_allow, list) and all(isinstance(c, str) for c in console_allow),
               "console_allow is a list of commands")
+        try:
+            start = boots.choice(raw.get("start"))
+        except ValueError as e:
+            raise ScenarioError(str(e)) from None
+
         _need(("phases" in raw) != ("steps" in raw), "a scenario has either phases or top-level steps")
         raw_phases = raw["phases"] if "phases" in raw else {"main": raw["steps"]}
         _need(isinstance(raw_phases, dict) and raw_phases, "phases is a mapping of name to steps")
@@ -140,7 +146,7 @@ class Scenario:
         _need(isinstance(fresh, bool), "fresh is true or false")
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
                         list(console_allow), fresh, phases, needs,
-                        _checks(raw.get("checks") or {}, variants, phases, Path(path).parent, watch), str(path))
+                        _checks(raw.get("checks") or {}, variants, phases, Path(path).parent, watch), str(path), start)
 
 
 def _profile(profile):
@@ -250,7 +256,8 @@ def _launch_when_free(paths, sc, variant, allow):
         try:
             return launcher.launch(paths, sc.profile["name"], label=variant,
                                    reason="scenario %s variant %s" % (sc.name, variant),
-                                   scenario={"consoleAllow": list(allow), "l1": sc.run.get("level") == "L1"})
+                                   scenario={"consoleAllow": list(allow), "l1": sc.run.get("level") == "L1",
+                                             "start": sc.start})
         except launcher.LaunchError as e:
             if launcher.BUSY_PROBLEM not in str(e) or e.stop is not None:       # a game it ended has to be read first
                 raise

@@ -1,17 +1,18 @@
 """Plays scenarios: which runs share a game, and the games one after another.
 
 A launch takes the better part of a minute and the next run in the same game a few seconds, so runs that need the same
-profile, files and level share a game, through run.end. Whatever leaves doubt gets a fresh launch: an
+profile, files, level and start share a game, through run.end. Whatever leaves doubt gets a fresh launch: an
 error, a death, an unlock. Nothing is played after a save check that isn't clean, nor after a run whose plugin settings
-may not be back: the mods keep them in the lab's profile, so the next launch would start with them. Each set is graded and written after every run, and again when its game has stopped and the save check is in. A game that
-crashed gets a second save check minutes later, and that one counts for every run it played."""
+may not be back: the mods keep them in the lab's profile, so the next launch would start with them. Each set is graded
+and written after every run, and again when its game has stopped and the save check is in. A game that crashed gets a
+second save check minutes later, and that one counts for every run it played."""
 
 import json
 import math
 import time
 from datetime import datetime
 
-from . import (baseline, checks, client, config, consolenames, issuewatch, jsonio, lab, launcher, procs, profiles,
+from . import (baseline, boots, checks, client, config, consolenames, issuewatch, jsonio, lab, launcher, procs, profiles,
                ready, scenario, sight, steps, watch)
 
 RUNS_PER_GAME = 4             # more than this in one game hasn't been tried
@@ -66,8 +67,8 @@ class _Run:
         self.runner = None                # what plays it
         self.back = False                 # run.end was sent for it
         sc = job.sc
-        self.kind = json.dumps([sc.profile, sc.run.get("level") == "L1", sorted(scenario.toggles(sc, variant).items())],
-                               sort_keys=True)
+        self.kind = json.dumps([sc.profile, sc.run.get("level") == "L1", sorted(scenario.toggles(sc, variant).items()),
+                                sc.start], sort_keys=True)
 
     def __str__(self):
         return "%s %s" % (self.job.sc.name, self.variant)
@@ -292,7 +293,7 @@ class _Player:
         handle, nth = game.handle, len(game.played)
         v = self._begin(run)
         v.update(run_id=handle.run_id, hello=game.hello, toggles=game.toggles, toggled_plugins=game.toggled_plugins,
-                 game=dict(_memory(handle), nth=nth), **game.tested)
+                 game=dict(_memory(handle), nth=nth), start=boots.start_note(game.hello), **game.tested)
         if nth == 1:
             v["times"]["launch"] = round(game.launch_s, 2)
         else:
@@ -522,7 +523,7 @@ def blank(variant, attempt, phases):
     """A run's result before it is played."""
     return {"variant": variant, "run_id": None, "attempt": attempt, "manifest": None, "hello": None, "events": [],
             "logs": [], "startup_logs": [], "samples": [], "frames": [], "markers": [], "results": {}, "steps": [],
-            "times": {}, "game": None, "toggles": {}, "toggled_plugins": [],
+            "times": {}, "game": None, "start": None, "toggles": {}, "toggled_plugins": [],
             "phases": {p: {"status": "not_run", "why": None} for p in phases},
             "exit": None, "registry": None, "steam": None, "focus": [], "stop": None, "error": None}
 

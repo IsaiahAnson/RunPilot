@@ -151,6 +151,26 @@ class SharedGameTests(RoundsTestCase):
         runs = [rs["variants"][0]["run_id"] for rs in sets]
         self.assertEqual((runs[0], len(set(runs))), (runs[4], 4))
 
+    def test_runs_share_a_game_only_when_it_starts_the_same_way(self):
+        own, without, same = (self.job(SHORT + "start: %s\n" % start) for start in
+                              ("game", "{without: [splash, assets]}", "{without: [assets, splash]}"))
+        sets = self.play(self.job(), own, without, self.job(SHORT + "start: game\n"), same, self.job())
+        runs = [rs["variants"][0]["run_id"] for rs in sets]
+        self.assertEqual((runs[0], runs[1], runs[2], len(set(runs))), (runs[5], runs[3], runs[4], 3))
+        self.assertEqual([l["scenario"]["start"] for l in self.launches], [None, "game", {"without": ["splash", "assets"]}])
+
+    def test_a_set_says_when_its_game_started_another_way(self):
+        [rs] = self.play(self.job())
+        self.assertIsNone(rs["variants"][0]["start"])
+
+        def setup(game, variant):
+            game.hello["start"] = {"mode": "game", "on": [], "leftOut": ["splash"], "missing": []}
+        self.setup_game = setup
+        [rs] = self.play(self.job(SHORT + "start: game\n"))
+        said = "The game's own start, with none of RunPilot's shortcuts"
+        self.assertEqual(rs["variants"][0]["start"], said)
+        self.assertEqual(self.written(rs)["variants"][0]["start"], said)
+
     def test_a_mods_own_console_commands_ask_for_a_launch(self):
         """They can leave something switched on that nothing here knows how to put back."""
         text = SHORT.replace("watch:", "console_allow: [demo_god]\nwatch:")

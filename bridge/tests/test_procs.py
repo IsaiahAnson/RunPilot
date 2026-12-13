@@ -364,6 +364,12 @@ class SystemTests(unittest.TestCase):
         with self.assertRaises(procs.ProcError):
             me.private_mb()
 
+    def test_processor_times(self):
+        idle, every = procs.pc_times()
+        self.assertTrue(0 < idle <= every, (idle, every))
+        later = procs.pc_times()
+        self.assertTrue(later[0] >= idle and later[1] >= every, (idle, every, later))
+
     def test_current_user_sid_matches_whoami(self):
         # an ACL names the user by SID, so no user name goes on a command line; never printed here
         sid = procs.current_user_sid()

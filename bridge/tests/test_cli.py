@@ -249,7 +249,7 @@ class StopTests(unittest.TestCase):
 
     def test_launch_says_first_what_changed_after_the_last_run_settled(self):
         out = io.StringIO()
-        handle = mock.Mock(run_id="20261209-111500-smoke", pid=77)
+        handle = mock.Mock(run_id="20261209-111500-smoke", pid=77, boot=["ready in 41 s: 2 to the process"])
         with mock.patch.object(launcher, "settle_warning", lambda paths: "after run X ended and Steam settled: "
                                "Your saves and settings changed:\n- Changed: remote/a"), \
                 mock.patch.object(launcher, "launch", lambda paths, profile, **kw: handle):
@@ -258,6 +258,27 @@ class StopTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("after run X ended and Steam settled", lines[0])
         self.assertTrue(any("checking the PC" in line for line in lines[1:]), lines)
+        self.assertTrue(lines[-1].endswith("ready in 41 s: 2 to the process"), lines)
+
+    def launch_with(self, *argv):
+        asked, err = [], io.StringIO()
+        handle = mock.Mock(run_id="20261209-111500-smoke", pid=77, boot=[])
+        with mock.patch.object(launcher, "settle_warning", lambda paths: None), \
+                mock.patch.object(launcher, "launch", lambda paths, profile, **kw: asked.append(kw["scenario"]) or handle):
+            code = cli.main(["launch", "smoke", "--reason", "test"] + list(argv), out=io.StringIO(), messages=err)
+        return code, asked, err.getvalue()
+
+    def test_launch_hands_on_the_start_it_is_asked_for(self):
+        self.assertEqual(self.launch_with(), (0, [{"start": None}], ""))
+        self.assertEqual(self.launch_with("--start", "game"), (0, [{"start": "game"}], ""))
+        self.assertEqual(self.launch_with("--without", "assets, splash"), (0, [{"start": {"without": ["splash", "assets"]}}], ""))
+
+    def test_launch_refuses_a_start_there_isnt(self):
+        for argv, why in ((("--without", "nitro"), "late-steps"), (("--start", "fast"), "game"),
+                          (("--start", "game", "--without", "splash"), "not allowed with")):
+            code, asked, err = self.launch_with(*argv)
+            self.assertEqual((code, asked), (2, []))
+            self.assertIn(why, err)
 
     def test_stop_without_a_run_reports_the_newest_ended_run(self):
         code, text, calls = self.stop_with(attach_error="no run is live", argv=["stop"],

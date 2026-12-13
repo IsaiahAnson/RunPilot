@@ -30,6 +30,16 @@ namespace RunPilot.Core.Tests
             var there = new TitleOnce();
             T.Check("title_already_up", !there.Frame(1, true, true, true) && there.Settled && !there.Frame(2, true, true, false));
 
+            // Nothing watches the late steps in the game's own start. The game runs at least one a frame, so a number
+            // of frames is enough to know they are over.
+            var own = new TitleOnce();
+            int frames = 0;
+            for (int i = 0; i < 1000; i++) own.Counted(false);
+            while (!own.Counted(true)) frames++;
+            T.Equal("steps_counted_from_loading", TitleOnce.LateFrames, frames);
+            T.Check("steps_stay_counted", own.Counted(true));
+            T.Check("steps_counted_for_twice_the_games_own", TitleOnce.LateFrames >= 2 * 43 && TitleOnce.LateFrames / 60.0 < TitleOnce.LateLimitS / 2);
+
             // A late step only asks for its assets: the fields they fill stay null until the loads are in.
             var assets = new TitleOnce();
             assets.Assets(1, 0);

@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from . import baseline, client, config, fsutil, jsonio, lab, procs, profiles
+from . import baseline, boots, client, config, fsutil, jsonio, lab, procs, profiles
 
 clock = time
 
@@ -473,6 +473,7 @@ class RunHandle:
     def __init__(self, run_id, run_dir, pid, proc, client_, keeper, expect):
         self.run_id, self.run_dir, self.pid, self.proc = run_id, Path(run_dir), pid, proc
         self.client, self.keeper, self.expect = client_, keeper, expect
+        self.boot = []                    # what launch has to say about how long the start took
 
     def __repr__(self):
         return "RunHandle(%s, pid=%d)" % (self.run_id, self.pid)
@@ -487,12 +488,17 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
     """Steps 1-10 of a launch: returns Started once Steam has the command and the watcher holds the lock."""
     if expect not in ("ours", "lab"):
         raise ValueError("expect is ours or lab")
+    scenario = scenario or {}
+    try:
+        asked = boots.choice(scenario.get("start"))
+    except ValueError as e:
+        raise LaunchError(str(e)) from None
     with procs.stay_open():              # the PowerShell for the three WMI starts comes up during the pre-flight
-        return _start(paths, profile, label, reason, scenario or {}, selftest, orphan_minutes, before_start, expect,
+        return _start(paths, profile, label, reason, scenario, asked, selftest, orphan_minutes, before_start, expect,
                       runpilot)
 
 
-def _start(paths, profile, label, reason, scenario, selftest, orphan_minutes, before_start, expect, runpilot):
+def _start(paths, profile, label, reason, scenario, asked, selftest, orphan_minutes, before_start, expect, runpilot):
     problems = preflight(paths, profile, l1=bool(scenario.get("l1")))
     if problems:
         raise LaunchError("; ".join(problems), next((p.stop for p in problems if isinstance(p, _EndedStale)), None))
@@ -523,13 +529,14 @@ def _start(paths, profile, label, reason, scenario, selftest, orphan_minutes, be
             "cloudDir": str(run_dir / "cloud"), "persistDir": str(run_dir / "persist"),
             "testProfileGuid": template.get("testGuid"), "port": PORT, "leaseTtlMs": LEASE_TTL_MS,
             "orphanExitMinutes": orphan_minutes, "consoleAllow": list(scenario.get("consoleAllow", [])),
-            "selftest": bool(selftest), "window": dict(WINDOW), "returnFocusHwnd": hwnd,
+            "selftest": bool(selftest), "start": asked, "window": dict(WINDOW), "returnFocusHwnd": hwnd,
             "expectPlugins": [{"guid": PLUGIN_GUID, "version": PLUGIN_VERSION}]}
         _write(paths, run_dir / "session.json", session)
         _write(paths, run_dir / "run.json", {
             "runId": run_id, "profile": profile, "reason": reason, "label": label, "created": _iso(now, "milliseconds"),
             "token": token, "expect": expect, "paths": config.to_json(paths),
-            "doorstopIniSha256": _sha(paths.game_dir / "doorstop_config.ini")})
+            "doorstopIniSha256": _sha(paths.game_dir / "doorstop_config.ini"),
+            "boot": boots.at_start(paths, profile, asked)})
         if before_start is not None:
             before_start(run_dir)
         if _games_running():
@@ -632,6 +639,7 @@ def launch(paths, profile, label="", reason="", scenario=None, selftest=False, o
     handle = None
     try:
         handle = _await_ready(paths, s)
+        handle.boot = boots.at_ready(paths, s.run_dir, _clock())
         return handle
     except (LaunchError, _Ended, client.RunPilotError, procs.ProcError) as e:
         if handle is not None:
@@ -668,6 +676,10 @@ def _await_ready(paths, s):
         raise LaunchError("steam init failed")
     if h.get("armed") is not True:
         raise LaunchError("the game isn't armed: %s" % (h.get("why") or "no reason given"))
+    asked = (run.get("boot") or {}).get("start")
+    if not boots.taken(asked, h):
+        raise LaunchError("the game took no notice of the start it was asked for (%s): the profile has an older build of "
+                          "RunPilot, and rp profile refresh %s gives it this one" % (boots.words(asked), run.get("profile")))
     handle = attach(paths, s.run_id)
     try:
         def ready():
@@ -1219,4 +1231,5 @@ def collect(paths, run_id, terminated=False, failure=None):
         fsutil.unlink(held_path)
     if not unchanged(diff):
         mark_keep(paths, run_dir)
+    boots.record(paths, run_id)
     return result

@@ -46,8 +46,22 @@ namespace RunPilot
             }, args =>
             {
                 var spec = RunSpec.Parse(args);
-                return Start(spec);
+                return UntilOver(Start(spec));
             });
+        }
+
+        /// <summary>The game loads the run's survivor ahead only while the run starts, however that ends.</summary>
+        static IEnumerator UntilOver(IEnumerator start)
+        {
+            try
+            {
+                while (start.MoveNext()) yield return start.Current;
+            }
+            finally
+            {
+                (start as IDisposable)?.Dispose();
+                Shortcuts.SurvivorDone();
+            }
         }
 
         /// <summary>One applied row: what was set, what was asked for, what the game holds.</summary>
@@ -74,6 +88,8 @@ namespace RunPilot
 
         static IEnumerator Start(RunSpec spec)
         {
+            BootMarks.Now(BootMoments.Run);
+
             // 1. Title (the job runner also gates on it before the first step).
             if (!Readiness.Evaluate(out string stage, out string why))
                 throw new ApiException(ErrorKind.PreconditionFailed, "the game isn't ready: " + why, true);
@@ -90,12 +106,15 @@ namespace RunPilot
             var named = NamedChoices(spec);
             var picks = Picks(spec, bodyIndex);
             RunEnd.Remember();
+            Shortcuts.SurvivorFor(SurvivorCatalog.GetSurvivorDef(SurvivorCatalog.GetSurvivorIndexFromBodyIndex(bodyIndex)));
 
             // 2. Single player: the title menu's own string.
             var console = GameReads.ConsoleInstance();
+            BootMarks.Now(BootMoments.Host);
             Submit(console, null, "transition_command \"gamemode ClassicRun; host 0;\"");
             yield return Wait.Until(() => Readiness.Alive(PreGameController.instance) && Readiness.Alive(NetUser()) && GameReads.SinglePlayer(),
                 LobbyWaitS, "the single-player lobby");
+            BootMarks.Now(BootMoments.Lobby);
             var user = NetUser();
             var localUser = GameReads.FirstLocalUser();
 
@@ -148,6 +167,7 @@ namespace RunPilot
                 if (rows.All(r => r.Ok) || Clock.Ms >= settle) break;
             }
             Fail(rows, "before the start");
+            BootMarks.Now(BootMoments.Pregame);
 
             // 8. Start, as the local user.
             bool started = false;
@@ -166,6 +186,7 @@ namespace RunPilot
                 var b = GameReads.PlayerBody();
                 return Readiness.Alive(Stage.instance) && Readiness.Alive(b) && !b.currentVehicle;
             }, BodyWaitS, "the stage to start and the player's body to stand outside any vehicle");
+            BootMarks.Now(BootMoments.Stage);
 
             // 9. Level and god.
             int swept = 0;
@@ -183,6 +204,7 @@ namespace RunPilot
             // 10. The body plays its teleport-in for about 1.5 s and reads no input until it's over.
             var ready = Conditions.PlayerReady(manifest, ReadyWaitS);
             while (ready.MoveNext()) yield return ready.Current;
+            BootMarks.Now(BootMoments.Player);
             yield return manifest;
         }
 

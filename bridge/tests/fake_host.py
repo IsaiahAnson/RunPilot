@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from runpilot import jsonio, lab
+from runpilot import boots, jsonio, lab
 from runpilot import procs as real_procs
 from tests import fake_game, fixtures
 
@@ -370,6 +370,13 @@ def game_cmdline(paths, args):
     return subprocess.list2cmdline([str(paths.game_exe)] + list(args))
 
 
+def start_block(asked):
+    """hello's start object, as the plugin answers what the session asked for."""
+    left = list(boots.SHORTCUTS) if asked == "game" else asked["without"] if asked else []
+    return {"mode": "game" if asked == "game" else "lab", "on": [n for n in boots.SHORTCUTS if n not in left],
+            "leftOut": left, "missing": []}
+
+
 class GameScript:
     """The fake game's part: after Steam starts it, it rewrites LogOutput.log, writes guard.json and hello.json
     at the given seconds, and exits through LabExit when the fake API is asked to quit."""
@@ -416,7 +423,8 @@ class GameScript:
             jsonio.write_atomic(self.run_dir / "guard.json", record)
         if self.once("hello", self.hello_at):
             hello = {"protocol": 1, "runId": self.run_dir.name, "pid": self.proc.pid, "armed": True,
-                     "ready": True, "why": None, "stage": "title", "port": self.api.port if self.api else 17630}
+                     "ready": True, "why": None, "stage": "title", "port": self.api.port if self.api else 17630,
+                     "start": start_block(jsonio.read(self.run_dir / "session.json").get("start"))}
             hello.update(self.hello)
             jsonio.write_atomic(self.run_dir / "hello.json", hello)
             if self.api is not None:

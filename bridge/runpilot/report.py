@@ -131,12 +131,17 @@ def overall(rs):
 
 
 def shared(rs):
-    """A sentence naming the runs that weren't the first in their game, or ""."""
-    later = [(v["game"]["nth"], v["variant"]) for v in rs.get("variants") or [] if (v.get("game") or {}).get("nth", 1) > 1]
-    if not later:
-        return ""
-    return "%s. A run in a game of its own (--fresh) is the final proof." % "; ".join(
-        "%s %d in its game: %s" % ("run" if i else "Run", nth, name) for i, (nth, name) in enumerate(later))
+    """What to know about the games the runs were played in: which runs weren't the first in theirs, and which games
+    didn't start the lab's usual way. "" when that is all as usual."""
+    variants, said, starts = rs.get("variants") or [], [], {}
+    later = [(v["game"]["nth"], v["variant"]) for v in variants if (v.get("game") or {}).get("nth", 1) > 1]
+    if later:
+        said.append("%s. A run in a game of its own (--fresh) is the final proof." % "; ".join(
+            "%s %d in its game: %s" % ("run" if i else "Run", nth, name) for i, (nth, name) in enumerate(later)))
+    for v in variants:
+        if v.get("start"):
+            starts.setdefault(v["start"], []).append(v["variant"])
+    return " ".join(said + ["%s: %s." % (start, ", ".join(names)) for start, names in starts.items()])
 
 
 def settings(rs, clean, room=SETTINGS_CHARS):
