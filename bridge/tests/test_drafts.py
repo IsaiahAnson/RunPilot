@@ -67,6 +67,23 @@ class DraftTests(unittest.TestCase):
         self.assertIn("only grab was played", c)
         self.assertNotIn("left out", drafts.testing_round(self.RS) + drafts.issue_comment(self.RS, 3))
 
+    def test_a_result_nobody_can_read_is_not_explained_away(self):
+        rs = test_report.passing(self.RS)
+        rs["rows"]["mod-on"][0]["status"] = "DIM"
+        c = drafts.issue_comment(rs, 3)
+        self.assertIn("can't be read as a pass", c)
+        self.assertNotIn("didn't reach the condition", c)
+
+    def test_a_pass_that_never_looked_at_the_mod_says_so(self):
+        said = "no behaviour check: this shows the mod loads, not that it works"
+        rs = test_report.passing(self.RS)
+        for text in (drafts.testing_round(rs), drafts.issue_comment(rs, 3)):
+            self.assertNotIn(said, text)
+        for rows in rs["rows"].values():
+            rows[:] = [dict(rows[0], kind="saves_unchanged")]
+        for text in (drafts.testing_round(rs), drafts.issue_comment(rs, 3)):
+            self.assertIn(said, text)
+
     def test_round_layout(self):
         d = drafts.testing_round(self.RS).splitlines()
         self.assertEqual(d[0], "## 2026-12-09: RunPilot bot round (isolated profile) for v2.1.0")
@@ -77,6 +94,21 @@ class DraftTests(unittest.TestCase):
                      "- **Seen** (bot round)", "- **Narrowed** (bot round)", "- **Isolated** (bot round)",
                      "- **Not proven**"):
             self.assertIn(want, text)
+
+    def test_what_broke_the_start_comes_first(self):
+        for kind, want in (("startup_threw", "a mod had an error while the game started"),
+                           ("mod_applied", "a side-loaded mod said that it wasn't applied in full")):
+            with self.subTest(kind):
+                rs = test_report.make_rs(self.P, self.home)
+                row = {"name": "x", "kind": kind, "expect": "", "data": {}}
+                rs["rows"]["mod-off"].append(dict(row, status="PASS", evidence=[]))
+                rs["rows"]["mod-on"].insert(0, dict(row, status="FAIL", evidence=["com.Some.Mod threw"]))
+                text = drafts.testing_round(rs)
+                table = [line for line in text.splitlines() if line.startswith("|")]
+                self.assertEqual(table[2], "| %s | PASS | FAIL |" % kind)
+                self.assertIn("- **Seen** (bot round): %s (mod-on)" % want, text)
+                self.assertIn("Result: %s (mod-on)" % want, drafts.issue_comment(rs, 3))
+                self.assertNotIn("com.Some", text + drafts.issue_comment(rs, 3))
 
     def test_round_names_no_check_text_guid_or_profile(self):
         d = drafts.testing_round(self.RS)

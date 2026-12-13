@@ -55,9 +55,11 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 2. `rp profile create <name> --kind minimal --source Default --packages <Package-Folder> --sideload "<dll>|<folder under BepInEx>|<md5>"`: a lab profile with one mod set.
 3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. `run` takes several files, `--times <n>` to repeat them, and `--variant` and `--phase` to play part of one (below). Before the first launch it makes the lab ready for the file (below).
 4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
-5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`. `rp call combat.read` shows who hit whom, with what and for how much since the last mark.
+5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp do <steps.yaml>`, `rp job <id>`, `rp events`, `rp logs`, `rp status`, `rp stop`. `rp call combat.read` shows who hit whom, with what and for how much since the last mark.
 
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
+
+`runs\<run id>\calls.jsonl` in the lab says what was asked of a game: a line for each call with the time, who made it (`rp`, `mcp`, or the step of a scenario or of `rp do`), the command, the names of its arguments, how it ended and how long it took.
 
 A `screen` check hands a captured frame to a person: its row says LOOK and names the file. A row shows one frame, so a name that more than one step captures is refused. LOOK doesn't stop a PASS, so `rp scenario run` (and the `check` tool) prints one line per variant with the frames that a person still has to judge. A black frame (a mean brightness under 3 of 255) shows nothing, so its row fails with `no data`, the brightness, and how much of the game's fade to black was left. With a second picture to compare, the check grades itself:
 
@@ -88,6 +90,42 @@ A variant's `settings` lists the settings of the sideloaded plugins whose saved 
 
 A sideload in a scenario file has `from` (the DLL), `to` (a folder under the profile's `BepInEx`) and `md5`, which pins the build. Leave `md5` out, or write `auto`, to test the file as it is when the run starts.
 
+### Looking into a game that plays
+
+Commands that only read work on any live run, also while a scenario plays it or after a run was held: `rp call` with `state.get`, `state.sample`, `state.wait`, `game.status` or `capture.save`, and `rp events`, `rp logs`, `rp job` and `rp status`. `capture.save` puts its picture into the run's `frames` folder. A command that changes the game waits for its turn: `rp call` takes the session lease for it, and fails when a scenario or another program has that.
+
+- `rp call <command> --no-wait` prints the job's id and leaves. `rp job <id>` says how the job goes, with its result once it is done. `--wait <seconds>` waits for the end, with exit code 1 if the job goes on after that, and `--cancel` ends it.
+- `act` and `autopilot.start` go on only while their caller stays, so they don't take `--no-wait`. Run them in one shell and look from another.
+- A game that nobody drives for 10 minutes ends by itself (`rp launch --orphan-minutes`, 0 for never). Reading doesn't count as driving.
+
+### A list of steps in a live game
+
+`rp do <file>` plays a list of steps in the live run. The steps are the ones of a scenario file, with the same names, checks and waits, and `rp do -` reads the list from stdin. Several calls take one program start that way:
+
+```yaml
+- teleport: {pos: [10, 5, -3]}
+- tap: special
+- wait_for: {event: kill, timeout_s: 10}
+- call: {command: state.get, args: {sections: [player]}}
+```
+
+Each step prints one line: what it did, how long that took and what the game answered. A `call` step's answer is whole, or cut down to the `--fields` it has; any other is cut at 300 characters.
+
+- The whole list is checked before the first step. A wrong step means nothing is played, with exit code 2.
+- The first step that fails ends the list, with the reason and exit code 1.
+- `rp do` has the session lease only while it plays and leaves the game open, so the next list goes on where this one stopped. What happened before the list doesn't count for its `wait_for` steps.
+
+The MCP tool `do` plays the same list as a job.
+
+### What rp prints
+
+`rp` cleans what it prints, the JSON of `rp call`, errors and crashes included: the home folder reads `%USERPROFILE%`, and the user name, Steam name and ids, game profile names, e-mail addresses and run tokens are replaced or left out. `--raw` turns that off, for a person at the keyboard or a script that needs a full path; a run token stays out even then.
+
+- `--tail <n>` prints only the newest records of `rp events` and `rp logs`, with the cursor line after them. With `rp call` and `rp job` it keeps the last entries of each list in the answer, and with any other command the last lines.
+- `--fields <a,b.c>` prints only these fields of what `call`, `job`, `do`, `events` and `logs` answer, in the shape they have: `rp call state.get --fields player.hp,enemies.name`. A line before the answer names a field that isn't there. Records with none of the fields are counted, not printed.
+
+So nothing has to go through another program to hide or shorten it, which would lose rp's exit code: 0 done, 1 failed or not a pass, 2 wrong arguments, 3 a run is held for a decision.
+
 `rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
 
 `rp issues` says where the open issues that show only once in a while stand. Every finished round goes into a ledger in the lab (`issue-watch.jsonl`, which outlives the run folders), whatever the round was run for. Each watched issue gets one line: the rounds it showed in, the last of them, and its clean streak against its done-when. `rp scenario run` prints the same lines after a set with an autopilot round. The last line is the pace: the game seconds each stage took until the teleporter was started, until its boss was dead and until the zone was charged, and those spent saving up and looting, as the median of the last ten rounds without a shortcut and for the last round. A round in which the game ran faster than 1x at any time counts for no issue. One that took less loot doesn't count for the two issues on loot, nor one whose charge ended with the boss for the one on the charge. It posts and closes nothing. The list of watched issues is `WATCHES` in `bridge/runpilot/issuewatch.py`; take an issue's line out when it closes.
@@ -110,6 +148,26 @@ A launch takes the better part of a minute and the next run in the same game a f
 - `--fresh` gives every run its own game. The report says when a run wasn't the first in its game, and a run in a fresh game is the final proof.
 
 `--phase <name>` plays that phase and the ones it stands on: a phase called `setup` always, and those its `needs` names, as in `throw: {needs: [grab], steps: [...]}`. A set with phases left out says so and is never a pass for the scenario.
+
+### What every scenario checks by itself
+
+Three checks need no line in the file. They add a row only when they have something to say.
+
+- `saves_unchanged`: no save, setting or cloud file changed.
+- `startup_threw`: no mod had an error in its own `Awake`, `Start` or `OnEnable` before the first run. The row names the mod and quotes the error.
+- `mod_applied`: no log line of a mod the scenario side-loads says `not applied` or `was skipped`. The row quotes the line. `- mod_applied: {except: ["<text>"]}` under `checks` lets a line through that is fine.
+
+A failed `startup_threw` or `mod_applied` comes first in the report, in the drafts and in what `rp scenario run` prints: nothing after a broken start means much. A scenario that shows a broken version says which plugin breaks, by GUID or name: `expect_startup_errors: <plugin>`, or a list. Its row then passes and still shows the error.
+
+### What was played
+
+`results.json` keeps the scenario file a set was played from under `scenario_file`: its name, the sha256 of the file and its text, with personal values masked. The report shows all three, so a set still says what it tested after the file has changed. `sha256sum <file>` tells whether a file is the one that was played. Sets from before this say `Scenario file: not on record`.
+
+### What PASS means
+
+A set is PASS only when every variant ran and every row says PASS or LOOK (a frame for a person to look at). Any other word, one from a newer check for example, makes it INCONCLUSIVE.
+
+A scenario whose own checks are only `saves_unchanged`, `single_player`, `pc_untouched`, `no_new_errors` and `plugin_loaded` never looked at what the mod does. Its set can still be PASS, and the report, the drafts and the last line of `rp scenario run` then say `no behaviour check: this shows the mod loads, not that it works`.
 
 ## See what a mod did
 
@@ -172,7 +230,7 @@ A window that isn't on record is a FAIL, `no data`. So is a check on hits the ga
 
 ## MCP server
 
-`bridge/rp_mcp.py` serves 15 tools over stdio: `status`, `profile_create`, `profile_toggle`, `launch`, `quit`, `run_start`, `setup`, `act`, `autopilot`, `observe`, `events`, `logs`, `check`, `scenario_run` and `report`. Results are short, start with the run's state and end with the tools that make sense next.
+`bridge/rp_mcp.py` serves 16 tools over stdio: `status`, `profile_create`, `profile_toggle`, `launch`, `quit`, `run_start`, `setup`, `act`, `autopilot`, `do`, `observe`, `events`, `logs`, `check`, `scenario_run` and `report`. Results are short, start with the run's state and end with the tools that make sense next.
 
 Register it for this repo folder only. Run this from the repo folder in PowerShell, which writes both paths out in full (the MCP config doesn't expand `%...%`):
 

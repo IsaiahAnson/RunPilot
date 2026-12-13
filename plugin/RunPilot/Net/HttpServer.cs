@@ -76,7 +76,7 @@ namespace RunPilot
         }
 
         /// <summary>True when the listener answers an HTTP request within 2 s. Any status counts: the probe carries no
-        /// token, so it gets 401 and never holds off the orphan exit.</summary>
+        /// token, so it gets 401.</summary>
         public static bool Probe()
         {
             int p = Port;

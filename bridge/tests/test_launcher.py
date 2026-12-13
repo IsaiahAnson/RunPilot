@@ -2,6 +2,7 @@
 with the fake game's API on a real 127.0.0.1 port."""
 
 import contextlib
+import json
 import os
 import socket
 import threading
@@ -11,7 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, jsonio, lab, launcher, procs, profiles, scenario, watch
+from runpilot import baseline, jsonio, lab, launcher, procs, profiles, redact, scenario, watch
 from tests import fixtures, test_scenario
 from tests.fake_game import GameError
 from tests.fake_host import (BUILD_ID, FakeHandle, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline,
@@ -122,6 +123,7 @@ class LaunchTests(HostTestCase):
         self.assertEqual(session["cloudDir"], str(handle.run_dir / "cloud"))
         self.assertEqual(session["testProfileGuid"], jsonio.read(self.P.lab_root / "cloud-template" / "template.json")["testGuid"])
         self.assertEqual((session["port"], session["leaseTtlMs"], session["orphanExitMinutes"]), (17630, 5000, 10))
+        self.assertTrue(redact.TOKENLIKE.fullmatch(session["token"]), "redact.Lazy wouldn't look for this token")
         self.assertEqual((session["selftest"], session["consoleAllow"]), (False, []))
         self.assertEqual(session["returnFocusHwnd"], 657442)
         self.assertEqual(session["window"], {"width": 1280, "height": 720})
@@ -559,6 +561,33 @@ class AttachStopTests(HostTestCase):
         self.assertEqual(again.pid, handle.pid)
         newest = launcher.attach(self.P, lease=False)
         self.assertEqual((newest.run_id, newest.keeper), (handle.run_id, None))
+
+    def test_calls_are_logged_in_the_run_folder(self):
+        handle = self.launch()
+        self.api.on_call["state.get"] = lambda args: {}
+        handle.client.call("state.get", {"detail": "brief"})
+        again = launcher.attach(self.P, handle.run_id, lease=False)
+        again.client.call("state.get", {})
+        path = handle.run_dir / "calls.jsonl"
+        lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(line["command"], line["args"], line["by"]) for line in lines],
+                         [("state.get", ["detail"], "rp"), ("state.get", [], "rp")])
+        self.assertNotIn(self.api.token, path.read_text(encoding="utf-8"))
+
+    def test_a_run_is_reached_without_a_log_of_its_calls(self):
+        """A path the bridge may not write to costs the log, not the way to stop the game."""
+        handle = self.launch()
+        self.api.on_call["state.get"] = lambda args: {}
+        real = launcher.config.assert_writable
+
+        def refuse(paths, path):
+            if Path(path).name == "calls.jsonl":
+                raise launcher.config.UnsafePathError("no")
+            return real(paths, path)
+        with mock.patch.object(launcher.config, "assert_writable", refuse):
+            again = launcher.attach(self.P, handle.run_id, lease=False)
+        self.assertEqual(again.client.call("state.get", {}), {})
+        self.assertFalse((handle.run_dir / "calls.jsonl").exists())
 
     def test_stop_quits_and_collects(self):
         handle = self.launch()

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, client, consolenames, jsonio, launcher, profiles, ready, rounds, scenario, steps
+from runpilot import baseline, client, consolenames, jsonio, launcher, procs, profiles, ready, rounds, scenario, steps
 from tests import fake_game, fake_host, fixtures
 
 TOKEN = "t" * 43
@@ -88,6 +88,9 @@ class ScenarioTestCase(unittest.TestCase):
         self.after_settle = self.CLEAN      # what the watcher's check finds some minutes after a crash (None: it never ran)
         self.died_of = "gone"               # the exit of a game that ended by itself
         patcher = mock.patch.object(baseline, "steam_check", lambda paths, run_dir: list(self.steam_changed))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(procs, "free_mb", lambda: 9000)      # whatever this PC has to spare right now
         patcher.start()
         self.addCleanup(patcher.stop)
         for target, fn in ((scenario.launcher, "launch"), (scenario.launcher, "stop"), (scenario.launcher, "collect")):
@@ -180,6 +183,8 @@ class ScenarioTestCase(unittest.TestCase):
             "console.run": lambda a: {"lines": []}, "game.status": lambda a: {},
             "state.wait": lambda a: {"who": a.get("who", "player"), "met": True, "waitedS": 0}})
         self.setup_game(game, variant)
+        if not game._logs:                   # a game that loaded has always logged something
+            game.push_log({"text": "Loading [Some Mod 1.0.0]", "source": "BepInEx", "startup": True})
         api = client.Client(game.port, TOKEN)
         run_id = "20261209-10150%d-%s" % (len(self.handles), profile)
         run_dir = self.P.lab_root / "runs" / run_id
@@ -377,6 +382,27 @@ class LoadTests(ScenarioTestCase):
         # The full round is the one the issue watch counts, so it takes no shortcut.
         self.assertEqual((calls("autopilot-stage2"), [set(a) for a in args("autopilot-stage2", "autopilot")]),
                          ([], [{"until", "timeout_s"}]))
+
+    def test_a_scenario_keeps_its_file_to_the_byte(self):
+        """Its sha256 has to be the file's own, whatever the file ends its lines with."""
+        raw = ONE_PHASE.replace("\n", "\r\n").replace("name: demo\r\n", "name: demo   # Artificer\u2019s\r\n", 1).encode("utf-8")
+        path = self.tmp / "crlf.yaml"
+        path.write_bytes(raw)
+        sc = scenario.Scenario.load(path)
+        self.assertEqual((sc.name, sc.text.encode("utf-8")), ("demo", raw))
+        path.write_bytes(b"name: \xff\xfe")
+        with self.assertRaisesRegex(scenario.ScenarioError, "isn't UTF-8 text"):
+            scenario.Scenario.load(path)
+
+    def test_a_scenario_can_expect_a_broken_start(self):
+        play = "steps:\n  - tap: jump\n"
+        self.assertEqual(self.load(BASE + play).expect_startup_errors, [])
+        for text, want in (("com.Some.Mod", ["com.Some.Mod"]), ("[com.Some.Mod, Other]", ["com.Some.Mod", "Other"])):
+            self.assertEqual(self.load(BASE + "expect_startup_errors: %s\n" % text + play).expect_startup_errors, want)
+        for bad in ("true", "3", "''", "[3]", "{mod: x}"):
+            with self.subTest(bad=bad), self.assertRaises(scenario.ScenarioError) as cm:
+                self.load(BASE + "expect_startup_errors: %s\n" % bad + play)
+            self.assertIn("expect_startup_errors", str(cm.exception))
 
     def test_phases_keep_file_order_and_exclude_top_level_steps(self):
         sc = self.load(BASE + "phases:\n  zeta:\n    - tap: jump\n  alpha:\n    - tap: primary\n")
@@ -1021,7 +1047,7 @@ class CliTests(ScenarioTestCase):
         path = self.write(SHOTS % "{frame: after, matches: view.jpg, max_changed: 0.1}")
         code, text = self.run_cli("scenario", "check", str(path))
         self.assertEqual(code, 0, "the run may be the one that makes the picture: " + text)
-        self.assertIn("there is no reference picture at %s yet" % (self.tmp / "view.jpg").resolve(), text)
+        self.assertRegex(text, r"there is no reference picture at .*view\.jpg yet")
         (self.tmp / "view.jpg").write_bytes(b"x")
         code, text = self.run_cli("scenario", "check", str(path))
         self.assertNotIn("reference picture", text)

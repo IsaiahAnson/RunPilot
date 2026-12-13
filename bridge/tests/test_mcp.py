@@ -28,7 +28,7 @@ logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request
 TOKEN = "k" * 43
 RUN = "20261209-101500-smoke"
 NAMES = ["status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
-         "observe", "events", "logs", "check", "scenario_run", "report"]
+         "do", "observe", "events", "logs", "check", "scenario_run", "report"]
 
 
 class Proc:
@@ -93,7 +93,7 @@ class McpTestCase(unittest.TestCase):
 
 
 class ListTests(McpTestCase):
-    def test_the_fifteen_tools(self):
+    def test_the_sixteen_tools(self):
         async def go():
             async with create_connected_server_and_client_session(self.app._mcp_server) as session:
                 return [t.name for t in (await session.list_tools()).tools]
@@ -205,6 +205,7 @@ class AttachTests(McpTestCase):
         self.assertIsNotNone(self.server.handle)
         self.assertEqual(self.game._live_lease()["owner"], "mcp")
         self.assertEqual(self.game._live_lease()["id"], self.server.handle.keeper.lease_id)
+        self.assertEqual(self.server.handle.client.who, "mcp", "the run's log of calls says who asks")
 
     def test_one_attach_serves_later_tools(self):
         self.game.on_call["state.get"] = lambda a: {"scene": "title"}
@@ -335,6 +336,44 @@ class JobTests(McpTestCase):
         done = self.call("status", {"job": job, "wait_s": 10})
         self.assertFalse(done[0], done[1])
         self.assertIn('"stage":2', done[1].replace(" ", ""))
+
+    def test_a_list_of_steps_is_a_job(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.game.on_call["state.get"] = lambda a: {"hp": 110}
+        self.game.on_call["act"] = lambda a: gate.wait(10) and {"ticks": 3}
+        first = self.call("do", {"steps": [{"call": {"command": "state.get"}}, {"tap": "jump"}], "wait_s": 1})
+        self.assertFalse(first[0], first[1])
+        job = re.search(r"job (j\d+) \(do\)", first[1]).group(1)
+        self.assertIn('1 call state.get: ', first[1], "status shows how far it is")
+        self.assertRegex(self.call("setup", {"command": "spawn"})[1], r"^not_found: ", "other tools still work")
+        gate.set()
+        done = self.call("status", {"job": job, "wait_s": 10})
+        self.assertFalse(done[0], done[1])
+        self.assertRegex(done[1], r'1 call state\.get: \d\.\d\d s, \{"hp": 110\}\n2 tap jump: \d\.\d\d s, \{"ticks": 3\}\n')
+        self.assertIsNotNone(self.game._live_lease(), "the server keeps its lease, and so the game")
+
+    def test_a_list_that_fails_leads_with_the_step(self):
+        def refuse(args):
+            raise fake_game.GameError("not_in_run", 409, "no run is going")
+        self.game.on_call["act"], self.game.on_call["spawn"] = lambda a: {"ticks": 3}, refuse
+        is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"spawn": {"master": "BeetleMaster"}}, {"tap": "jump"}],
+                                             "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^not_in_run: step 2 of 3 \(spawn\): spawn failed: .*no run is going; "
+                               r"played before it: 1 tap jump: \d\.\d\d s, \{\"ticks\": 3\}$")
+
+    def test_a_wrong_list_starts_nothing(self):
+        is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"tpa": "jump"}]})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^step: step 2: unknown step 'tpa'")
+        self.assertEqual((self.server.jobs, self.attaches), ({}, []))
+
+    def test_every_steps_answer_gets_its_share_of_the_reply(self):
+        self.game.on_call["state.get"] = lambda a: {"pad": "x" * 5000}
+        _, text, _ = self.call("do", {"steps": [{"call": {"command": "state.get"}}] * 6, "wait_s": 10})
+        self.assertLessEqual(len(text), 2000)
+        self.assertEqual(re.findall(r"(?m)^(\d) call state\.get: ", text), list("123456"))
 
     def act_deadline_ms(self, steps_):
         self.game.on_call["act"] = lambda a: {}
@@ -648,6 +687,20 @@ class CliBackedTests(McpTestCase):
         self.assertFalse(is_error, text)
         self.assertIn("default LOOK, a person has to judge: screen: after: frame C:\\lab\\after.jpg\n", text)
         self.assertEqual(text.count("LOOK"), 1)
+
+    def test_check_leads_with_what_broke_the_start(self):
+        row = {"expect": "", "data": {}, "status": "FAIL"}
+        rs = {"set_id": "20261209-101500-demo", "scenario": "demo", "verdicts": {"off": "FAIL", "on": "FAIL"}, "variants": [],
+              "rows": {"off": [dict(row, name="log: the axe", kind="log", evidence=["0 matching lines"])],
+                       "on": [dict(row, name="log: the axe", kind="log", evidence=["0 matching lines"]),
+                              dict(row, name="the mods started without errors", kind="startup_threw",
+                                   evidence=["Some Mod 1.0 threw in SomePlugin.Start"])]}}
+        folder = self.P.lab_root / "results" / rs["set_id"]
+        folder.mkdir(parents=True)
+        jsonio.write_atomic(folder / "results.json", rs)
+        is_error, text, _ = self.call("check", {"set_id": rs["set_id"]})
+        self.assertFalse(is_error, text)
+        self.assertLess(text.index("Some Mod 1.0 threw"), text.index("the axe"))
 
     def test_check_needs_a_file_or_a_set(self):
         is_error, text, _ = self.call("check")

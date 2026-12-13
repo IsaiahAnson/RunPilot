@@ -1,5 +1,6 @@
 """Reports (plan Task 26): what the page holds, what it never holds, and the report command."""
 
+import hashlib
 import os
 import io
 import json
@@ -74,6 +75,15 @@ def make_rs(paths, home, held=False):
         variants[0]["stop"] = {"held": True, "steam_changed": ["remote/UserProfiles/x.xml"], "paused": True}
         rs["held"] = {"variant": "mod-off", "run_id": RUNS["mod-off"], "steam_changed": ["remote/UserProfiles/x.xml"],
                       "paused": True}
+    return rs
+
+
+def passing(rs):
+    """The same set with every row and verdict a pass."""
+    for rows in rs["rows"].values():
+        for row in rows:
+            row["status"] = "PASS"
+    rs["verdicts"] = dict.fromkeys(rs["verdicts"], "PASS")
     return rs
 
 
@@ -219,6 +229,22 @@ class ReportTests(unittest.TestCase):
     def test_a_game_still_closing_is_not_an_unchecked_one(self):
         self.assertIn("not known yet", report.safety({"stop": {"closing": True, "diff": None}}))
 
+    def test_what_broke_the_start_leads_the_checks(self):
+        """One variant's mod threw while the game started. Nothing below that row means much, so it isn't below them."""
+        rs = make_rs(self.P, self.home)
+        bad = {"name": "the mods started without errors", "kind": "startup_threw", "status": "FAIL", "expect": "no error",
+               "evidence": ["Some Mod threw in SomePlugin.Start"], "data": {}}
+        rs["rows"]["mod-off"].append(dict(bad, status="PASS", evidence=["nothing"]))
+        rs["rows"]["mod-on"].insert(0, bad)
+        md, page = report.write(self.P, rs, redact.Context.load(self.P, self.env))
+        table = [line for line in md.read_text(encoding="utf-8").splitlines() if line.startswith("|")]
+        self.assertIn("Some Mod threw in SomePlugin.Start", table[2])
+        body = page.read_text(encoding="utf-8").partition("<tbody>")[2]
+        self.assertLess(body.index("the mods started without errors"), body.index("log: no errors from"))
+        rs["rows"]["mod-on"][0]["status"] = "PASS"
+        self.assertEqual(report._row_names(rs, list(RUNS))[0], "log: no errors from com.Some.AncientScepter",
+                         "one that passes stays where it is")
+
     def test_a_run_that_shared_its_game_says_so(self):
         """It can pass or fail because of the run before it, so it isn't the last word."""
         rs, md, page = self.build()
@@ -255,13 +281,75 @@ class ReportTests(unittest.TestCase):
     def test_verdict_words(self):
         rs = make_rs(self.P, self.home)
         self.assertEqual(report.overall(rs)[0], "FAIL")
-        rs["verdicts"] = {"mod-off": "PASS", "mod-on": "PASS"}
+        passing(rs)
         self.assertEqual(report.overall(rs), ("PASS", "PASS: mod-off PASS, mod-on PASS"))
         rs["comparable"], rs["diffs"] = False, ["seed 1 vs 2"]
         self.assertEqual(report.overall(rs)[0], "FAIL")
         self.assertIn("Not comparable", report.overall(rs)[1])
         rs["comparable"], rs["verdicts"] = True, {"mod-off": "PASS", "mod-on": "INCONCLUSIVE"}
         self.assertEqual(report.overall(rs)[0], "INCONCLUSIVE")
+
+    def test_a_word_nobody_knows_is_not_a_pass(self):
+        """A newer check, or a set somebody edited. Whatever it means, it isn't a pass."""
+        def set_row(rs, word):
+            rs["rows"]["mod-on"][1]["status"] = word
+        for what, change, named in (
+                ("a verdict", lambda rs: rs["verdicts"].update({"mod-on": "DIM"}), "mod-on DIM"),
+                ("a row", lambda rs: set_row(rs, "DIM"), "mod-on: DIM state: group-a rooted"),
+                ("a row that was skipped", lambda rs: set_row(rs, "SKIP"), "mod-on: SKIP state: group-a rooted"),
+                ("a row that failed under a pass", lambda rs: set_row(rs, "FAIL"), "mod-on: FAIL state: group-a rooted"),
+                ("no verdict at all", lambda rs: rs.update(verdicts={}), "nothing was graded")):
+            with self.subTest(what):
+                rs = passing(make_rs(self.P, self.home))
+                change(rs)
+                word, sentence = report.overall(rs)
+                self.assertEqual(word, "INCONCLUSIVE")
+                self.assertIn(named, sentence)
+        rs = passing(make_rs(self.P, self.home))
+        set_row(rs, "LOOK")
+        self.assertEqual(report.overall(rs)[0], "PASS", "a frame to look at")
+
+    def test_a_pass_that_never_looked_at_the_mod_says_so(self):
+        said = "no behaviour check: this shows the mod loads, not that it works"
+        rs = passing(make_rs(self.P, self.home))
+        self.assertNotIn(said, report.overall(rs)[1])
+        around = ("saves_unchanged", "single_player", "pc_untouched", "no_new_errors", "plugin_loaded", "startup_threw",
+                  "mod_applied")
+        for rows in rs["rows"].values():
+            rows[:] = [dict(rows[0], name=kind, kind=kind) for kind in around]
+        self.assertEqual(report.overall(rs), ("PASS", "PASS: mod-off PASS, mod-on PASS; " + said))
+        for path in report.write(self.P, rs, redact.Context.load(self.P, self.env)):
+            self.assertIn(said, path.read_text(encoding="utf-8"))
+        rs["rows"]["mod-on"].append(dict(rs["rows"]["mod-on"][0], name="log: x", kind="log"))
+        self.assertNotIn(said, report.overall(rs)[1])
+        rs["rows"]["mod-on"].pop()
+        rs["verdicts"]["mod-on"] = rs["rows"]["mod-on"][0]["status"] = "FAIL"
+        self.assertNotIn(said, report.overall(rs)[1], "it doesn't even show that")
+
+    def test_the_report_holds_the_scenario_it_played(self):
+        text = "name: demo   # <b>for</b> Night Owl\r\nsteps:\r\n  - tap: special   # ``` and | too\r\n"
+        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        rs = make_rs(self.P, self.home)
+        rs["scenario_file"] = {"name": "demo.yaml", "sha256": sha, "text": text}
+        md, page = (p.read_text(encoding="utf-8") for p in report.write(self.P, rs, redact.Context.load(self.P, self.env)))
+        self.assertIn("Scenario file: [`demo.yaml`](#scenario-as-played), sha256 `%s`." % sha, md)
+        self.assertIn("\n## Scenario as played\n\n````yaml\nname: demo   # <b>for</b> <steam name>\nsteps:\n"
+                      "  - tap: special   # ``` and | too\n````\n", md)
+        self.assertIn('<p>Scenario file: <a href="#scenario-text">demo.yaml</a>, sha256 <code>%s</code>.</p>' % sha, page)
+        self.assertLess(page.index('id="safety"'), page.index('id="scenario"'))
+        shown = re.search(r'(?s)<details><summary>[^<]*</summary><pre id="scenario-text"><code>(.*?)</code></pre></details>',
+                          page).group(1)
+        self.assertEqual(shown, "name: demo   # &lt;b&gt;for&lt;/b&gt; &lt;steam name&gt;\nsteps:\n"
+                                "  - tap: special   # ``` and | too\n")
+
+    def test_a_set_from_before_its_scenario_was_kept_still_has_a_report(self):
+        for odd in ({}, {"scenario_file": None}, {"scenario_file": {"name": "demo.yaml"}}):
+            rs = dict(make_rs(self.P, self.home), **odd)
+            fixtures.put(self.P.lab_root / "results" / rs["set_id"] / "results.json", json.dumps(rs).encode("utf-8"))
+            for path in report.write(self.P, report.load(self.P, rs["set_id"]), redact.Context.load(self.P, self.env)):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("Scenario file: not on record.", text)
+                self.assertNotIn("as played", text)
 
     def test_a_variant_that_did_not_run_is_not_a_pass(self):
         rs = make_rs(self.P, self.home)
@@ -342,7 +430,7 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(lines[at + 4].startswith("- a\\|b in %USERPROFILE% xxx"), lines[at + 4][:80])
         self.assertLess(len(lines[at + 4]), 500)
         self.assertEqual(lines[at + 5], "")
-        self.assertIn("| Check |", lines[at + 6])
+        self.assertIn("| Check |", "\n".join(lines[at + 6:at + 9]))
 
     def test_load_refuses_names_outside_results(self):
         for bad in ("..", "../runs/x", "a/b", ""):

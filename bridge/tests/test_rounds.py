@@ -1,6 +1,7 @@
 """Which runs share a game, what makes the next one take a fresh launch, and what each run's set holds of a game
 it shared (rounds.py)."""
 
+import hashlib
 import io
 import json
 import re
@@ -9,7 +10,7 @@ import types
 import unittest
 from unittest import mock
 
-from runpilot import cli, jsonio, lab, launcher, rounds, scenario, steps
+from runpilot import checks, cli, client, jsonio, lab, launcher, rounds, scenario, steps
 from tests import fake_game, test_scenario
 
 ONE_PHASE, BASE = test_scenario.ONE_PHASE, test_scenario.BASE
@@ -801,6 +802,30 @@ class RecordTests(RoundsTestCase):
         sets = self.play(self.job(text), self.job(text))
         self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["PASS", "PASS"])
 
+    def broken_start(self):
+        """Every game's log has a mod whose Start threw while the game loaded, then a run.start event per run."""
+        self.each_run("run.start", lambda n, game, args: game.push_event("run.start", {}))
+        real = self.setup_game
+
+        def setup(game, variant):
+            real(game, variant)
+            game.push_log({"text": "boot line", "startup": True})
+            game.push_log({"text": "NullReferenceException: no such item", "level": "error", "plugin": "com.Some.Mod",
+                           "stack": "Some.Mod.SomePlugin.Start () (at <0a1b>:IL_0000)", "exception": True})
+        self.setup_game = setup
+
+    def test_a_later_run_has_the_start_it_shares(self):
+        """The mod broke once, while the game loaded. Every run in that game stands on it."""
+        self.broken_start()
+        sets = self.play(self.job(), self.job())
+        self.assertEqual(len(self.launches), 1)
+        for rs in sets:
+            row = self.written(rs)["rows"]["mod-on"][0]
+            self.assertEqual((row["kind"], row["status"]), ("startup_threw", "FAIL"))
+            self.assertIn("no such item", row["evidence"][0])
+            self.assertEqual([(r["text"], r.get("boot")) for r in rs["variants"][0]["logs"]],
+                             [("NullReferenceException: no such item", True)])
+
     def test_a_wait_does_not_see_the_run_before(self):
         def act(n, game, args):
             if n == 1:
@@ -849,6 +874,33 @@ class RecordTests(RoundsTestCase):
         rs = self.play(self.job(), self.job())[0]
         self.assertEqual(seen, [("INCONCLUSIVE", {"saves unchanged": "INCONCLUSIVE", "event: projectile.spawned": "PASS"})])
         self.assertEqual(rs["verdicts"]["mod-on"], "PASS")
+
+    def test_a_set_holds_the_scenario_it_played(self):
+        """The file may change the minute after. Like everything that is read later, the text names nobody."""
+        home = str(self.P.locallow.parents[3])
+        path = self.write("# side-loaded from %s\\mod, for UserProfile Fake Player\n" % home + SHORT)
+        sc, sha = scenario.Scenario.load(path), hashlib.sha256(path.read_bytes()).hexdigest()
+        path.write_text("name: something else\n", encoding="utf-8")
+        for self.fail_launch in (set(), {"mod-off", "mod-on"}):              # also when no game came up
+            held = self.written(self.play(rounds.Job(sc))[0])["scenario_file"]
+            self.assertEqual((held["name"], held["sha256"]), ("demo.yaml", sha))
+            self.assertEqual(held["text"].replace("\r\n", "\n"),
+                             "# side-loaded from %USERPROFILE%\\mod, for UserProfile <profile name>\n" + SHORT)
+
+    def test_the_log_of_calls_is_told_which_step_asks(self):
+        real, asked = client.Client.call, []
+
+        def call(api, command, *args, **kw):
+            asked.append((api.who, command))
+            return real(api, command, *args, **kw)
+        with mock.patch.object(client.Client, "call", call):
+            self.play(self.job(PHASES), self.job())
+        self.assertEqual(asked, [
+            ("demo/mod-on", "events.watch"), ("demo/mod-on", "run.start"), ("demo/mod-on/grab/1", "harness.mark"),
+            ("demo/mod-on/grab/2", "act"), ("demo/mod-on/throw/1", "harness.mark"), ("demo/mod-on/throw/2", "act"),
+            ("demo/mod-on", "harness.mark"), ("demo/mod-on", "run.end"),
+            ("demo/mod-on", "events.watch"), ("demo/mod-on", "run.start"), ("demo/mod-on/main/1", "act"),
+            ("demo/mod-on", "harness.mark")])
 
     def test_where_the_time_went(self):
         first, second = [rs["variants"][0]["times"] for rs in self.play(self.job(), self.job())]
@@ -947,6 +999,31 @@ class CliTests(RoundsTestCase):
     def test_fresh(self):
         self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on", "--times", "2", "--fresh")
         self.assertEqual(len(self.launches), 2)
+
+    def test_a_pass_that_never_looked_at_the_mod_says_so_at_the_end(self):
+        said = "no behaviour check: this shows the mod loads, not that it works"
+        _, text = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on")
+        self.assertNotIn(said, text)
+        bare = SHORT.replace("    - event: {kind: projectile.spawned, min: 1, max: 1}\n", "    - single_player: {}\n")
+        code, text = self.run_cli("scenario", "run", str(self.write(bare)), "--variant", "mod-on")
+        self.assertEqual(code, 0, text)
+        self.assertIn(said, text.splitlines()[-1])
+
+    def test_a_result_this_version_does_not_know_is_no_pass(self):
+        odd = lambda args, vr: checks.Row("event: a new kind of check", "DIM", "", ["too dark to tell"])
+        with mock.patch.dict(checks.EVALUATORS, {"event": odd}):
+            code, text = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on", "--times", "2")
+        self.assertEqual(code, 1, text)
+        self.assertIn("2 result sets: 2 INCONCLUSIVE", text)
+        self.assertIn("DIM event: a new kind of check: too dark to tell", text)
+
+    def test_a_broken_start_is_the_first_thing_said(self):
+        RecordTests.broken_start(self)
+        code, text = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on")
+        self.assertEqual(code, 1, text)
+        said = text[text.index("result set"):].splitlines()
+        self.assertRegex(said[1], r"mod-on: FAIL .*: com\.Some\.Mod .*NullReferenceException: no such item")
+        self.assertEqual(text.count("no such item"), 1, "once is enough")
 
     def test_a_partial_run_says_so_and_exits_0(self):
         self.each_run("act", lambda n, game, args: game.push_log({"text": "the axe is here"}))

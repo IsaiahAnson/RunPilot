@@ -7,13 +7,15 @@ may not be back: the mods keep them in the lab's profile, so the next launch wou
 and written after every run, and again when its game has stopped and the save check is in. A game that crashed gets a
 second save check minutes later, and that one counts for every run it played."""
 
+import hashlib
 import json
 import math
 import time
 from datetime import datetime
+from pathlib import Path
 
 from . import (baseline, boots, checks, client, config, consolenames, issuewatch, jsonio, lab, launcher, procs, profiles,
-               ready, scenario, sight, steps, watch)
+               ready, redact, scenario, sight, steps, watch)
 
 RUNS_PER_GAME = 4             # more than this in one game hasn't been tried
 FREE_MB = 3000                # below this a game that has grown isn't kept for another run: the PC needs that memory back
@@ -105,6 +107,7 @@ class _Player:
         self.over = None                  # why nothing more is played
         self.failed = {}                  # a run's kind -> its launches that failed in a row
         self.unsettled = None             # (run id, owed) of a run that may still have the lab, as _settle takes it
+        self.ctx = redact.Context.load(paths)
 
     def play(self):
         try:
@@ -325,6 +328,7 @@ class _Player:
     def _steps(self, game, run, runner):
         sc, v = run.job.sc, run.v
         started = time.monotonic()
+        who = runner.api.who = "%s/%s" % (sc.name, run.variant)         # in the run's log of calls
         if sc.watch:                       # at the title: it needs no run, and its scan would stall the first steps
             sight.start_watch(runner, sc.watch, scenario.WATCH_S)
         if game.boot is None:
@@ -344,6 +348,7 @@ class _Player:
                 self.say("phase %s (%d steps)" % (pname, len(plist)))
                 try:
                     for i, step in enumerate(plist):
+                        runner.api.who = "%s/%s/%d" % (who, pname, i + 1)
                         try:
                             runner.run(step, pname, i + 1)
                         except steps.StepFailed as e:
@@ -358,6 +363,7 @@ class _Player:
                     status.update(status="error", why=str(e))
                     raise
         finally:
+            runner.api.who = who
             v["times"]["steps"] = round(time.monotonic() - playing, 2)
 
     # --- the end of a game ---
@@ -487,7 +493,8 @@ class _Player:
             job.rs = {"set_id": set_id, "scenario": job.sc.name, "issue": job.sc.issue, "regression": job.sc.regression,
                       "created": when.isoformat(timespec="seconds"), "variants": [], "rows": {}, "comparable": None,
                       "diffs": [], "held": None, "ended_early": None, "phases": job.phases if job.partial else None,
-                      "profile_kind": job.sc.profile.get("kind")}
+                      "profile_kind": job.sc.profile.get("kind"),
+                      "scenario_file": self._file(job.sc)}
         v = run.v = blank(run.variant, run.attempt, job.sc.phases)
         for p in job.sc.phases:
             if p not in job.phases:
@@ -500,6 +507,11 @@ class _Player:
         else:
             played[before] = v             # the second attempt takes the first one's place
         return v
+
+    def _file(self, sc):
+        """The scenario as it was loaded: whoever reads the set later may find another file under its name."""
+        return {"name": redact.text(Path(sc.path).name, self.ctx), "sha256": hashlib.sha256(sc.text.encode("utf-8")).hexdigest(),
+                "text": redact.text(sc.text, self.ctx)}
 
     def _write(self, job):
         job.rs["prepared"], job.rs["sideload_md5"] = job.prepared or [], ready.md5s(job.rs["variants"])

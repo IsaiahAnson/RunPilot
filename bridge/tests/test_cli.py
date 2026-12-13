@@ -10,8 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, cli, config, jsonio, launcher, ready
-from tests import test_scenario
+from runpilot import baseline, cli, client, config, jsonio, launcher, ready
+from tests import fake_game, test_redact, test_scenario
+from tests.fake_game import GameError
 from tests.fake_host import HostTestCase, world_env
 
 REPO = Path(__file__).resolve().parents[2]
@@ -76,13 +77,7 @@ class CallTests(unittest.TestCase):
                 test.calls.append((command, args, kw.get("lease_id")))
                 return {"ok": command}
 
-        class Keeper:
-            lease_id = "lease-1"
-
-            def stop(self, release=True):
-                test.stopped = release
-
-        self.handle = mock.Mock(run_id="20261209-101500-smoke", client=Client(), keeper=Keeper())
+        self.handle = mock.Mock(run_id="20261209-101500-smoke", client=Client())
         tmp = tempfile.mkdtemp(prefix="rp-cli-")
         self.addCleanup(__import__("shutil").rmtree, tmp, True)
         self.tmp = Path(tmp)
@@ -101,7 +96,7 @@ class CallTests(unittest.TestCase):
         self.assertEqual(cli.main(["call", "time.scale", "--json-file", "-"], out=out,
                                   stdin=io.StringIO('{"value": 0, "name": "caf\\u00e9"}')), 0)
         self.assertEqual(cli.main(["call", "time.scale", '{"value": 0, "name": "caf\\u00e9"}'], out=out), 0)
-        expected = ("time.scale", {"value": 0, "name": "café"}, "lease-1")
+        expected = ("time.scale", {"value": 0, "name": "café"}, None)
         self.assertEqual(self.calls, [expected] * 3)
         self.assertEqual(json.loads(out.getvalue().splitlines()[-1]), {"ok": "time.scale"})
 
@@ -109,6 +104,272 @@ class CallTests(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(cli.main(["call", "time.scale", "{value: 0}"], out=out), 2)
         self.assertEqual(self.calls, [])
+
+
+class LiveCallTests(HostTestCase):
+    """rp call and rp job against a live game. The launch's handle holds the lease, as a scenario that plays does."""
+
+    def setUp(self):
+        super().setUp()
+        self._patch(launcher, "LEASE_WAIT_S", 0)
+        self.handle = self.launch()
+        self.ran = []
+        for name in ("state.get", "state.sample", "game.status", "capture.save", "money.set"):
+            self.api.on_call[name] = lambda args, name=name: self.ran.append(name) or {"did": name}
+
+    def rp(self, *argv):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, world_env(self.root)):
+            code = cli.main(list(argv), out=out)
+        return code, out.getvalue().splitlines()
+
+    def sent(self):
+        return [(c["body"]["command"], c["body"].get("leaseId"), c["body"]["requestId"], c["status"])
+                for c in self.api.calls if c["path"] == "/v1/call"]
+
+    def job(self, *states, result=None):
+        self.api.on_call["run.start"] = lambda args: ("job", list(states), result)
+
+    def test_a_reader_looks_into_a_game_somebody_else_drives(self):
+        for name in ("state.get", "state.sample", "game.status", "capture.save"):
+            code, lines = self.rp("call", name)
+            self.assertEqual((code, json.loads(lines[-1])), (0, {"did": name}), lines)
+        self.assertEqual([lease for _, lease, _, _ in self.sent()], [None] * 4)
+        self.assertEqual(self.api._live_lease()["id"], self.handle.keeper.lease_id, "the driver still has its lease")
+
+    def test_a_changing_call_takes_the_lease_and_is_sent_again(self):
+        self.handle.close()
+        code, lines = self.rp("call", "money.set", '{"amount": 5}')
+        self.assertEqual((code, json.loads(lines[-1])), (0, {"did": "money.set"}), lines)
+        (_, no_lease, first, refused), (_, lease, second, ok) = self.sent()
+        self.assertEqual((no_lease, refused, ok, first), (None, 409, 200, second))
+        self.assertIsNotNone(lease)
+        self.assertEqual(self.ran, ["money.set"])
+        self.assertIsNone(self.api._live_lease(), "and gives it back")
+
+    def test_a_changing_call_is_refused_while_somebody_else_drives(self):
+        code, lines = self.rp("call", "money.set", '{"amount": 5}')
+        self.assertEqual(code, 1)
+        self.assertRegex(lines[-1], r"failed: couldn't take run %s's lease" % self.handle.run_id)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.api._live_lease()["id"], self.handle.keeper.lease_id)
+
+    def test_another_conflict_is_the_answer(self):
+        def busy(args):
+            raise GameError("conflict", 409, "this call needs the session lease, it says")
+        self.api.on_call["state.get"] = busy
+        self.handle.close()
+        code, lines = self.rp("call", "state.get")
+        self.assertEqual((code, len(self.sent())), (1, 1), lines)
+        self.assertIn("failed: conflict (409)", lines[-1])
+
+    def test_a_held_run_can_be_read_and_not_changed(self):
+        self.handle.close()
+        jsonio.write_atomic(self.handle.run_dir / "held.json", {"runId": self.handle.run_id})
+        self.assertEqual(self.rp("call", "state.get")[0], 0)
+        code, lines = self.rp("call", "money.set", '{"amount": 5}')
+        self.assertEqual(code, 1)
+        self.assertIn("held for your decision", lines[-1])
+        self.assertEqual(self.ran, ["state.get"])
+
+    def test_no_wait_prints_the_jobs_id_and_rp_job_follows_it(self):
+        self.handle.close()
+        self.job("running", "running", "done", result={"ready": True})
+        self.assertEqual(self.rp("call", "run.start", "--no-wait"), (0, ["j1"]))
+        self.assertEqual([c["body"]["waitMs"] for c in self.api.calls if c["path"] == "/v1/call"], [0, 0])
+        code, lines = self.rp("job", "j1")
+        self.assertEqual((code, len(lines), json.loads(lines[0])["state"]), (0, 1, "running"))
+        code, lines = self.rp("job", "j1", "--wait", "5")
+        self.assertEqual((code, json.loads(lines[-1])), (0, {"id": "j1", "state": "done", "result": {"ready": True}}))
+
+    def test_a_job_that_goes_on_after_the_wait_is_exit_code_1(self):
+        self.handle.close()
+        self.job("running")
+        self.rp("call", "run.start", "--no-wait")
+        code, lines = self.rp("job", "j1", "--wait", "0.1")
+        self.assertEqual((code, json.loads(lines[-1])["state"]), (1, "running"))
+
+    def test_a_failed_job_says_why(self):
+        self.handle.close()
+        self.job("failed")
+        self.rp("call", "run.start", "--no-wait")
+        code, lines = self.rp("job", "j1")
+        self.assertEqual(code, 1)
+        self.assertIn("failed: internal (500): the command threw", lines[-1])
+        code, lines = self.rp("job", "j7")
+        self.assertEqual(code, 1)
+        self.assertIn("failed: not_found (404): no such job: j7", lines[-1])
+
+    def test_a_job_is_cancelled_under_the_lease(self):
+        self.job("running")
+        lease = self.handle.keeper.lease_id
+        self.handle.client.start("run.start", {}, lease_id=lease)
+        code, lines = self.rp("job", "j1", "--cancel")
+        self.assertEqual(code, 1, "somebody else drives the game")
+        self.assertIn("lease", lines[-1])
+        self.handle.close()
+        code, lines = self.rp("job", "j1", "--cancel")
+        self.assertEqual((code, json.loads(lines[-1])), (0, {"id": "j1", "state": "cancelled"}))
+        self.assertIsNone(self.api._live_lease())
+
+    def test_a_job_that_ends_with_the_lease_is_not_left_alone(self):
+        self.handle.close()
+        self.api.on_call["act"] = lambda args: self.ran.append("act") or ("job", ["running"], None)
+        code, lines = self.rp("call", "act", '{"steps": []}', "--no-wait")
+        self.assertEqual(code, 2)
+        self.assertIn("failed: act goes on only while rp holds the lease", lines[-1])
+        self.assertEqual(self.ran, [])
+
+
+class OutputTests(unittest.TestCase):
+    """What rp prints: no personal values, only the part that was asked for, and the exit codes as they were."""
+
+    def setUp(self):
+        _, self.home, self.env, self.P = test_redact.make(self)
+        self.api = fake_game.FakeGame(test_redact.TOKEN)
+        self.addCleanup(self.api.stop)
+        handle = mock.Mock(run_id="20261209-101500-demo", client=client.Client(self.api.port, test_redact.TOKEN))
+        for target, name, value in ((os, "environ", self.env),
+                                    (launcher, "attach", lambda paths, run_id=None, lease=True: handle)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.api.on_call["state.get"] = lambda args: {
+            "player": {"hp": 110, "name": "Night Owl", "items": [{"item": "Hoof", "count": 2}, {"item": "Syringe", "count": 1}],
+                       "pos": [1.5, 2, 3]},
+            "note": "line one\nFake Player said\nsomeone@example.com hi", "dir": str(self.home) + "\\x",
+            "id": int(test_redact.ID64), "enemies": []}
+
+    def rp(self, *argv):
+        out, messages = io.StringIO(), io.StringIO()
+        code = cli.main(list(argv), out=out, stdin=io.StringIO(), messages=messages)
+        self.messages = messages.getvalue()
+        return code, out.getvalue()
+
+    def assert_clean(self, text):
+        for gone in (str(self.home), test_redact.USER, test_redact.ID3, test_redact.TOKEN, "Night Owl", "Fake Player",
+                     "example.com"):
+            self.assertNotIn(gone.casefold(), text.casefold())
+
+    def test_a_name_in_an_error_is_masked(self):
+        path = self.home / "broken.yaml"
+        path.write_text("Night Owl: 1\n'%s': 2\n" % self.home, encoding="utf-8")
+        code, text = self.rp("scenario", "check", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("failed: ", text)
+        self.assertIn("<steam name>", text)
+        self.assert_clean(text)
+        code, text = self.rp("scenario", "check", str(path), "--raw")
+        self.assertEqual(code, 1)
+        self.assertIn("Night Owl", text)
+
+    def test_a_refused_argument_is_masked(self):
+        code, text = self.rp("status", "--%s" % self.home)
+        self.assertEqual((code, text), (2, ""))
+        self.assertIn("unrecognized arguments: --%USERPROFILE%", self.messages)
+        self.assert_clean(self.messages)
+        self.rp("--raw", "status", "--%s" % self.home)
+        self.assertIn(str(self.home), self.messages)
+
+    def test_a_refused_argument_is_masked_on_stderr(self):
+        with mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            self.assertEqual(cli.main(["status", "--%s" % self.home], out=io.StringIO()), 2)
+        self.assertIn("%USERPROFILE%", err.getvalue())
+        self.assert_clean(err.getvalue())
+
+    def test_a_command_that_prints_nothing_reads_nothing_for_it(self):     # the watcher, which nothing may hold up
+        with mock.patch.object(config, "load", side_effect=AssertionError("read")), \
+                mock.patch("runpilot.watch.run", return_value=0) as run:
+            self.assertEqual(self.rp("watch", "--run-dir", "C:/x"), (0, ""))
+        run.assert_called_once_with("C:/x")
+
+    def test_a_call_prints_clean_json(self):
+        code, text = self.rp("call", "state.get")
+        self.assertEqual(code, 0)
+        self.assert_clean(text)
+        got = json.loads(text.splitlines()[-1])
+        self.assertEqual((got["note"], got["dir"], got["id"]), ("line one\n<profile name> said\n hi", "%USERPROFILE%\\x", None))
+        raw = json.loads(self.rp("call", "state.get", "--raw")[1])
+        self.assertEqual(raw["player"]["name"], "Night Owl")
+
+    def test_events_and_logs_are_masked(self):
+        self.api.push_event("chat", {"text": "Night Owl: %s" % test_redact.TOKEN})
+        self.api.push_log({"text": "at %s\nFake Player" % self.home})
+        for name in ("events", "logs"):
+            code, text = self.rp(name)
+            self.assertEqual(code, 0)
+            self.assertEqual(len(text.splitlines()), 2, text)
+            self.assertIn("<", text)
+            self.assert_clean(text)
+        raw = self.rp("events", "--raw")[1]
+        self.assertIn("Night Owl: <token>", raw, "a run token isn't shown to anybody")
+        self.assertEqual(json.loads(raw.splitlines()[0])["data"], {"text": "Night Owl: <token>"})
+
+    def test_fields_keep_the_shape(self):
+        code, text = self.rp("call", "state.get", "--fields", "player.hp,player.items.item")
+        self.assertEqual((code, json.loads(text)), (0, {"player": {"hp": 110, "items": [{"item": "Hoof"}, {"item": "Syringe"}]}}))
+        self.assertEqual(json.loads(self.rp("call", "state.get", "--fields", "enemies.name")[1]), {"enemies": []})
+
+    def test_a_field_that_is_not_there_is_said(self):
+        code, text = self.rp("call", "state.get", "--fields", "player.hp, playr.hp")
+        said, answer = text.splitlines()
+        self.assertEqual((code, json.loads(answer)), (0, {"player": {"hp": 110}}))
+        self.assertRegex(said, r"[AP]M no field playr\.hp; there is player, note, dir, id, enemies$")
+        self.assertEqual(self.rp("call", "state.get", "--fields", ",")[0], 2)
+
+    def test_tail_of_an_answer_is_the_end_of_each_list(self):
+        code, text = self.rp("call", "state.get", "--tail", "1", "--fields", "player.items.item,player.pos,enemies")
+        self.assertEqual((code, json.loads(text)), (0, {"player": {"items": [{"item": "Syringe"}], "pos": [1.5, 2, 3]},
+                                                        "enemies": []}), "a position isn't cut")
+
+    def test_an_answer_that_has_no_fields_is_printed_whole(self):
+        self.api.on_call["state.get"] = lambda args: "golemplains"
+        code, text = self.rp("call", "state.get", "--fields", "scene")
+        said, answer = text.splitlines()
+        self.assertEqual((code, json.loads(answer)), (0, "golemplains"))
+        self.assertRegex(said, r"[AP]M no field scene$")
+
+    def test_fields_of_a_jobs_result(self):
+        self.api.on_call["state.wait"] = lambda args: ("job", ["running", "done"], {"met": True, "took": 3})
+        self.rp("call", "state.wait", "--no-wait")
+        code, text = self.rp("job", "j1", "--wait", "5", "--fields", "state,result.took")
+        self.assertEqual((code, json.loads(text)), (0, {"state": "done", "result": {"took": 3}}))
+
+    def test_tail_gives_the_newest_records_and_the_cursor(self):
+        for i in range(7):
+            self.api.push_event("kill" if i % 2 else "spawn", {"n": i})
+            self.api.push_log({"text": "line %d" % i, "level": "error" if i % 2 else "info"})
+        with mock.patch.object(cli, "PAGE", 3):
+            code, text = self.rp("events", "--tail", "2", "--fields", "kind,data.n")
+            *records, said = text.splitlines()
+            self.assertEqual((code, [json.loads(r) for r in records]),
+                             (0, [{"kind": "kill", "data": {"n": 5}}, {"kind": "spawn", "data": {"n": 6}}]))
+            self.assertRegex(said, r"next 7$")
+            code, text = self.rp("logs", "--min", "error", "--tail", "1")
+            *records, said = text.splitlines()
+            self.assertEqual([json.loads(r)["text"] for r in records], ["line 5"])
+            self.assertRegex(said, r"next 7$")
+
+    def test_records_without_the_fields_are_counted_not_printed(self):
+        self.api.push_event("kill", {"victim": "Lemurian"})
+        self.api.push_event("stage.start", {"scene": "golemplains"})
+        code, text = self.rp("events", "--fields", "data.victim")
+        self.assertEqual(json.loads(text.splitlines()[0]), {"data": {"victim": "Lemurian"}})
+        self.assertRegex(text.splitlines()[1], r"next 2, 1 without these fields$")
+
+    def test_tail_of_any_other_command_is_its_last_lines(self):
+        files = []
+        for name in ("a", "b", "c"):
+            path = Path(tempfile.mkdtemp(prefix="rp-tail-")) / ("%s.yaml" % name)
+            self.addCleanup(__import__("shutil").rmtree, path.parent, True)
+            path.write_text(test_scenario.ONE_PHASE.replace("name: demo", "name: %s" % name), encoding="utf-8")
+            files.append(str(path))
+        code, text = self.rp("scenario", "check", "--tail", "2", *files)
+        self.assertEqual((code, [line.split(" ", 2)[2] for line in text.splitlines()]),
+                         (0, ["b: valid: 2 variants, 1 phases, 2 checks", "c: valid: 2 variants, 1 phases, 2 checks"]))
+        code, text = self.rp("scenario", "check", files[0], str(self.home / "none.yaml"), "--tail", "1")
+        self.assertEqual((code, len(text.splitlines())), (1, 1), "the reason is the last line, and the code stays")
+        self.assertIn("failed: ", text)
 
 
 class MembersTests(unittest.TestCase):
@@ -137,6 +398,7 @@ class MembersTests(unittest.TestCase):
 
 class StopTests(unittest.TestCase):
     def setUp(self):
+        self.P = test_redact.make(self)[-1]
         for name, value in (("load", lambda env=None: None),):
             patcher = mock.patch.object(config, name, value)
             patcher.start()
@@ -188,12 +450,8 @@ class StopTests(unittest.TestCase):
 
     def status_of_a_live_run(self, held, attach_error=None):
         """rp status for a live run whose folder holds held.json (or not), in a temp lab."""
-        import tempfile
-        from pathlib import Path
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
         run_id = "20261209-101500-smoke"
-        run_dir = Path(tmp.name) / "runs" / run_id
+        run_dir = self.P.lab_root / "runs" / run_id
         run_dir.mkdir(parents=True)
         if held is not None:
             (run_dir / "held.json").write_text(json.dumps(held), encoding="utf-8")
@@ -206,7 +464,7 @@ class StopTests(unittest.TestCase):
             return self.handle
 
         out = io.StringIO()
-        with mock.patch.object(config, "load", lambda env=None: mock.Mock(lab_root=Path(tmp.name))), \
+        with mock.patch.object(config, "load", lambda env=None: self.P), \
                 mock.patch.object(cli.lab, "lock_info", lambda paths: {"runId": run_id, "alive": True}), \
                 mock.patch.object(launcher, "live_run", lambda paths: run_id), \
                 mock.patch.object(launcher, "ended_report", lambda paths, run_id=None: None), \
@@ -367,6 +625,37 @@ class ScenarioExitTests(test_scenario.ScenarioTestCase):
 
 
 class EntryTests(unittest.TestCase):
+    BRIDGE = str(REPO / "bridge")
+
+    def program(self, code, env):
+        return subprocess.run([sys.executable, "-B", "-I", "-c", "import sys; sys.path.insert(0, %r)\n%s" % (self.BRIDGE, code)],
+                              capture_output=True, timeout=60, env=dict(os.environ, **env))
+
+    def test_a_crash_shows_no_names_either(self):
+        _, home, env, _ = test_redact.make(self)
+        code = ("from runpilot import cli\n"
+                "def crash(*a, **k): raise RuntimeError('Night Owl broke ' + %r)\n"
+                "cli.main = crash\nsys.exit(cli.entry())" % str(home))
+        result = self.program(code, env)
+        said = result.stderr.decode("utf-8")
+        self.assertEqual(result.returncode, 1, said)
+        self.assertIn("RuntimeError: <steam name> broke %USERPROFILE%", said)
+        self.assertIn("Traceback", said)
+        self.assertNotIn(test_redact.USER, said)
+        blind = self.program(code.replace("cli.main = crash", "cli.main = cli.cleaner = crash"), env)
+        self.assertEqual((blind.returncode, blind.stderr.decode("utf-8").split()),
+                         (1, "RuntimeError: rp can't clean this error's text, so it isn't shown".split()))
+
+    def test_output_is_utf8_whatever_reads_it(self):
+        tmp, _, env, _ = test_redact.make(self)
+        path = tmp / "odd.yaml"
+        path.write_text("\u4e2d: 1\n", encoding="utf-8")
+        result = self.program("from runpilot import cli\nsys.argv = ['rp', 'scenario', 'check', %r]\n"
+                              "sys.exit(cli.entry())" % str(path), env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("\u4e2d", result.stdout.decode("utf-8"), result.stderr)
+        self.assertEqual(result.stderr, b"")
+
     def test_rp_runs_from_another_folder(self):
         with tempfile.TemporaryDirectory() as other:
             result = subprocess.run([sys.executable, "-B", "-I", str(REPO / "bridge" / "rp.py"), "--help"], cwd=other,

@@ -478,9 +478,26 @@ class RunHandle:
     def __repr__(self):
         return "RunHandle(%s, pid=%d)" % (self.run_id, self.pid)
 
+    def take_lease(self):
+        """Takes the session lease, for a handle that was attached without it, and returns its id. A held run is
+        refused: nothing changes its game until it is answered."""
+        refuse_held(self.run_id, self.run_dir)
+        keeper = client.LeaseKeeper(self.client, OWNER)
+        try:
+            keeper.start(wait_s=LEASE_WAIT_S)
+        except client.RunPilotError as e:
+            raise LaunchError("couldn't take run %s's lease: %s" % (self.run_id, e)) from None
+        self.keeper = keeper
+        return keeper.lease_id
+
     def close(self, release=True):
         if self.keeper is not None:
             self.keeper.stop(release=release)
+
+
+def refuse_held(run_id, run_dir):
+    if os.path.lexists(run_dir / "held.json"):
+        raise LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
 
 
 def start(paths, profile, label="", reason="", scenario=None, selftest=False, orphan_minutes=10, before_start=None,
@@ -797,6 +814,14 @@ def live_run(paths):
     return None
 
 
+def _call_log(paths, run_dir):
+    """The run's log of calls, or None when its path isn't one to write to: that mustn't keep anyone from the run."""
+    try:
+        return client.CallLog(config.assert_writable(paths, run_dir / "calls.jsonl"))
+    except config.UnsafePathError:
+        return None
+
+
 def attach(paths, run_id=None, lease=True):
     """Re-opens run_id's game (the live run when None) by handle and, with lease, takes the lease."""
     if run_id is None:
@@ -807,8 +832,8 @@ def attach(paths, run_id=None, lease=True):
     run = _read(run_dir / "run.json")
     if not isinstance(run, dict) or not _whole(run.get("pid")):
         raise LaunchError("run %s has no game" % run_id)
-    if lease and os.path.lexists(run_dir / "held.json"):
-        raise LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
+    if lease:
+        refuse_held(run_id, run_dir)
     hello = _read(run_dir / "hello.json")
     port = hello.get("port") if isinstance(hello, dict) and hello.get("pid") == run["pid"] else None
     if not _whole(port) or not 0 < port < 65536:
@@ -823,16 +848,15 @@ def attach(paths, run_id=None, lease=True):
         if listener is None:
             raise LaunchError("run %s's game doesn't listen on its API port %d" % (run_id, port))
         raise LaunchError("another program holds the API port %d" % port)
-    api = client.Client(port, run.get("token"))
-    keeper = None
+    api = client.Client(port, run.get("token"), log=_call_log(paths, run_dir))
+    handle = RunHandle(run_id, run_dir, run["pid"], proc, api, None, expect)
     if lease:
-        keeper = client.LeaseKeeper(api, OWNER)
         try:
-            keeper.start(wait_s=LEASE_WAIT_S)
-        except client.RunPilotError as e:
+            handle.take_lease()
+        except LaunchError:
             proc.close()
-            raise LaunchError("couldn't take run %s's lease: %s" % (run_id, e)) from None
-    return RunHandle(run_id, run_dir, run["pid"], proc, api, keeper, expect)
+            raise
+    return handle
 
 
 # ---- stop and collect ------------------------------------------------------------------------------------

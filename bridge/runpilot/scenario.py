@@ -11,7 +11,7 @@ import yaml
 from . import boots, lab, launcher, picture, profiles, sight, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
-               "no_new_errors", "plugin_loaded", "damage", "calls")
+               "no_new_errors", "plugin_loaded", "damage", "calls", "startup_threw", "mod_applied")
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
@@ -20,7 +20,7 @@ BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-scr
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
 KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "fresh", "start",
-        "phases", "steps", "checks"}
+        "phases", "steps", "checks", "expect_startup_errors"}
 PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload"}
 
 
@@ -50,13 +50,15 @@ class Scenario:
     """A loaded, checked scenario. phases keeps file order; a file with top-level steps has one phase, main."""
 
     def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, fresh, phases, needs,
-                 checks, path, start=None):
+                 checks, path, start=None, expect_startup_errors=(), text=""):
         self.name, self.issue, self.regression, self.profile = name, issue, regression, profile
         self.variants, self.run, self.watch, self.console_allow = variants, run, watch, console_allow
         self.fresh = fresh                     # every run needs its own launch
         self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
         self.start = start                     # the start it asks for (boots.choice); None is the lab's usual one
+        self.expect_startup_errors = list(expect_startup_errors)      # plugins that break at the start, as the test wants
+        self.text = text                       # the file as it was loaded, to the byte
 
     @property
     def check_count(self):
@@ -78,9 +80,12 @@ class Scenario:
     @staticmethod
     def load(path):
         try:
-            raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+            text = Path(path).read_bytes().decode("utf-8")
+            raw = yaml.safe_load(text)
         except OSError as e:
             raise ScenarioError("can't read the scenario: %s" % e.strerror) from None
+        except UnicodeDecodeError:
+            raise ScenarioError("the scenario isn't UTF-8 text") from None
         except yaml.YAMLError as e:
             raise ScenarioError("the scenario isn't valid YAML: %s" % str(e).replace("\n", " ")) from None
         _need(isinstance(raw, dict), "a scenario is a mapping")
@@ -120,6 +125,10 @@ class Scenario:
             start = boots.choice(raw.get("start"))
         except ValueError as e:
             raise ScenarioError(str(e)) from None
+        broken = raw.get("expect_startup_errors", [])
+        broken = [broken] if isinstance(broken, str) else broken
+        _need(isinstance(broken, list) and all(isinstance(p, str) and p for p in broken),
+              "expect_startup_errors names a plugin, or a list of them, by GUID or name")
 
         _need(("phases" in raw) != ("steps" in raw), "a scenario has either phases or top-level steps")
         raw_phases = raw["phases"] if "phases" in raw else {"main": raw["steps"]}
@@ -146,7 +155,8 @@ class Scenario:
         _need(isinstance(fresh, bool), "fresh is true or false")
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
                         list(console_allow), fresh, phases, needs,
-                        _checks(raw.get("checks") or {}, variants, phases, Path(path).parent, watch), str(path), start)
+                        _checks(raw.get("checks") or {}, variants, phases, Path(path).parent, watch), str(path), start,
+                        broken, text)
 
 
 def _profile(profile):

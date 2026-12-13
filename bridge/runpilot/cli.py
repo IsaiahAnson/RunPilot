@@ -1,19 +1,29 @@
 """rp: the RunPilot command line (plan Task 15). Each subcommand prints one short line per step, each starting
-with a 12-hour time. `call` prints its result as JSON on the last line."""
+with a 12-hour time. `call` prints its result as JSON on the last line.
+
+All of it goes through redact first, unless --raw is given. --tail and --fields cut it down, so nothing has to be
+piped through another program, which would swallow the exit code."""
 
 import argparse
+import collections
+import functools
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
+import traceback
 import uuid
 from datetime import datetime
 
-from . import (baseline, boots, checks, client, config, drafts, issuewatch, jsonio, lab, launcher, profiles, ready, redact,
-               report, ring, rounds, scenario)
+from . import (baseline, boots, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, profiles, ready,
+               redact, report, ring, rounds, scenario, steps)
 
 PROG = "rp"
+PAGE = 5000                    # records to ask for at once when only the newest are wanted
+PAGED = ("events", "logs")     # they print records: --tail counts those, and the cursor line stays
+ANSWERS = ("call", "job")      # they print one JSON value: --tail cuts the lists in it
 
 
 def stamp():
@@ -22,21 +32,75 @@ def stamp():
 
 
 class Out:
-    def __init__(self, stream, progress=None):
-        self.stream, self.to = stream, progress
+    """What a command prints, after clean (a function of cleaner). With tail only the last lines are printed, once
+    close() says that the command is over."""
+
+    def __init__(self, stream, progress=None, clean=str, tail=None):
+        self.stream, self.to, self.clean = stream, progress, clean
+        self.kept = None if tail is None else collections.deque(maxlen=tail)
 
     def progress(self, text):
         """A line about where a long command is. A caller that wants only the outcome takes these apart."""
         (self.to or self.say)(text)
 
     def say(self, text):
-        for line in str(text).splitlines() or [""]:
-            self.stream.write("%s %s\n" % (stamp(), line))
+        for line in self.clean(text).splitlines() or [""]:
+            self._line("%s %s" % (stamp(), line))
+
+    def json(self, value):
+        """value on a line of its own, without a time."""
+        self._line(json.dumps(redact.value(value, self.clean), ensure_ascii=False))
+
+    def bare(self, text):
+        """text on a line of its own, without a time."""
+        self._line(self.clean(text))
+
+    def _line(self, line):
+        if self.kept is None:
+            self.stream.write(line + "\n")
+            self.stream.flush()
+        else:
+            self.kept.append(line)
+
+    def close(self):
+        for line in self.kept or ():
+            self.stream.write(line + "\n")
         self.stream.flush()
 
-    def raw(self, text):
-        self.stream.write(text + "\n")
-        self.stream.flush()
+
+def pick(value, names):
+    """(value cut down to the fields called names, the names it has nothing for). A name goes down with dots, a list on
+    the way is cut item by item, and the shape stays as it was. A key may have dots itself, as a plugin's GUID does."""
+    if isinstance(value, list):
+        got = [pick(item, names) for item in value]
+        return ([cut for cut, missing in got if len(missing) < len(names)],
+                [n for n in names if got and all(n in missing for _, missing in got)])
+    if not isinstance(value, dict):
+        return value, list(names)
+    cut, found = {}, set()
+    for key, inner in value.items():
+        below = {n: n[len(key) + 1:] for n in names if n.startswith(key + ".")}
+        if key in names:
+            cut[key] = inner
+            found.add(key)
+        if below:
+            part, missing = pick(inner, list(below.values()))
+            there = [n for n, rest in below.items() if rest not in missing]
+            found.update(there)
+            if there and key not in names:
+                cut[key] = part
+    return cut, [n for n in names if n not in found]
+
+
+def ends(value, n):
+    """value with each list in it cut to its last n entries. A list of numbers (a position, a colour) stays whole."""
+    if isinstance(value, dict):
+        return {key: ends(inner, n) for key, inner in value.items()}
+    if not isinstance(value, list):
+        return value
+    if not all(isinstance(item, (int, float)) for item in value):
+        value = value[-n:]
+    return [ends(item, n) for item in value]
 
 
 TOGGLE_EXAMPLE = "plugins/IHarbHD-DebugToolkit/DebugToolkit.dll"
@@ -51,18 +115,17 @@ def parse_sideload(spec):
     return profiles.Sideload(parts[0], parts[1], parts[2].lower())
 
 
-def _parser(messages=None):
-    """The command line's parser. With messages (a text stream), argparse's own help, usage and error text goes
-    there instead of to the process's stdout and stderr; the subparsers inherit the class, so theirs does too."""
-    kind = argparse.ArgumentParser
-    if messages is not None:
-        class kind(argparse.ArgumentParser):
-            def _print_message(self, message, file=None):
-                if message:
-                    messages.write(message)
+def _parser(messages=None, clean=str):
+    """The command line's parser. argparse's own help, usage and error text goes through clean (it quotes the
+    arguments it refuses), and with messages (a text stream) to that instead of the process's stdout and stderr; the
+    subparsers inherit the class, so theirs does too."""
+    class kind(argparse.ArgumentParser):
+        def _print_message(self, message, file=None):
+            super()._print_message(clean(message) if message else message, file if messages is None else messages)
     p = kind(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
-                                                       "on a separate test profile.")
-    sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,events,logs,"
+                                                       "on a separate test profile.",
+             epilog="Every command takes --tail N and --raw; call, job, do, events and logs take --fields A,B.C too.")
+    sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,job,do,events,logs,"
                                                "selftest,registry,scenario}")
     sub.required = True
 
@@ -121,12 +184,23 @@ def _parser(messages=None):
     s = sub.add_parser("watch", help="watch --run-dir <absolute run folder> (started by launch only)")
     s.add_argument("--run-dir", required=True)
 
-    s = sub.add_parser("call", help="call <command> [<json args> | --json-file <path>|-]")
+    s = sub.add_parser("call", help="call <command> [<json args> | --json-file <path>|-] [--no-wait]")
     s.add_argument("command")
     s.add_argument("args", nargs="?")
     s.add_argument("--json-file")
     s.add_argument("--run")
     s.add_argument("--timeout-ms", type=int, default=30000)
+    s.add_argument("--no-wait", action="store_true", help="print the job's id at once; rp job follows it")
+
+    s = sub.add_parser("job", help="job <id> [--wait S] [--cancel]: how a call's job goes, and its result")
+    s.add_argument("id")
+    s.add_argument("--wait", type=float, default=0, help="wait up to S seconds for its end; exit code 1 when it goes on")
+    s.add_argument("--cancel", action="store_true")
+    s.add_argument("--run")
+
+    s = sub.add_parser("do", help="do <file>|-: play a list of scenario steps in the live run, one line a step")
+    s.add_argument("file", help="the list, as YAML or JSON, like the one under a scenario's steps; - reads it from stdin")
+    s.add_argument("--run")
 
     s = sub.add_parser("events", help="events [--after N] [--wait MS]")
     s.add_argument("--after", type=int, default=0)
@@ -167,16 +241,67 @@ def _parser(messages=None):
     s.add_argument("--keep", action="store_true", help="a milestone page: no time stamp in the ring file name")
     s.add_argument("--title")
     s.add_argument("--note")
+
+    raw = "print names, ids and home paths as they are: for your own eyes only"
+    p.add_argument("--raw", action="store_true", help=raw)
+    for name, s in sub.choices.items():
+        s.add_argument("--raw", action="store_true", default=argparse.SUPPRESS, help=raw)
+        s.add_argument("--tail", type=_count, metavar="N", help=(
+            "print only the newest N records" if name in PAGED else
+            "keep only the last N entries of each list in the answer" if name in ANSWERS else
+            "print only the last N lines, once the command is over"))
+        if name in PAGED + ANSWERS + ("do",):
+            s.add_argument("--fields", type=_fields, metavar="A,B.C", help="print only these fields of the JSON")
     return p
 
 
-def main(argv=None, out=None, stdin=None, messages=None, progress=None):
-    out = Out(out if out is not None else sys.stdout, progress)
-    stdin = stdin if stdin is not None else sys.stdin
+def _fields(text):
+    names = [name.strip() for name in text.split(",") if name.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("name the fields, as in player.hp,enemies.name")
+    return names
+
+
+def cleaner(raw):
+    """The function every text rp prints goes through. It drops personal values, or with --raw only run tokens. It
+    reads nothing before the first text."""
+    def load():
+        try:
+            return config.load()
+        except config.ConfigError:               # this PC isn't set up, and the line to print says so
+            return None
+    return functools.partial(redact.tokens if raw else redact.text, ctx=redact.Lazy(load))
+
+
+def entry():
+    """rp as a program of its own: it reads and writes UTF-8 whatever is at the other end of a pipe, and a crash shows
+    no personal values either."""
+    if sys.stdin is not None:
+        sys.stdin.reconfigure(encoding="utf-8-sig")
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    sys.excepthook = _crash
+    return main()
+
+
+def _crash(kind, error, trace):
     try:
-        ns = _parser(messages).parse_args(sys.argv[1:] if argv is None else argv)
+        text = cleaner("--raw" in sys.argv)("".join(traceback.format_exception(kind, error, trace)))
+    except Exception:                            # with no values to look for, the text stays unsaid
+        text = "%s: rp can't clean this error's text, so it isn't shown\n" % kind.__name__
+    sys.stderr.write(text)
+
+
+def main(argv=None, out=None, stdin=None, messages=None, progress=None):
+    argv = sys.argv[1:] if argv is None else argv
+    stdin = stdin if stdin is not None else sys.stdin
+    clean = cleaner("--raw" in argv)
+    try:
+        ns = _parser(messages, clean).parse_args(argv)
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else 2
+    out = Out(out if out is not None else sys.stdout, progress, clean, None if ns.cmd in PAGED + ANSWERS else ns.tail)
     try:
         return COMMANDS[ns.cmd](ns, out, stdin)
     except (launcher.LaunchError, lab.LabError, profiles.ProfileError, baseline.BaselineError, client.RunPilotError,
@@ -184,6 +309,8 @@ def main(argv=None, out=None, stdin=None, messages=None, progress=None):
             config.ConfigError, config.UnsafePathError) as e:
         out.say("failed: %s" % e)
         return 1
+    finally:
+        out.close()
 
 
 # ---- commands ----------------------------------------------------------------------------------------------
@@ -313,7 +440,7 @@ def cmd_boots(ns, out, stdin):
             "" if start is boots.ANY else "with %s " % boots.words(start) if start in (None, "game") else boots.words(start) + " "))
         return 1
     for line in lines:
-        out.raw(line)
+        out.bare(line)
     return 0
 
 
@@ -399,18 +526,25 @@ def cmd_status(ns, out, stdin):
     return 0
 
 
+CANCEL_S = 5                   # how long rp job --cancel waits for the job to let go
+
+
 def cmd_watch(ns, out, stdin):
     from . import watch
     return watch.run(ns.run_dir)
 
 
+def _text_of(path, stdin):
+    """What a file holds, or with - what comes from stdin."""
+    if path == "-":
+        return stdin.read()
+    with open(path, "r", encoding="utf-8-sig") as f:
+        return f.read()
+
+
 def _json_args(ns, stdin):
     if ns.json_file is not None:
-        if ns.json_file == "-":
-            text = stdin.read()
-        else:
-            with open(ns.json_file, "r", encoding="utf-8-sig") as f:
-                text = f.read()
+        text = _text_of(ns.json_file, stdin)
     else:
         text = ns.args if ns.args is not None else "{}"
     value = json.loads(text)
@@ -426,12 +560,114 @@ def cmd_call(ns, out, stdin):
         out.say("failed: the arguments aren't a JSON object: %s" % e)
         return 2
     paths = config.load()
-    handle = launcher.attach(paths, ns.run, lease=True)
+    handle = launcher.attach(paths, ns.run, lease=False)
     try:
-        result = handle.client.call(ns.command, args, lease_id=handle.keeper.lease_id, timeout_ms=ns.timeout_ms)
+        send = handle.client.start if ns.no_wait else handle.client.call
+        how = {"timeout_ms": ns.timeout_ms, "request_id": client.new_request_id()}
+        try:
+            result = send(ns.command, args, **how)
+        except client.RunPilotError as e:
+            if not e.data.get("needsLease"):
+                raise
+            if ns.no_wait and e.data.get("endsWithLease"):
+                out.say("failed: %s goes on only while rp holds the lease, so it can't be left alone; leave out "
+                        "--no-wait, and look into the game with another rp meanwhile" % ns.command)
+                return 2
+            result = send(ns.command, args, lease_id=handle.take_lease(), **how)
     finally:
-        handle.keeper.stop()
-    out.raw(json.dumps(result, ensure_ascii=False))
+        handle.close()
+    if ns.no_wait:
+        out.bare(result)
+    else:
+        _print_answer(ns, out, result)
+    return 0
+
+
+def _print_answer(ns, out, value):
+    """One JSON value on the last line, cut down to --fields and --tail. A field it doesn't have is said before it."""
+    if ns.fields:
+        there = ", ".join(list(value)[:20]) if isinstance(value, dict) else ""
+        value, missing = pick(value, ns.fields)
+        if missing:
+            out.say("no field %s%s" % (", ".join(missing), "; there is %s" % there if there else ""))
+    out.json(value if ns.tail is None else ends(value, ns.tail))
+
+
+def _print_records(ns, out, read):
+    """Records one to a line, then the cursor to go on from. read(after, limit) gives (records, next, dropped), the
+    oldest first, so for the newest (--tail) every page up to the end is read."""
+    kept, bare, dropped, after = collections.deque(maxlen=ns.tail), 0, 0, ns.after
+    limit = 500 if ns.tail is None else PAGE
+    while True:
+        records, nxt, lost = read(after, limit)
+        dropped += lost
+        for record in records:
+            if ns.fields:
+                record, missing = pick(record, ns.fields)
+                if len(missing) == len(ns.fields):
+                    bare += 1
+                    continue
+            kept.append(record)
+        if ns.tail is None or len(records) < limit:
+            break
+        after = nxt
+    for record in kept:
+        out.json(record)
+    out.say("next %d%s%s" % (nxt, ", %d dropped" % dropped if dropped else "",
+                             ", %d without these fields" % bare if bare else ""))
+    return 0
+
+
+def cmd_job(ns, out, stdin):
+    paths = config.load()
+    handle = launcher.attach(paths, ns.run, lease=ns.cancel)
+    try:
+        if ns.cancel:
+            handle.client.cancel(ns.id, handle.keeper.lease_id)
+        deadline = time.monotonic() + (max(ns.wait, CANCEL_S) if ns.cancel else ns.wait)
+        while True:
+            left = max(0, deadline - time.monotonic())
+            env = handle.client.job(ns.id, wait_ms=int(left * 1000))
+            over = client.ended(env)
+            if over or left <= 0:
+                break
+        job = dict(env["job"], result=env["result"]) if over else env["job"]
+    except client.RunPilotError as e:
+        if not (ns.cancel and e.kind == "cancelled"):
+            raise
+        job, over = {"id": ns.id, "state": "cancelled"}, True
+    finally:
+        handle.close()
+    _print_answer(ns, out, job)
+    return 0 if over or not (ns.wait or ns.cancel) else 1
+
+
+def cmd_do(ns, out, stdin):
+    try:
+        plan = do.load(_text_of(ns.file, stdin))
+    except (OSError, UnicodeDecodeError) as e:
+        out.say("failed: the list can't be read: %s" % e)
+        return 2
+    except steps.StepError as e:
+        out.say("failed: %s" % e)
+        return 2
+
+    def told(n, step, seconds, answer):
+        asked = step["kind"] == "call"
+        if asked and ns.fields:
+            cut, missing = pick(answer, ns.fields)
+            answer = cut if len(missing) < len(ns.fields) else answer       # another call's fields, or a wrong name
+        out.say(do.line(n, step, seconds, answer, out.clean, None if asked else do.ANSWER_CHARS))
+    handle = launcher.attach(config.load(), ns.run)
+    started = time.monotonic()
+    try:
+        do.play(handle, plan, told, who="do")
+    except do.Stopped as e:
+        out.say("failed: %s" % e)
+        return 1
+    finally:
+        handle.close()
+    out.say("%d step%s played in %.1f s" % (len(plan), "" if len(plan) == 1 else "s", time.monotonic() - started))
     return 0
 
 
@@ -439,26 +675,20 @@ def cmd_events(ns, out, stdin):
     paths = config.load()
     handle = launcher.attach(paths, ns.run, lease=False)
     try:
-        events, nxt, dropped = handle.client.events(after=ns.after, wait_ms=ns.wait)
+        return _print_records(ns, out, lambda after, limit: handle.client.events(
+            after=after, wait_ms=ns.wait if after == ns.after else 0, limit=limit))
     finally:
         handle.close()
-    for e in events:
-        out.raw(json.dumps(e, ensure_ascii=False))
-    out.say("next %d%s" % (nxt, ", %d dropped" % dropped if dropped else ""))
-    return 0
 
 
 def cmd_logs(ns, out, stdin):
     paths = config.load()
     handle = launcher.attach(paths, ns.run, lease=False)
     try:
-        logs, nxt, dropped, summary = handle.client.logs(after=ns.after, min=ns.min, sig=ns.sig)
+        return _print_records(ns, out, lambda after, limit: handle.client.logs(
+            after=after, min=ns.min, sig=ns.sig, limit=limit)[:3])
     finally:
         handle.close()
-    for rec in logs:
-        out.raw(json.dumps(rec, ensure_ascii=False))
-    out.say("next %d%s" % (nxt, ", %d dropped" % dropped if dropped else ""))
-    return 0
 
 
 def cmd_selftest(ns, out, stdin):
@@ -549,13 +779,16 @@ def _word(job):
     if job.rs["comparable"] is False:
         return "FAIL"                        # as the report grades it
     got = [job.rs["verdicts"].get(name) for name in job.variants]
-    return next((word for word in ("FAIL", "INCONCLUSIVE", "SKIP") if word in got), "PASS")
+    return next((word for word in ("FAIL", "INCONCLUSIVE", "SKIP") if word in got),
+                "PASS" if all(word == "PASS" for word in got) else "INCONCLUSIVE")
 
 
 def _say_set(job, out):
     """One set's outcome; returns the exit code it asks for."""
     rs = job.rs
     out.say("result set %s" % rs["set_id"])
+    for name, r in checks.causes(rs):            # what broke at the start: everything below follows from it
+        out.say("%s: FAIL %s: %s" % (name, r["name"], "; ".join(r["evidence"][:2])))
     for v in rs["variants"]:
         phases = ", ".join("%s %s" % (name, p["status"]) for name, p in v["phases"].items())
         nth = (v.get("game") or {}).get("nth") or 1
@@ -582,7 +815,7 @@ def _say_set(job, out):
         rows = rs["rows"][name]
         out.say("%s: %s (%d of %d rows pass)" % (name, verdict, sum(r["status"] == "PASS" for r in rows), len(rows)))
         for r in rows:
-            if r["status"] in ("FAIL", "INCONCLUSIVE"):
+            if checks.stands_out(r) and not checks.is_cause(r):
                 out.say("  %s %s: %s" % (r["status"], r["name"], "; ".join(r["evidence"][:2])))
         looks = checks.looks(rows)
         if looks:
@@ -602,9 +835,12 @@ def _say_set(job, out):
         out.say("nothing was checked for %s, so this set is not a pass" % ", ".join(unchecked))
     bad = any(v["error"] for v in rs["variants"]) or rs["comparable"] is False or bool(unchecked)
     # With --phase the row that says so is INCONCLUSIVE; on its own it is what was asked for, not a problem.
-    wrong = [r for rows in rs["rows"].values() for r in rows
-             if r["status"] in ("FAIL", "INCONCLUSIVE") and r["name"] != checks.PARTIAL]
-    return 1 if bad or wrong else 0
+    wrong = [r for rows in rs["rows"].values() for r in rows if checks.stands_out(r) and r["name"] != checks.PARTIAL]
+    if bad or wrong or (_word(job) != "PASS" and not job.partial):
+        return 1
+    if checks.no_behaviour(rs) and not job.partial:
+        out.say(checks.NO_BEHAVIOUR)
+    return 0
 
 
 def cmd_report(ns, out, stdin):
@@ -670,6 +906,7 @@ def cmd_issues(ns, out, stdin):
     return 0
 
 
-COMMANDS = {"boots": cmd_boots, "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
-            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "events": cmd_events, "logs": cmd_logs,
+COMMANDS = {"boots": cmd_boots, "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile,
+            "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status, "watch": cmd_watch,
+            "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}

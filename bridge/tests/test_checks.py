@@ -663,6 +663,11 @@ class GradeTests(unittest.TestCase):
     def test_no_rows_is_not_a_pass(self):
         self.assertEqual(checks._verdict([]), "SKIP")
 
+    def test_only_words_that_mean_fine_make_a_pass(self):
+        for words, want in (("PASS", "PASS"), ("PASS LOOK", "PASS"), ("PASS DIM", "INCONCLUSIVE"), ("PASS SKIP", "INCONCLUSIVE"),
+                            ("SKIP SKIP", "SKIP"), ("DIM FAIL", "FAIL"), ("DIM", "INCONCLUSIVE")):
+            self.assertEqual(checks._verdict([{"status": w} for w in words.split()]), want, words)
+
     def test_log_evidence_keeps_the_whole_line(self):
         self.assertIn("the end", checks._log_line(L("y" * 400 + " the end")))
 
@@ -784,6 +789,213 @@ class GradeTests(unittest.TestCase):
         self.on["toggled_plugins"] = ["com.Some.Mod"]
         rs = checks.grade(self.sc, self.rs(self.off, self.on))
         self.assertIs(rs["comparable"], True)
+
+
+NULL = "NullReferenceException: Object reference not set to an instance of an object"
+# A plugin's own Start that threw, with the hook another mod put around the method it called.
+THREW = ("(wrapper dynamic-method) Some.Mod.Module.DMD<Some.Mod.Module::SetupAll_PluginStart>(System.Collections.Generic."
+         "IEnumerable`1<Some.Mod.Module>,bool) (at IL_0058)\n"
+         "Some.Mod.SomePlugin.Start () (at <08513dc8fc4f45a0982c5f851e90a3ed>:IL_0000)")
+# The game's own error at every start. A library's hook further down the stack makes it "owned by a plugin".
+VANILLA = ("RoR2.Glyphs.GetGlyphString (RoR2.UI.MPEventSystem eventSystem) (at <431094b8facb49b69c65516139090804>:IL_0292)\n"
+           "RoR2.InputBindingDisplayController.OnEnable () (at <431094b8facb49b69c65516139090804>:IL_003A)\n"
+           "UnityEngine.GameObject:SetActive(GameObject, Boolean)\n"
+           "RoR2.UI.MainMenu.MainMenuController:DMD<RoR2.UI.MainMenu.MainMenuController::Start>(MainMenuController)\n"
+           "MonoMod.Utils.DynamicMethodDefinition:Trampoline<RoR2.UI.MainMenu.MainMenuController::Start>?1509877246(MainMenuController)\n"
+           "Some.Library.VanillaFixes.FixExtraGameModesMenu:FixIt(Action`1, MainMenuController)")
+HELLO = {"plugins": [{"guid": "com.Some.Mod", "name": "Some Mod", "version": "1.1.38", "file": "plugins\\Me-SomeMod\\SomeMod.dll"},
+                     {"guid": "com.Other.Mod", "name": "Other", "version": "2.0.0", "file": "plugins\\You-Other\\Other.dll"}]}
+PATCH = {"from": "C:/Projects/x/bin/SomePatch.dll", "to": "patchers/Me-Some_Unofficial_Patch", "md5": "0" * 32}
+PLUGIN = {"from": "C:/Projects/y/bin/SomeMod.dll", "to": "plugins/Me-SomeMod", "md5": "1" * 32}
+
+
+def started(*logs, **kw):
+    """A variant whose game said these lines, all before its first run began at t=180, and one line at t=200."""
+    return V(**dict(dict(startup_logs=[L("Loading [Some Mod 1.1.38]", source="BepInEx", startup=True)], hello=HELLO,
+                         events=[E("run.start", t=180.0)], logs=list(logs) + [L("fine", t=200.0)]), **kw))
+
+
+def threw(stack=THREW, **kw):
+    return L(NULL, **dict(dict(t=72.7, level="error", plugin="com.Some.Mod", stack=stack), **kw))
+
+
+class StartupTests(unittest.TestCase):
+    """The two checks every scenario gets by itself: whether a mod broke while the game started, and whether a
+    side-loaded one says it didn't apply. Nothing a run shows after that means much."""
+
+    def test_a_mod_that_threw_while_starting_is_named(self):
+        row = ev("startup_threw", started(threw()))
+        self.assertEqual(row.status, "FAIL")
+        for want in ("Some Mod 1.1.38", "Some.Mod.SomePlugin.Start", NULL):
+            self.assertIn(want, row.evidence[0])
+        self.assertEqual(ev("startup_threw", started()).status, "PASS")
+
+    def test_one_error_over_and_over_is_one_line(self):
+        row = ev("startup_threw", started(*[dict(threw(), sig="aa", t=70.0 + i) for i in range(9)]))
+        self.assertEqual((len(row.evidence), row.data["count"]), (1, 9))
+
+    def test_a_mod_without_a_name_is_named_by_its_guid(self):
+        self.assertIn("com.Some.Mod", ev("startup_threw", started(threw(), hello=None)).evidence[0])
+
+    def test_an_error_of_the_part_before_runpilot_counts_too(self):
+        early = threw(startup=True, t=0)
+        self.assertEqual(ev("startup_threw", started(startup_logs=[early])).status, "FAIL")
+
+    def test_what_is_a_mods_own_start(self):
+        for frame, its in (
+                ("Some.Mod.SomePlugin.Awake () (at <08513dc8>:IL_0000)", True),
+                ("  at Some.Mod.SomePlugin.OnEnable () [0x00000] in <08513dc8fc4f45a0982c5f851e90a3ed>:0 ", True),
+                ("Some.Mod.SomePlugin:Start()", True),
+                ("SomePlugin.Start () (at <08513dc8>:IL_0000)", True),
+                ("(wrapper dynamic-method) Some.Mod.SomePlugin.DMD<Some.Mod.SomePlugin::Awake>(Some.Mod.SomePlugin) (at IL_0058)", True),
+                ("MonoMod.Utils.DynamicMethodDefinition:Trampoline<Some.Mod.SomePlugin::Start>?1509877246(SomePlugin)", True),
+                ("Some.Mod.SomePlugin+<Start>d__5.MoveNext () (at <08513dc8>:IL_0010)", True),
+                ("RoR2BepInExPack.VanillaFixes.Fix.Start () (at <08513dc8>:IL_0010)", True),
+                ("RoR2.InputBindingDisplayController.OnEnable () (at <431094b8>:IL_003A)", False),
+                ("RoR2.UI.MainMenu.MainMenuController:DMD<RoR2.UI.MainMenu.MainMenuController::Start>(MainMenuController)", False),
+                ("EntityStates.SpawnTeleporterState.Start () (at <431094b8>:IL_003A)", False),
+                ("UnityEngine.UI.Graphic.OnEnable () (at <431094b8>:IL_003A)", False),
+                ("TMPro.TextMeshProUGUI.OnEnable () (at <431094b8>:IL_003A)", False),
+                ("Rewired.InputManager_Base.Awake () (at <431094b8>:IL_003A)", False),
+                ("BepInEx.Bootstrap.Chainloader:Start()", False),
+                ("Some.Mod.Module.SetupAll_PluginStart () (at <08513dc8>:IL_0000)", False),
+                ("Some.Mod.Hooks.MainMenuController_Start (On.RoR2.UI.MainMenu.MainMenuController+orig_Start orig)", False),
+                ("Some.Mod.SomePlugin.StartRound ()", False),
+                ("Some.Mod.SomePlugin+<>c.<Awake>b__5_0 () (at <08513dc8>:IL_0010)", False),
+                ("the item called Some.Start (an old one) is gone", False)):
+            with self.subTest(frame=frame):
+                row = ev("startup_threw", started(threw("Some.Mod.Item.Make ()\n" + frame)))
+                self.assertEqual(row.status, "FAIL" if its else "PASS")
+
+    def test_other_errors_are_not_a_mods_broken_start(self):
+        for what, rec in (("the game's own", threw(VANILLA)), ("nobody's", threw(plugin=None)),
+                          ("a warning", threw(level="warning")), ("in the run", threw(t=180.5))):
+            with self.subTest(what):
+                self.assertEqual(ev("startup_threw", started(rec)).status, "PASS")
+
+    def test_a_later_run_in_the_same_game_has_the_same_broken_start(self):
+        """It holds the lines of the start, marked boot. An error between the runs is none of the start's."""
+        between = threw(t=390.0)
+        later = started(events=[E("run.start", t=400.0)], logs=[dict(threw(), boot=True), between, L("fine", t=410.0)])
+        row = ev("startup_threw", later)
+        self.assertEqual((row.status, row.data["count"]), ("FAIL", 1))
+
+    def test_a_game_that_never_began_a_run_is_all_start(self):
+        self.assertEqual(ev("startup_threw", started(threw(t=300.0), events=[])).status, "FAIL")
+
+    def test_a_start_nobody_read_is_no_data(self):     # rule 7
+        for kind, args in (("startup_threw", {}), ("mod_applied", {"sideload": [PATCH]})):
+            row = ev(kind, started(startup_logs=[]), **args)
+            self.assertEqual(row.status, "FAIL", kind)
+            self.assertIn("no data", row.evidence[0])
+        self.assertIn(NULL, ev("startup_threw", started(threw(), startup_logs=[])).evidence[0],
+                      "an error that was read is worth more than a part that wasn't")
+
+    def test_an_error_the_scenario_expects(self):
+        for name in ("com.some.mod", "Some Mod"):
+            row = ev("startup_threw", started(threw()), expected=[name])
+            self.assertEqual(row.status, "PASS", name)
+            self.assertIn("expected", row.evidence[0])
+            self.assertIn(NULL, row.evidence[0])
+        self.assertEqual(ev("startup_threw", started(threw()), expected=["Other"]).status, "FAIL")
+        both = started(threw(), threw(plugin="com.Other.Mod"))
+        row = ev("startup_threw", both, expected=["Some Mod"])
+        self.assertEqual((row.status, len(row.evidence)), ("FAIL", 1))
+        self.assertIn("Other 2.0.0", row.evidence[0])
+
+    def test_a_side_loaded_mod_that_says_it_did_not_apply(self):
+        skipped = "Item setup isolation: .SetupLate threw and was skipped; the next items still load"
+        for what, load, rec in (
+                ("by its file", PATCH, L(skipped, level="warning", source="SomePatch")),
+                ("by its folder", PATCH, L(skipped, level="warning", source="Some Unofficial Patch")),
+                ("a plugin's own log", PLUGIN, L("The axe: NOT APPLIED, the hook is missing", source="Some Mod")),
+                ("a plugin's error", PLUGIN, L("the axe: not applied", level="error", plugin="com.Some.Mod", stack="A.B ()")),
+                ("during the run", PLUGIN, L("the axe: not applied", t=190.0, source="Some Mod"))):
+            with self.subTest(what):
+                row = ev("mod_applied", started(rec), sideload=[load])
+                self.assertEqual(row.status, "FAIL")
+                self.assertIn(rec["text"], row.evidence[0])
+        row = ev("mod_applied", started(L("Two things:", source="SomePatch", stack="one: applied\ntwo: not applied")),
+                 sideload=[PATCH])
+        self.assertIn("two: not applied", row.evidence[0])
+
+    def test_a_side_loaded_mod_that_applied(self):
+        quiet = [L("the axe: applied", source="SomePatch"), L("Something else: not applied", source="Other"),
+                 L("a thing was skipped", source="BepInEx"), L("a picture was skipped", source="axe"), L("not applied", source="")]
+        for load in (PATCH, PLUGIN, dict(PLUGIN, **{"from": "C:/Projects/y/axe.png"})):
+            self.assertEqual(ev("mod_applied", started(*quiet), sideload=[load]).status, "PASS")
+        row = ev("mod_applied", started(L("the old axe was skipped", source="SomePatch")), sideload=[PATCH],
+                 **{"except": ["the old axe"]})
+        self.assertEqual(row.status, "PASS", "a line the scenario knows about")
+
+    def test_a_later_run_still_hears_what_the_patch_said_at_the_start(self):
+        said = L("the axe: not applied", source="SomePatch")
+        self.assertEqual(ev("mod_applied", started(dict(said, boot=True)), sideload=[PATCH]).status, "FAIL")
+
+
+class LeadTests(unittest.TestCase):
+    """Where those rows stand: first when they fail, and nowhere when there is nothing to say."""
+
+    def load(self, text):
+        folder = Path(tempfile.mkdtemp(prefix="rp-checks-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        (folder / "demo.yaml").write_text(text, encoding="utf-8")
+        return scenario.Scenario.load(folder / "demo.yaml")
+
+    def rows(self, *variants, text=SCENARIO):
+        rs = {"set_id": "s", "scenario": "demo", "variants": list(variants), "rows": {}, "comparable": None, "diffs": [],
+              "held": None}
+        return checks.grade(self.load(text), rs)["rows"]
+
+    SIDELOAD = SCENARIO.replace("source: Default}", "source: Default, sideload: [{from: x/SomePatch.dll, to: patchers/P, "
+                                                    "md5: '%s'}]}" % ("0" * 32))
+
+    def test_a_clean_start_adds_no_row(self):
+        for text in (SCENARIO, self.SIDELOAD):
+            self.assertEqual([r["kind"] for r in self.rows(started(variant="patch-off"), text=text)["patch-off"]],
+                             ["saves_unchanged", "log"])
+
+    def test_a_broken_start_comes_first(self):
+        for what, kw in (("in a whole run", {}), ("before the error it led to", {"error": "phase main step 1: no body"})):
+            with self.subTest(what):
+                rows = self.rows(started(threw(), variant="patch-on", **kw))["patch-on"]
+                self.assertEqual((rows[0]["kind"], rows[0]["status"]), ("startup_threw", "FAIL"))
+                self.assertGreater(len(rows), 3)
+        said = L("the axe: not applied", source="SomePatch")
+        rows = self.rows(started(said, variant="patch-on"), text=self.SIDELOAD)["patch-on"]
+        self.assertEqual((rows[0]["kind"], rows[0]["status"]), ("mod_applied", "FAIL"))
+
+    def test_a_run_that_never_began_still_says_why(self):
+        """run.start failed, or the launch did: the manifest is missing either way."""
+        vr = started(threw(), variant="patch-on", manifest=None, events=[], error="run.start failed: internal (500)")
+        self.assertEqual([r["name"] for r in self.rows(vr)["patch-on"]][1:], ["the variant ran"])
+        self.assertEqual(self.rows(vr)["patch-on"][0]["kind"], "startup_threw")
+        vr = V("patch-on", manifest=None, error="the launch failed: Steam isn't running")
+        self.assertEqual([r["name"] for r in self.rows(vr)["patch-on"]], ["the variant ran"], "there was no start to read")
+
+    def test_a_scenario_that_asks_for_them_gets_one_row_each(self):
+        text = self.SIDELOAD.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n    - startup_threw: {}\n"
+                                                                    "    - mod_applied: {except: [the old axe]}\n")
+        rows = self.rows(started(variant="patch-off"), text=text)["patch-off"]
+        self.assertEqual([r["kind"] for r in rows], ["saves_unchanged", "startup_threw", "mod_applied", "log"])
+        vr = started(L("the axe: not applied", source="SomePatch"), L("the old axe was skipped", source="SomePatch"),
+                     variant="patch-off")
+        rows = self.rows(vr, text=text)["patch-off"]
+        self.assertEqual([r["kind"] for r in rows], ["mod_applied", "saves_unchanged", "startup_threw", "log"])
+        self.assertEqual(len(rows[0]["evidence"]), 1, rows[0])
+
+    def test_an_expected_error_is_a_row_that_passes(self):
+        """A scenario that shows a broken version says so; the reader still sees that it broke."""
+        text = SCENARIO.replace("run: {", "expect_startup_errors: com.Some.Mod\nrun: {")
+        rows = self.rows(started(threw(), variant="patch-off"), text=text)["patch-off"]
+        self.assertEqual([(r["kind"], r["status"]) for r in rows if r["kind"] == "startup_threw"], [("startup_threw", "PASS")])
+        rows = self.rows(started(variant="patch-off"), text=text)["patch-off"]
+        self.assertEqual([r for r in rows if r["kind"] == "startup_threw"], [], "a fixed version doesn't have to throw")
+
+    def test_the_other_variant_shows_that_it_started_well(self):
+        rows = self.rows(started(threw(), variant="patch-off"), started(variant="patch-on"))
+        self.assertEqual([[r["status"] for r in rows[v] if r["kind"] == "startup_threw"] for v in ("patch-off", "patch-on")],
+                         [["FAIL"], ["PASS"]], "next to the one that didn't: an empty cell would say it wasn't checked")
 
 
 if __name__ == "__main__":

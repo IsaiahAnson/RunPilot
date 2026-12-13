@@ -3,12 +3,15 @@
 import json
 import re
 import select
+import shutil
 import socket
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -126,6 +129,129 @@ class CallTests(ClientTestCase):
             held.bind(("127.0.0.1", 0))
             e = self.raises(client.Client(held.getsockname()[1], TOKEN).hello, "unavailable", None)
         self.assertTrue(e.retryable)
+
+
+class StartTests(ClientTestCase):
+    def test_start_gives_the_jobs_id_whether_it_is_over_or_not(self):
+        self.fake.on_call["state.wait"] = lambda args: ("job", ["running", "done"], {"met": True})
+        self.assertEqual(self.c.start("state.wait", {"for_s": 1}), "j1")
+        self.fake.on_call["state.get"] = lambda args: {}
+        self.assertEqual(self.c.start("state.get"), "j2")
+        self.assertEqual([c["body"]["waitMs"] for c in self.fake.calls if c["path"] == "/v1/call"], [0, 0])
+
+
+class CallLogTests(ClientTestCase):
+    """calls.jsonl: what was asked of the game, by whom, and how it went."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = Path(tempfile.mkdtemp(prefix="rp-calls-"))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.path = self.folder / "calls.jsonl"
+        self.c = client.Client(self.fake.port, TOKEN, log=client.CallLog(self.path))
+        self.fake.on_call["state.get"] = lambda args: {"player": {}}
+
+    def lines(self):
+        if not self.path.exists():
+            return []
+        return [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
+
+    def short(self):
+        """Every line without what differs each time."""
+        return [{k: v for k, v in line.items() if k not in ("wall", "ms", "by")} for line in self.lines()]
+
+    def test_each_call_is_one_line(self):
+        self.fake.on_call["config.set"] = self.refuse
+        self.c.call("state.get", {"sections": ["player"], "detail": "brief"})
+        self.c.who = "demo/mod-on/throw/3"
+        with self.assertRaises(client.RunPilotError):
+            self.c.call("config.set", {"plugin": "com.Some.Mod", "key": "Secret Key", "value": "hunter2"}, lease_id=self.lease())
+        one, two = self.lines()
+        self.assertEqual((one["command"], one["args"], one["ok"], one["by"]), ("state.get", ["sections", "detail"], True, "rp"))
+        self.assertEqual((two["command"], two["args"], two["error"], two["by"]),
+                         ("config.set", ["plugin", "key", "value"], "precondition_failed", "demo/mod-on/throw/3"))
+        self.assertNotIn("ok", two)
+        for line in (one, two):
+            self.assertLess(abs(datetime.now().astimezone() - datetime.fromisoformat(line["wall"])).total_seconds(), 30)
+            self.assertIsInstance(line["ms"], int)
+        text = self.path.read_text(encoding="utf-8")
+        for kept_out in (TOKEN, "hunter2", "Secret", "com.Some.Mod", "brief", "no title"):
+            self.assertNotIn(kept_out, text)
+
+    def refuse(self, args):
+        raise fake_game.GameError("precondition_failed", 412, "no title screen", True)
+
+    def test_what_is_not_spelled_like_a_name_is_not_written(self):
+        """A person can type anything as a command, a path or a token too."""
+        for command, args in (("C:/Users/Fakeuser/x", {"Fake User": 1, "ok_1": 2}), (TOKEN, {TOKEN: 1}), ("", {}),
+                              ("state.get; rm", {"a.b": 1})):
+            with self.assertRaises(client.RunPilotError):
+                self.c.call(command, args)
+        self.assertEqual([(line["command"], line["args"]) for line in self.lines()],
+                         [("?", ["?", "ok_1"]), ("?", ["?"]), ("?", []), ("?", ["?"])])
+
+    def test_a_job_is_one_line_once_it_is_over(self):
+        self.fake.on_call["state.sample"] = lambda args: ("job", ["running", "running", "done"], {"points": 3})
+        self.fake.job_poll_ms = 60
+        self.c.call("state.sample", {"forS": 1})
+        self.assertEqual(self.short(), [{"command": "state.sample", "args": ["forS"], "ok": True}])
+        self.assertGreaterEqual(self.lines()[0]["ms"], 100)
+        self.c.call("state.sample", {}, follow=False)
+        self.c.job("j2")
+        self.assertEqual(len(self.lines()), 1, "it still runs")
+        self.c.job("j2")
+        self.c.job("j2")
+        self.c.job("j2")
+        self.assertEqual(self.short()[1:], [{"command": "state.sample", "args": [], "ok": True}])
+        self.assertGreaterEqual(self.lines()[1]["ms"], 100)
+        self.fake.on_call["state.sample"] = lambda args: ("job", ["timeout"], None)
+        self.c.call("state.sample", {}, follow=False)
+        self.raises(lambda: self.c.job("j9"), "not_found", 404)
+        self.raises(lambda: self.c.job("j3"), "timeout", 504)
+        self.assertEqual(self.short()[2:], [{"command": "state.sample", "args": [], "error": "timeout"}])
+
+    def test_a_job_nobody_waited_for_says_which_one(self):
+        self.fake.on_call["state.sample"] = lambda args: ("job", ["running"], None)
+        self.c.call("state.sample", {}, follow=False)
+        self.raises(lambda: self.c.call("state.sample", {}, wait_ms=50, overall_s=0.1), "timeout", None)
+        self.assertEqual(self.short(), [{"command": "state.sample", "args": [], "error": "timeout"}])
+        self.c = None                                     # whoever could have asked for the job is gone
+        self.assertEqual(self.short()[1:], [{"command": "state.sample", "args": [], "job": "j1"}])
+
+    def test_a_call_sent_again_is_one_line(self):
+        self.fake.empty_200 = 2
+        for _ in range(2):
+            self.raises(lambda: self.c.call("state.get", {}, request_id="r1"), "unavailable", 200)
+        self.assertEqual(self.lines(), [], "it may be sent again")
+        self.c.call("state.get", {}, request_id="r1")
+        self.assertEqual(self.short(), [{"command": "state.get", "args": [], "tries": 3, "ok": True}])
+        self.fake.empty_200 = 2
+        self.raises(lambda: self.c.call("state.get", {}), "unavailable", 200)
+        self.raises(lambda: self.c.call("state.get", {}, request_id="r2"), "unavailable", 200)
+        self.assertEqual(self.short()[1:], [{"command": "state.get", "args": [], "error": "unavailable"}])
+        self.c = None                                     # it never was
+        self.assertEqual(self.short()[2:], [{"command": "state.get", "args": [], "error": "unavailable"}])
+
+    def test_a_call_sent_again_with_the_lease_is_one_line(self):
+        self.fake.on_call["money.set"] = lambda args: {}
+        with self.assertRaises(client.RunPilotError) as cm:
+            self.c.call("money.set", {"amount": 5}, request_id="r1")
+        self.assertIs(cm.exception.data["needsLease"], True)
+        lease = self.c.lease("acquire")["lease"]["id"]
+        self.c.call("money.set", {"amount": 5}, request_id="r1", lease_id=lease)
+        self.assertEqual(self.short(), [{"command": "money.set", "args": ["amount"], "ok": True, "tries": 2}])
+
+    def test_a_call_that_was_interrupted_is_logged_too(self):
+        with mock.patch.object(self.c, "_post", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.c.call("state.get", {}, request_id="r1")
+        self.assertEqual(self.short(), [{"command": "state.get", "args": [], "error": "KeyboardInterrupt"}])
+
+    def test_a_log_that_cannot_be_written_fails_no_call(self):
+        self.path.mkdir()
+        self.assertEqual(self.c.call("state.get"), {"player": {}})
+        shutil.rmtree(self.folder)
+        self.assertEqual(self.c.call("state.get"), {"player": {}})
+        self.assertFalse(self.folder.exists())
 
 
 class StreamTests(ClientTestCase):
