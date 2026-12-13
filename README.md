@@ -54,6 +54,8 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 1. `rp doctor <profile>`: every pre-flight check, launching nothing. Carry on when it ends `ready to launch`.
 2. `rp profile create <name> --kind minimal --source Default --packages <Package-Folder> --sideload "<dll>|<folder under BepInEx>|<md5>"`: a lab profile with one mod set.
 3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. `run` takes several files, `--times <n>` to repeat them, and `--variant` and `--phase` to play part of one (below). Before the first launch it makes the lab ready for the file (below).
+
+   `check` needs no game. It refuses a word that the game or a check doesn't know (a command, an argument, an event or its field, an `op`, a button) and names the nearest right one. It also refuses a name that nothing in the file makes: an `after:` without its `mark`, a spawn group no earlier step spawns, a watched event without its `watch`. It can't know the names of items, bodies, scenes and skills, or whether a wait will be met; only the game does.
 4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
 5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp do <steps.yaml>`, `rp job <id>`, `rp events`, `rp logs`, `rp status`, `rp stop`. `rp call combat.read` shows who hit whom, with what and for how much since the last mark.
 

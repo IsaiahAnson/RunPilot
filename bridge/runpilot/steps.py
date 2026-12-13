@@ -8,7 +8,8 @@ import math
 import re
 import time
 
-from . import client
+from . import client, lint
+from .catalog import near
 
 STEP_KINDS = ("teleport", "spawn", "look", "tap", "hold", "move", "act", "wait", "wait_for", "assert_near", "mark",
               "respawn", "sample", "capture", "console", "give", "god", "call", "autopilot")
@@ -91,14 +92,16 @@ def parse(raw, where):
         raise StepError("%s: a step is a mapping like {tap: special}, not %r" % (where, raw))
     kinds = [k for k in raw if k != "id"]
     if len(kinds) != 1 or kinds[0] not in STEP_KINDS:
-        raise StepError("%s: unknown step %s; a step is one of %s" % (
-            where, ", ".join(repr(k) for k in kinds) or "(none)", ", ".join(STEP_KINDS)))
+        raise StepError("%s: unknown step %s%s; a step is one of %s" % (
+            where, ", ".join(repr(k) for k in kinds) or "(none)",
+            near(kinds[0], STEP_KINDS) if len(kinds) == 1 else "", ", ".join(STEP_KINDS)))
     kind, arg = kinds[0], raw[kinds[0]]
     step_id = raw.get("id", kind)
     try:
         _need(isinstance(step_id, str) and step_id, "id must be text")
         _check(kind, arg)
-    except StepError as e:
+        lint.step(kind, arg)
+    except (StepError, lint.Wrong) as e:
         raise StepError("%s (%s): %s" % (where, kind, e)) from None
     return {"kind": kind, "arg": arg, "id": step_id}
 

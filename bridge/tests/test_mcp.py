@@ -570,7 +570,7 @@ class ScenarioRunTests(McpTestCase):
         self.attach_error = "no live run"
         self.file = self.tmp / "demo.yaml"
         self.file.write_text("name: demo\nprofile: {name: demo, kind: minimal, source: Default, packages: [A-B]}\n"
-                             "variants: {mod-off: {toggle: {a: off}}, mod-on: {toggle: {a: on}}}\nrun: {seed: 1}\n"
+                             "variants: {mod-off: {toggle: {a: off}}, mod-on: {toggle: {a: on}}}\nrun: {survivor: CommandoBody, seed: 1, stage: golemplains}\n"
                              "phases:\n  grab:\n    - tap: jump\n  throw:\n    - tap: jump\n", encoding="utf-8")
         self.argv, self.go, self.said = None, threading.Event(), threading.Event()
         self.more, self.code = "", 0
@@ -741,7 +741,7 @@ class CliBackedTests(McpTestCase):
 
     def test_check_names_a_reference_picture_that_isnt_there(self):
         f = self.tmp / "s.yaml"
-        f.write_text("name: s\nprofile: {name: s, kind: minimal, source: Default}\nrun: {}\nsteps:\n"
+        f.write_text("name: s\nprofile: {name: s, kind: minimal, source: Default}\nrun: {survivor: CommandoBody, seed: 1, stage: golemplains}\nsteps:\n"
                      "  - capture: {name: after}\nchecks:\n  all:\n"
                      "    - screen: {frame: after, matches: view.jpg, max_changed: 0.1}\n", encoding="utf-8")
         is_error, text, _ = self.call("check", {"file": str(f)})

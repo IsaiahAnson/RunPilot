@@ -364,7 +364,7 @@ class FreshGameTests(RoundsTestCase):
 class SettingTests(RoundsTestCase):
     """BepInEx writes a changed setting to the lab's profile at once, so it has to be back before the next launch."""
     SETS = SHORT.replace("  - tap: special\n", "  - call: {command: config.set, args: {guid: com.some.mod, section: A, "
-                         "key: leash, value: 99}}\n  - tap: special\n", 1)
+                         "key: leash, value: '99'}}\n  - tap: special\n", 1)
 
     def setUp(self):
         super().setUp()
@@ -779,7 +779,7 @@ class RecordTests(RoundsTestCase):
         def act(n, game, args):
             if n == 1:
                 game.push_log({"text": "the axe broke", "level": "error"})
-            game.push_event("demo.tap", {"run": n})
+            game.push_event("chat", {"run": n})
         self.each_run("act", act)
         real = self.setup_game
 
@@ -796,7 +796,7 @@ class RecordTests(RoundsTestCase):
         first, second = [rs["variants"][0] for rs in self.play(self.job(), self.job())]
         self.assertEqual([l["text"] for l in first["logs"]], ["the axe broke"])
         self.assertEqual(second["logs"], [])
-        self.assertEqual([[e["data"]["run"] for e in v["events"] if e["kind"] == "demo.tap"] for v in (first, second)],
+        self.assertEqual([[e["data"]["run"] for e in v["events"] if e["kind"] == "chat"] for v in (first, second)],
                          [[1], [2]])
         self.assertEqual([l["text"] for l in second["startup_logs"]], ["boot line"], "they share the boot")
         self.assertEqual([l["text"] for l in first["after"]["logs"]], ["the run broke"])
@@ -918,7 +918,7 @@ class RecordTests(RoundsTestCase):
     def test_a_death_loses_no_record_and_repeats_none(self):
         def act(n, game, args):
             (self.handles[0].run_dir / "logs.jsonl").write_text('{"seq": 99, "text": "cut o\n[]\n', encoding="utf-8")
-            game.push_event("demo.tap", {})
+            game.push_event("chat", {})
             game.push_log({"text": "the last words", "level": "error"})
             self.dies(game)
         self.each_run("act", act)
@@ -926,7 +926,7 @@ class RecordTests(RoundsTestCase):
         self.assertIn("the game ended", v["error"])
         self.assertEqual([r["text"] for r in v["startup_logs"]], ["Loading [Some Mod 1.0.0]"])
         self.assertEqual([r["text"] for r in v["logs"]], ["the last words"])
-        self.assertEqual([e["kind"] for e in v["events"]], ["demo.tap"])
+        self.assertEqual([e["kind"] for e in v["events"]], ["chat"])
 
     def test_a_death_on_the_way_back(self):
         def end(n, game, args):
@@ -969,11 +969,11 @@ class RecordTests(RoundsTestCase):
     def test_a_wait_does_not_see_the_run_before(self):
         def act(n, game, args):
             if n == 1:
-                game.push_event("demo.tap", {})
+                game.push_event("chat", {})
         self.each_run("act", act)
-        text = BASE + "steps:\n  - wait_for: {event: demo.tap, timeout_s: 0.3}\n"
+        text = BASE + "steps:\n  - wait_for: {event: chat, timeout_s: 0.3}\n"
         rs = self.play(self.job(), self.job(text))[1]
-        self.assertIn("no demo.tap event", rs["variants"][0]["error"] or "")
+        self.assertIn("no chat event", rs["variants"][0]["error"] or "")
 
     def test_a_failed_run_keeps_the_lines_of_the_step_that_failed(self):
         """They say why it failed."""

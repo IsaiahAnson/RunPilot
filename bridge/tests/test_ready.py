@@ -34,7 +34,7 @@ profile:
 variants:
   patch-off: {toggle: {patchers/Mentalize-Patch: off}}
   patch-on:  {toggle: {patchers/Mentalize-Patch: on}}
-run: {survivor: CommandoBody, seed: 4242}
+run: {survivor: CommandoBody, seed: 4242, stage: golemplains}
 steps:
   - tap: jump
 checks:
