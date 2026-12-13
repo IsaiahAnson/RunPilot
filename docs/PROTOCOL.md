@@ -279,7 +279,7 @@ v0.1 kinds:
   "applied": [ { "what": "seed", "want": 4242, "got": 4242, "ok": true } ]
 }
 ```
-Every `applied` row has to be `ok`, or `run.start` fails with `precondition_failed` and the rows. `ready` is true when the player's body had spawned in and the frames were steady before the answer; otherwise `notReady` says what was missing after 20 s. Neither counts when two manifests are compared.
+Every `applied` row has to be `ok`, or `run.start` fails with `precondition_failed` and the rows. `ready` is true when the player's body had spawned in and the frames were steady before the answer; otherwise `notReady` says what was missing after 20 s. Neither counts when two manifests are compared. The manifest is how the run started, and nothing is added later: `director.set` needs the run, so `director.charge` always reads `full` here. What a round was played with is in `state.get`, in `autopilot.begin` and `teleporter.filled`, and in the round's row of the issue watch.
 
 ## 8. State snapshot
 
