@@ -61,7 +61,16 @@ _STEAM_LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\].*Remove 632360 
 
 
 class LaunchError(Exception):
-    pass
+    """stop is the stop record of the game that the failed launch ended, if it came that far."""
+
+    def __init__(self, text="", stop=None):
+        super().__init__(text)
+        self.stop = stop
+
+
+class _EndedStale(str):
+    """The problem a stale game was: it is ended, and stop is its stop record."""
+    stop = None
 
 
 def _clock():
@@ -328,8 +337,9 @@ def _running(paths, lock, end_stale):
                 other = True
             elif isinstance(verdict, tuple):
                 _ended, run_id, stop = verdict
-                problems.append("run %s's game was stale and was ended; %s Launch again once you've read it"
-                                % (run_id, failure_text("its run is collected", stop, run_id).rstrip(".") + "."))
+                problems.append(_EndedStale("run %s's game was stale and was ended; %s Launch again once you've read it"
+                                            % (run_id, failure_text("its run is collected", stop, run_id).rstrip(".") + ".")))
+                problems[-1].stop = stop
             elif verdict is not None:
                 problems.append("run %s is live" % verdict)
         elif name == GUI_EXE:
@@ -485,7 +495,7 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
 def _start(paths, profile, label, reason, scenario, selftest, orphan_minutes, before_start, expect, runpilot):
     problems = preflight(paths, profile, l1=bool(scenario.get("l1")))
     if problems:
-        raise LaunchError("; ".join(problems))
+        raise LaunchError("; ".join(problems), next((p.stop for p in problems if isinstance(p, _EndedStale)), None))
     run_dir = lab.new_run(paths, profile, label)
     run_id = run_dir.name
     lock = lab.Lock(paths, run_id)
@@ -554,7 +564,8 @@ def _watch_in_process(paths, run_dir, lock, reason):
     while not flow.done:
         flow.step()
         _clock().sleep(TICK_S)
-    raise LaunchError(failure_text(reason, _read(Path(run_dir) / "stop.json"), Path(run_dir).name))
+    stop = _read(Path(run_dir) / "stop.json")
+    raise LaunchError(failure_text(reason, stop, Path(run_dir).name), stop)
 
 
 # After a failed run Steam can still write to the cloud copy, so the watcher checks the saves again once Steam
@@ -708,7 +719,7 @@ def _fail_started(paths, s, error):
     text = failure_text(stop.get("failure") or reason, stop, s.run_id)
     if _watcher_alive(paths, s.run_id) and not isinstance(stop.get("diffAfterSettle"), dict):
         text += "\n" + SETTLE_PENDING
-    raise LaunchError(text)
+    raise LaunchError(text, stop)
 
 
 # ---- attach ----------------------------------------------------------------------------------------------

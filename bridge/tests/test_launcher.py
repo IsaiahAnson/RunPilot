@@ -185,6 +185,7 @@ class LaunchTests(HostTestCase):
         self.assertEqual(self.fake.terminated, [self.game_pid()])
         self.assertIsNone(lab.lock_info(self.P))          # held through the quiet period in-process, then released
         self.assertGreaterEqual(self.verify.call_count, 2)
+        self.assertIn("diffAfterSettle", cm.exception.stop, "whoever launches next reads the save checks there")
 
 
     def test_a_watcher_that_dies_before_the_attach_ends_the_run(self):
@@ -241,6 +242,7 @@ class LaunchTests(HostTestCase):
         self.assertEqual(self.fake.terminated, [self.game_pid()])
         stop = jsonio.read(self.run_dirs()[-1] / "stop.json")
         self.assertIn("the game start took longer than", stop["failure"])
+        self.assertEqual(cm.exception.stop, stop)
         self.assertIsNone(lab.lock_info(self.P))
 
 
@@ -473,6 +475,14 @@ class PreflightTests(HostTestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("run %s's game was stale and was ended" % run_dir.name, problems[0])
         self.assertEqual(launcher.preflight(self.P, "smoke"), [], "the next preflight is clear")
+
+    def test_a_launch_that_ended_a_stale_game_hands_on_its_stop_record(self):
+        run_dir, _ = self.earlier_run()
+        self.api.stop()
+        with self.assertRaises(launcher.LaunchError) as cm:
+            launcher.launch(self.P, "smoke")
+        self.assertIn("Launch again once you've read it", str(cm.exception))
+        self.assertEqual(cm.exception.stop, jsonio.read(run_dir / "stop.json"))
 
     def test_doctor_never_ends_a_stale_game(self):
         run_dir, game = self.earlier_run()

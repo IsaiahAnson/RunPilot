@@ -3,7 +3,8 @@
 A launch takes the better part of a minute and the next run in the same game a few seconds, so runs that need the same
 profile, files and level share a game, through run.end. Whatever leaves doubt gets a fresh launch: an
 error, a death, an unlock, a setting that won't go back. Nothing is played after a save check that isn't clean. Each
-set is graded and written after every run, and again when its game has stopped and the save check is in."""
+set is graded and written after every run, and again when its game has stopped and the save check is in. A game that
+crashed gets a second save check minutes later, and that one counts for every run it played."""
 
 import json
 import math
@@ -11,7 +12,7 @@ import time
 from datetime import datetime
 
 from . import (baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, ready, scenario,
-               sight, steps)
+               sight, steps, watch)
 
 RUNS_PER_GAME = 4             # more than this in one game hasn't been tried
 FREE_MB = 3000                # below this a game that has grown isn't kept for another run: the PC needs that memory back
@@ -20,6 +21,7 @@ FAILED_LAUNCHES = 2           # after this many in a row for the same game, the 
 RUN_END_S = 120               # run.end itself gives the title 60 s
 SETTLE_WAIT_S = launcher.QUIET_S + 120       # a crashed run's last save check comes about QUIET_S after it
 SETTLE_POLL_S = 2
+TO_COME = "the last one, after Steam settles, hasn't come yet"
 LAUNCH_ERRORS = (launcher.LaunchError, profiles.ProfileError, lab.LabError, baseline.BaselineError,
                  client.RunPilotError, procs.ProcError, config.ConfigError, config.UnsafePathError)
 
@@ -59,6 +61,7 @@ class _Run:
 
     def __init__(self, job, variant, attempt=1):
         self.job, self.variant, self.attempt, self.v = job, variant, attempt, None
+        self.done = False                 # it was played to its end, or to its error
         sc = job.sc
         self.kind = json.dumps([sc.profile, sc.run.get("level") == "L1", sorted(scenario.toggles(sc, variant).items())],
                                sort_keys=True)
@@ -95,22 +98,25 @@ class _Player:
         self.todo = [_Run(job, name) for job in self.jobs for name in job.variants]
         self.over = None                  # why nothing more is played
         self.failed = {}                  # a run's kind -> its launches that failed in a row
-        self.unsettled = None             # the run before: its last save check may still be to come
-        self.crashed = False              # and whether that check has to come
+        self.unsettled = None             # (run id, owed) of a run that may still have the lab, as _settle takes it
 
     def play(self):
-        while self.todo and self.over is None:
-            self._game()
-        for job in self.jobs:
-            if job.rs is not None and any(r.job is job for r in self.todo):
-                job.rs["ended_early"] = self.over
-                self._write(job)
+        try:
+            while self.todo and self.over is None:
+                self._game()
+        finally:
+            for job in self.jobs:
+                if job.rs is not None and any(r.job is job for r in self.todo):
+                    job.rs["ended_early"] = self.over
+                    self._write(job)
         return [job.rs for job in self.jobs if job.rs is not None], self.over
 
     # --- one game ---
 
     def _game(self):
-        self._settle()
+        unsettled, self.unsettled = self.unsettled, None
+        if unsettled is not None:
+            self._settle(*unsettled)
         if self.over is not None:
             return
         first = self.todo[0]
@@ -120,13 +126,13 @@ class _Player:
         allowed, others = sorted({c for r in sharing for c in r.job.sc.console_allow}), len(sharing) - 1
         self.say("starting a game for %s%s" % (first, " and up to %d more runs" % min(others, RUNS_PER_GAME - 1)
                                                if others else ""))
-        started = time.monotonic()
+        started, before = time.monotonic(), lab.lock_info(self.paths)
         try:
             toggles = scenario._ensure_profile(self.paths, first.job.sc, first.variant)
             toggled = scenario._toggled_plugins(self.paths, first.job.sc.profile["name"], toggles)
             handle = scenario._launch_when_free(self.paths, first.job.sc, first.variant, allowed)
         except LAUNCH_ERRORS as e:
-            self._no_game(first, e)
+            self._no_game(first, e, before)
             return
         self.failed.pop(first.kind, None)
         game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started)
@@ -134,10 +140,24 @@ class _Player:
         self.say("at the title after %d s" % game.launch_s)
         try:
             self._runs(game, first)
-        except BaseException:              # a bug here, or Ctrl+C: the game still has to go, and its saves be checked
-            launcher.stop(self.paths, handle, say=self.say)
+        except BaseException as e:         # a bug here, or Ctrl+C: the game still has to go, and its saves be checked
+            self._cut_short(game, e)
             raise
         self._stop(game)
+
+    def _cut_short(self, game, e):
+        """Stops a game whose play broke off. What its stop finds goes into the sets and is said, as at any other stop."""
+        game.played = [run for run in game.played if run.v is not None]
+        if not game.played:
+            launcher.stop(self.paths, game.handle, say=self.say)
+            return
+        last = game.played[-1]
+        if not last.done and not last.v["error"]:
+            last.v["error"] = "the play was interrupted (%s)" % type(e).__name__
+        self._stop(game, wait=False)
+        if self.over is not None:
+            self.say(self.over)
+        self.over = self.over or "the play was interrupted"
 
     def _ready(self, job):
         """Makes the lab ready for a job, once and before its first game: all its variants test one build."""
@@ -158,7 +178,9 @@ class _Player:
         while True:
             self.todo.remove(run)
             game.played.append(run)
+            game.starts.append(now().timestamp())
             self._run(game, run)
+            run.done = True
             self._write(run.job)
             if run.attempt == 1 and run.v["error"] is None and _inconclusive(run.v):
                 self.todo.insert(0, _Run(run.job, run.variant, 2))        # once more, from a fresh launch
@@ -232,7 +254,6 @@ class _Player:
             v["times"]["launch"] = round(game.launch_s, 2)
         else:
             self.say("run %d in this game: %s" % (nth, run))
-        game.starts.append(now().timestamp())
         # The game allows every command a run in it needs. One that isn't this scenario's own would fail it when it
         # plays alone, so it fails here too.
         borrowed = set(game.allowed) - set(run.job.sc.console_allow)
@@ -289,7 +310,9 @@ class _Player:
 
     # --- the end of a game ---
 
-    def _stop(self, game):
+    def _stop(self, game, wait=True):
+        """Ends the game and gives each run it played the stop's answers. After a crash the save check that counts is
+        the one after Steam settles; until it is in, or when it isn't waited for, no run's saves pass."""
         handle, last, started = game.handle, game.played[-1], time.monotonic()
         died = game.died or handle.proc.wait(0)
         if died:
@@ -299,6 +322,22 @@ class _Player:
         else:
             result = launcher.stop(self.paths, handle, say=self.say)
         last.v["times"]["stop"] = round(time.monotonic() - started, 2)
+        ended = result.get("exit")
+        reason = ended.get("reason") if isinstance(ended, dict) else ended
+        if reason == "lobby":
+            last.v["error"] = last.v["error"] or "a lobby appeared, so the game ended itself"
+        owed = False                       # whether the watcher still has to check the saves once more
+        if result.get("held"):
+            self.over = "run %s is held for your decision" % handle.run_id
+        elif result.get("closing"):
+            self.over = "run %s's game is still closing, so its save check is still to come" % handle.run_id
+        elif not launcher.unchanged(result.get("diff")):
+            self.over = "the save check of run %s isn't clean" % handle.run_id
+        else:
+            owed = bool(result.get("failure")) or (died and reason not in watch.CLEAN_EXITS)
+            self.unsettled = None if owed else (handle.run_id, False)
+        if owed:
+            result = dict(result, diff={"error": TO_COME})
         watched = _watched(handle.run_dir)
         for i, run in enumerate(game.played):
             v, mine = run.v, _window(game.starts, i)
@@ -307,28 +346,32 @@ class _Player:
                 run.job.rs["held"] = {"variant": run.variant, "run_id": handle.run_id,
                                       "steam_changed": result.get("steam_changed"), "paused": bool(result.get("paused"))}
             else:
-                v["exit"], v["registry"], v["steam"] = result.get("exit"), result.get("registry"), result.get("steam")
+                # The runs before the last one were back at the title when the game ended itself.
+                v["exit"] = ended if run is last or reason in watch.CLEAN_EXITS else {"reason": "run.end"}
+                v["registry"], v["steam"] = result.get("registry"), result.get("steam")
                 v["focus"] = v["stop"].get("focus") or []
             v["events"] = sorted(v["events"] + [e for e in watched if mine(e)], key=_wall)   # stable: seq order in a tie
             del v["pending"]
-        if result.get("held"):
-            self.over = "run %s is held for your decision" % handle.run_id
-        elif result.get("closing"):
-            self.over = "run %s's game is still closing, so its save check is still to come" % handle.run_id
-        elif not launcher.unchanged(result.get("diff")):
-            self.over = "the save check of run %s isn't clean" % handle.run_id
-        else:
-            self.unsettled, self.crashed = handle.run_id, died
-        for job in dict.fromkeys(run.job for run in game.played):
-            self._write(job)
+        self._write_all(game)
+        if owed and not wait:
+            self.say("run %s: %s" % (handle.run_id, launcher.SETTLE_PENDING))
+        elif owed:
+            diff = self._settle(handle.run_id, True)
+            for run in game.played:
+                run.v["stop"] = dict(run.v["stop"], diff=diff)
+                run.v["registry"], run.v["steam"] = diff.get("registry"), diff.get("steam")
+            self._write_all(game)
+        if reason == "lobby" and self.over is None:
+            self.over = "a lobby appeared in run %s" % handle.run_id
         self._ledger(game)
 
-    def _settle(self):
+    def _write_all(self, game):
+        for job in dict.fromkeys(run.job for run in game.played):
+            self._write(job)
+
+    def _settle(self, run_id, owed):
         """A run that crashed keeps the lab locked until Steam has settled and its saves are checked once more, about
-        five minutes later. Waits for that and reads what it found, before the next launch."""
-        run_id, crashed, self.unsettled, self.crashed = self.unsettled, self.crashed, None, False
-        if run_id is None:
-            return
+        five minutes later. Waits for that and returns what it found, an error when it was owed and never came."""
         started, said = time.monotonic(), False
         while True:
             info = lab.lock_info(self.paths)
@@ -337,7 +380,7 @@ class _Player:
             waited = time.monotonic() - started
             if waited >= SETTLE_WAIT_S:
                 self.over = "the last save check of run %s didn't come within %d s" % (run_id, waited)
-                return
+                return {"error": self.over}
             if not said:
                 self.say("waiting for the last save check of run %s (%d minutes after a crash)"
                          % (run_id, launcher.QUIET_S // 60))
@@ -345,19 +388,26 @@ class _Player:
             time.sleep(SETTLE_POLL_S)
         stop = jsonio.read(self.paths.lab_root / "runs" / run_id / "stop.json")
         found = stop.get("diffAfterSettle") if isinstance(stop, dict) else None
-        if found is None and crashed:
+        if found is None and owed:
             self.over = "the last save check of run %s never came" % run_id
-        elif found is not None and not launcher.unchanged(found):
+            return {"error": self.over}
+        if found is not None and not launcher.unchanged(found):
             self.over = "the last save check of run %s isn't clean" % run_id
+        return found if isinstance(found, dict) else {"error": "it can't be read"}
 
-    def _no_game(self, run, e):
-        """A launch that failed: its run says so, and after FAILED_LAUNCHES in a row so do the others of its kind."""
+    def _no_game(self, run, e, before):
+        """A launch that failed: its run says so, and after FAILED_LAUNCHES in a row so do the others of its kind.
+        before is the lab's lock as it was before the launch."""
         text = "the launch failed: %s" % e
         self.say(text)
         tried = self.failed[run.kind] = self.failed.get(run.kind, 0) + 1
-        info = lab.lock_info(self.paths)
-        if isinstance(info, dict) and info.get("alive") and "locked by run" not in str(e):
-            self.unsettled, self.crashed = info.get("runId"), True         # the game came up: its watcher has the lab
+        info, stop = lab.lock_info(self.paths), getattr(e, "stop", None)
+        if isinstance(stop, dict) and not (launcher.unchanged(stop.get("diff"))
+                                           and launcher.unchanged(stop.get("diffAfterSettle", stop.get("diff")))):
+            self.over = "the save check of run %s isn't clean" % stop.get("runId")
+        elif isinstance(info, dict) and info.get("alive") and "locked by run" not in str(e) \
+                and info.get("runId") != (before or {}).get("runId"):
+            self.unsettled = info.get("runId"), True        # the game came up: its watcher has the lab
         failed = [run]
         if tried >= FAILED_LAUNCHES:
             failed += [r for r in self.todo if r is not run and r.kind == run.kind]
@@ -410,9 +460,9 @@ class _Player:
         try:
             issuewatch.record(self.paths, game.handle.run_id)
         except Exception as e:             # whatever it is, the sets are on disk and stand; rp issues reads the run
-            for job in dict.fromkeys(run.job for run in game.played):                # folders again
-                job.rs["watch_error"] = "the issue watch couldn't record this set: %s" % e
-                self._write(job)
+            for run in game.played:                                                  # folders again
+                run.job.rs["watch_error"] = "the issue watch couldn't record this set: %s" % e
+            self._write_all(game)
 
 
 def blank(variant, attempt, phases):

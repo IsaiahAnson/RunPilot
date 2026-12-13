@@ -306,6 +306,139 @@ class SafetyTests(RoundsTestCase):
                 self.handles[len(self.games) - 1].proc.dead = True
         self.each_run("act", act)
 
+    def crash_in_run(self, nth):
+        """Every game dies in its nth run."""
+        def act(n, game, args):
+            if n == nth:
+                self.handles[self.games.index(game)].proc.dead = True
+        self.each_run("act", act)
+
+    def saves(self, rs):
+        """The set's saves row, as it is on disk."""
+        return next(r for r in self.written(rs)["rows"]["mod-on"] if r["name"] == "saves unchanged")
+
+    def test_a_change_after_a_crash_fails_the_runs_before_it_too(self):
+        self.crash_in_run(2)
+        self.after_settle = dict(self.CLEAN, changed=["UserProfiles/x.xml"])
+        for jobs in (3, 2):                                    # with and without a run that still waits
+            with self.subTest(jobs=jobs):
+                self.launches.clear()
+                sets = self.play(*[self.job() for _ in range(jobs)])
+                self.assertEqual((len(self.launches), len(sets)), (1, 2))
+                for rs in sets:
+                    self.assertEqual(self.written(rs)["verdicts"]["mod-on"], "FAIL")
+                    self.assertEqual(self.saves(rs)["status"], "FAIL")
+                    self.assertIn("UserProfiles/x.xml", " ".join(self.saves(rs)["evidence"]))
+                    self.assertIn("UserProfiles/x.xml", rounds.baseline.describe(rs["variants"][0]["stop"]["diff"]))
+                self.assertIn("last save check", self.over)
+
+    def test_a_check_after_a_crash_that_never_came_passes_nothing(self):
+        self.crash_in_run(2)
+        self.after_settle = None
+        sets = self.play(self.job(), self.job())
+        self.assertEqual([self.saves(rs)["status"] for rs in sets], ["FAIL", "FAIL"])
+        self.assertIn("never came", " ".join(self.saves(sets[0])["evidence"]))
+
+    def test_a_clean_check_after_a_crash_keeps_the_runs_before_it(self):
+        self.crash_in_run(2)
+        seen, real = [], rounds._Player._settle
+
+        def settle(player, *args):
+            seen.append(self.saves(player.jobs[0].rs)["status"])
+            return real(player, *args)
+        with mock.patch.object(rounds._Player, "_settle", settle):
+            sets = self.play(self.job(), self.job())
+        self.assertEqual(seen, ["FAIL"], "until that check is in, nothing says the saves are fine")
+        self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["PASS", "FAIL"])
+        self.assertIsNone(self.over)
+
+    def test_a_game_that_was_closed_owes_no_other_check(self):
+        """The watcher checks again only after a crash. He can close the window, and the rest still plays."""
+        for reason in rounds.watch.CLEAN_EXITS:
+            with self.subTest(reason=reason):
+                self.crash_in_run(2)
+                self.launches.clear()
+                self.died_of, self.after_settle = {"reason": reason, "code": 0}, None
+                sets = self.play(self.job(), self.job(), self.job())
+                self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["PASS", "FAIL", "PASS"])
+                self.assertEqual((len(self.launches), self.over), (2, None))
+
+    def test_a_lobby_fails_the_run_it_came_in_and_ends_everything(self):
+        self.crash_in_run(3)
+        self.died_of = {"reason": "lobby", "code": 0}
+        text = SHORT.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n    - single_player: {}\n")
+        sets = self.play(*[self.job(text) for _ in range(4)])
+        self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["PASS", "PASS", "FAIL"])
+        self.assertIn("a lobby appeared", str(sets[2]["rows"]["mod-on"]))
+        self.assertEqual(len(self.launches), 1)
+        self.assertIn("lobby", self.over)
+
+    def test_a_failed_launch_with_a_save_check_that_is_not_clean_ends_everything(self):
+        dirty = dict(self.CLEAN, changed=["Prefs.xml"])
+        for stop in ({"diff": dirty}, {"diff": dict(self.CLEAN), "diffAfterSettle": dirty}, {"diff": None}):
+            with self.subTest(stop=stop):
+                self.launches.clear()
+
+                def launch(paths, profile, **kw):
+                    self.launches.append(profile)
+                    raise launcher.LaunchError("the watcher didn't start", stop=dict(stop, runId=FIRST))
+                with mock.patch.object(scenario.launcher, "launch", launch):
+                    sets = self.play(self.job(), self.job())
+                self.assertEqual((len(self.launches), len(sets)), (1, 1))
+                self.assertIn("save check of run %s isn't clean" % FIRST, self.over)
+
+    def test_a_failed_launch_does_not_wait_for_another_sessions_run(self):
+        """The profile is checked before the lock, so nothing in the error says whose run has the lab."""
+        patcher = mock.patch.object(lab, "lock_info", lambda paths: {"runId": "20261209-090000-other", "alive": True})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with mock.patch.object(scenario, "_ensure_profile", side_effect=rounds.profiles.ProfileError("couldn't rename A.dll")), \
+                mock.patch.object(rounds, "SETTLE_WAIT_S", 0.05):
+            sets = self.play(self.job(), self.job())
+        self.assertEqual(["couldn't rename" in rs["variants"][0]["error"] for rs in sets], [True, True])
+        self.assertIsNone(self.over)
+
+    def interrupt_in_run(self, nth):
+        def tap(runner, *args):
+            if runner.handle.proc is self.handles[0].proc and self.commands(self.games[0]).count("run.start") == nth:
+                raise KeyboardInterrupt()
+            return real(runner, *args)
+        real = steps.Runner._tap
+        return mock.patch.object(steps.Runner, "_tap", tap)
+
+    def test_ctrl_c_keeps_the_runs_that_were_over(self):
+        sets = [self.job(), self.job(), self.job(), self.job()]
+        with self.interrupt_in_run(3), self.assertRaises(KeyboardInterrupt):
+            self.play(*sets)
+        self.assertEqual(self.stops, [FIRST])
+        self.assertIsNone(sets[3].rs)
+        on_disk = [self.written(job.rs) for job in sets[:3]]
+        self.assertEqual([rs["verdicts"]["mod-on"] for rs in on_disk], ["PASS", "PASS", "FAIL"])
+        self.assertIn("interrupted", on_disk[2]["variants"][0]["error"])
+
+    def test_ctrl_c_still_says_what_that_stop_found(self):
+        for answer, want in (({"steam_changed": ["x"], "paused": True, "held": True}, "held for your decision"),
+                             ({"runId": FIRST, "exit": None, "diff": dict(self.CLEAN, changed=["a.xml"])}, "isn't clean")):
+            with self.subTest(want=want):
+                self.handles.clear(), self.games.clear(), self.said.clear()
+                self.stop_answers[FIRST] = answer
+                job = self.job()
+                with self.interrupt_in_run(1), self.assertRaises(KeyboardInterrupt):
+                    self.play(job)
+                self.assertTrue(any(want in s for s in self.said), self.said)
+                self.assertEqual(bool(self.written(job.rs)["held"]), "held" in answer)
+
+    def test_ctrl_c_after_a_crash_waits_for_nothing(self):
+        def tap(runner, *args):
+            self.handles[0].proc.dead = True
+            raise KeyboardInterrupt()
+        job = self.job()
+        with mock.patch.object(steps.Runner, "_tap", tap), self.assertRaises(KeyboardInterrupt), \
+                mock.patch.object(rounds._Player, "_settle", side_effect=AssertionError("it waited")):
+            self.play(job)
+        self.assertEqual(self.saves(job.rs)["status"], "FAIL")
+        self.assertTrue(any("still to come" in s for s in self.said), self.said)
+
     def locked(self, run_id, looks):
         """The lab reads locked by run_id this many times once a game was launched."""
         left = [looks]

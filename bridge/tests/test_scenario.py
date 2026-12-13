@@ -88,6 +88,7 @@ class ScenarioTestCase(unittest.TestCase):
         self.projectile_at = [0.0, 0.0, 0.0]
         self.steam_changed = []             # what the Steam check between two runs of a game finds
         self.after_settle = self.CLEAN      # what the watcher's check finds some minutes after a crash (None: it never ran)
+        self.died_of = "gone"               # the exit of a game that ended by itself
         patcher = mock.patch.object(baseline, "steam_check", lambda paths, run_dir: list(self.steam_changed))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -203,7 +204,7 @@ class ScenarioTestCase(unittest.TestCase):
         if self.after_settle is not None:
             stop["diffAfterSettle"] = dict(self.after_settle)
         jsonio.write_atomic(self.P.lab_root / "runs" / run_id / "stop.json", stop)
-        return {"runId": run_id, "exit": "gone", "diff": dict(self.CLEAN), "registry": None, "steam": None, "focus": []}
+        return {"runId": run_id, "exit": self.died_of, "diff": dict(self.CLEAN), "registry": None, "steam": None, "focus": []}
 
     # --- helpers ---
 
@@ -1071,6 +1072,17 @@ class BusyTests(ScenarioTestCase):
             rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIsNone(rs["variants"][0]["error"])
         self.assertEqual(len(self.launches), 1)
+
+    def test_a_stale_game_that_was_ended_is_not_waited_past(self):
+        """The refusal names its save check too, and the next one wouldn't."""
+        def launch(paths, profile, **kw):
+            self.launches.append(profile)
+            raise launcher.LaunchError("%s; run 1's game was stale" % launcher.BUSY_PROBLEM, stop={"diff": None})
+        with mock.patch.object(scenario.launcher, "launch", launch), mock.patch.object(scenario, "BUSY_POLL_S", 0.01), \
+                mock.patch.object(scenario, "BUSY_WAIT_S", 0.1):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        self.assertEqual(len(self.launches), 1)
+        self.assertIn("was stale", rs["variants"][0]["error"])
 
     def test_launch_gives_up_after_the_wait(self):
         self.refuse(10 ** 6)
