@@ -26,14 +26,7 @@ namespace RunPilot
             if (error != null) throw new ApiException(ErrorKind.Internal, "the capture failed: " + error.GetType().Name + ": " + error.Message);
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
             System.IO.File.WriteAllBytes(path, jpg);
-            var r = new JsonObject();
-            r["path"] = new JsonString(path);
-            r["frame"] = new JsonNumber(info.Frame);
-            r["gameTime"] = info.GameTime.HasValue ? (JsonValue)new JsonNumber(Math.Round(info.GameTime.Value, 3)) : JsonNull.Instance;
-            r["hud"] = a.Hud ? JsonBool.True : JsonBool.False;
-            r["capturePath"] = new JsonString(info.Path);
-            r["bytes"] = new JsonNumber(jpg.Length);
-            yield return r;
+            yield return info.Result(path, jpg.Length);
         }
 
         const int MaxLines = 200, MaxLineChars = 2000, MaxCommandChars = 4096;

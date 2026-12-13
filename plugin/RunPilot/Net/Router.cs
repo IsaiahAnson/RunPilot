@@ -486,9 +486,7 @@ namespace RunPilot
                 res.ContentType = "image/jpeg";
                 res.AddHeader("Cache-Control", "no-store");
                 res.AddHeader("X-Content-Type-Options", "nosniff");
-                res.AddHeader("X-Frame", p.Info.Frame.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                res.AddHeader("X-Game-Time", p.Info.GameTime.HasValue ? p.Info.GameTime.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "");
-                res.AddHeader("X-Capture-Path", p.Info.Path);
+                foreach (var h in p.Info.Headers()) res.AddHeader(h.Key, h.Value);
                 res.ContentLength64 = p.Jpg.Length;
                 res.OutputStream.Write(p.Jpg, 0, p.Jpg.Length);
             }

@@ -94,44 +94,47 @@ namespace RunPilot.Core
         }
     }
 
-    /// <summary>Compares two RGBA32 images of the same size, rows top first: is the second the first upside down,
-    /// and how far apart are they once turned the right way.</summary>
-    public static class Orientation
+    /// <summary>What a picture says about itself. capture.save's answer and /v1/capture's headers both come from
+    /// here, so they can't say different things.</summary>
+    public sealed class CaptureInfo
     {
-        public static (bool flipped, double meanDelta) Compare(byte[] a, byte[] b, int w, int h)
+        /// <summary>There is one way to take a picture. A run from before that can also say "async".</summary>
+        const string TakenBy = "sync";
+
+        public long Frame;
+        public double? GameTime;
+        public bool Hud;
+
+        /// <summary>How long the main thread worked on the picture, in milliseconds.</summary>
+        public double MainMs;
+
+        /// <summary>capture.save's answer for a picture written to path.</summary>
+        public JsonObject Result(string path, int bytes)
         {
-            int n = checked(w * h * 4);
-            if (a == null || b == null || a.Length != n || b.Length != n) throw new ArgumentException("both images must hold w*h*4 bytes");
-            long straight = 0, turned = 0;
-            for (int y = 0; y < h; y++)
-            {
-                int rowA = y * w * 4, rowB = y * w * 4, rowF = (h - 1 - y) * w * 4;
-                for (int x = 0; x < w * 4; x++)
-                {
-                    if ((x & 3) == 3) continue;   // alpha says nothing
-                    int va = a[rowA + x];
-                    straight += Math.Abs(va - b[rowB + x]);
-                    turned += Math.Abs(va - b[rowF + x]);
-                }
-            }
-            bool flipped = turned < straight;
-            double samples = (double)w * h * 3;
-            return (flipped, (flipped ? turned : straight) / samples);
+            var r = new JsonObject();
+            r["path"] = new JsonString(path);
+            r["frame"] = new JsonNumber(Frame);
+            r["gameTime"] = Number(GameTime, 3);
+            r["hud"] = Hud ? JsonBool.True : JsonBool.False;
+            r["capturePath"] = new JsonString(TakenBy);
+            r["mainMs"] = Number(MainMs, 1);
+            r["bytes"] = new JsonNumber(bytes);
+            return r;
         }
 
-        /// <summary>True when the upper half is brighter than the lower half (the sky is on top).</summary>
-        public static bool TopBrighter(byte[] rgba, int w, int h)
+        /// <summary>/v1/capture's headers. One without a value is there and empty.</summary>
+        public IEnumerable<KeyValuePair<string, string>> Headers()
         {
-            if (rgba == null || rgba.Length != checked(w * h * 4)) throw new ArgumentException("the image must hold w*h*4 bytes");
-            long top = 0, bottom = 0;
-            for (int y = 0; y < h / 2; y++)
-                for (int x = 0; x < w; x++)
-                {
-                    int i = (y * w + x) * 4, j = ((h - 1 - y) * w + x) * 4;
-                    top += rgba[i] + rgba[i + 1] + rgba[i + 2];
-                    bottom += rgba[j] + rgba[j + 1] + rgba[j + 2];
-                }
-            return top > bottom;
+            yield return Header("X-Frame", Frame.ToString(CultureInfo.InvariantCulture));
+            yield return Header("X-Game-Time", Text(GameTime, 3));
+            yield return Header("X-Capture-Path", TakenBy);
+            yield return Header("X-Main-Ms", Text(MainMs, 1));
         }
+
+        static KeyValuePair<string, string> Header(string name, string value) { return new KeyValuePair<string, string>(name, value); }
+
+        static JsonValue Number(double? v, int digits) { return v == null ? (JsonValue)JsonNull.Instance : new JsonNumber(Math.Round(v.Value, digits)); }
+
+        static string Text(double? v, int digits) { return v == null ? "" : Math.Round(v.Value, digits).ToString("0.###", CultureInfo.InvariantCulture); }
     }
 }

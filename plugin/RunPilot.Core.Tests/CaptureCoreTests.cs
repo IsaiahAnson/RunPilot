@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using static RunPilot.Core.Tests.T;
 
 namespace RunPilot.Core.Tests
@@ -37,40 +38,17 @@ namespace RunPilot.Core.Tests
             Equal("capture_path_inside_frames", Path.Combine(runDir, "frames", "231502-start-path.jpg"), CaptureArgs.FramePath(runDir, "231502", "start-path"));
             Check("capture_path_escape_throws", Bad(() => CaptureArgs.FramePath(runDir, "231502", "..\\..\\x")) && Bad(() => CaptureArgs.FramePath(runDir, "..\\231502", "x")));
 
-            // RGBA gradients: bright on top, dark at the bottom
-            const int w = 8, h = 6;
-            var top = Gradient(w, h, false);
-            var flipped = Gradient(w, h, true);
-            var same = Orientation.Compare(top, top, w, h);
-            Check("orientation_same", !same.flipped && same.meanDelta == 0);
-            var f = Orientation.Compare(top, flipped, w, h);
-            Check("orientation_flipped", f.flipped && f.meanDelta == 0, "delta " + f.meanDelta);
-            var tinted = (byte[])top.Clone();
-            for (int i = 0; i < tinted.Length; i += 4) tinted[i] = (byte)Math.Min(255, tinted[i] + 8);
-            var t = Orientation.Compare(top, tinted, w, h);
-            Check("orientation_mean_delta", !t.flipped && t.meanDelta > 1.5 && t.meanDelta < 3, "delta " + t.meanDelta);
-            var flat = new byte[w * h * 4];
-            Check("orientation_flat_is_not_flipped", !Orientation.Compare(flat, flat, w, h).flipped);
-            Check("orientation_bad_length_throws", Throws<ArgumentException>(() => Orientation.Compare(top, new byte[3], w, h)));
-            Equal("orientation_top_brighter", true, Orientation.TopBrighter(top, w, h));
-            Equal("orientation_top_brighter_flipped", false, Orientation.TopBrighter(flipped, w, h));
+            // What a picture says about itself: capture.save's answer and /v1/capture's headers agree.
+            var info = new CaptureInfo { Frame = 8051, GameTime = 41.30049, Hud = true, MainMs = 6.3471 };
+            Equal("capture_result", "{\"path\":\"f.jpg\",\"frame\":8051,\"gameTime\":41.3,\"hud\":true,\"capturePath\":\"sync\",\"mainMs\":6.3,\"bytes\":1234}",
+                Json.Write(info.Result("f.jpg", 1234)));
+            Equal("capture_headers", "X-Frame=8051;X-Game-Time=41.3;X-Capture-Path=sync;X-Main-Ms=6.3", Headers(info));
+            var title = new CaptureInfo { Frame = 9 };
+            Check("capture_outside_a_run_has_no_game_time", title.Result("f.jpg", 1).Has("gameTime") && title.Result("f.jpg", 1)["gameTime"] is JsonNull
+                && Headers(title).Contains("X-Game-Time=;"), Headers(title));
         }
 
-        static byte[] Gradient(int w, int h, bool darkOnTop)
-        {
-            var px = new byte[w * h * 4];
-            for (int y = 0; y < h; y++)
-            {
-                byte v = (byte)(darkOnTop ? 20 + 40 * y : 220 - 40 * y);
-                for (int x = 0; x < w; x++)
-                {
-                    int i = (y * w + x) * 4;
-                    px[i] = px[i + 1] = px[i + 2] = v;
-                    px[i + 3] = 255;
-                }
-            }
-            return px;
-        }
+        static string Headers(CaptureInfo info) { return string.Join(";", info.Headers().Select(h => h.Key + "=" + h.Value)); }
 
         static ArgReader Reader(string json) { return new ArgReader((JsonObject)Json.Parse(json), "capture.save"); }
 
@@ -78,12 +56,6 @@ namespace RunPilot.Core.Tests
         {
             try { a(); return false; }
             catch (ApiException e) { return e.Kind == ErrorKind.InvalidRequest; }
-        }
-
-        static bool Throws<TE>(Action a) where TE : Exception
-        {
-            try { a(); return false; }
-            catch (TE) { return true; }
         }
     }
 }
