@@ -169,7 +169,7 @@ namespace RunPilot
                     if (now >= sight.NextSense)
                     {
                         sight.NextSense = now + SenseEveryS;
-                        Sense(body, sight, skip, now, nav, survey, items, StageSeconds(now - stageBegan), options.Loot);
+                        Sense(body, sight, skip, now, nav, survey, items, StageSeconds(now - stageBegan), options.Loot, run.StageChests);
                         foreach (var kv in sight.Left)
                         {
                             if (!leftSaid.Add(kv.Key)) continue;        // once per pickup and stage
@@ -587,7 +587,7 @@ namespace RunPilot
             LookController.Aim(new LookTarget { Label = label, Point = point });
         }
 
-        static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds, LootMode loot)
+        static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds, LootMode loot, int bought)
         {
             var v = new WorldView { loot = loot };
             double itemRange = AutopilotPolicy.ItemRangeM(loot);
@@ -735,8 +735,8 @@ namespace RunPilot
                 v.pickupDist = Math.Max(fetch.dist, 0.01);
             }
 
-            // The chest to buy is the survey's pick: nearest by path and worth the walk, not nearest in a straight
-            // line. It gets a few runs of the path finder per look, never one per chest per frame.
+            // The chest to buy is the survey's pick: worth the walk and the least of it, by path and not in a
+            // straight line. It gets a few runs of the path finder per look, never one per chest per frame.
             for (int i = legs; i < LegsPerLook && s.Offers.Count > 0; i++)
             {
                 var ask = survey.Next(now);
@@ -764,7 +764,7 @@ namespace RunPilot
                 // nothing walks the whole graph: that is enough path finding for one frame.
                 if (canMeasure && (kind == RouteProgress.Bold || double.IsInfinity(metres))) break;
             }
-            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot);
+            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought);
             SceneTargets.Found picked;
             if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))
             {

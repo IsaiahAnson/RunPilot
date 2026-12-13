@@ -53,6 +53,17 @@ namespace RunPilot.Core.Tests
             fifth.Count("character.death", death("Void", false));
             T.Equal("ap_kills_count_every_enemy_team", 3, fifth.Kills);
 
+            // Chests the player opened on this stage: a barrel, a shrine or a drone's purchase is none.
+            Func<string, bool, JsonValue> buy = (thing, player) => Json.Parse("{\"object\":\"" + thing + "\",\"player\":" + (player ? "true" : "false") + "}");
+            fifth.Count("purchase", buy("Chest1", true));
+            fifth.Count("purchase", buy("CategoryChestUtility", true));
+            fifth.Count("purchase", buy("ShrineChance", true));
+            fifth.Count("purchase", buy("Chest1", false));
+            T.Equal("ap_counts_the_chests_of_this_stage", 2, fifth.StageChests);
+            fifth.Count("stage.start", null);
+            fifth.Count("purchase", buy("Chest2", true));
+            T.Check("ap_a_new_stage_starts_the_chests_over", fifth.StageChests == 1 && fifth.Purchases == 6);
+
             // The interact step's proof: an interact event by the player on one of its own target's objects.
             var own = new[] { 41, 42 };
             T.Check("interact_own_target_by_the_player", ActSteps.OwnInteract(Json.Parse("{\"object\":\"Chest1\",\"id\":42,\"player\":true}"), own));

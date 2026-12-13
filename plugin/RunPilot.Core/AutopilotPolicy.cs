@@ -133,6 +133,13 @@ namespace RunPilot.Core
         /// chest at the spawn looked 70 m out of the way that was 990 (round 38, issue 46).</summary>
         public const double DetourM = 100, KeepDetourM = 15;
 
+        /// <summary>A chest this far out of the way is a last resort: it waits until no other chest counts, and once
+        /// FewChests were bought on the stage it is left. Three is what the stage 1 fights of issue 44 went well
+        /// with; with fewer the walk is still better than a boss too early. In 38 two-stage rounds such walks came
+        /// to 480 m each, and in half of them a chest on the way had just been measured.</summary>
+        public const double LongDetourM = 250;
+        public const int FewChests = 3;
+
         /// <summary>The first two minutes of a stage it loots freely. With the detour rule from the first second it
         /// reached the first boss 73 s in with one item and died (rounds 13 and 15).</summary>
         public const double FreeLootS = 120;
@@ -206,6 +213,13 @@ namespace RunPilot.Core
             bool early = loot == LootMode.Full && stageSeconds + chestDist / WalkMps < FreeLootS + (onIt ? KeepFreeS : 0);
             bool onTheWay = stageSeconds < LootBudgetS && detour > 0 && detour <= DetourM + (onIt ? KeepDetourM : 0);
             return near || early || onTheWay;
+        }
+
+        /// <summary>A chest so far out of the way that any other goes first (LongDetourM). One close by never is,
+        /// and neither is one whose detour nobody measured.</summary>
+        public static bool LastResort(double chestDist, double detour, bool onIt)
+        {
+            return chestDist > (onIt ? KeepLootM : NearLootM) && detour > LongDetourM + (onIt ? KeepDetourM : 0);
         }
 
         /// <summary>The same question for the chest it saves up for, which is still measured in straight lines:

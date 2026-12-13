@@ -65,6 +65,8 @@ namespace RunPilot.Core
         public int Kills { get; private set; }
         public int Items { get; private set; }
         public int Purchases { get; private set; }
+        /// <summary>Chests the player opened on this stage.</summary>
+        public int StageChests { get; private set; }
         public int Stucks;
 
         AutopilotRun(AutopilotOptions options, double now)
@@ -119,9 +121,15 @@ namespace RunPilot.Core
         /// (team Monster, Lunar or Void), not of the player, an ally, a drone or a neutral thing.</summary>
         public void Count(string kind, JsonValue data)
         {
-            if (kind == "purchase") Purchases++;
+            if (kind == "purchase") { Purchases++; if (OwnChest(data)) StageChests++; }
+            else if (kind == "stage.start") StageChests = 0;
             else if (kind == "item.pickup") Items++;
             else if (kind == "character.death" && EnemyDeath(data)) Kills++;
+        }
+
+        static bool OwnChest(JsonValue data)
+        {
+            return data is JsonObject o && o.Bool("player") && (o.Str("object") ?? "").IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         static bool EnemyDeath(JsonValue data)
