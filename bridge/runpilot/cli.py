@@ -2,7 +2,6 @@
 with a 12-hour time. `call` prints its result as JSON on the last line."""
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -252,10 +251,7 @@ def _members(paths, out):
         out.say("the member check failed")
         return False
     build = launcher.app_state(paths)["buildid"]
-    sha = hashlib.sha256((paths.repo_root / "plugin" / "RunPilot" / "GameMembers.cs").read_bytes()).hexdigest()
-    target = paths.lab_root / "members-ok.json"
-    config.assert_writable(paths, target)
-    jsonio.write_atomic(target, {"buildId": build, "gameMembersSha": sha})
+    launcher.record_members_checked(paths, build)
     out.say("members ok for build %s" % build)
     return True
 

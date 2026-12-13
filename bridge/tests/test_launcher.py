@@ -274,6 +274,35 @@ class PreflightTests(HostTestCase):
         mark_members_ok(self.P, build="1")
         self.assertIn(msg, launcher.preflight(self.P, "smoke"))
 
+    def rows_of(self, branch):
+        """The member rows' hash as a checkout of that branch reads it. The repo's own file is never touched."""
+        return mock.patch.object(launcher, "_members_sha", return_value="sha of " + branch)
+
+    def test_a_member_check_from_another_checkout_doesnt_undo_this_ones(self):
+        os.unlink(self.P.lab_root / "members-ok.json")
+        with self.rows_of("mine"):
+            launcher.record_members_checked(self.P, BUILD_ID)
+        with self.rows_of("another"):                                    # a second checkout shares the lab folder
+            self.assertFalse(launcher.members_checked(self.P, BUILD_ID))
+            launcher.record_members_checked(self.P, BUILD_ID)
+            self.assertTrue(launcher.members_checked(self.P, BUILD_ID))
+        with self.rows_of("mine"):
+            self.assertTrue(launcher.members_checked(self.P, BUILD_ID))
+            self.assertFalse(launcher.members_checked(self.P, "1"))      # a game update still asks for a new check
+
+    def test_the_member_checks_kept_are_few_and_the_newest(self):
+        branches = ["branch %d" % i for i in range(launcher.MEMBER_CHECKS_KEPT + 1)]
+        for branch in branches:
+            with self.rows_of(branch):
+                launcher.record_members_checked(self.P, BUILD_ID)
+                launcher.record_members_checked(self.P, BUILD_ID)        # checked twice is still one record
+        gone = []
+        for branch in branches:
+            with self.rows_of(branch):
+                if not launcher.members_checked(self.P, BUILD_ID):
+                    gone.append(branch)
+        self.assertEqual(gone, ["branch 0"])
+
     def test_preflight_refuses_running_game(self):
         self.add_game(20, [])
         self.assertIn("Risk of Rain 2 is already running", launcher.preflight(self.P, "smoke"))

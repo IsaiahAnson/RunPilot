@@ -38,6 +38,7 @@ HELLO_NO_MMHOOK_S = 600        # the first boot of a profile builds MMHOOK
 FIND_DEADLINE_S = 60           # Steam has this long to start the game
 CHILD_GRACE_S = 10             # the game's children get this long after the game exits
 QUIET_MAX_S = 1800             # the settle hold gives up waiting for Steam after this long and checks anyway
+MEMBER_CHECKS_KEPT = 8         # member checks on record, one for each branch's rows
 QUIET_S = 300                  # after a failure the lock waits for this long without a RoR2 start
 STOP_WAIT_S = 60               # stop and a failed launch wait this long for the watcher's stop.json
 QUIT_GRACE_S = 10              # a quitting game gets this long before it is ended through its handle
@@ -277,11 +278,32 @@ def preflight(paths, profile, end_stale=True, l1=False):
     return problems
 
 
-def members_checked(paths, build):
+def _member_checks(paths):
+    """The checks on record, newest first: the file's own buildId and gameMembersSha, then its earlier ones. Each
+    branch has its own member rows and they share one lab, so one branch's check must not undo another's."""
     ok = _read(paths.lab_root / "members-ok.json")
-    sha = _sha(paths.repo_root / "plugin" / "RunPilot" / "GameMembers.cs")
-    return isinstance(ok, dict) and bool(build) and ok.get("buildId") == build and sha is not None \
-        and ok.get("gameMembersSha") == sha
+    if not isinstance(ok, dict):
+        return []
+    earlier = ok.get("earlier")
+    found = [ok] + (earlier if isinstance(earlier, list) else [])
+    return [(c.get("buildId"), c.get("gameMembersSha")) for c in found if isinstance(c, dict)]
+
+
+def _members_sha(paths):
+    return _sha(paths.repo_root / "plugin" / "RunPilot" / "GameMembers.cs")
+
+
+def members_checked(paths, build):
+    sha = _members_sha(paths)
+    return bool(build) and sha is not None and (build, sha) in _member_checks(paths)
+
+
+def record_members_checked(paths, build):
+    """Puts this checkout's member rows on record as checked against the game build."""
+    this = (build, _members_sha(paths))
+    checks = [this] + [c for c in _member_checks(paths) if c != this and all(isinstance(x, str) for x in c)]
+    rows = [{"buildId": b, "gameMembersSha": s} for b, s in checks[:MEMBER_CHECKS_KEPT]]
+    _write(paths, paths.lab_root / "members-ok.json", dict(rows[0], earlier=rows[1:]))
 
 
 def _running(paths, lock, end_stale):
