@@ -148,7 +148,7 @@ class ScenarioTestCase(unittest.TestCase):
             "events.watch": lambda a: {}, "player.teleport": lambda a: {}, "spawn": spawn,
             "look.at": lambda a: {"errorDeg": 0.1}, "act": tap, "harness.mark": mark, "player.respawn": lambda a: {},
             "state.sample": lambda a: {"series": {}, "points": 0},
-            "capture.save": lambda a: {"path": "x.jpg", "frame": 9, "gameTime": 1.0, "hud": False},
+            "capture.save": lambda a: dict(fake_game.CAPTURE_SAVED),
             "skills.ready": lambda a: {"ready": True}, "items.give": lambda a: {}, "player.god": lambda a: {},
             "console.run": lambda a: {"lines": []}, "game.status": lambda a: {},
             "state.wait": lambda a: {"who": a.get("who", "player"), "met": True, "waitedS": 0}})
@@ -877,6 +877,38 @@ class CliTests(ScenarioTestCase):
         self.assertEqual(lines[at + 1], "  LOOK, a person has to judge: screen: before: frame C:\\lab\\mod-on-before.jpg; "
                                         "screen: after: frame C:\\lab\\mod-on-after.jpg")
         self.assertEqual(out.count("LOOK"), 1, "mod-off has no frame to look at")
+
+    def test_scenario_run_fails_on_a_black_frame(self):
+        """What the game says about a picture reaches the check: nobody can judge a black one."""
+        black = {"before": {}, "after": {"brightness": 0.15, "fade": 0.98}}
+        self.setup_game = lambda game, variant: game.on_call.update(
+            {"capture.save": lambda a: dict(fake_game.CAPTURE_SAVED, **black[a["name"]])})
+        code, out = self.run_cli("scenario", "run", str(self.write(SHOTS % "{frame: after}")))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.count("FAIL screen: after: no data: the picture is black: brightness 0.15 of 255, fade 0.98 left"),
+                         2, out)
+        self.assertNotIn("LOOK", out)
+
+    def test_scenario_run_grades_a_change_by_itself(self):
+        """Something new shows up in mod-on's second picture only."""
+        from PIL import Image
+
+        def save(variant):
+            def answer(a):
+                path = self.tmp / ("%s-%s.png" % (variant, a["name"]))
+                new = (variant, a["name"]) == ("mod-on", "after")
+                Image.new("RGB", (64, 36), (200, 110, 130) if new else (90, 110, 130)).save(path)
+                return dict(fake_game.CAPTURE_SAVED, path=str(path))
+            return answer
+
+        self.setup_game = lambda game, variant: game.on_call.update({"capture.save": save(variant)})
+        text = SHOTS % "{frame: after, differs_from: before, min_changed: 0.5}"
+        code, out = self.run_cli("scenario", "run", str(self.write(text)))
+        self.assertEqual(code, 1, out)
+        self.assertIn("mod-on: PASS", out)
+        self.assertIn("mod-off: FAIL", out)
+        self.assertEqual(out.count("FAIL screen: "), 1, out)
+        self.assertIn("FAIL screen: after differs from before, at least 50%: 0.00% of the picture changed", out)
 
 
 if __name__ == "__main__":

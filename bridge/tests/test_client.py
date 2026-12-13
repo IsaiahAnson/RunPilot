@@ -185,6 +185,7 @@ class StreamTests(ClientTestCase):
         source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "CaptureArgs.cs").read_text(
             encoding="utf-8")
         self.assertEqual(re.findall(r'Header\("(X-[\w-]+)"', source), list(fake_game.CAPTURE_HEADERS))
+        self.assertEqual(re.findall(r'\br\["(\w+)"\] = ', source), list(fake_game.CAPTURE_SAVED), "capture.save's answer")
 
     def test_capture_frame_without_headers_gives_none(self):
         self.fake.capture_headers = {"X-Frame": "soon"}

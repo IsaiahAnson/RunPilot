@@ -25,6 +25,8 @@ ROUTES = {"/v1/hello": "GET", "/v1/health": "GET", "/v1/commands": "GET", "/v1/c
           "/v1/logs": "GET", "/v1/lease": "POST", "/v1/capture": "GET", "/v1/quit": "POST"}
 CAPTURE_HEADERS = {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "sync", "X-Brightness": "117.26",
                    "X-Fade": "0", "X-Main-Ms": "6.3"}
+CAPTURE_SAVED = {"path": "x.jpg", "frame": 9, "gameTime": 1.0, "hud": False, "capturePath": "sync", "brightness": 117.26,
+                 "fade": 0, "waitedS": 0, "mainMs": 6.3, "bytes": 180000}          # what capture.save answers
 
 
 class GameError(Exception):
