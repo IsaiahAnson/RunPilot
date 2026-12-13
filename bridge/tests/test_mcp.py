@@ -138,6 +138,14 @@ class ResultRuleTests(McpTestCase):
         self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
         _, text, _ = self.call("observe", {"image": True})
         self.assertIn("image: frame 100, t=41.3", text)
+        self.assertNotIn("black", text)
+
+    def test_a_black_image_says_so(self):
+        self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
+        self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
+        self.game.capture_headers.update({"X-Brightness": "0.12", "X-Fade": "1.4"})
+        _, text, _ = self.call("observe", {"image": True})
+        self.assertIn("image: frame 100, t=41.3; the picture is black: brightness 0.12 of 255, fade 1.4 left", text)
 
 
 class ErrorTests(McpTestCase):
@@ -534,6 +542,27 @@ class CliBackedTests(McpTestCase):
         is_error, text, _ = self.call("check", {"file": str(f)})
         self.assertTrue(is_error)
         self.assertRegex(text, r"^scenario: ")
+
+    def test_check_names_a_reference_picture_that_isnt_there(self):
+        f = self.tmp / "s.yaml"
+        f.write_text("name: s\nprofile: {name: s, kind: minimal, source: Default}\nrun: {}\nsteps:\n"
+                     "  - capture: {name: after}\nchecks:\n  all:\n    - screen: {frame: after, matches: view.jpg}\n",
+                     encoding="utf-8")
+        is_error, text, _ = self.call("check", {"file": str(f)})
+        self.assertFalse(is_error, text)
+        self.assertIn("valid: 1 variants, 1 phases, 1 checks", text)
+        self.assertRegex(text, r"there is no reference picture at .*view\.jpg yet")
+
+    def test_check_names_the_frames_a_person_has_to_judge(self):
+        row = {"name": "screen: after", "kind": "screen", "status": "LOOK", "expect": "a reviewer looks at the frame",
+               "evidence": ["frame C:\\lab\\after.jpg", "game time 41.3"], "data": {}}
+        rs = {"set_id": "20261209-101500-s", "scenario": "s", "variants": [], "comparable": None, "held": None,
+              "rows": {"default": [row], "other": [dict(row, status="PASS")]}, "verdicts": {"default": "PASS", "other": "PASS"}}
+        fixtures.put(self.P.lab_root / "results" / rs["set_id"] / "results.json", json.dumps(rs).encode())
+        is_error, text, _ = self.call("check", {"set_id": rs["set_id"]})
+        self.assertFalse(is_error, text)
+        self.assertIn("default LOOK, a person has to judge: screen: after: frame C:\\lab\\after.jpg\n", text)
+        self.assertEqual(text.count("LOOK"), 1)
 
     def test_check_needs_a_file_or_a_set(self):
         is_error, text, _ = self.call("check")

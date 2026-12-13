@@ -7,7 +7,7 @@ only by the toggle; grade() fills a result set's rows, verdicts, comparable and 
 import re
 from dataclasses import asdict, dataclass, field
 
-from . import launcher
+from . import launcher, picture
 from .steps import matches
 
 BLOCKING_GUARD = "OutputBadFileResults"       # the lab's own profile files were bad
@@ -273,16 +273,15 @@ def _state(args, vr):
 
 
 def _screen(args, vr):
-    want = args.get("frame")
-    name = "screen: %s" % want
-    for frame in vr.get("frames") or []:
-        if frame.get("name") == want:
-            evidence = ["frame %s" % frame.get("path")]
-            if frame.get("gameTime") is not None:
-                evidence.append("game time %s" % frame["gameTime"])
-            return Row(name, "LOOK", "a reviewer looks at the frame", evidence,
-                       {"frame": frame.get("path"), "gameTime": frame.get("gameTime")})
-    return _no_data(name, "a reviewer looks at the frame", "no captured frame named %s" % want)
+    name, expect = picture.title(args)
+    try:
+        status, evidence, data = picture.judge(args, vr.get("frames") or [])
+    except picture.NoPicture as e:
+        row = _no_data(name, expect, str(e))
+        if e.path is not None:
+            row.evidence.append("frame %s" % e.path)
+        return row
+    return Row(name, status, expect, evidence, data)
 
 
 # ---- built-ins -------------------------------------------------------------------------------------------
@@ -433,6 +432,13 @@ def compare(a, b, toggled):
     if (a.get("profile") or {}).get("name") != (b.get("profile") or {}).get("name"):
         diffs.append("profile: %s vs %s" % ((a.get("profile") or {}).get("name"), (b.get("profile") or {}).get("name")))
     return not diffs, diffs
+
+
+def looks(rows):
+    """One line naming the rows that only a person can judge, each with its file, or None without any. They don't
+    stop a PASS, so whoever reads the verdict has to be told."""
+    found = ["%s: %s" % (r["name"], (r.get("evidence") or ["no file"])[0]) for r in rows if r["status"] == "LOOK"]
+    return "LOOK, a person has to judge: %s" % "; ".join(found) if found else None
 
 
 SAVES_CHECK = {"kind": "saves_unchanged", "args": {}}

@@ -24,7 +24,8 @@ import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import baseline, cli, client, config, lab, launcher, procs, profiles, redact, report, rounds, scenario, steps
+from . import (baseline, checks, cli, client, config, lab, launcher, picture, procs, profiles, redact, report, rounds,
+               scenario, steps)
 
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
@@ -420,7 +421,8 @@ class Server:
                 lines.append("the frame wasn't saved: %s" % e.kind)
             shot = handle.client.capture_frame()
             data = shot.data
-            lines.append("image: frame %s, t=%s" % (shot.frame, shot.game_time))
+            black = picture.black(shot.brightness, shot.fade)
+            lines.append("image: frame %s, t=%s%s" % (shot.frame, shot.game_time, "; " + black if black else ""))
         lines.append(compact(handle.client.call("state.get", args)))
         return self.reply(lines, image=data)
 
@@ -470,7 +472,7 @@ class Server:
         if file:
             sc = scenario.Scenario.load(file)
             return self.reply(["valid: %d variants, %d phases, %d checks" % (len(sc.variant_names), len(sc.phases),
-                                                                           sc.check_count)])
+                                                                           sc.check_count)] + sc.missing_pictures)
         if not set_id:
             raise ToolFail("invalid_request", "check takes a scenario file to validate or a result set to read")
         rs = report.load(self.paths, set_id)
@@ -480,6 +482,9 @@ class Server:
             for r in rows:
                 if r.get("status") in ("FAIL", "INCONCLUSIVE"):
                     lines.append("%s %s %s: %s" % (name, r["status"], r.get("name"), "; ".join((r.get("evidence") or [])[:1])))
+            looks = checks.looks(rows)
+            if looks:
+                lines.append("%s %s" % (name, looks))
         return self.reply(lines)
 
     def scenario_run(self, file, variants=None, phases=None, times=1, fresh=False, wait_s=60):
@@ -611,7 +616,7 @@ def build(server):
 
     @tool
     def check(file: str = "", set_id: str = "") -> CallToolResult:
-        """Validate a scenario file, or read a result set's verdict and failing rows."""
+        """Validate a scenario file, or read a result set's verdict, failing rows and frames a person has to judge."""
         return server.check(file, set_id)
 
     @tool

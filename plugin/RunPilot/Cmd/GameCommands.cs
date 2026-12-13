@@ -10,30 +10,34 @@ namespace RunPilot
     /// <summary>game.status and console.run (PROTOCOL section 4).</summary>
     internal static class GameCommands
     {
+        /// <summary>Takes a picture once the game's fade to black is gone, and writes it. It waits here and not in the
+        /// capturer's queue, so a look at the live game never waits behind it. A fade that came back while the
+        /// picture was being made is waited for again, within the same limit.</summary>
         static IEnumerator CaptureSave(CaptureArgs a, string path)
         {
+            var fade = new FadeWait(Clock.Ms);
             byte[] jpg = null;
             CaptureInfo info = null;
-            Exception error = null;
-            int done = 0;
-            Capturer.Request(a.Size, a.Quality, a.Hud, (j, i, e) =>
+            do
             {
-                jpg = j; info = i; error = e;
-                System.Threading.Volatile.Write(ref done, 1);
-            });
-            while (System.Threading.Volatile.Read(ref done) == 0) yield return null;
-            if (error is ApiException api) throw api;
-            if (error != null) throw new ApiException(ErrorKind.Internal, "the capture failed: " + error.GetType().Name + ": " + error.Message);
+                while (!fade.Over(Capturer.Fade(), Clock.Ms)) yield return null;
+                double waitedS = fade.WaitedS;
+                Exception error = null;
+                int done = 0;
+                Capturer.Request(a.Size, a.Quality, a.Hud, (j, i, e) =>
+                {
+                    jpg = j; info = i; error = e;
+                    System.Threading.Volatile.Write(ref done, 1);
+                });
+                while (System.Threading.Volatile.Read(ref done) == 0) yield return null;
+                if (error is ApiException api) throw api;
+                if (error != null) throw new ApiException(ErrorKind.Internal, "the capture failed: " + error.GetType().Name + ": " + error.Message);
+                info.WaitedS = waitedS;
+            }
+            while (!fade.Over(info.Fade, Clock.Ms));
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
             System.IO.File.WriteAllBytes(path, jpg);
-            var r = new JsonObject();
-            r["path"] = new JsonString(path);
-            r["frame"] = new JsonNumber(info.Frame);
-            r["gameTime"] = info.GameTime.HasValue ? (JsonValue)new JsonNumber(Math.Round(info.GameTime.Value, 3)) : JsonNull.Instance;
-            r["hud"] = a.Hud ? JsonBool.True : JsonBool.False;
-            r["capturePath"] = new JsonString(info.Path);
-            r["bytes"] = new JsonNumber(jpg.Length);
-            yield return r;
+            yield return info.Result(path, jpg.Length);
         }
 
         const int MaxLines = 200, MaxLineChars = 2000, MaxCommandChars = 4096;
@@ -43,7 +47,7 @@ namespace RunPilot
             CommandRegistry.Register(new CommandDescriptor
             {
                 Name = "capture.save",
-                Summary = "saves a picture of the game's frame as runs\\<id>\\frames\\<HHMMSS>-<name>.jpg; size s, m (default) or l; the HUD is off unless hud is true",
+                Summary = "saves a picture of the game's frame as runs\\<id>\\frames\\<HHMMSS>-<name>.jpg, after waiting up to 4 s for the game's fade to black to go; size s, m (default) or l; the HUD is off unless hud is true",
                 Mutates = false,
                 Needs = Needs.None,
                 Args = new[]

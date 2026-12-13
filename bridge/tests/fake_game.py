@@ -23,6 +23,8 @@ DEFAULT_MUTATING = frozenset({
     "autopilot.stop", "debug.hang", "debug.app_quit"})
 ROUTES = {"/v1/hello": "GET", "/v1/health": "GET", "/v1/commands": "GET", "/v1/call": "POST", "/v1/events": "GET",
           "/v1/logs": "GET", "/v1/lease": "POST", "/v1/capture": "GET", "/v1/quit": "POST"}
+CAPTURE_HEADERS = {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "sync", "X-Brightness": "117.26",
+                   "X-Fade": "0", "X-Main-Ms": "6.3"}
 
 
 class GameError(Exception):
@@ -85,7 +87,7 @@ class FakeGame:
         self.empty_200_after = 0          # this many /v1/call requests are run, and then get the empty 200
         self.empty_200_body = b""
         self.dedupe = True                # a repeated requestId gets the first call's answer (False: an older game)
-        self.capture_headers = None       # None: the real three headers
+        self.capture_headers = dict(CAPTURE_HEADERS)
         self.job_poll_ms = 20          # how long GET /v1/jobs/{id} holds a running job, at most its waitMs
         self.event_ring = 8192
         self.log_ring = 8192
@@ -291,8 +293,7 @@ class FakeGame:
             raise GameError("invalid_request", 400, "size is s, m or l; q is 1..100; hud is 0 or 1")
         if self.capture_delay_s:
             time.sleep(self.capture_delay_s)
-        headers = {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "async"}
-        return 200, self.capture_bytes, "image/jpeg", headers if self.capture_headers is None else self.capture_headers
+        return 200, self.capture_bytes, "image/jpeg", self.capture_headers
 
     def _quit(self, body):
         with self._lock:

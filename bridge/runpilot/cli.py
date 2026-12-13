@@ -488,8 +488,11 @@ def cmd_scenario(ns, out, stdin):
     loaded = [scenario.Scenario.load(f) for f in ns.file]
     if ns.action == "check":
         for sc in loaded:
+            name = "" if len(loaded) == 1 else "%s: " % sc.name
             out.say("%svalid: %d variants, %d phases, %d checks" % (
-                "" if len(loaded) == 1 else "%s: " % sc.name, len(sc.variant_names), len(sc.phases), sc.check_count))
+                name, len(sc.variant_names), len(sc.phases), sc.check_count))
+            for line in sc.missing_pictures:
+                out.say(name + line)
         return 0
     paths = config.load()
     jobs = [rounds.Job(sc, ns.variant, ns.phase) for _ in range(ns.times) for sc in loaded]
@@ -554,6 +557,9 @@ def _say_set(job, out):
         for r in rows:
             if r["status"] in ("FAIL", "INCONCLUSIVE"):
                 out.say("  %s %s: %s" % (r["status"], r["name"], "; ".join(r["evidence"][:2])))
+        looks = checks.looks(rows)
+        if looks:
+            out.say("  " + looks)
     if rs["comparable"] is not None:
         out.say("comparable: %s" % ("yes" if rs["comparable"] else "no (%s)" % "; ".join(rs["diffs"][:3])))
     if job.partial:

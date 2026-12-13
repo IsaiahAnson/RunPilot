@@ -2,9 +2,15 @@
 evidence, comparing two variants' manifests, and grading a whole result set."""
 
 import copy
+import json
+import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from PIL import Image
 
 from runpilot import checks, rounds, scenario
 
@@ -218,7 +224,189 @@ class StateAndScreenTests(unittest.TestCase):
         row = ev("screen", vr, frame="start-path")
         self.assertEqual(row.status, "LOOK")
         self.assertEqual(row.data["frame"], "frames/101500-start-path.jpg")
+        self.assertEqual(row.evidence, ["frame frames/101500-start-path.jpg", "game time 41.3"])
         self.assertEqual(ev("screen", vr, frame="other").status, "FAIL")
+
+
+class BlackPictureTests(unittest.TestCase):
+    """A picture with nothing on it is no evidence, whichever build took it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rp-checks-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def screen(self, **frame):
+        record = dict({"name": "after", "path": "frames/101500-after.jpg", "gameTime": 41.3}, **frame)
+        return ev("screen", V(frames=[record]), frame="after")
+
+    def flat(self, shade):
+        """The path of a one-colour JPEG. Its record has no brightness, as an older build left it."""
+        path = self.tmp / ("shade-%d.jpg" % shade)
+        Image.new("RGB", (64, 36), (shade, shade, shade)).save(path)
+        return str(path)
+
+    def test_a_black_frame_is_no_data(self):
+        row = self.screen(brightness=0.15, fade=0.982)
+        self.assertEqual(row.status, "FAIL")
+        self.assertEqual(row.evidence, ["no data: the picture is black: brightness 0.15 of 255, fade 0.982 left",
+                                        "frame frames/101500-after.jpg"])
+        look = self.screen(brightness=117.26, fade=0)
+        self.assertEqual(look.status, "LOOK")
+        self.assertEqual((row.name, row.expect), (look.name, look.expect), "one line for both variants in a report")
+
+    def test_only_a_mean_under_3_is_black(self):
+        for bright, status in ((0, "FAIL"), (2.99, "FAIL"), (3, "LOOK"), (3.01, "LOOK")):
+            self.assertEqual(self.screen(brightness=bright, fade=0).status, status, bright)
+
+    def test_a_fade_the_game_could_not_tell_is_left_out(self):
+        row = self.screen(brightness=0.1, fade=None)
+        self.assertEqual(row.evidence[0], "no data: the picture is black: brightness 0.1 of 255")
+
+    def test_an_older_builds_frame_is_judged_by_its_file(self):
+        row = self.screen(path=self.flat(0))
+        self.assertEqual(row.status, "FAIL")
+        self.assertEqual(row.evidence[0], "no data: the picture is black: brightness 0.0 of 255")
+        self.assertEqual(self.screen(path=self.flat(90)).status, "LOOK")
+
+    def test_an_older_builds_frame_without_its_file_is_looked_at(self):
+        self.assertEqual(self.screen(path=str(self.tmp / "gone.jpg")).status, "LOOK")
+
+    def test_a_file_that_is_no_picture_is_no_data(self):
+        broken = self.tmp / "broken.jpg"
+        broken.write_bytes(b"not a picture")
+        row = self.screen(path=str(broken))
+        self.assertEqual(row.status, "FAIL")
+        self.assertRegex(row.evidence[0], r"^no data: can't read the picture .*broken\.jpg")
+
+    def test_without_pillow_an_older_frame_is_looked_at_as_before(self):
+        black = self.flat(0)
+        with mock.patch.dict(sys.modules, {"PIL": None}):
+            self.assertEqual(self.screen(path=black).status, "LOOK")
+            self.assertEqual(self.screen(brightness=0.1).status, "FAIL", "a recorded brightness needs no Pillow")
+
+
+class ScreenGradeTests(unittest.TestCase):
+    """A screen check with something to compare grades itself. A picture it can't use is no data, never a pass."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rp-checks-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def shot(self, name, lines=0, left=0, **more):
+        """A captured frame's record. The top lines of its 720 have another colour, from left to the edge."""
+        image = Image.new("RGB", (1280, 720), (90, 110, 130))
+        image.paste((220, 60, 60), (left, 0, 1280, lines))
+        image.save(self.tmp / (name + ".png"))
+        return dict({"name": name, "path": str(self.tmp / (name + ".png")), "gameTime": 41.3, "hud": False,
+                     "brightness": 110.0, "fade": 0}, **more)
+
+    def grade(self, *frames, **args):
+        return ev("screen", V(frames=list(frames)), frame="after", **args)
+
+    def no_data(self, row, what):
+        self.assertEqual(row.status, "FAIL", row)
+        self.assertTrue(row.evidence[0].startswith("no data: " + what), row.evidence)
+
+    def test_a_frame_that_changed_enough_passes(self):
+        before, after = self.shot("before"), self.shot("after", lines=72)
+        row = self.grade(before, after, differs_from="before")
+        self.assertEqual((row.name, row.status, row.expect),
+                         ("screen: after differs from before", "PASS", "at least 2% of the picture changed"))
+        self.assertEqual(row.evidence, ["10.00% of the picture changed",
+                                        "frame %s against %s" % (after["path"], before["path"])])
+        self.assertEqual(json.loads(json.dumps(row.data)),
+                         {"frame": after["path"], "against": before["path"], "changed": 0.1})
+        for share, status in ((0.1, "PASS"), (0.101, "FAIL")):
+            self.assertEqual(self.grade(before, after, differs_from="before", min_changed=share).status, status, share)
+
+    def test_a_frame_that_stayed_the_same_fails(self):
+        before, after = self.shot("before"), self.shot("after", lines=8)
+        row = self.grade(before, after, differs_from="before")
+        self.assertEqual((row.status, row.evidence[0]), ("FAIL", "1.11% of the picture changed"))
+        row = self.grade(before, after, differs_from="before", min_changed=0.01)
+        self.assertEqual((row.status, row.expect), ("PASS", "at least 1% of the picture changed"))
+
+    def test_only_the_region_counts(self):
+        before, after = self.shot("before"), self.shot("after", lines=72, left=640)
+        right = self.grade(before, after, differs_from="before", region=[0.5, 0, 0.5, 0.1], min_changed=0.9)
+        self.assertEqual((right.status, right.evidence[0]), ("PASS", "100.00% of the region changed"))
+        self.assertEqual(right.expect, "at least 90% of the region changed")
+        left = self.grade(before, after, differs_from="before", region=[0, 0, 0.5, 1])
+        self.assertEqual((left.status, left.evidence[0]), ("FAIL", "0.00% of the region changed"))
+        self.assertEqual((right.name, left.name), ("screen: after differs from before in [0.5, 0, 0.5, 0.1]",
+                                                   "screen: after differs from before in [0, 0, 0.5, 1]"),
+                         "a report shows one row per name")
+
+    def test_a_reference_picture_is_matched(self):
+        near = self.shot("reference", lines=36)["path"]
+        row = self.grade(self.shot("after"), matches=near)
+        self.assertEqual((row.name, row.status, row.expect),
+                         ("screen: after matches reference.png", "PASS", "at most 8% of the picture changed"))
+        self.assertEqual(row.evidence, ["5.00% of the picture changed",
+                                        "frame %s against %s" % (self.tmp / "after.png", near)])
+        far = self.shot("reference", lines=72)["path"]
+        self.assertEqual(self.grade(self.shot("after"), matches=far).status, "FAIL")
+        self.assertEqual(self.grade(self.shot("after"), matches=far, max_changed=0.1).status, "PASS")
+
+    def test_a_black_picture_is_never_a_change(self):
+        black = dict(lines=0, brightness=0.15, fade=0.98)
+        row = self.grade(self.shot("before"), self.shot("after", **black), differs_from="before")
+        self.no_data(row, "the picture is black: brightness 0.15 of 255, fade 0.98 left")
+        self.assertEqual(row.evidence[1], "frame %s" % (self.tmp / "after.png"))
+        row = self.grade(self.shot("before", **black), self.shot("after"), differs_from="before")
+        self.no_data(row, "the picture is black")
+        self.assertEqual(row.evidence[1], "frame %s" % (self.tmp / "before.png"), "the one that is black")
+
+    def test_a_black_reference_is_no_data(self):
+        reference = self.tmp / "reference.png"
+        Image.new("RGB", (1280, 720)).save(reference)
+        row = self.grade(self.shot("after"), matches=str(reference))
+        self.no_data(row, "the picture is black: brightness 0.0 of 255")
+        self.assertEqual(row.evidence[1], "frame %s" % reference)
+
+    def test_an_older_builds_black_frame_is_no_change_either(self):
+        after = self.shot("after")
+        Image.new("RGB", (1280, 720)).save(after["path"])
+        del after["brightness"]
+        self.no_data(self.grade(self.shot("before"), after, differs_from="before"), "the picture is black")
+
+    def test_a_missing_picture_is_no_data(self):
+        after, before = self.shot("after"), self.shot("before")
+        self.no_data(self.grade(after, differs_from="before"), "no captured frame named before")
+        self.no_data(self.grade(before, differs_from="before"), "no captured frame named after")
+        gone = str(self.tmp / "gone.png")
+        self.no_data(self.grade(dict(after, path=gone), before, differs_from="before"), "there is no picture at " + gone)
+        self.no_data(self.grade(after, dict(before, path="before.png"), differs_from="before"),
+                     "there is no picture at before.png")
+        self.no_data(self.grade(after, matches=gone), "there is no picture at " + gone)
+        broken = self.tmp / "broken.png"
+        broken.write_bytes(b"not a picture")
+        self.no_data(self.grade(after, matches=str(broken)), "can't read the picture " + str(broken))
+
+    def test_without_pillow_a_comparison_is_no_data(self):
+        after, before = self.shot("after", lines=72), self.shot("before")
+        with mock.patch.dict(sys.modules, {"PIL": None}):
+            self.no_data(self.grade(after, before, differs_from="before"), "Pillow isn't installed")
+            self.no_data(self.grade(after, matches=before["path"]), "Pillow isn't installed")
+
+    def test_a_picture_still_under_the_fade_is_no_data(self):
+        # capture.save stops waiting after 4 s. What is left of the fade then darkens every pixel, which is no change
+        # in the game. 0.02 is what it waits for.
+        before, after = self.shot("before"), self.shot("after", lines=72)
+        self.assertEqual(self.grade(before, dict(after, fade=0.02), differs_from="before").status, "PASS")
+        row = self.grade(before, dict(after, fade=0.4), differs_from="before")
+        self.no_data(row, "the game's fade still lies over the picture: 0.4 left")
+        self.assertEqual(row.evidence[1], "frame " + after["path"])
+        row = self.grade(dict(before, fade=0.4), after, differs_from="before")
+        self.no_data(row, "the game's fade still lies over the picture")
+        self.assertEqual(row.evidence[1], "frame " + before["path"])
+        self.no_data(self.grade(dict(after, fade=0.4), matches=before["path"]), "the game's fade still lies over")
+        self.assertEqual(ev("screen", V(frames=[dict(after, fade=0.4)]), frame="after").status, "LOOK",
+                         "a person can judge a dim picture")
+
+    def test_a_hud_on_one_picture_only_is_no_data(self):
+        row = self.grade(self.shot("before"), self.shot("after", lines=72, hud=True), differs_from="before")
+        self.no_data(row, "only one of the two pictures shows the HUD")
 
 
 class BuiltInTests(unittest.TestCase):

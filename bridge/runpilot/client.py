@@ -195,18 +195,21 @@ class Client:
 
     def capture(self, size="m", q=80, hud=False, timeout_s=1.5):
         """JPEG bytes of the current frame; unavailable (503, retryable) when none comes within timeout_s."""
-        query = {"size": size, "q": q, "hud": "1" if hud else "0"}
         return self.capture_frame(size, q, hud, timeout_s).data
 
     def capture_frame(self, size="m", q=80, hud=False, timeout_s=1.5):
-        """capture() with the frame number, game time and capture path the answer's headers give; a header
-        that is missing or unreadable gives None."""
+        """capture() with what the answer's headers say about the picture: its frame number and game time, the
+        capture path, its mean brightness (0 is black, 255 white), how much of the game's fade to black lies over
+        it (0 is none, 1 and more is black), and how long the game's main thread worked on it. A header that is
+        missing or unreadable gives None. It shows the frame as it is: only capture.save waits for the fade."""
         query = {"size": size, "q": q, "hud": "1" if hud else "0"}
         _last.headers = None
         data = self._request("GET", "/v1/capture", query, timeout_s=timeout_s, raw=True, timeout_kind="capture")[1]
         head = getattr(_last, "headers", None)
         return Capture(data, _number(head, "X-Frame", int), _number(head, "X-Game-Time", float),
-                       (head.get("X-Capture-Path") if head is not None else None) or None)
+                       (head.get("X-Capture-Path") if head is not None else None) or None,
+                       _number(head, "X-Brightness", float), _number(head, "X-Fade", float),
+                       _number(head, "X-Main-Ms", float))
 
     def quit(self, lease_id):
         status, env = self._post("/v1/quit", {"leaseId": lease_id})
@@ -216,7 +219,7 @@ class Client:
 
 
 _last = threading.local()        # the calling thread's last answer headers (the keeper renews on its own thread)
-Capture = collections.namedtuple("Capture", "data frame game_time path")
+Capture = collections.namedtuple("Capture", "data frame game_time path brightness fade main_ms")
 
 
 def _number(headers, name, kind):

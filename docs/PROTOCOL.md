@@ -110,7 +110,7 @@ All require the token. `waitMs` is capped at 25,000.
 | GET | `/v1/events?after=&waitMs=&kinds=&limit=` | `{events:[...], next, dropped}` (section 5) |
 | GET | `/v1/logs?after=&min=&sig=&plugin=&limit=` | `{logs:[...], next, dropped, summary}` (section 6) |
 | POST | `/v1/lease` | `{op: acquire|renew|release, owner, leaseId}` returns `{lease:{id, owner, expiresInMs}}` |
-| GET | `/v1/capture?size=s|m|l&q=1..100&hud=0|1` | JPEG bytes, HUD hidden unless `hud=1`; headers `X-Frame`, `X-Game-Time`, `X-Capture-Path` (async or sync) |
+| GET | `/v1/capture?size=s|m|l&q=1..100&hud=0|1` | JPEG bytes, HUD hidden unless `hud=1`; headers `X-Frame`, `X-Game-Time`, `X-Capture-Path` (always `sync`; older builds also had `async`), `X-Brightness` (the picture's mean, 0 black to 255), `X-Fade` (how much of the game's fade to black lies over it: 0 is none, 1 and more is black; empty in the game's first seconds) and `X-Main-Ms`, how long the game's main thread worked on the picture. It shows the frame as it is and never waits for a fade |
 | POST | `/v1/quit` | `{leaseId}`; 202, then the watchdog thread runs LabExit within 250 ms (it works while the main thread hangs). The game never runs `Application.Quit` |
 
 The hello result:
@@ -195,7 +195,7 @@ Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` 
 | `stage.set` | run | `scene` | `{scene, ready, notReady?}`, once the new stage has started and the player's new body has spawned in; event `stage.start` |
 | `time.scale` | run | `value(0..4; 0 pauses)` | `{timeScale}`. `run.end` sets it back to 1, and so does a lapsed lease unless the game is paused |
 | `config.get` / `config.set` | | `file\|guid, section, key, value?` | `{value, appliesAt: "now"\|"restart"}`. `file` must resolve (realpath) to a `.cfg` file inside this lab profile's `BepInEx\config\`, and `guid` must be a loaded plugin; anything else gets 400 `invalid_request` |
-| `capture.save` | | `name, size?, hud?(default false)` | `{path, frame, gameTime, hud}`; the file is `runDir\frames\<HHMMSS>-<name>.jpg`, and a path that doesn't resolve inside `runDir\frames\` gets 400 `invalid_request` |
+| `capture.save` | | `name, size?, hud?(default false)` | `{path, frame, gameTime, hud, capturePath, brightness, fade, waitedS, mainMs, bytes}`. It waits until at most 0.02 of the game's fade to black is left, 4 s of real time at most, because the screen is black for about 2 s after a scene change: `waitedS` is how long it waited and `fade` what was left (null in the game's first seconds). The other values are as in `/v1/capture`'s headers; the bridge calls a picture with a `brightness` under 3 black, and no evidence. The file is `runDir\frames\<HHMMSS>-<name>.jpg`, and a path that doesn't resolve inside `runDir\frames\` gets 400 `invalid_request` |
 | `autopilot.start` | body | `until?{stage\|seconds\|event}, goals?[...], seed?` | job; progress and result `{goal, stage, kills, items, purchases, stucks, goalChanges, seconds, money}`, the result also `ended` (`done`, `stopped`, or `run over` when the run ended under it). `until.stage` N ends when stage N has started. A second start is a `conflict`. `goals` and `seed` are accepted and not used yet |
 | `autopilot.stop` | | | `{running, goal, since, summary, stopping}`; the start job then ends with its summary |
 | `autopilot.status` | | | `{running, goal, since, summary}` |
