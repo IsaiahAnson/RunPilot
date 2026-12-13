@@ -6,7 +6,9 @@ import json
 import threading
 import time
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 JSON = "application/json; charset=utf-8"
 MAX_BODY = 1_048_576
@@ -64,6 +66,24 @@ def _route(path):
     if len(parts) in (4, 5) and parts[:3] == ["", "v1", "jobs"] and parts[3] and (len(parts) == 4 or parts[4] == "cancel"):
         return "/v1/jobs", urllib.parse.unquote(parts[3]), "cancel" if len(parts) == 5 else None
     return None, None, None
+
+
+_open = urllib.request.OpenerDirector.open
+
+
+def patient(test, s=60):
+    """Until the test ends, every request may take s real seconds, however short the limit is that the bridge gives it.
+    Some of those are 1.5 or 2 s, and on a busy PC a fake game's thread can need longer to get its turn. Returns a list
+    that collects the bridge's own limits, one for each request."""
+    limits = []
+
+    def open_patiently(opener, request, data=None, timeout=None):
+        limits.append(timeout)
+        return _open(opener, request, data, max(timeout, s))
+    patcher = mock.patch.object(urllib.request.OpenerDirector, "open", open_patiently)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    return limits
 
 
 class FakeGame:

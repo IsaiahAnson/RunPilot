@@ -22,8 +22,9 @@ TOKEN = "t0k3n-" + "a" * 32
 
 
 class ClientTestCase(unittest.TestCase):
-    def setUp(self):
-        self.fake = self.make_fake()
+    def setUp(self, **kw):
+        self.limits = fake_game.patient(self)
+        self.fake = self.make_fake(**kw)
         self.c = client.Client(self.fake.port, TOKEN)
 
     def make_fake(self, **kw):
@@ -344,10 +345,16 @@ class StreamTests(ClientTestCase):
 
     def test_capture_times_out_unavailable(self):
         self.fake.capture_delay_s = 60
+        fake_game.patient(self, 0)                   # here the limit has to pass
         t0 = time.monotonic()
         e = self.raises(lambda: self.c.capture(timeout_s=0.5), "unavailable", 503)
         self.assertLess(time.monotonic() - t0, 30)
         self.assertTrue(e.retryable)
+
+    def test_a_fake_game_that_gets_its_turn_late_fails_no_test(self):
+        self.fake.capture_delay_s = 0.5
+        self.assertEqual(self.c.capture(timeout_s=0.1), self.fake.capture_bytes)
+        self.assertEqual(self.limits, [0.1])
 
     def test_no_browser_headers_sent(self):
         L = self.lease()
@@ -560,8 +567,7 @@ class FakeTimeTests(ClientTestCase):
 
     def setUp(self):
         self.clock = fake_host.FakeClock()
-        self.fake = self.make_fake(clock=self.clock)
-        self.c = client.Client(self.fake.port, TOKEN)
+        super().setUp(clock=self.clock)
         self.t0, self.real = self.clock.monotonic(), time.monotonic()
 
     def passed(self):
