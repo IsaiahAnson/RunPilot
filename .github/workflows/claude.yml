@@ -2,6 +2,17 @@
 # Examples: "@claude review this again", "@claude fix this", "@claude why does this fail?".
 # It runs only for the repo's owner, members and collaborators, and each mention is one paid run.
 #
+# This job can push, so it works only on text from people who already can (keep these
+# when you edit):
+#   - The issue or pull request itself must also be theirs, or Claude's own. On a
+#     stranger's, it stops before Claude starts. To act on a stranger's issue, open
+#     your own and describe it there.
+#   - Other people's comments are left out of what Claude reads.
+#   - Pull requests from forks are skipped, whoever wrote them.
+#   - Claude can edit files and push to the pull request's branch. It cannot run other
+#     commands. To let it run the tests, add the exact command to claude_args, for
+#     example: --allowedTools "Bash(npm test)"
+#
 # The automatic review of new pull requests is a separate workflow: claude-review.yml.
 # This one needs the same two things: the Claude GitHub App on the repo and the
 # ANTHROPIC_API_KEY Actions secret.
@@ -32,26 +43,40 @@ jobs:
       issues: write
       id-token: write
     steps:
-      # A pull request from a fork holds someone else's code, and this job can write.
-      # Skip it, whoever wrote the comment. If the lookup fails, the job fails and nothing runs.
-      - name: Skip pull requests from forks
+      # Someone else's issue, pull request or fork holds text or code this job should not
+      # act on, whoever wrote the comment. If a lookup fails, the job fails and nothing runs.
+      - name: Skip other people's issues, pull requests and forks
         id: guard
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           IS_PR: ${{ (github.event.issue.pull_request || github.event.pull_request) && 'true' || 'false' }}
+          AUTHOR: ${{ github.event.issue.user.login || github.event.pull_request.user.login }}
+          AUTHOR_IS: ${{ github.event.issue.author_association || github.event.pull_request.author_association }}
         run: |
+          set -euo pipefail
+          case "$AUTHOR_IS" in
+            OWNER|MEMBER|COLLABORATOR) ;;
+            *)
+              if [ "$AUTHOR" != "claude[bot]" ]; then
+                echo "::notice::Skipped: someone without write access opened this. Open your own issue to have Claude work on it."
+                echo "run=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi ;;
+          esac
           if [ "$IS_PR" = "true" ]; then
             head=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '.head.repo.full_name')
             if [ "$head" != "$REPO" ]; then
-              echo "Pull request from a fork: skipped."
+              echo "::notice::Skipped: this pull request comes from a fork."
               echo "run=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
 
+      # Leave persist-credentials alone here: the action fetches the pull request's branch
+      # with checkout's credentials, then replaces them.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: steps.guard.outputs.run == 'true'
         with:
@@ -61,7 +86,13 @@ jobs:
         if: steps.guard.outputs.run == 'true'
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Whose comments Claude reads besides the one that called it. Add a login to include them.
+          include_comments_by_actor: "${{ github.repository_owner }},${{ github.actor }},claude[bot],github-actions[bot]"
+          # acceptEdits: file edits and the action's own commit and push commands work, and
+          # what no rule covers is denied. The action's default mode would allow more.
           claude_args: |
             --model claude-opus-5-5
             --effort medium
+            --permission-mode acceptEdits
+            --disallowedTools "Bash(gh:*),Bash(git config:*),Bash(git remote:*),Read(./.git/**),Read(//proc/**)"
             --append-system-prompt "Follow CLAUDE.md. Never commit or push to the default branch: work on the pull request's own branch, or on a new branch for an issue. Never merge, close or delete anything. Keep personal values out of code, comments and commit text."
