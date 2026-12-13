@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using RunPilot.Core;
 using static RunPilot.Core.Tests.T;
 
@@ -24,6 +25,18 @@ namespace UnityEngine.Sim
     }
 
     public struct Vec { public float x, y, z; }
+
+    /// <summary>Stands in for a Color32: its four bytes, and the same four once more as one number.</summary>
+    [StructLayout(LayoutKind.Explicit)]
+    public struct Tint
+    {
+        [FieldOffset(0)] int rgba;
+        [FieldOffset(0)] public byte r;
+        [FieldOffset(1)] public byte g;
+        [FieldOffset(2)] public byte b;
+        [FieldOffset(3)] public byte a;
+        public Tint(int rgba) : this() { this.rgba = rgba; }
+    }
 }
 
 // What hangs on it. These have a mod's namespace, so the real rules on types hold for them.
@@ -115,6 +128,12 @@ namespace SomeMod.Sim
         public Dictionary<string, int> map = new Dictionary<string, int> { { "a", 1 } };
         public Motor gone = new Motor("old") { Gone = true };
         public byte[] ticket = new byte[] { 20, 0, 0, 0 }.Concat(BitConverter.GetBytes(76561190000000001)).ToArray();
+    }
+
+    public class Colors
+    {
+        public Tint tint = new Tint(0x281E140A);
+        public Tint[] tints = { new Tint(1), new Tint(0x0100) };
     }
 
     /// <summary>What has rules of its own.</summary>
@@ -395,6 +414,10 @@ namespace RunPilot.Core.Tests
                 ("marks", "\"One, Two\""), ("maybe", "4"), ("boxed", "12"), ("spot", "[1,2.5,-3]"), ("vec", "[4,5,6]"),
             })
                 Equal("peek_value " + field, want, Read(values, field)["value"].ToString());
+            var colors = new Colors();
+            Value("peek_a_color_of_bytes", "UnityEngine.Sim.Tint", "[10,20,30,40]", Read(colors, "tint"));
+            Value("peek_a_byte_of_a_color", "System.Byte", "20", Read(colors, "tint.g"));
+            Equal("peek_a_list_of_colors", "[[1,0,0,0],[0,1,0,0]]", Read(colors, "tints")["value"].ToString());
             Equal("peek_a_boxed_number_has_its_own_type", "System.Int32", Read(values, "boxed").Str("type"));
             Value("peek_a_null_has_the_fields_type", "System.Nullable`1<System.Int32>", "null", Read(values, "not"));
             Value("peek_a_null_text", "System.String", "null", Read(values, "none"));

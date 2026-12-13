@@ -47,7 +47,7 @@ namespace RunPilot.Core.Tests
             var twice = posts.Where(m => Calls(m, row.Name).Any() || Calls(m, "CSharp_PostEvent__SWIG_").Count() != 1).ToList();
             T.Check("sounds_asked_for_once", twice.Count == 0, string.Join("; ", twice.Select(m => m.FullName)));
             DocumentedPaths(Load("RoR2.dll").MainModule);
-            FoundOnce();
+            InTheRealDlls();
         }
 
         /// <summary>The fields and methods of the examples in PROTOCOL and the README. state.peek answers "computed, not read"
@@ -64,8 +64,8 @@ namespace RunPilot.Core.Tests
         }
 
         /// <summary>The running game has both of these DLLs loaded, and both answer for the types of RoR2.dll. Asked for here
-        /// the way calls.watch and state.peek do it.</summary>
-        static void FoundOnce()
+        /// the way calls.watch and state.peek do it. And what state.peek makes of the engine's own numbers.</summary>
+        static void InTheRealDlls()
         {
             string At(string dll) { return Path.Combine(MembersTests.Meta("Managed"), dll); }
             var game = new AssemblyLoadContext("game");
@@ -79,6 +79,24 @@ namespace RunPilot.Core.Tests
                 var m = CallTargets.Find(new CallTarget { As = "x", Type = name, Method = "OnEnter" }, both, OffLimits.Why, out string why);
                 T.Check("counted_in_full " + name, m != null && !CallTargets.MayBeInlined(m), why ?? "it's short");
             }
+            // The engine's own vectors and colors, of which state.peek tells the numbers.
+            var engine = game.LoadFromAssemblyPath(At("UnityEngine.CoreModule.dll"));
+            foreach (var (name, want) in new[] { ("Vector2", 2), ("Vector3", 3), ("Vector4", 4), ("Vector2Int", 2), ("Vector3Int", 3), ("Quaternion", 4), ("Color", 4), ("Color32", 4) })
+            {
+                var parts = new[] { Activator.CreateInstance(engine.GetType("UnityEngine." + name, true)) };
+                var answer = new Peeker(new OneOfEach(), "", "").Read(parts, PeekPath.Parse(name));
+                T.Check("engine_numbers " + name, answer.Arr("value")?.Count == want, answer.ToString());
+            }
+        }
+
+        /// <summary>A game object whose components are the values at hand.</summary>
+        sealed class OneOfEach : IPeekWorld
+        {
+            public object[] Parts(object value) { return value as object[]; }
+            public bool Named(object value, out string name) { name = null; return false; }
+            public string Called(object part) { return null; }
+            public string OffLimits(Type type) { return Core.OffLimits.Why(type); }
+            public string NotReady(Type type) { return null; }
         }
 
         static IEnumerable<string> Calls(MethodDefinition m, string name)
