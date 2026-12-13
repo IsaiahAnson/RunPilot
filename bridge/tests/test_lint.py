@@ -1,0 +1,231 @@
+"""What `rp scenario check` finds before a launch (issue 88): words the game or a check doesn't know, each with the
+nearest right one, and names that nothing in the file makes. One test compares the tables with the plugin's source."""
+
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from runpilot import catalog, scenario, steps
+
+ROOT = Path(__file__).resolve().parents[2]
+BASE = """
+name: demo
+profile: {name: demo, kind: minimal, source: Default}
+run: %(run)s
+watch: {projectiles: [Flower], states: [EntityStates.Commando.FirePistol2]}
+steps:
+  - spawn: {as: group-a, master: LemurianMaster, count: 2}
+  - mark: start
+  - sample: {targets: group-a, fields: [hp], every_s: 0.25, for_s: 1}
+  - {call: {command: game.status}, id: look-up}
+  - %(step)s
+checks:
+  all:
+    - saves_unchanged: {}
+    - %(check)s
+"""
+RUN = "{survivor: CommandoBody, seed: 1, stage: golemplains}"
+
+
+class LintTestCase(unittest.TestCase):
+    def load(self, step="tap: primary", check="single_player: {}", run=RUN):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.yaml"
+            path.write_text(BASE % {"run": run, "step": step, "check": check}, encoding="utf-8")
+            return scenario.Scenario.load(path)
+
+    def refused(self, *words, **file):
+        with self.assertRaises(scenario.ScenarioError) as e:
+            self.load(**file)
+        for word in words:
+            self.assertIn(word, str(e.exception))
+
+
+class Checks(LintTestCase):
+    def test_an_op_that_does_not_exist(self):
+        self.refused("checks.all 2 (state)", "equal", "did you mean eq?",
+                     check="state: {path: manifest.seed, op: equal, value: 1}")
+        self.refused("value", check="state: {path: manifest.seed, op: eq}")
+
+    def test_a_key_no_check_has(self):
+        self.refused("contain", "did you mean contains?", check="log: {contain: x}")
+        self.refused("mach", "did you mean match?", check="event: {kind: chat, mach: {text: x}}")
+        self.refused("exept", "did you mean except?", check="no_new_errors: {exept: [x]}")
+        self.refused("guild", "did you mean guid?", check="plugin_loaded: {guild: a.b}")
+        self.refused("after", "takes no arguments", check="saves_unchanged: {after: start}")
+
+    def test_the_values_of_a_log_check(self):
+        self.refused("level", "did you mean error?", check="log: {text: x, level: eror}")
+        self.refused("phase", "startup", check="log: {text: x, phase: start-up}")
+        self.refused("pattern", check="log: {pattern: '(x'}")
+        self.refused("min", "max", check="log: {text: x, min: 3, max: 1}")
+        self.refused("min", check="log: {text: x, min: one}")
+        self.refused("after", "startup", check="log: {text: x, phase: startup, after: start}")
+
+    def test_after_names_a_mark_that_a_step_makes(self):
+        self.refused("after", "strat", "did you mean start?", check="log: {text: x, after: strat}")
+        self.refused("after", "strat", check="event: {kind: chat, after: strat}")
+        self.load(check="event: {kind: chat, after: start, within_s: 3, max: 0}")
+
+    def test_a_state_path_that_nothing_fills(self):
+        self.refused("manifst", "did you mean manifest?", check="state: {path: manifst.seed, op: eq, value: 1}")
+        self.refused("look-upp", "did you mean look-up?", check="state: {path: results.look-upp.scene, op: eq, value: x}")
+        self.refused("tap", check="state: {path: results.tap.ok, op: eq, value: true}")       # a tap keeps no result
+        self.refused("mian", "did you mean main?", check="state: {path: phases.mian.status, op: eq, value: passed}")
+        self.load(check="state: {path: results.look-up.scene, op: eq, value: x}")
+
+
+class Events(LintTestCase):
+    def test_an_event_that_does_not_exist(self):
+        self.refused("character.deth", "did you mean character.death?", check="event: {kind: character.deth}")
+        self.refused("did you mean player.respawned?", step="wait_for: {event: player.respawn, timeout_s: 3}")
+        self.refused("did you mean teleporter.state?",
+                     step="autopilot: {until: {event: teleporter.stat}, timeout_s: 60}")
+
+    def test_a_field_the_event_does_not_have(self):
+        self.refused("victm", "did you mean victim?", check="event: {kind: character.death, match: {victm: GolemBody}}")
+        self.refused("did you mean state?", step="wait_for: {event: state.entered, stat: FirePistol2, timeout_s: 3}")
+        self.refused("did you mean state?",
+                     step="act: [{wait_for: {event: teleporter.state, match: {stat: charged}, timeout_s: 3}}]")
+
+    def test_an_event_that_only_a_watched_name_raises(self):
+        self.refused("FireFlower", "watch.projectiles",
+                     check="event: {kind: projectile.spawned, match: {prefab: FireFlower}, max: 0}")
+        self.refused("watch.states", step="wait_for: {event: state.entered, state: FireShotgun, timeout_s: 3}")
+        self.load(step="wait_for: {event: state.entered, state: FirePistol2, timeout_s: 3}")
+        self.load(step="call: {command: events.watch, args: {states: [FireShotgun]}}",
+                  check="event: {kind: state.entered, match: {state: EntityStates.Commando.FireShotgun}}")
+
+
+class Commands(LintTestCase):
+    def test_a_command_that_does_not_exist(self):
+        self.refused("did you mean enemies.kill_all?", step="call: {command: enemies.killall}")
+
+    def test_a_command_s_arguments(self):
+        self.refused("forse", "did you mean force?", step="call: {command: enemies.kill_all, args: {forse: true}}")
+        self.refused("amount", step="call: {command: money.set}")
+        self.refused("amount", "whole number", step="call: {command: money.set, args: {amount: lots}}")
+        self.refused("combat", "quotes", step="call: {command: director.set, args: {combat: off}}")
+        self.refused("did you mean after_boss?", step="call: {command: director.set, args: {charge: afterboss}}")
+        self.refused("timeouts", step="call: {command: game.status, timeouts: 3}")
+        self.load(step="call: {command: director.set, args: {combat: 'off'}, timeout_s: 3}")
+
+    def test_the_run_s_own_arguments(self):
+        self.refused("run", "sead", "did you mean seed?", run="{survivor: CommandoBody, sead: 1, stage: golemplains}")
+        self.refused("run", "god", "buddha", run=RUN[:-1] + ", god: budha}")
+
+
+class Steps(LintTestCase):
+    def test_a_key_the_step_does_not_have(self):
+        self.refused("phase main step 5 (teleport)", "did you mean yaw?", step="teleport: {pos: [1, 2, 3], yaww: 0}")
+        self.refused("did you mean braindead?", step="spawn: {master: GolemMaster, brandead: true}")
+        self.refused("did you mean wait_ready?", step="respawn: {waitready: false}")
+        self.refused("did you mean hud?", step="capture: {name: a, hudd: true}")
+        self.refused("did you mean count?", step="give: {item: Hoof, cont: 2}")
+
+    def test_buttons_slots_modes_and_fields(self):
+        self.refused("did you mean special?", step="tap: specail")
+        self.refused("did you mean primary?", step="hold: {btn: primry, for_s: 1}")
+        self.refused("did you mean master?", step="god: mastr")
+        self.refused("did you mean utility?", step="wait_for: {skill_ready: utilty, timeout_s: 3}")
+        self.refused("did you mean hpFrac?", step="sample: {targets: player, fields: [hpfrac], every_s: 1, for_s: 1}")
+        self.load(step="tap: M1")                                        # the game knows other names for a button
+        self.load(step="sample: {targets: player, fields: [buffs.bdOnFire], every_s: 1, for_s: 1}")
+
+    def test_the_values_of_a_condition(self):
+        self.refused("grounded", step="wait_for: {grounded: yep}")
+        self.refused("did you mean secondary?", step="wait_for: {can_cast: secundary}")
+        self.refused("near", step="wait_for: {near: {to: player}}")
+
+    def test_the_steps_of_an_act(self):
+        self.refused("did you mean move_to?", step="act: [{moveto: {target: teleporter}}]")
+        self.refused("did you mean timeout_s?", step="act: [{interact: {target: teleporter}, timeout: 5}]")
+        self.refused("did you mean target?", step="act: [{look: {targt: enemy}}]")
+        self.refused("within_m", step="act: [{tap: jump, within_m: 2}]")
+        self.load(step="act: [{release: all}, {key_item_cycle: 1}, {choose: {index: 0}}, {wait: {s: 1}}]")
+
+    def test_a_group_that_no_step_before_it_spawns(self):
+        self.refused("group-b", "did you mean group-a?", step="look: {at: group-b.center}")
+        self.refused("group-b", step="sample: {targets: [player, group-b], fields: [hp], every_s: 1, for_s: 1}")
+        self.refused("group-b", step="wait_for: {who: group-b, count: 0}")
+        self.refused("group-b", step="assert_near: {of: last_projectile, targets: group-b, max_m: 3}")
+        for fine in ("look: {at: group-a.center}", "look: {at: GolemBody}", "wait_for: {who: enemies, count: 0}",
+                     "wait_for: {near: {to: pickup, m: 3}}", "wait_for: {who: golembody, count: 0}"):
+            self.load(step=fine)
+
+
+class NoFalseAlarm(unittest.TestCase):
+    def test_every_scenario_of_the_repo_is_valid(self):
+        files = sorted((ROOT / "scenarios").glob("*.yaml"))
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(path.name):
+                scenario.Scenario.load(path)
+
+
+def _source(path):
+    return path.read_text(encoding="utf-8-sig")
+
+
+def _inside(text, at):
+    """The text from at to the bracket that closes the one before it."""
+    depth, i = 1, at
+    while depth:
+        depth += {"(": 1, "{": 1, ")": -1, "}": -1}.get(text[i], 0)
+        i += 1
+    return text[at:i - 1]
+
+
+class LikeThePlugin(unittest.TestCase):
+    """The tables are a copy, so that a check needs no game. This keeps the copy right."""
+
+    def test_the_commands(self):
+        found, spec = {}, r'new ArgSpec \{ Name = "(\w+)", Type = "([^"]+)"([^}]*)\}|\bA\("(\w+)", "([^"]+)"(, true)?'
+        for path in sorted((ROOT / "plugin/RunPilot/Cmd").glob("*.cs")):
+            text = _source(path)
+            starts = list(re.finditer(r'(?:new CommandDescriptor\s*\{\s*Name = |\bAdd\()"([a-z_.]+)"', text))
+            for m, after in zip(starts, starts[1:] + [None]):
+                args = {}
+                for a in re.finditer(spec, text[m.end():after.start() if after else len(text)]):
+                    name, kind = a[1] or a[4], (a[2] or a[5]).replace("boolean", "bool")
+                    args[name] = (kind, bool(a[6]) or "Required = true" in (a[3] or ""))
+                found[m[1]] = args
+        until = _source(ROOT / "plugin/RunPilot.Core/UntilSpec.cs")
+        waits = dict.fromkeys(re.findall(r'"(\w+)"', re.search(r"Flags = \{(.*?)\}", until)[1]), ("bool", False))
+        waits.update({a[1]: (a[2], False) for a in re.finditer(spec, until) if a[1]})
+        found["state.wait"] = waits
+        self.assertEqual(found, {name: {a: s[:2] for a, s in args.items()} for name, args in catalog.COMMANDS.items()})
+
+    def test_the_events(self):
+        found = {}
+        for path in sorted((ROOT / "plugin/RunPilot").rglob("*.cs")):
+            text = _source(path)
+            for m in re.finditer(r"\bEvents\.Emit\(|(?<![\w.])Emit\(", text):
+                body = re.sub(r"BeginObject\(\).*?EndObject\(\)", "", _inside(text, m.end()), flags=re.DOTALL)
+                kind = re.match(r'\s*"([a-z_.]+)"', body)
+                if kind:
+                    found.setdefault(kind[1], set()).update(re.findall(r'\bName\("(\w+)"\)', body))
+        self.assertGreater(len(found), 40)
+        for kind, fields in found.items():
+            with self.subTest(kind):
+                self.assertIn(kind, catalog.EVENTS)
+                self.assertLessEqual(fields, set(catalog.EVENTS[kind]))
+
+    def test_the_lists(self):
+        core = ROOT / "plugin/RunPilot.Core"
+
+        def words(name, what):
+            return tuple(re.findall(r'"(\w+)"', re.search(what + r" = \{(.*?)\}", _source(core / name), re.DOTALL)[1]))
+
+        self.assertEqual(tuple(catalog.ACT_STEPS), words("ActSteps.cs", "Kinds"))
+        self.assertEqual(catalog.SAMPLE_FIELDS, words("SampleSpec.cs", "PlainFields"))
+        self.assertEqual(catalog.LEVELS, words("LogStore.cs", "Levels"))
+        self.assertEqual(catalog.SLOTS, words("RunSpec.cs", "Slots"))
+        self.assertEqual(catalog.GOD, words("RunSpec.cs", "GodModes"))
+        self.assertEqual(catalog.TEAMS, words("SpawnSpec.cs", "Teams"))
+        self.assertEqual(set(catalog.BUTTONS), set(re.findall(r'\["(\w+)"\] = Btn', _source(core / "Buttons.cs"))))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -311,7 +311,7 @@ class LoadTests(ScenarioTestCase):
     def wait_for_error(self, arg):
         """What loading a scenario with this wait_for says, or None when it loads."""
         try:
-            self.load(BASE + "steps:\n  - wait_for: %s\n" % arg)
+            self.load(BASE + "steps:\n  - spawn: {as: group-a, master: GolemMaster}\n  - wait_for: %s\n" % arg)
         except scenario.ScenarioError as e:
             return str(e)
         return None
@@ -319,7 +319,7 @@ class LoadTests(ScenarioTestCase):
     def test_a_wait_for_names_one_thing_to_wait_for(self):
         for good in ("{event: state.entered, state: Z, timeout_s: 2}", "{skill_ready: special, timeout_s: 2}",
                      "{log: 'the line', source: Some Mod, level: error, timeout_s: 2}", "{ready: true}",
-                     "{who: group-a, count: 0, timeout_s: 8}", "{who: beast, near: {to: player, m: 12}, optional: true}",
+                     "{who: group-a, count: 0, timeout_s: 8}", "{who: group-a, near: {to: player, m: 12}, optional: true}",
                      "{still: true, grounded: true, for_s: 0.5, any: false}"):
             self.assertIsNone(self.wait_for_error(good), good)
         for bad, why in (("{timeout_s: 2}", "a condition"), ("{who: player}", "a condition"),
@@ -720,7 +720,8 @@ steps:
                                    and c["body"]["command"] == "state.wait"]
 
     def test_a_condition_is_waited_for_in_the_game(self):
-        v, sent = self.state_waits("steps:\n  - wait_for: {who: group-a, count: 0, timeout_s: 8}\n"
+        v, sent = self.state_waits("steps:\n  - spawn: {as: group-a, master: GolemMaster}\n"
+                                   "  - wait_for: {who: group-a, count: 0, timeout_s: 8}\n"
                                    "  - wait_for: {riding: true, for_s: 0.5}\n")
         self.assertIsNone(v["error"])
         self.assertEqual([s["args"] for s in sent], [{"who": "group-a", "count": 0, "timeout_s": 8},
@@ -916,7 +917,7 @@ steps:
         self.assertIn("no state.entered event", v["error"])
 
     def test_wait_for_times_out_as_an_error(self):
-        text = BASE + "steps:\n  - tap: special\n  - wait_for: {event: state.entered, state: Other, timeout_s: 0.3}\n"
+        text = BASE + "steps:\n  - tap: special\n  - wait_for: {event: state.entered, state: Z, machine: Other, timeout_s: 0.3}\n"
         rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
         v = rs["variants"][0]
         self.assertEqual(v["phases"]["main"]["status"], "error")

@@ -630,7 +630,7 @@ profile: {name: demo, kind: minimal, source: Default}
 variants:
   patch-off: {toggle: {patchers/P: off}}
   patch-on:  {toggle: {patchers/P: on}}
-run: {seed: 4242, level: L1}
+run: {survivor: CommandoBody, seed: 4242, stage: golemplains, level: L1}
 steps:
   - tap: special
 checks:

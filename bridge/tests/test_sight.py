@@ -104,9 +104,9 @@ class ClosingMarkTests(ScenarioTestCase):
 
     def test_a_failed_variant_keeps_its_last_window_too(self):
         self.setup_game = self.windows
-        text = BASE + "steps:\n  - mark: fight\n  - tap: special\n  - wait_for: {event: nothing, timeout_s: 0.2}\n"
+        text = BASE + "steps:\n  - mark: fight\n  - tap: special\n  - wait_for: {event: chat, timeout_s: 0.2}\n"
         v = scenario.run(self.P, self.load(text), variants=["mod-on"])["variants"][0]
-        self.assertIn("no nothing event", v["error"])
+        self.assertIn("no chat event", v["error"])
         self.assertEqual(self.closed(v), ["game.start", "fight"])
 
     def test_a_closing_mark_that_fails_costs_only_its_window(self):
