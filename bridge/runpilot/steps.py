@@ -42,6 +42,7 @@ CONSOLE_TOKEN = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|(?P<quoted>"(?:\\.|[^"\
 LOG_POLL_S = 0.25          # the game holds no request open for a log line, so wait_for asks again this often
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
                  "capture", "give", "call", "autopilot")
+WRONG_REQUEST = frozenset(("invalid_request", "forbidden", "method_not_allowed", "too_large", "unsupported_media"))
 
 
 class StepError(Exception):
@@ -49,7 +50,12 @@ class StepError(Exception):
 
 
 class StepFailed(Exception):
-    """A step that couldn't do its job in the live game."""
+    """A step that couldn't do its job in the live game. refused is True when the game turned the request down for
+    what it asked (an unknown name, a wrong argument, a blocked command), so trying the same run again can't help."""
+
+    def __init__(self, message, refused=False):
+        super().__init__(message)
+        self.refused = refused
 
 
 class Inconclusive(Exception):
@@ -232,6 +238,13 @@ def _restarting(e):
     return e.status == 200 and e.kind == "unavailable" and e.retryable
 
 
+def _wrong_request(e, call=False):
+    """True when the game refused the request for what it asked, not for timing or game state."""
+    if e.retryable:
+        return False
+    return e.kind in WRONG_REQUEST or (call and e.kind == "not_found")
+
+
 class Runner:
     """Runs steps against one attached run. handle is the launcher's RunHandle (lease held)."""
 
@@ -303,6 +316,7 @@ class Runner:
         if command == "run.start":
             self.pull()
             self._prev_log = self.log_at       # a first wait for a log line isn't met by what the boot wrote
+        following = False
         try:
             waited_from, lost = None, None
             request_id = client.new_request_id()             # the same for every try, so the game runs it once
@@ -327,6 +341,7 @@ class Runner:
                     waited_from = self._wait_out(e, waited_from, "frame" if stalled else "answer")
             if not (isinstance(r, dict) and set(r) == {"jobId"}):
                 return r
+            following = True
             waited_from = None
             while True:
                 self.alive()
@@ -343,7 +358,8 @@ class Runner:
         except client.RunPilotError as e:
             if self.handle.proc.wait(0):
                 raise Died("the game ended") from None
-            raise StepFailed("%s failed: %s" % (command, e)) from e          # the MCP server reads the kind from the cause
+            raise StepFailed("%s failed: %s" % (command, e),
+                             refused=_wrong_request(e, call=not following)) from e          # the MCP server reads the kind from the cause
 
     def pull(self):
         """Reads every new event and log record into events and logs and moves the cursors."""
@@ -456,7 +472,7 @@ class Runner:
             except client.RunPilotError as e:
                 if self.handle.proc.wait(0):
                     raise Died("the game ended") from None
-                raise StepFailed("waiting for %s failed: %s" % (kind, e)) from None
+                raise StepFailed("waiting for %s failed: %s" % (kind, e), refused=_wrong_request(e)) from None
             for e in got:
                 data = e.get("data") or {}
                 if all(k in data and matches(data[k], v) for k, v in want.items()):
@@ -541,7 +557,7 @@ class Runner:
         """Fails a console line that the game runs only because another scenario in it asked for the command."""
         for command in console_commands(str(line)):
             if command in self.borrowed:
-                raise StepFailed("%s isn't in this scenario's console_allow" % command)
+                raise StepFailed("%s isn't in this scenario's console_allow" % command, refused=True)
 
     def _give(self, a, *_):
         self.call("items.give", {k: a[k] for k in ("item", "count") if k in a})
