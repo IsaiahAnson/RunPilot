@@ -58,6 +58,7 @@ With `rp` standing for `python -B -I bridge/rp.py`:
    `check` needs no game. It refuses a word that the game or a check doesn't know (a command, an argument, an event or its field, an `op`, a button) and names the nearest right one. It also refuses a name that nothing in the file makes: an `after:` without its `mark`, a spawn group no earlier step spawns, a watched event without its `watch`. It can't know the names of items, bodies, scenes and skills, or whether a wait will be met; only the game does.
 4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
 5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp do <steps.yaml>`, `rp job <id>`, `rp events`, `rp logs`, `rp status`, `rp stop`. `rp call combat.read` shows who hit whom, with what and for how much since the last mark.
+6. Quick check without a scenario: `rp check <folder or package name> [--source Default] [--deps ...] [--base smoke]` builds a minimal lab profile with the mod and its dependencies (from `mods.yml`, `manifest.json` and `[BepInDependency]`), launches the game, plays one short stage with the autopilot, and reports whether the mod loaded, any errors with its name on them, and the start-up time it adds over the baseline profile in `boots.jsonl`.
 
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
 
