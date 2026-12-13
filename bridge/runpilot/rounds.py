@@ -69,6 +69,7 @@ class _Run:
         self.done = False                 # it was played to its end, or to its error
         self.runner = None                # what plays it
         self.back = False                 # run.end was sent for it
+        self.refused = None               # (phase or None, error) when the game refused a request as wrong
         sc = job.sc
         self.kind = json.dumps([sc.profile, sc.run.get("level") == "L1", sorted(scenario.toggles(sc, variant).items()),
                                 sc.start], sort_keys=True)
@@ -157,6 +158,8 @@ class _Player:
             self._cut_short(game, e)
             raise
         self._stop(game)
+        if self.over is None and game.played and game.played[-1].refused:
+            self._skip_refused(game.played[-1])
 
     def _cut_short(self, game, e):
         """Stops a game whose play broke off. What its stop finds goes into the sets and is said, as at any other stop."""
@@ -198,7 +201,8 @@ class _Player:
             self._write(run.job)
             if run.attempt == 1 and run.v["error"] is None and _inconclusive(run.v):
                 self.todo.insert(0, _Run(run.job, run.variant, 2))        # once more, from a fresh launch
-            following = next((r for r in self.todo if self._shares(run, r)), None)
+            following = next((r for r in self.todo
+                              if self._shares(run, r) and not (run.refused and _same_refused(run, r))), None)
             if following is None:
                 return
             why = self._doubt(game, run) or self._back(game, run)
@@ -317,6 +321,8 @@ class _Player:
                 self._boot(game, runner)
         except steps.StepFailed as e:
             v["error"] = v["error"] or str(e)
+            if e.refused and run.refused is None:
+                run.refused = (None, v["error"])
             try:
                 sight.finish(runner, failed=True)
             except (steps.StepFailed, steps.Died):
@@ -358,7 +364,7 @@ class _Player:
                             runner.run(step, pname, i + 1)
                         except steps.StepFailed as e:
                             raise steps.StepFailed("phase %s step %d (%s): %s"
-                                                   % (pname, i + 1, step["kind"], e)) from None
+                                                   % (pname, i + 1, step["kind"], e), refused=e.refused) from None
                     status["status"] = "ok"
                 except steps.Inconclusive as e:
                     status.update(status="inconclusive", why=str(e), evidence=e.evidence)
@@ -366,6 +372,8 @@ class _Player:
                         return             # the variant runs once more from a fresh launch
                 except steps.StepFailed as e:
                     status.update(status="error", why=str(e))
+                    if e.refused:
+                        run.refused = (pname, str(e))
                     raise
         finally:
             runner.api.who = who
@@ -504,6 +512,16 @@ class _Player:
             del r.v["pending"]
             self._write(r.job)
 
+    def _skip_refused(self, run):
+        """A request the game refused for what it asks will fail every repeat the same way, so the rest aren't tried."""
+        _, why = run.refused
+        skipped = [r for r in self.todo if _same_refused(run, r)]
+        for r in skipped:
+            self.todo.remove(r)
+            self._begin(r).update(error="not tried, because the game refused it: %s" % why)
+            del r.v["pending"]
+            self._write(r.job)
+
     # --- the sets ---
 
     def _begin(self, run):
@@ -589,6 +607,20 @@ def _memory(handle):
 
 def _inconclusive(v):
     return any(p["status"] == "inconclusive" for p in v["phases"].values())
+
+
+def _same_refused(run, other):
+    """Whether other would play the same scenario, variant and steps up to the one the game refused for run."""
+    if (other.kind != run.kind or other.variant != run.variant
+            or other.job.sc.name != run.job.sc.name or other.job.sc.text != run.job.sc.text):
+        return False
+    pname, _ = run.refused
+    if pname is None:                      # refused in watch or run.start, before any phase
+        return True
+    if pname not in other.job.phases:
+        return False
+    at = run.job.phases.index(pname) + 1
+    return other.job.phases[:at] == run.job.phases[:at]
 
 
 def _window(starts, i):

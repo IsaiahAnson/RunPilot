@@ -953,6 +953,22 @@ steps:
         self.assertEqual(v[0]["phases"]["second"]["status"], "ok")
         self.assertEqual(self.bodies(self.games[0], "run.start")[0]["seed"], self.bodies(self.games[1], "run.start")[0]["seed"])
 
+    def test_refused_step_is_not_rerun(self):
+        text = BASE + "steps:\n  - give: {item: Syringe}\n"
+        for kind, status, msg in (("invalid_request", 400, "item: 'Syringe' is unknown"),
+                                  ("forbidden", 403, "console command blocked: x"),
+                                  ("not_found", 404, "unknown command: items.give")):
+            with self.subTest(kind=kind):
+                self.launches.clear()
+                self.setup_game = lambda game, variant, k=kind, s=status, m=msg: game.on_call.update(
+                    {"items.give": lambda args: (_ for _ in ()).throw(fake_game.GameError(k, s, m))})
+                rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+                self.assertEqual(len(self.launches), 1)
+                v = rs["variants"][0]
+                self.assertEqual(v["attempt"], 1)
+                self.assertEqual(v["phases"]["main"]["status"], "error")
+                self.assertIn(msg, v["error"])
+
     def test_markers_record_cursors(self):
         def setup(game, variant):
             game.push_log({"text": "boot line", "startup": True})
