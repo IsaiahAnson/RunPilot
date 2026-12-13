@@ -388,6 +388,15 @@ class JobTests(McpTestCase):
         self.assertRegex(text, r"^not_in_run: step 2 of 3 \(spawn\): spawn failed: .*no run is going; "
                                r"played before it: 1 tap jump: \d\.\d\d s, \{\"ticks\": 3\}$")
 
+    def test_a_list_says_that_the_game_ended(self):
+        def crash(args):
+            self.server.handle.proc.wait = lambda ms: True
+            raise fake_game.GameError("unavailable", 503, "gone")
+        self.game.on_call["act"], self.game.on_call["spawn"] = lambda a: {"ticks": 3}, crash
+        is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"spawn": {"master": "BeetleMaster"}}], "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^game_ended: step 2 of 2 \(spawn\): the game ended; played before it: 1 tap jump: ")
+
     def test_a_wrong_list_starts_nothing(self):
         is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"tpa": "jump"}]})
         self.assertTrue(is_error)
