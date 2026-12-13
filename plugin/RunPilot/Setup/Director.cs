@@ -110,9 +110,12 @@ namespace RunPilot
             pinned = false;
         }
 
+        /// <summary>The teams whose bodies are the player's enemies on any stage.</summary>
+        public static readonly TeamIndex[] EnemyTeams = { TeamIndex.Monster, TeamIndex.Lunar, TeamIndex.Void };
+
         public static bool IsEnemyTeam(TeamIndex team)
         {
-            return team == TeamIndex.Monster || team == TeamIndex.Lunar || team == TeamIndex.Void;
+            return Array.IndexOf(EnemyTeams, team) >= 0;
         }
 
         static bool Unwanted(CharacterBody body)

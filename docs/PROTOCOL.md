@@ -184,7 +184,7 @@ Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` 
 | `money.set` | run | `amount` | `{money}` |
 | `level.set` | run | `level` | `{level}` |
 | `spawn` | run | `master, count?, at?[x,y,z] \| distance?+bearing? \| around?(last_projectile\|[x,y,z])+distance?, spread?, team?(default Monster), elite?, braindead?, god?, as?(group name)` | `[{name, netId, position}]`; positions snapped to the ground; `as` names the group for `state.sample` and `look.at` |
-| `enemies.kill_all` | run | | `{killed}` |
+| `enemies.kill_all` | run | `force?` | `{killed, left}`, counted a frame later: a body in god mode stays (`left`) unless `force` is true |
 | `director.set` | run | `combat?(on/off), interactables?(on/off)` | the director state |
 | `player.god` | body | `mode(off/master/buddha)` | `{mode}` |
 | `player.respawn` | run | `at?[x,y,z], yaw?, wait_ready?(default true)` | the new body's position and `ready`; event `player.respawned`. It answers once the new body has spawned in (about 1.5 s); with `wait_ready: false` it answers at once. Uses `CharacterMaster.Respawn` at the current (or given) position with a fixed yaw; the old body is destroyed |
@@ -282,7 +282,7 @@ Every `applied` row has to be `ok`, or `run.start` fails with `precondition_fail
 
 ## 8. State snapshot
 
-`state.get` returns `{meta, scene, run, player, teleporter, holdouts, enemies, allies, interactables, pickups, objectives, chat, perf, logs}`, or the requested sections:
+`state.get` returns `{meta, scene, run, player, teleporter, holdouts, enemies, allies, interactables, pickups, objectives, chat, perf, logs}`, or the requested sections (`enemies` is every living body on team Monster, Lunar or Void, here and in `state.sample`):
 - **detail**: brief stays under 2 KB, full under 12 KB.
 - **ids** are catalog names, such as `ItemIndex` names, `BodyCatalog` names and `BuffDef` names.
 - **positions** are `[x,y,z]` rounded to 0.01. Distances and bearings are from the player (bearing 0 = camera forward, clockwise in degrees).

@@ -182,7 +182,7 @@ namespace RunPilot
                     target.Bodies = () => { var b = GameReads.PlayerBody(); return b != null ? new[] { b } : new CharacterBody[0]; };
                     return target;
                 case "enemies":
-                    target.Bodies = () => TeamBodies(TeamIndex.Monster);
+                    target.Bodies = () => Director.EnemyTeams.SelectMany(TeamBodies);
                     return target;
                 case "allies":
                     target.Bodies = () => { var player = GameReads.PlayerBody(); return TeamBodies(TeamIndex.Player).Where(b => b != player); };

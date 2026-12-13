@@ -95,11 +95,13 @@ namespace RunPilot
                     var spec = SpawnSpec.Parse(args);
                     return Later(() => Spawner.Spawn(spec));
                 });
-            Add("enemies.kill_all", "kills every living monster, lunar and void team body", true, Needs.Run, new ArgSpec[0],
+            Add("enemies.kill_all", "kills every living monster, lunar and void team body; force also kills those in god mode. left counts the ones still standing", true, Needs.Run,
+                new[] { A("force", "bool") },
                 args =>
                 {
+                    bool force = args.Bool("force");
                     args.Done();
-                    return KillAll();
+                    return KillAll(force);
                 });
             Add("director.set", "turns combat (with the spawn gate) and interactable spawns on or off; interactables apply at the next populate", true, Needs.Run,
                 new[] { A("combat", "string", false, OnOff), A("interactables", "string", false, OnOff) },
@@ -258,19 +260,26 @@ namespace RunPilot
 
         // --- enemies and the director ---
 
-        static IEnumerator KillAll()
+        static IEnumerator KillAll(bool force)
         {
-            int killed = 0;
+            var hit = new List<HealthComponent>();
             foreach (var body in new List<CharacterBody>(CharacterBody.readOnlyInstancesList))
             {
                 if (!Readiness.Alive(body) || !Readiness.Alive(body.teamComponent) || !Director.IsEnemyTeam(body.teamComponent.teamIndex)) continue;
                 var health = body.healthComponent;
                 if (!Readiness.Alive(health) || !health.alive) continue;
+                if (force) health.godMode = false;
                 health.Suicide();
-                killed++;
+                hit.Add(health);
             }
             yield return Wait.Frames(1);
-            yield return Obj(w => { w.Name("killed"); w.Value((long)killed); });
+            // Suicide does nothing to a body in god mode, so the count is what the game says a frame later.
+            int left = hit.Count(h => Readiness.Alive(h) && h.alive);
+            yield return Obj(w =>
+            {
+                w.Name("killed"); w.Value((long)(hit.Count - left));
+                w.Name("left"); w.Value((long)left);
+            });
         }
 
         static IEnumerator DirectorSet(string combat, string interactables)

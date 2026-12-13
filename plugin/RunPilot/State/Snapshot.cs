@@ -104,7 +104,7 @@ namespace RunPilot
                 case "player": Player(w, ctx); break;
                 case "teleporter": Teleporter(w, ctx); break;
                 case "holdouts": Holdouts(w, ctx); break;
-                case "enemies": Team(w, ctx, TeamIndex.Monster); break;
+                case "enemies": Team(w, ctx, Director.EnemyTeams); break;
                 case "allies": Team(w, ctx, TeamIndex.Player); break;
                 case "interactables": Interactables(w, ctx); break;
                 case "pickups": Pickups(w, ctx); break;
@@ -286,10 +286,10 @@ namespace RunPilot
         }
 
         /// <summary>{count, nearest:[...]}: living bodies of the team, the player left out.</summary>
-        static void Team(JsonWriter w, Ctx ctx, TeamIndex team)
+        static void Team(JsonWriter w, Ctx ctx, params TeamIndex[] teams)
         {
             var bodies = new List<CharacterBody>();
-            foreach (var tc in TeamComponent.GetTeamMembers(team))
+            foreach (var tc in teams.SelectMany(TeamComponent.GetTeamMembers))
             {
                 var b = tc != null ? tc.body : null;
                 if (b == null || b == ctx.Player || b.healthComponent == null || !b.healthComponent.alive) continue;
