@@ -68,8 +68,11 @@ Result = collections.namedtuple("Result", "name tests skipped seconds why output
 
 
 class TestFile:
-    """A test file's process, in a Windows job of its own. Closing the job ends whatever is in it: the file, and
-    every program it started. Windows closes it too when this runner goes away, however that happens."""
+    """A test file's process, in a Windows job of its own. Closing the job ends whatever is in it: the file, the
+    programs it started, and theirs. Windows closes it too when this runner goes away, however that happens.
+
+    A program started through WMI is not in it, because Windows starts that one itself. A test that needs one gives
+    it an end of its own."""
 
     def __init__(self, name):
         self.name, self.began = name, time.monotonic()

@@ -16,6 +16,10 @@ from tests import fixtures
 SLEEP = "import time; time.sleep(600)"
 FILETIME_UNIX_EPOCH = 11644473600
 SOON_MS = 60000          # for what follows at once; a busy PC can take seconds
+# Waits for the process with this id, 2 minutes at most. A program started through WMI is no child of the test and not
+# in its job, so ending the test file doesn't end it. It has to see for itself that the file is gone.
+WAITS_FOR = ("import _winapi, sys; "
+             "sys.exit(_winapi.WaitForSingleObject(_winapi.OpenProcess(0x100000, False, int(sys.argv[1])), 120000))")
 
 
 class PowerShellTests(unittest.TestCase):
@@ -97,13 +101,23 @@ class WmiTests(unittest.TestCase):
     def test_wmi_create_real_child(self):
         # the real CIM call: a hidden python child, read and ended through its handle
         marker = "rp-wmi-" + os.urandom(4).hex()
-        pid = procs.wmi_create([sys.executable, "-c", "import time; time.sleep(120)", marker], tempfile.gettempdir())
+        pid = procs.wmi_create([sys.executable, "-c", WAITS_FOR, str(os.getpid()), marker], tempfile.gettempdir())
         h = procs.open_process(pid)
         self.assertIsNotNone(h)
         with h:
             self.assertIn(marker, h.cmdline())
             self.assertTrue(h.terminate(h.expect(run_id=marker)))
             self.assertTrue(h.wait(SOON_MS))
+
+    def test_a_real_child_ends_with_the_process_it_is_for(self):
+        owner = subprocess.Popen([sys.executable, "-c", SLEEP])
+        self.addCleanup(owner.wait, SOON_MS / 1000)
+        self.addCleanup(owner.kill)
+        pid = procs.wmi_create([sys.executable, "-c", WAITS_FOR, str(owner.pid)], tempfile.gettempdir())
+        with procs.open_process(pid) as h:
+            owner.kill()
+            self.assertTrue(h.wait(SOON_MS), "it is still there")
+            self.assertEqual(h.exit_code(), 0)
 
 
 class RunIdTests(unittest.TestCase):

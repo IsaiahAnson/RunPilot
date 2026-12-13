@@ -254,7 +254,7 @@ class RunTests(ToolTestCase):
 
 
 class EndTests(ToolTestCase):
-    """A file that has to be ended takes along whatever it started."""
+    """A file that has to be ended takes along the program it started."""
 
     def setUp(self):
         super().setUp()
