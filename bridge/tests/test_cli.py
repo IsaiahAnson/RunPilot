@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -286,10 +287,11 @@ class OutputTests(unittest.TestCase):
     def test_the_watcher_needs_no_streams(self):
         """It is started through WMI, and nobody reads what it says."""
         with mock.patch("runpilot.watch.run", return_value=0), mock.patch.object(sys, "excepthook"), \
-                mock.patch("threading.excepthook"), \
+                mock.patch("threading.excepthook"), mock.patch("warnings.showwarning"), \
                 mock.patch.multiple(sys, argv=["rp", "watch", "--run-dir", "C:/x"], stdin=None, stdout=None, stderr=None):
             self.assertEqual(cli.entry(), 0)
             sys.excepthook(RuntimeError, RuntimeError("nobody reads this"), None)        # and it doesn't crash itself
+            warnings.showwarning(UserWarning("nor this"), UserWarning, "x.py", 1)
 
     def test_a_call_prints_clean_json(self):
         code, text = self.rp("call", "state.get")
@@ -660,6 +662,34 @@ class EntryTests(unittest.TestCase):
                               "cli.main = main\nsys.exit(cli.entry())" % str(home), env)
         said = result.stderr.decode("utf-8")
         self.assertEqual(result.returncode, 0, said)
+        self.assertIn("RuntimeError: <steam name> broke %USERPROFILE%", said)
+        self.assertNotIn(test_redact.USER, said)
+
+    def test_nor_does_a_warning(self):
+        """The lab says so when it can't finish something, and Python puts the source file's full path before it."""
+        _, home, env, _ = test_redact.make(self)
+        code = ("from runpilot import cli, lab\nsys.argv = ['rp', 'lab', 'init']\n"
+                "def main(): lab._warn('Night Owl has a file open in ' + %r); return 0\n"
+                "cli.main = main\nsys.exit(cli.entry())" % str(home))
+        result = self.program(code, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stderr.decode("utf-8"),
+                         r"^\d+:\d\d:\d\d [AP]M warning: <steam name> has a file open in %USERPROFILE%\r?\n$")
+        raw = self.program(code.replace("'init'", "'init', '--raw'"), env)
+        self.assertIn("warning: Night Owl has a file open in " + str(home), raw.stderr.decode("utf-8"))
+
+    def test_the_mcp_server_shows_no_names_on_stderr_either(self):
+        _, home, env, _ = test_redact.make(self)
+        result = self.program("from runpilot import lab, mcp_server\n"
+                              "class App:\n"
+                              "    def run(self):\n"
+                              "        lab._warn('Night Owl has a file open in ' + %r)\n"
+                              "        raise RuntimeError('Night Owl broke ' + %r)\n"
+                              "mcp_server.build = lambda server: App()\n"
+                              "sys.exit(mcp_server.main())" % (str(home), str(home)), env)
+        said = result.stderr.decode("utf-8")
+        self.assertEqual(result.returncode, 1, said)
+        self.assertIn("warning: <steam name> has a file open in %USERPROFILE%", said)
         self.assertIn("RuntimeError: <steam name> broke %USERPROFILE%", said)
         self.assertNotIn(test_redact.USER, said)
 

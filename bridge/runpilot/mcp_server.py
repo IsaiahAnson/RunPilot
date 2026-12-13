@@ -666,6 +666,7 @@ def build(server):
 
 
 def main():
+    cli.clean_stderr()                   # the client keeps what this writes there in a log of its own
     server = Server()
     atexit.register(server.close)
     try:
