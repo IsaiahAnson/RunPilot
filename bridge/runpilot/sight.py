@@ -193,6 +193,7 @@ def _sampled(phases):
 def _edges(a, phases):
     """after and before name marks of the scenario, in the order the steps make them."""
     marks = [s["arg"] for s in _steps(phases, "mark")]
+    _need(END_MARK not in marks, "a step marks %s, the bridge's own name for the variant's end" % END_MARK)
     for key in ("after", "before"):
         _need(key not in a or a[key] in marks, "%s: no step marks %s" % (key, a.get(key)))
     if "after" in a and "before" in a:
