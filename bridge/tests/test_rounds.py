@@ -90,10 +90,17 @@ class SharedGameTests(RoundsTestCase):
         self.assertEqual([rs["variants"][0]["game"] for rs in sets],
                          [{"nth": 1, "privateMb": 2100, "freeMb": 9000}, {"nth": 2, "privateMb": 2100, "freeMb": 8800}])
 
-    def test_a_pc_that_runs_out_of_memory_gets_a_fresh_game(self):
-        with mock.patch.object(rounds.procs, "free_mb", return_value=rounds.FREE_MB - 1):
+    def test_a_game_that_grew_while_the_pc_is_low_on_memory_is_not_kept(self):
+        with mock.patch.object(rounds.procs, "free_mb", return_value=rounds.FREE_MB - 1), \
+                mock.patch.object(test_scenario.FakeProc, "private_mb", side_effect=[4400, 4400 + rounds.GROWN_MB, 4400]):
             self.play(self.job(), self.job())
         self.fresh_after("memory")
+
+    def test_a_pc_that_is_low_on_memory_anyway_keeps_its_game(self):
+        """A fresh game takes as much as the one it replaces, so the launch would buy nothing."""
+        with mock.patch.object(rounds.procs, "free_mb", return_value=rounds.FREE_MB - 1):
+            self.play(self.job(), self.job())
+        self.assertEqual(len(self.launches), 1)
 
     def test_memory_that_cannot_be_read_stops_nothing(self):
         with mock.patch.object(rounds.procs, "free_mb", side_effect=rounds.procs.ProcError("no")):

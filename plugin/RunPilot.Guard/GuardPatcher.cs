@@ -186,7 +186,8 @@ namespace RunPilot.Guard
             return null;
         }
 
-        /// <summary>Replaces runDir\guard.json with the claim's fields plus finished: true, through guard.json.tmp.</summary>
+        /// <summary>Replaces runDir\guard.json with the claim's fields plus finished: true, through guard.json.tmp.
+        /// The bridge or a virus scanner may be reading the old file, so that is tried again for about two seconds.</summary>
         public static void MarkFinished(string runDir)
         {
             string path = Path.Combine(runDir, "guard.json"), tmp = path + ".tmp";
@@ -196,7 +197,18 @@ namespace RunPilot.Guard
                 fs.Write(bytes, 0, bytes.Length);
                 fs.Flush(true);
             }
-            File.Replace(tmp, path, null);
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Replace(tmp, path, null);
+                    return;
+                }
+                catch (Exception e) when (attempt < 100 && (e is IOException || e is UnauthorizedAccessException))
+                {
+                    System.Threading.Thread.Sleep(20);
+                }
+            }
         }
 
         /// <summary>"&lt;name&gt; loaded without the guard's patches" for RoR2 or Facepunch.Steamworks without the

@@ -13,7 +13,8 @@ from datetime import datetime
 from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, scenario, steps
 
 RUNS_PER_GAME = 4             # more than this in one game hasn't been tried
-FREE_MB = 3000                # below this the game isn't kept for another run: the PC needs its memory back
+FREE_MB = 3000                # below this a game that has grown isn't kept for another run: the PC needs that memory back
+GROWN_MB = 1000               # that much more than at its first run; a fresh game takes the rest again anyway
 FAILED_LAUNCHES = 2           # after this many in a row for the same game, the rest of its runs aren't tried
 RUN_END_S = 120               # run.end itself gives the title 60 s
 SETTLE_WAIT_S = launcher.QUIET_S + 120       # a crashed run's last save check comes about QUIET_S after it
@@ -162,8 +163,10 @@ class _Player:
             return "the player died"
         if len(game.played) >= RUNS_PER_GAME:
             return "%d runs in one game are enough" % RUNS_PER_GAME
-        if _memory(game.handle).get("freeMb", FREE_MB) < FREE_MB:
-            return "the PC is low on memory"
+        now, first = _memory(game.handle), game.played[0].v["game"] or {}
+        grown = now.get("privateMb", 0) - first.get("privateMb", now.get("privateMb", 0))
+        if now.get("freeMb", FREE_MB) < FREE_MB and grown >= GROWN_MB:
+            return "the PC is low on memory and the game has grown by %d MB" % grown
         try:
             changed = baseline.steam_check(self.paths, game.handle.run_dir)
         except Exception as e:             # what can't be checked counts as changed: the stop looks again, and holds
