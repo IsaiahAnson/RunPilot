@@ -297,7 +297,7 @@ class JobTests(McpTestCase):
         self.attach_error = "no run is live"
 
         def launch(paths, profile, **kw):
-            gate.wait(10)
+            gate.wait(60)
             raise launcher.LaunchError("Steam isn't running")
         with mock.patch.object(launcher, "launch", launch):
             first = self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
@@ -315,7 +315,7 @@ class JobTests(McpTestCase):
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.attach_error = "no run is live"
-        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(10) and None):
+        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(60) and None):
             self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
             is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "again", "wait_s": 0})
         self.assertTrue(is_error)
@@ -324,7 +324,7 @@ class JobTests(McpTestCase):
     def test_autopilot_start_is_a_job_that_keeps_other_work_out(self):
         gate = threading.Event()
         self.addCleanup(gate.set)
-        self.game.on_call["autopilot.start"] = lambda a: gate.wait(10) and {"ended": "done", "stage": 2}
+        self.game.on_call["autopilot.start"] = lambda a: gate.wait(60) and {"ended": "done", "stage": 2}
         first = self.call("autopilot", {"action": "start", "options": {"until": {"stage": 2}}, "wait_s": 0})
         self.assertFalse(first[0], first[1])
         job = re.search(r"job (j\d+) \(autopilot\)", first[1]).group(1)
@@ -470,7 +470,7 @@ class ScenarioRunTests(McpTestCase):
             progress("starting a game for demo mod-on")
             progress("phase main (1 steps)")
             self.said.set()
-            self.go.wait(20)
+            self.go.wait(60)
             out.write("1:02:03 AM result set X\n" + self.more)
             return self.code
         patcher = mock.patch.object(mcp_server.cli, "main", main)
@@ -507,7 +507,7 @@ class ScenarioRunTests(McpTestCase):
 
     def test_status_says_where_a_running_scenario_is(self):
         _, first, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 0})
-        self.assertTrue(self.said.wait(10))
+        self.assertTrue(self.said.wait(60))
         _, text, _ = self.call("status", {"job": "j1"})
         self.assertRegex(text, r"\d+ s: starting a game for demo mod-on\n\d+ s: phase main \(1 steps\)")
         self.go.set()
@@ -583,7 +583,7 @@ class ReviewFixTests(McpTestCase):
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.attach_error = "no run is live"
-        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(10) and None):
+        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(60) and None):
             self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
             before = len(self.attaches)
             status, observe, events = self.calls(("status", {}), ("observe", {}), ("events", {}))
@@ -685,17 +685,17 @@ class CliBackedTests(McpTestCase):
 
         def main(argv, **kwargs):
             entered[argv[0]].set()
-            go[argv[0]].wait(5)
+            go[argv[0]].wait(60)
             return 0
         before = (sys.stdout, sys.stderr)
         with mock.patch.object(mcp_server.cli, "main", main):
             threads = [threading.Thread(target=self.server.cli, args=([name],)) for name in ("first", "second")]
             for name, thread in zip(("first", "second"), threads):
                 thread.start()
-                self.assertTrue(entered[name].wait(5))
+                self.assertTrue(entered[name].wait(60))
             for name, thread in zip(("first", "second"), threads):      # the first to start is the first to end
                 go[name].set()
-                thread.join(5)
+                thread.join(60)
         self.assertEqual((sys.stdout, sys.stderr), before)
 
     def test_arguments_argparse_refuses_print_nothing(self):

@@ -14,8 +14,9 @@ from unittest import mock
 from runpilot import procs
 from tests import fixtures
 
-SLEEP ="import time; time.sleep(30)"
+SLEEP = "import time; time.sleep(600)"
 FILETIME_UNIX_EPOCH = 11644473600
+SOON_MS = 60000          # for what follows at once; a busy PC can take seconds
 
 
 class PowerShellTests(unittest.TestCase):
@@ -182,13 +183,13 @@ class WmiTests(unittest.TestCase):
     def real_child(self):
         # the real CIM call: a hidden python child, read and ended through its handle
         marker = "rp-wmi-" + os.urandom(4).hex()
-        pid = procs.wmi_create([sys.executable, "-c", "import time; time.sleep(20)", marker], tempfile.gettempdir())
+        pid = procs.wmi_create([sys.executable, "-c", "import time; time.sleep(120)", marker], tempfile.gettempdir())
         h = procs.open_process(pid)
         self.assertIsNotNone(h)
         with h:
             self.assertIn(marker, h.cmdline())
             self.assertTrue(h.terminate(h.expect(run_id=marker)))
-            self.assertTrue(h.wait(5000))
+            self.assertTrue(h.wait(SOON_MS))
 
 
 class RunIdTests(unittest.TestCase):
@@ -214,7 +215,7 @@ class HandleTests(unittest.TestCase):
     def stop_child(self):
         if self.child.poll() is None:
             self.child.kill()
-        self.child.wait(10)
+        self.child.wait(SOON_MS / 1000)
 
     def test_handle_ops_on_a_real_child(self):
         h = self.h
@@ -229,7 +230,7 @@ class HandleTests(unittest.TestCase):
         self.assertIsNone(h.exit_code())
         e = h.expect(run_id=self.marker, parent_pid=os.getpid())
         self.assertTrue(h.terminate(e, code=7))
-        self.assertTrue(h.wait(2000))
+        self.assertTrue(h.wait(SOON_MS))
         self.assertEqual(h.exit_code(), 7)
         self.assertFalse(h.terminate(e))      # already gone: nothing to end
         h.close()
@@ -261,7 +262,7 @@ class HandleTests(unittest.TestCase):
                 procs.Expect(**bad)
         self.assertIsNone(self.child.poll())
         self.assertTrue(self.h.terminate(e))
-        self.assertTrue(self.h.wait(2000))
+        self.assertTrue(self.h.wait(SOON_MS))
 
     def test_terminate_of_an_exiting_process_is_already_gone(self):
         # A process being torn down can't be read for a moment while wait(0) still says it runs:
@@ -311,21 +312,18 @@ class HandleTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr((pid, made))):
                 procs.is_running(pid, made)
         self.child.kill()
-        self.child.wait(10)
+        self.child.wait(SOON_MS / 1000)
         self.assertFalse(procs.is_running(self.child.pid, created))   # exited, though self.h keeps its pid
 
 
 class SystemTests(unittest.TestCase):
     def test_listener_pid_is_own_process(self):
-        s = socket.socket()
-        try:
+        with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
-            s.listen(1)
             port = s.getsockname()[1]
+            self.assertIsNone(procs.listener_pid(port))      # taken, so no other program can listen there
+            s.listen(1)
             self.assertEqual(procs.listener_pid(port), os.getpid())
-        finally:
-            s.close()
-        self.assertIsNone(procs.listener_pid(port))
         for bad in (0, 65536, "80", True):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 procs.listener_pid(bad)

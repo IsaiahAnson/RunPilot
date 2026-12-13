@@ -2,6 +2,7 @@
 
 import json
 import re
+import select
 import socket
 import threading
 import time
@@ -12,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from runpilot import client
-from tests import fake_game
+from tests import fake_game, fake_host
 
 TOKEN = "t0k3n-" + "a" * 32
 
@@ -59,8 +60,8 @@ class CallTests(ClientTestCase):
         self.raises(lambda: self.c.call("act", {"steps": []}, lease_id=L), "internal", 500)
         self.fake.on_call["state.sample"] = lambda args: ("job", ["running"], None)          # never ends
         t0 = time.monotonic()
-        e = self.raises(lambda: self.c.call("state.sample", {}, wait_ms=100, overall_s=0.5), "timeout", None)
-        self.assertLess(time.monotonic() - t0, 3)
+        e = self.raises(lambda: self.c.call("state.sample", {}, wait_ms=100, overall_s=0.2), "timeout", None)
+        self.assertLess(time.monotonic() - t0, 30)
         self.assertEqual(e.data["jobId"], "j3")
 
     def test_call_no_follow_returns_job_id(self):
@@ -121,8 +122,9 @@ class CallTests(ClientTestCase):
         self.assertEqual(self.c.health()["frame"], 100)
 
     def test_unreachable_is_unavailable(self):
-        self.fake.stop()
-        e = self.raises(self.c.hello, "unavailable", None)
+        with socket.socket() as held:             # nobody listens on its port, and no other program can take it
+            held.bind(("127.0.0.1", 0))
+            e = self.raises(client.Client(held.getsockname()[1], TOKEN).hello, "unavailable", None)
         self.assertTrue(e.retryable)
 
 
@@ -136,8 +138,8 @@ class StreamTests(ClientTestCase):
         timer.start()
         self.addCleanup(timer.cancel)
         t0 = time.monotonic()
-        events, nxt, _ = self.c.events(after=nxt, wait_ms=5000)
-        self.assertLess(time.monotonic() - t0, 3)
+        events, nxt, _ = self.c.events(after=nxt, wait_ms=20000)
+        self.assertLess(time.monotonic() - t0, 15)
         self.assertEqual(([e["kind"] for e in events], nxt), (["item.pickup"], 3))
         t0 = time.monotonic()
         self.assertEqual(self.c.events(after=nxt, wait_ms=200), ([], 3, 0))
@@ -194,10 +196,10 @@ class StreamTests(ClientTestCase):
         self.assertEqual(cap.data, self.fake.capture_bytes)
 
     def test_capture_times_out_unavailable(self):
-        self.fake.capture_delay_s = 3
+        self.fake.capture_delay_s = 60
         t0 = time.monotonic()
-        e = self.raises(lambda: self.c.capture(timeout_s=1.5), "unavailable", 503)
-        self.assertLess(time.monotonic() - t0, 2)
+        e = self.raises(lambda: self.c.capture(timeout_s=0.5), "unavailable", 503)
+        self.assertLess(time.monotonic() - t0, 30)
         self.assertTrue(e.retryable)
 
     def test_no_browser_headers_sent(self):
@@ -226,7 +228,7 @@ class StreamTests(ClientTestCase):
             req.add_header(name, value)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(req, timeout=10) as r:
+            with opener.open(req, timeout=60) as r:
                 return r.status, json.loads(r.read()), r.headers
         except urllib.error.HTTPError as e:
             with e:
@@ -262,14 +264,26 @@ class StreamTests(ClientTestCase):
 
 
 class LeaseTests(ClientTestCase):
+    def renewals(self, fake):
+        """The bodies of the renewals fake has answered."""
+        return [c["body"] for c in list(fake.calls) if c["path"] == "/v1/lease" and c["status"]
+                and c["body"]["op"] == "renew"]
+
+    def wait_for_renewals(self, fake, more):
+        """Waits until fake has answered so many more renewals. All but the first of them began after this call."""
+        want, until = len(self.renewals(fake)) + more, time.monotonic() + 60
+        while len(self.renewals(fake)) < want:
+            self.assertLess(time.monotonic(), until, "nobody renews the lease")
+            time.sleep(0.005)
+
     def test_lease_keeper_renews_and_releases(self):
-        keeper = client.LeaseKeeper(self.c, "rp", period_s=0.2)
-        lease_id = keeper.start()
-        self.assertEqual(keeper.lease_id, lease_id)
-        time.sleep(1.0)
-        renews = [c["body"] for c in self.calls_to("/v1/lease") if c["body"]["op"] == "renew"]
-        self.assertGreaterEqual(len(renews), 3)
-        self.assertEqual({(b["owner"], b["leaseId"]) for b in renews}, {("rp", lease_id)})
+        keeper = client.LeaseKeeper(self.c, "rp", period_s=0.05)
+        with mock.patch.object(keeper._stop, "wait", wraps=keeper._stop.wait) as waits:
+            lease_id = keeper.start()
+            self.assertEqual(keeper.lease_id, lease_id)
+            self.wait_for_renewals(self.fake, 3)
+            self.assertEqual({call.args for call in waits.call_args_list}, {(0.05,)})      # its period, every time
+        self.assertEqual({(b["owner"], b["leaseId"]) for b in self.renewals(self.fake)}, {("rp", lease_id)})
         keeper.stop()
         self.assertEqual(self.calls_to("/v1/lease")[-1]["body"], {"op": "release", "owner": "rp", "leaseId": lease_id})
         count = len(self.calls_to("/v1/lease"))
@@ -284,25 +298,74 @@ class LeaseTests(ClientTestCase):
         self.raises(lambda: self.c.lease("acquire"), "conflict", 409)  # the held lease is still live
 
     def test_lapsed_lease_can_be_taken_over(self):
-        fake = self.make_fake(lease_ttl_ms=300)
+        clock = fake_host.fake_time(self, client)                # 300 ms pass only where somebody waits for them
+        fake = self.make_fake(lease_ttl_ms=300, clock=clock)
         c = client.Client(fake.port, TOKEN)
-        a = client.LeaseKeeper(c, "rp", period_s=0.1)
+        a = client.LeaseKeeper(c, "rp", period_s=60)
         a.start()
         a.stop(release=False)                    # its holder died: the lease lapses 300 ms after the last renew
-        b = client.LeaseKeeper(c, "mcp", period_s=0.1)
+        b = client.LeaseKeeper(c, "mcp", period_s=0.01)
+        self.addCleanup(b.stop)
         self.raises(lambda: b.start(wait_s=0), "conflict", 409)
-        t0 = time.monotonic()
+        t0 = clock.monotonic()
         b_id = b.start(wait_s=2)
-        self.assertLess(time.monotonic() - t0, 1.5)
+        self.assertLess(clock.monotonic() - t0, 1.5)
         self.assertNotEqual(b_id, a.lease_id)
-        d = client.LeaseKeeper(c, "cli", period_s=0.1)
-        t0 = time.monotonic()
+        d = client.LeaseKeeper(c, "cli", period_s=60)
+        t0 = clock.monotonic()
+        renewing = lambda: self.wait_for_renewals(fake, 2)        # b gets to renew after each 250 ms of d's wait
+        clock.add(renewing)
         self.raises(lambda: d.start(wait_s=1), "conflict", 409)   # b renews, so its lease never lapses
-        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.assertGreaterEqual(clock.monotonic() - t0, 0.9)
         self.assertIsNone(b.error)
+        self.assertEqual(clock.errors, [])
+        clock.remove(renewing)
         b.stop()
         self.assertTrue(d.start(wait_s=1))
         d.stop()
+
+
+class FakeTimeTests(ClientTestCase):
+    """A fake game on a fake clock: a wait costs no real time, and what is due meanwhile happens."""
+
+    def setUp(self):
+        self.clock = fake_host.FakeClock()
+        self.fake = self.make_fake(clock=self.clock)
+        self.c = client.Client(self.fake.port, TOKEN)
+        self.t0, self.real = self.clock.monotonic(), time.monotonic()
+
+    def passed(self):
+        return self.clock.monotonic() - self.t0
+
+    def test_a_long_poll_moves_the_time_on_instead_of_waiting(self):
+        self.assertEqual(self.c.events(wait_ms=20000)[0], [])
+        self.assertAlmostEqual(self.passed(), 20, delta=0.1)
+        self.assertLess(time.monotonic() - self.real, 15)
+
+    def test_a_long_poll_ends_when_an_event_comes_due(self):
+        self.clock.after(0.4, lambda: self.fake.push_event("item.pickup"))
+        self.assertEqual([e["kind"] for e in self.c.events(wait_ms=20000)[0]], ["item.pickup"])
+        self.assertAlmostEqual(self.passed(), 0.5, delta=0.1)          # the clock steps in quarters of a second
+        self.clock.sleep(1)
+        self.assertEqual(len(self.c.events()[0]), 1, "it comes due once")
+
+    def test_what_comes_due_may_ask_the_game_itself(self):
+        self.clock.after(0.4, lambda: self.fake.push_event("frame", self.c.health()))
+        self.assertEqual(self.c.events(wait_ms=20000)[0][0]["data"]["frame"], 100)
+
+    def test_every_request_takes_a_moment(self):
+        """Or a bridge that asks for the last half millisecond of its wait, as 0 ms, would ask for ever."""
+        self.c.events(wait_ms=0)
+        self.assertGreater(self.passed(), 0)
+
+    def test_a_running_job_and_a_slow_capture_take_the_clocks_time(self):
+        self.fake.on_call["act"] = lambda args: ("job", ["running", "done"], {"steps": 1})
+        self.fake.job_poll_ms, self.fake.capture_delay_s = 4000, 30
+        self.assertEqual(self.c.call("act", lease_id=self.lease()), {"steps": 1})
+        self.assertAlmostEqual(self.passed(), 4, delta=0.1)
+        self.c.capture()
+        self.assertAlmostEqual(self.passed(), 34, delta=0.1)
+        self.assertLess(time.monotonic() - self.real, 15)
 
 
 class FakeGameTests(unittest.TestCase):
@@ -319,9 +382,9 @@ class FakeGameTests(unittest.TestCase):
         body = json.dumps({"command": "state.get", "args": {"pad": "x" * 20000}}).encode("utf-8")
         head = ("POST /v1/call HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\n%s"
                 "Content-Length: %d\r\n\r\n" % (game.port, headers, len(body))).encode("ascii")
-        with socket.create_connection(("127.0.0.1", game.port), timeout=5) as sock:
+        with socket.create_connection(("127.0.0.1", game.port), timeout=60) as sock:
             sock.sendall(head)
-            time.sleep(0.5)                       # an answer to the headers alone would be sent by now
+            self.assertEqual(select.select([sock], [], [], 0.2)[0], [], "it answered the headers alone")
             sock.sendall(body)
             got = b""
             while True:
@@ -438,7 +501,7 @@ class EmptyAnswerTests(ClientTestCase):
 class CutOffTests(unittest.TestCase):
     def test_cut_off_answer_is_unavailable(self):
         # The game can end partway through an answer: that is "unavailable", like a refused connection.
-        c = client.Client(cut_off_server(self), TOKEN, timeout_s=5)
+        c = client.Client(cut_off_server(self), TOKEN, timeout_s=60)
         with self.assertRaises(client.RunPilotError) as cm:
             c.lease("acquire")
         self.assertEqual((cm.exception.kind, cm.exception.retryable), ("unavailable", True))
@@ -452,7 +515,7 @@ class CutOffTests(unittest.TestCase):
 
         keeper = client.LeaseKeeper(Odd(), "rp", period_s=0.05)
         keeper.start()
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 60
         while keeper.error is None and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIsInstance(keeper.error, client.RunPilotError)

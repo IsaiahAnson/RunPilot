@@ -12,8 +12,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import config, lab, procs
-from tests import fixtures
+from runpilot import config, fsutil, lab, procs
+from tests import fake_host, fixtures
 
 RID = "20261209-061500-base"
 OTHER_RID = "20261209-061501-other"
@@ -46,7 +46,7 @@ class LabTestCase(unittest.TestCase):
         warnings.simplefilter("error", lab.LabWarning)      # a warning no test expects fails it
 
     def sleeper(self):
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL)
 
         def end():
             if child.poll() is None:
@@ -216,19 +216,21 @@ class RunTests(LabTestCase):
 
     def test_new_run_ids_differ_within_a_second(self):
         lab.init(self.P)
+        clock = fake_host.fake_time(self, lab)               # the second a run starts in lasts until somebody waits
+        self.enterContext(mock.patch.object(lab, "datetime", clock.datetimes()))
         a = lab.new_run(self.P, "base", "same")
         b = lab.new_run(self.P, "base", "same")
         self.assertNotEqual(a.name, b.name)
         self.assertTrue(a.is_dir() and b.is_dir())
         # this second and the next are taken, so the run has to wait for a free one
-        start = datetime.now()
+        start = lab.datetime.now()
         taken = {fixtures.run_id_at(start + timedelta(seconds=s), "base", "busy") for s in (0, 1)}
         for name in taken:
             (self.lab / "runs" / name).mkdir()
         c = lab.new_run(self.P, "base", "busy")
         self.assertNotIn(c.name, taken)
         self.assertRegex(c.name, r"^\d{8}-\d{6}-base-busy$")
-        when = datetime.now()
+        when = lab.datetime.now()
         lab.new_run(self.P, "fixed", now=when)
         with self.assertRaises(lab.LabError):
             lab.new_run(self.P, "fixed", now=when)        # a fixed clock can't wait for the next second
@@ -342,8 +344,8 @@ class LockTests(LabTestCase):
                     inner["a"] = e
             return real_unlink(path)
 
-        with mock.patch.object(lab, "_unlink", unlink), mock.patch.object(lab, "RECLAIM_WAIT_S", 0.2, create=True), \
-                warnings.catch_warnings():
+        fake_host.fake_time(self, lab)                           # a waits for b's guard to go, and gives up
+        with mock.patch.object(lab, "_unlink", unlink), warnings.catch_warnings():
             warnings.simplefilter("ignore", lab.LabWarning)
             b.acquire()
         self.assertIsInstance(inner["a"], lab.LabError)
@@ -354,15 +356,17 @@ class LockTests(LabTestCase):
         self.write_lock(NO_SUCH_PID, created_of(os.getpid()))
         guard = self.lab / "lock.reclaim"
         guard.write_bytes(b"")
-        with mock.patch.object(lab, "RECLAIM_WAIT_S", 0.2, create=True):
-            with self.assertRaises(lab.LabError) as cm:        # another launch is reclaiming: wait, then give up
-                lab.Lock(self.P, RID).acquire()
-            self.assertNotIsInstance(cm.exception, lab.LabLocked)
-            old = time.time() - 60
-            os.utime(guard, (old, old))                          # left by a launch that died mid-reclaim
-            with self.assertWarns(lab.LabWarning):
-                with lab.Lock(self.P, RID):
-                    self.assertEqual(read_json(self.lockf)["runId"], RID)
+        clock = fake_host.fake_time(self, lab)
+        started = clock.monotonic()
+        with self.assertRaises(lab.LabError) as cm:            # another launch is reclaiming: wait, then give up
+            lab.Lock(self.P, RID).acquire()
+        self.assertNotIsInstance(cm.exception, lab.LabLocked)
+        self.assertAlmostEqual(clock.monotonic() - started, lab.RECLAIM_WAIT_S, delta=0.1)
+        old = time.time() - 60
+        os.utime(guard, (old, old))                              # left by a launch that died mid-reclaim
+        with self.assertWarns(lab.LabWarning):
+            with lab.Lock(self.P, RID):
+                self.assertEqual(read_json(self.lockf)["runId"], RID)
         self.assertFalse(guard.exists())
         self.assertFalse(self.lockf.exists())
 
@@ -510,6 +514,7 @@ class RetentionTests(LabTestCase):
         plain = fixtures.make_run(self.P, self.ago(30), "plain")
         held = open(stuck / "events.jsonl", "rb")             # Windows won't delete a file held open
         self.addCleanup(held.close)
+        fake_host.fake_time(self, fsutil)
         with self.assertWarns(lab.LabWarning):
             report = lab.retention(self.P, max_runs=0, now=self.now)
         self.assertEqual(report, {"removed": [plain.name], "framesRemoved": [], "refused": [],

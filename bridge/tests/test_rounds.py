@@ -596,10 +596,9 @@ class SafetyTests(RoundsTestCase):
                 return None
             left[0] -= 1
             return {"runId": run_id, "alive": True}
-        for target, name, value in ((lab, "lock_info", lock_info), (rounds, "SETTLE_POLL_S", 0.01)):
-            patcher = mock.patch.object(target, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(lab, "lock_info", lock_info)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return left
 
     def test_a_crash_waits_for_its_own_last_save_check(self):
@@ -615,10 +614,11 @@ class SafetyTests(RoundsTestCase):
     def test_that_wait_has_an_end(self):
         self.crash()
         self.locked(FIRST, 10 ** 6)
-        with mock.patch.object(rounds, "SETTLE_WAIT_S", 0.05):
-            self.play(self.job(), self.job())
+        start = self.clock.monotonic()
+        self.play(self.job(), self.job())
         self.assertEqual(len(self.launches), 1)
         self.assertIn("last save check", self.over)
+        self.assertAlmostEqual(self.clock.monotonic() - start, rounds.SETTLE_WAIT_S, delta=5)
 
     def test_a_failed_launch_that_left_the_lab_locked_is_waited_for(self):
         self.fail_launch = {"mod-on"}

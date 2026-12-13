@@ -1,10 +1,10 @@
 import json
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 
 from runpilot import jsonio
+from tests import fake_host
 
 E_ACUTE = chr(0xE9)
 LINE_SEP, PARA_SEP = chr(0x2028), chr(0x2029)
@@ -42,22 +42,21 @@ class JsonIoTests(unittest.TestCase):
         p = self.dir / "run.json"
         jsonio.write_atomic(p, {"a": 1})
         f = open(p, "rb")
-        timer = threading.Timer(0.15, f.close)
-        timer.start()
-        try:
-            jsonio.write_atomic(p, {"a": 2})
-        finally:
-            timer.cancel()
-            f.close()
+        self.addCleanup(f.close)
+        fake_host.fake_time(self, jsonio).after(0.15, f.close)
+        jsonio.write_atomic(p, {"a": 2})
         self.assertEqual(jsonio.read(p), {"a": 2})
         self.assertEqual(self.names(), ["run.json"])
 
     def test_write_atomic_gives_up_on_a_held_file(self):
         p = self.dir / "run.json"
         jsonio.write_atomic(p, {"a": 1})
+        clock = fake_host.fake_time(self, jsonio)
+        started = clock.monotonic()
         with open(p, "rb"):
             with self.assertRaises(PermissionError):
                 jsonio.write_atomic(p, {"a": 2})
+        self.assertAlmostEqual(clock.monotonic() - started, jsonio.REPLACE_WAIT_S, delta=0.1)
         self.assertEqual(jsonio.read(p), {"a": 1})
         self.assertEqual(self.names(), ["run.json"])
 

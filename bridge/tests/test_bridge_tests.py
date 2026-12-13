@@ -1,0 +1,376 @@
+"""tools/bridge_tests.py and tools/run_tests.ps1, on small test files and a stand-in for dotnet planted in a temp folder.
+
+The copies of the two tools there take that folder for the repo, so nothing is ever planted in the repo's own tests."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from runpilot import procs
+
+REPO = Path(__file__).resolve().parents[2]
+# A test that starts a program of its own, writes its pid to pid.txt and waits for it: it never ends by itself.
+HANGS = """
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+print("waiting for a program")
+(ROOT / "pid.tmp").write_text(str(child.pid))
+(ROOT / "pid.tmp").rename(ROOT / "pid.txt")
+child.wait()
+"""
+# Two tests with this body pass only while both files run: each waits for the other one's mark.
+MEETS = """
+(ROOT / "{me}").touch()
+until = time.monotonic() + 60
+while not (ROOT / "{other}").exists():
+    self.assertLess(time.monotonic(), until, "{other} isn't running")
+    time.sleep(0.02)
+"""
+
+
+# Stands in for dotnet: built once, each suite run once. A suite waits until all the SUITES run, and then for the ones
+# that are shown after it, so they end in the opposite order.
+DOTNET = """
+import os, sys, time
+from pathlib import Path
+HERE = Path(__file__).parent
+WHAT = "build" if sys.argv[1] == "build" else sys.argv[sys.argv.index("--only") + 1]
+SUITES = os.environ["SUITES"].split(",")
+
+
+def wait_for(names):
+    until = time.monotonic() + 60
+    while not all((HERE / name).exists() for name in names):
+        if time.monotonic() > until:
+            sys.exit(WHAT + " waited for " + " and ".join(names))
+        time.sleep(0.02)
+
+
+(HERE / WHAT).touch(exist_ok=False)
+if WHAT != "build":
+    wait_for(SUITES)
+    wait_for([name + ".ended" for name in SUITES[SUITES.index(WHAT) + 1:]])
+    sys.stdout.buffer.write(b"PASS \\x81\\xff\\r\\nRESULT " + WHAT.encode() + b"\\r\\n")
+    sys.stderr.write("an error line of " + WHAT + "\\n")
+    (HERE / (WHAT + ".ended")).touch()
+sys.exit(WHAT == os.environ["BROKEN"])
+"""
+
+
+def planted(*bodies, top=""):
+    """The text of a test file whose tests have these bodies."""
+    lines = ["import os, subprocess, sys, time, unittest", "from pathlib import Path",
+             "ROOT = Path(__file__).resolve().parents[2]", top, "class T(unittest.TestCase):"]
+    for i, body in enumerate(bodies):
+        lines += ["    def test_%d(self):" % i] + ["        " + line for line in body.strip().split("\n")]
+    return "\n".join(lines) + "\n"
+
+
+class Clock:
+    """The real clock until begun() says the planted test is under way. From then on it is late by late_s, or
+    sleep() raises, as it does when Ctrl+C is pressed."""
+
+    def __init__(self, begun, late_s=0, raises=None):
+        self.begun, self.late_s, self.raises = begun, late_s, raises
+
+    def monotonic(self):
+        return time.monotonic() + (self.late_s if self.begun() else 0)
+
+    def sleep(self, seconds):
+        if self.raises is not None and self.begun():
+            raise self.raises
+        time.sleep(seconds)
+
+
+class ToolTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="rp-tools-", ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tests = self.root / "bridge" / "tests"
+        self.tests.mkdir(parents=True)
+        (self.tests / "__init__.py").touch()
+        (self.root / "tools").mkdir()
+        for name in ("bridge_tests.py", "run_tests.ps1"):
+            shutil.copyfile(REPO / "tools" / name, self.root / "tools" / name)
+        self.times = self.root / "data" / "bridge-test-times.json"
+
+    def plant(self, **files):
+        for name, text in files.items():
+            (self.tests / (name + ".py")).write_text(text, encoding="utf-8")
+
+    def start(self, *argv):
+        """The runner as its own process, the way run_tests.ps1 starts it."""
+        return subprocess.Popen([sys.executable, "-B", "-I", str(self.root / "tools" / "bridge_tests.py"), *argv],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def runner(self):
+        """The runner's module, for a test that gives it another clock or reads one of its functions."""
+        spec = importlib.util.spec_from_file_location("bridge_tests", self.root / "tools" / "bridge_tests.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def line(self, out, name):
+        """The one line that is about the file name."""
+        found = [line for line in out.splitlines() if line.startswith(name + " ")]
+        self.assertEqual(len(found), 1, out)
+        return found[0]
+
+
+class RunTests(ToolTestCase):
+    def finish(self, process):
+        out = process.communicate(timeout=300)[0]
+        return process.returncode, out
+
+    def test_a_line_for_each_file_and_the_totals(self):
+        self.plant(test_one=planted("print('noise')", "pass"),
+                   test_three=planted("pass", "self.skipTest('no pad')", "pass"))
+        code, out = self.finish(self.start())
+        self.assertEqual(code, 0, out)
+        self.assertRegex(self.line(out, "test_one"), r"^test_one +2 tests +\d+\.\d s$")
+        self.assertRegex(self.line(out, "test_three"), r"^test_three +3 tests +\d+\.\d s +1 skipped$")
+        self.assertRegex(out.splitlines()[-1], r"^Ran 5 tests in 2 files in \d+\.\d s, \d at a time: OK, 1 skipped$")
+        self.assertNotIn("noise", out)                           # a file that passes keeps its output to itself
+        self.assertEqual(sorted(json.loads(self.times.read_text())), ["test_one", "test_three"])
+
+    def test_every_broken_file_fails_the_run_and_shows_its_output(self):
+        # Each is run alone with a file that passes, so nothing else can be the reason for the exit code.
+        broken = {
+            "test_fails": (planted("pass", "sys.stdout.buffer.write(b'\\x81\\xff')\nself.fail('planted')"),
+                           "AssertionError: planted", "failures=1"),
+            "test_unimportable": ("import nowhere_at_all\n", "No module named 'nowhere_at_all'", "errors=1"),
+            "test_empty": ("import unittest\n", "NO TESTS RAN", "no test ran"),
+            "test_skips_all": (planted("self.skipTest('no pad')"), "OK (skipped=1)", "no test ran"),
+            "test_dies": (planted("print('half way')\nos._exit(0)"), "half way", "no summary, exit code 0"),
+            "test_dies_late": (planted("pass", top="import atexit; atexit.register(os._exit, 3)"), "OK", "exit code 3"),
+        }
+        self.plant(test_good=planted("pass"), **{name: text for name, (text, _, _) in broken.items()})
+        started = {name: self.start(name, "test_good") for name in broken}
+        for name, process in started.items():
+            _, shown, why = broken[name]
+            with self.subTest(name):
+                code, out = self.finish(process)
+                self.assertEqual(code, 1, out)
+                self.assertIn("FAILED: " + why, self.line(out, name))
+                self.assertIn(shown, out)
+                self.assertNotIn("FAILED", self.line(out, "test_good"))
+                self.assertEqual(out.splitlines()[-1], "Failed files: %s (%s)" % (name, why))
+
+    def test_files_run_at_the_same_time(self):
+        self.plant(test_a=planted(MEETS.format(me="a", other="b")), test_b=planted(MEETS.format(me="b", other="a")))
+        code, out = self.finish(self.start("--jobs", "2"))
+        self.assertEqual(code, 0, out)
+
+    def test_only_the_named_files_run_and_a_wrong_name_runs_nothing(self):
+        self.plant(test_a=planted("pass"), test_b=planted("pass"), test_c=planted("pass"))
+        code, out = self.finish(self.start("test_a", "test_c.py", "test_a"))
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out.splitlines()[-1], "^Ran 2 tests in 2 files in ")
+        self.assertNotIn("test_b", out)
+        code, out = self.finish(self.start("test_a", "test_nowhere"))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip(), "No bridge test file named test_nowhere. There are: test_a, test_b, test_c.")
+
+    def test_no_test_file_is_left_out_unseen(self):
+        code, out = self.finish(self.start())
+        self.assertEqual((code, out.strip()), (1, "There are no test files in bridge\\tests."))
+        self.plant(test_a=planted("pass"))
+        (self.tests / "more").mkdir()
+        (self.tests / "more" / "test_b.py").write_text(planted("pass"), encoding="utf-8")
+        code, out = self.finish(self.start())
+        self.assertEqual(code, 1, out)
+        self.assertIn("more\\test_b.py", out)
+
+
+class EndTests(ToolTestCase):
+    """A file that has to be ended takes along whatever it started."""
+
+    def setUp(self):
+        super().setUp()
+        self.child = None
+        self.plant(test_hangs=planted(HANGS))
+
+    def begun(self):
+        if self.child is None and (self.root / "pid.txt").exists():
+            self.child = procs.open_process(int((self.root / "pid.txt").read_text()))
+            self.addCleanup(self.child.close)
+        return self.child is not None
+
+    def run_with(self, clock):
+        runner, out = self.runner(), io.StringIO()
+        with mock.patch.object(runner, "time", clock), contextlib.redirect_stdout(out):
+            code = runner.main([])
+        self.assert_ended()
+        return code, out.getvalue()
+
+    def assert_ended(self):
+        self.assertTrue(self.child.wait(30000), "the program the test started is still there")
+
+    def test_a_file_that_hangs_is_ended_at_the_limit(self):
+        code, out = self.run_with(Clock(self.begun, late_s=600))
+        self.assertEqual(code, 1, out)
+        self.assertIn("waiting for a program", out)
+        self.assertEqual(out.splitlines()[-1], "Failed files: test_hangs (ended after 600 s)")
+
+    def test_ctrl_c_ends_the_files(self):
+        code, out = self.run_with(Clock(self.begun, raises=KeyboardInterrupt()))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.splitlines()[-1], "Stopped. Ended: test_hangs.")
+
+    def test_a_runner_that_is_ended_itself_leaves_nothing_behind(self):
+        process = self.start()
+        until = time.monotonic() + 120
+        while not self.begun():
+            self.assertLess(time.monotonic(), until, "the planted test never started")
+            time.sleep(0.02)
+        process.kill()
+        process.communicate()
+        self.assert_ended()
+
+
+class OrderTests(ToolTestCase):
+    def test_the_slowest_of_the_last_runs_start_first(self):
+        runner = self.runner()
+        self.plant(test_a="", test_b="", test_c="", test_new="", test_newer="#" * 99)
+        names = ["test_a", "test_b", "test_c", "test_new", "test_newer"]
+        times = {"test_a": 1.5, "test_b": 9, "test_c": 4}
+        # One that never ran may be slow, so it comes first; the longest of those is the best guess at the slowest.
+        self.assertEqual(runner.slowest_first(names, times), ["test_newer", "test_new", "test_b", "test_c", "test_a"])
+
+    def test_files_that_must_be_alone_go_one_at_a_time_next_to_the_others(self):
+        runner, running, seen = self.runner(), [], []
+        alone = 'ALONE = "there is one such registry key on a PC"\n'
+        self.plant(test_a="import nowhere_at_all\n" + alone, test_b=alone, test_c="# ALONE = 'not a line of its own'\n",
+                   test_d='"""Says\n  ALONE = "why"."""\n', test_e="", test_f="")
+
+        class File:
+            """Ends at the fourth look at it when it has to be alone, else at the first."""
+
+            def __init__(self, name, folder):
+                self.name, self.looks = name, 4 if name in ("test_a", "test_b") else 1
+                running.append(name)
+                seen.append(set(running))
+
+            def result(self):
+                self.looks -= 1
+                if self.looks:
+                    return None
+                running.remove(self.name)
+                return runner.Result(self.name, 1, 0, 1.0, None, "")
+
+        with mock.patch.object(runner, "TestFile", File), mock.patch.object(runner, "LOOK_S", 0), \
+                contextlib.redirect_stdout(io.StringIO()):
+            results = runner.play(["test_%s" % x for x in "abcdef"], 3)
+        self.assertEqual(len(results), 6)
+        self.assertEqual([s for s in seen if {"test_a", "test_b"} <= s], [])
+        # Their queue starts first, since running more at once can't shorten it, and takes one place of the three.
+        self.assertEqual(seen, [{"test_a"}, {"test_a", "test_c"}, {"test_a", "test_c", "test_d"},
+                                {"test_a", "test_e"}, {"test_a", "test_e", "test_f"}, {"test_b"}])
+
+    def test_the_times_are_kept_and_a_broken_list_is_no_reason_to_fail(self):
+        runner = self.runner()
+        self.assertEqual(runner.read_times(), {})
+        runner.keep_times({"test_a": 2.0, "test_b": 3.0})
+        runner.keep_times({"test_b": 1.0})
+        self.assertEqual(runner.read_times(), {"test_a": 2.0, "test_b": 1.0})
+        for broken in ("not json", "[1]", '{"test_a": "slow", "test_b": null}'):
+            self.times.write_text(broken)
+            self.assertEqual(runner.read_times(), {}, broken)
+        with open(self.times):                                   # held by a reader, so it can't be replaced
+            runner.keep_times({"test_a": 2.0})
+        self.assertEqual([f.name for f in self.times.parent.iterdir()], [self.times.name])
+
+    def test_half_the_processors_and_at_most_eight(self):
+        runner = self.runner()
+        self.assertEqual([runner.default_jobs(n) for n in (None, 1, 4, 16, 64)], [1, 1, 2, 8, 8])
+
+
+class ScriptTests(ToolTestCase):
+    def test_last_line_and_exit_code(self):
+        """Other tools read both. Only a run of named files says so in the last line."""
+        self.plant(test_good=planted("pass"), test_fine=planted("pass"), test_bad=planted("self.fail('planted')"))
+        refused = "-Files names bridge test files, but -Only leaves the bridge out."
+        cases = ((("-Only", "bridge"), 1, "FAILED: bridge", {"test_good", "test_fine", "test_bad"}),
+                 (("-Files", "test_good,test_fine"), 0, "All suites passed: bridge (only test_good, test_fine)",
+                  {"test_good", "test_fine"}),
+                 (("-Only", "bridge", "-Files", "test_bad"), 1, "FAILED: bridge", {"test_bad"}),
+                 (("-Files", "test_nowhere"), 1, "FAILED: bridge", set()),
+                 (("-Files", ","), 1, "-Files names no bridge test file.", set()),
+                 (("-Only", "core", "-Files", "test_good"), 1, refused, set()))
+        env = dict(os.environ, RUNPILOT_PYTHON=sys.executable)
+        script = str(self.root / "tools" / "run_tests.ps1")
+        started = [subprocess.Popen(["powershell", "-NoProfile", "-File", script, *args], env=env, text=True,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                   for args, _, _, _ in cases]
+        for process, (args, code, last, ran) in zip(started, cases):
+            out = process.communicate(timeout=300)[0]
+            with self.subTest(args):
+                self.assertEqual((process.returncode, out.splitlines()[-1]), (code, last), out)
+                self.assertEqual(set(re.findall(r"^(test_\w+) +\d+ test", out, re.M)), ran)
+
+    def test_the_whole_bridge_suite_ends_with_the_same_line_as_ever(self):
+        self.plant(test_good=planted("pass"))
+        result = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "run_tests.ps1"),
+                                 "-Only", "bridge"], env=dict(os.environ, RUNPILOT_PYTHON=sys.executable),
+                                capture_output=True, text=True, timeout=300)
+        self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (0, "All suites passed: bridge"),
+                         result.stdout)
+
+
+class CSharpTests(ToolTestCase):
+    """The C# suites are built once and run at the same time. What they say comes out as if one ran after the other."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "dotnet.py").write_text(DOTNET, encoding="utf-8")
+        (self.root / "dotnet.cmd").write_text('@"%s" -B -I "%%~dp0dotnet.py" %%*\n' % sys.executable)
+        self.temp = self.root / "temp & more"
+        self.temp.mkdir()
+
+    def run_suites(self, *suites, broken="", asked=None):
+        """(exit code, the lines on stdout, those on stderr) of run_tests.ps1 with the stand-in first in PATH."""
+        env = dict(os.environ, SUITES=",".join(suites), BROKEN=broken, PATH="%s;%s" % (self.root, os.environ["PATH"]),
+                   TMP=str(self.temp), TEMP=str(self.temp))
+        done = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "run_tests.ps1"),
+                               "-Only", asked or ",".join(suites)], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=300)
+        self.assertEqual(list(self.temp.iterdir()), [])
+        return done.returncode, done.stdout.splitlines(), done.stderr.splitlines()
+
+    def rows(self, *suites):
+        return [line for name in suites for line in (b"PASS \x81\xff", b"RESULT " + name.encode())]
+
+    def test_they_run_at_the_same_time_and_are_shown_in_order(self):
+        code, out, err = self.run_suites("core", "members", "guard")
+        self.assertEqual((code, out), (0, self.rows("core", "members", "guard")
+                                       + [b"All suites passed: core, members, guard"]), err)
+        self.assertEqual(err, [b"an error line of core", b"an error line of members", b"an error line of guard"])
+
+    def test_one_that_fails_is_named_and_hides_no_other(self):
+        code, out, err = self.run_suites("core", "members", "guard", broken="members")
+        self.assertEqual((code, out), (1, self.rows("core", "members", "guard") + [b"FAILED: members"]), err)
+
+    def test_only_the_suites_asked_for_run(self):
+        code, out, err = self.run_suites("core", "guard", asked="guard,core", broken="guard")
+        self.assertEqual((code, out), (1, self.rows("core", "guard") + [b"FAILED: guard"]), err)
+        self.assertFalse((self.root / "members").exists())
+
+    def test_nothing_runs_after_a_failed_build(self):
+        code, out, err = self.run_suites("core", "members", broken="build")
+        self.assertEqual((code, out), (1, [b"The C# test build failed.", b"FAILED: core, members"]), err)
+        self.assertFalse((self.root / "core").exists() or (self.root / "members").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

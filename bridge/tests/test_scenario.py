@@ -5,14 +5,12 @@ import json
 import os
 import re
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, client, consolenames, jsonio, launcher, profiles, ready, scenario, steps
-from tests import fake_game, fixtures
+from runpilot import baseline, client, consolenames, jsonio, launcher, profiles, ready, rounds, scenario, steps
+from tests import fake_game, fake_host, fixtures
 
 TOKEN = "t" * 43
 
@@ -109,6 +107,10 @@ class ScenarioTestCase(unittest.TestCase):
         patcher = mock.patch.object(steps, "SETTLE_STEADY_S", 0.05)      # the fake's frames are steady at once
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.clock = fake_host.fake_time(self, rounds, scenario, steps)          # and the fake game's (fake_launch)
+
+    def tearDown(self):
+        self.assertEqual(self.clock.errors, [], "something that came due raised")
 
     # --- fakes ---
 
@@ -146,7 +148,7 @@ class ScenarioTestCase(unittest.TestCase):
         self.launches.append({"profile": profile, "reason": reason, "scenario": scenario, "variant": variant})
         if variant in self.fail_launch:
             raise launcher.LaunchError("Steam isn't running")
-        game = fake_game.FakeGame(TOKEN)
+        game = fake_game.FakeGame(TOKEN, clock=self.clock)
         self.addCleanup(game.stop)
 
         def mark(args):
@@ -160,7 +162,7 @@ class ScenarioTestCase(unittest.TestCase):
             game.push_event("projectile.spawned", {"prefab": "Flower", "position": self.projectile_at})
             entered = lambda: game.push_event("state.entered", {"state": "EntityStates.X.Y.Z"})
             if self.late_state_s:
-                threading.Timer(self.late_state_s, entered).start()
+                self.clock.after(self.late_state_s, entered)
             else:
                 entered()
             return {"steps": []}
@@ -673,9 +675,7 @@ steps:
             def tap(args):
                 for after_s, rec in lines:
                     if after_s:
-                        timer = threading.Timer(after_s, lambda rec=rec: game.push_log(rec))
-                        timer.daemon = True
-                        timer.start()
+                        self.clock.after(after_s, lambda rec=rec: game.push_log(rec))
                     else:
                         game.push_log(rec)
                 return real(args)
@@ -902,15 +902,18 @@ class SetTests(ScenarioTestCase):
         self.assertEqual(on["phases"]["main"]["status"], "ok")
 
     def test_process_death_mid_phase(self):
+        def tap(args):                       # no event: the wait_for keeps polling, and the game ends meanwhile
+            self.clock.after(0.4, lambda: setattr(self.handles[0].proc, "dead", True))
+            return {"steps": []}
+
         def setup(game, variant):
             if variant == "mod-off":
-                game.on_call["act"] = lambda a: {"steps": []}       # no event: the wait_for keeps polling
-                threading.Timer(0.4, lambda: setattr(self.handles[0].proc, "dead", True)).start()
+                game.on_call["act"] = tap
         self.setup_game = setup
         text = BASE + "steps:\n  - tap: special\n  - wait_for: {event: projectile.spawned, timeout_s: 60}\n"
-        started = time.monotonic()
+        started = self.clock.monotonic()
         rs = scenario.run(self.P, self.load(text))
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(self.clock.monotonic() - started, 5)
         off, on = rs["variants"]
         self.assertIn("the game ended", off["error"])
         self.assertEqual(off["exit"], "gone")
@@ -1099,9 +1102,7 @@ class StallTests(ScenarioTestCase):
     def stall_for(self, seconds):
         def setup(game, variant):
             game.health["stalled"] = True
-            timer = threading.Timer(seconds, lambda: game.health.update(stalled=False))
-            timer.daemon = True
-            timer.start()
+            self.clock.after(seconds, lambda: game.health.update(stalled=False))
         self.setup_game = setup
 
     def test_a_short_stall_is_waited_out(self):
@@ -1148,7 +1149,7 @@ class StallTests(ScenarioTestCase):
         return steps.Runner(Handle())
 
     def fake_with(self, command, fn):
-        game = fake_game.FakeGame("tok-rebuild")
+        game = fake_game.FakeGame("tok-rebuild", clock=self.clock)
         self.addCleanup(game.stop)
         game.on_call[command] = fn
         return game
@@ -1220,10 +1221,11 @@ class BusyTests(ScenarioTestCase):
 
     def test_launch_waits_for_a_free_pc(self):
         self.refuse(3)
-        with mock.patch.object(scenario, "BUSY_POLL_S", 0.01):
-            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        start = self.clock.monotonic()
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIsNone(rs["variants"][0]["error"])
         self.assertEqual(len(self.launches), 1)
+        self.assertGreaterEqual(self.clock.monotonic() - start, 3 * scenario.BUSY_POLL_S)
 
     def test_a_stale_game_that_was_ended_is_not_waited_past(self):
         """The refusal names its save check too, and the next one wouldn't."""
@@ -1238,18 +1240,19 @@ class BusyTests(ScenarioTestCase):
 
     def test_launch_gives_up_after_the_wait(self):
         self.refuse(10 ** 6)
-        with mock.patch.object(scenario, "BUSY_POLL_S", 0.01), mock.patch.object(scenario, "BUSY_WAIT_S", 0.1):
-            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        start = self.clock.monotonic()
+        rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIn("presentation mode", rs["variants"][0]["error"])
         self.assertIn("waited", rs["variants"][0]["error"])
         self.assertEqual(self.launches, [])
+        self.assertAlmostEqual(self.clock.monotonic() - start, scenario.BUSY_WAIT_S, delta=scenario.BUSY_POLL_S)
 
     def test_other_launch_failures_do_not_wait(self):
         self.fail_launch = {"mod-off"}
-        start = time.monotonic()
+        start = self.clock.monotonic()
         rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIn("Steam isn't running", rs["variants"][0]["error"])
-        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(self.clock.monotonic(), start)
 
 
 class SettleTests(ScenarioTestCase):
@@ -1259,12 +1262,10 @@ class SettleTests(ScenarioTestCase):
     def slow_frames_for(self, seconds, ready=None):
         def setup(game, variant):
             game.health["frameAgeMs"] = 4000
-            game.on_call["player.teleport"] = lambda a: self.stepped.append(time.monotonic()) or {}
+            game.on_call["player.teleport"] = lambda a: self.stepped.append(self.clock.monotonic()) or {}
             said = {} if ready is None else {"ready": ready}
             game.on_call["run.start"] = lambda a: dict({"seed": a.get("seed")}, **said)
-            timer = threading.Timer(seconds, lambda: game.health.update(frameAgeMs=16))
-            timer.daemon = True
-            timer.start()
+            self.clock.after(seconds, lambda: game.health.update(frameAgeMs=16))
         self.setup_game = setup
 
     def setUp(self):
@@ -1276,7 +1277,7 @@ class SettleTests(ScenarioTestCase):
             with self.subTest(ready=ready):
                 self.stepped.clear()
                 self.slow_frames_for(1.0, ready)
-                start = time.monotonic()
+                start = self.clock.monotonic()
                 with mock.patch.object(steps, "SETTLE_STEADY_S", 0.5):
                     rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
                 self.assertIsNone(rs["variants"][0]["error"])

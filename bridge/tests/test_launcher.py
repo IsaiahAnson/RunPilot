@@ -29,6 +29,12 @@ def expected_cmdline(P, run_dir, runpilot=True):
 
 
 class LaunchTests(HostTestCase):
+    def test_a_run_folder_is_private_before_anything_is_in_it(self):
+        """run.json holds the token."""
+        handle = self.launch()
+        self.assertTrue((handle.run_dir / "run.json").is_file())
+        self.assertEqual(self.private, [(handle.run_dir, [])])
+
     def steam_creates(self):
         return [c for c in self.fake.created if os.path.normcase(c["argv"][0]) == os.path.normcase(str(self.P.steam_exe))]
 

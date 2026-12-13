@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime
@@ -43,6 +44,7 @@ class FakeClock:
         self.runners = []
         self.errors = []
         self._stepping = False
+        self._moving = threading.Lock()          # a fake game on this clock moves it from its own threads
 
     def time(self):
         return self.now
@@ -57,12 +59,37 @@ class FakeClock:
         if fn in self.runners:
             self.runners.remove(fn)
 
+    def after(self, s, fn):
+        """Runs fn once, as soon as s seconds have passed."""
+        at = self.mono + s
+
+        def step():
+            if self.mono >= at - 1e-9:
+                self.remove(step)
+                fn()
+        self.add(step)
+
+    def datetimes(self):
+        """datetime, with this clock's time as its now()."""
+        clock = self
+
+        class Clocked(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.fromtimestamp(clock.time(), tz)
+        return Clocked
+
+    def tick(self, s):
+        """Moves time on, and nothing else happens."""
+        with self._moving:
+            self.now += s
+            self.mono += s
+
     def sleep(self, s):
         left = max(0.0, float(s))
         while True:
             dt = min(0.25, left)
-            self.now += dt
-            self.mono += dt
+            self.tick(dt)
             left -= dt
             self._step()
             if left <= 1e-9:
@@ -83,6 +110,16 @@ class FakeClock:
                     self.remove(fn)
         finally:
             self._stepping = False
+
+
+def fake_time(test, *modules):
+    """A FakeClock that these modules take for time until the test ends: their waits cost no real time."""
+    clock = FakeClock()
+    for module in modules:
+        patcher = mock.patch.object(module, "time", clock)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+    return clock
 
 
 class FakeProc:
@@ -433,8 +470,9 @@ def install_host(test, paths, fake, clock, script=None, watcher=True):
 
 class HostTestCase(unittest.TestCase):
     """A ready lab on a fake host: launcher and watch see FakeProcs and FakeClock, registry snapshots are
-    faked, profile verify passes, baseline.verify is wrapped so calls can be counted, and the fake game's
-    API runs on a real port of 127.0.0.1."""
+    faked, profile verify passes, baseline.verify is wrapped so calls can be counted, a new run folder is put on
+    self.private instead of through icacls (test_lab does that for real), and the fake game's API runs on a real
+    port of 127.0.0.1."""
 
     profile = "smoke"
 
@@ -460,6 +498,8 @@ class HostTestCase(unittest.TestCase):
                                                                                list(self.profile_problems)))
         self.verify = mock.MagicMock(wraps=baseline.verify)
         self._patch(baseline, "verify", self.verify)
+        self.private = []                 # the run folders made owner-only, each with what was in it by then
+        self._patch(lab, "_owner_only", lambda folder: self.private.append((folder, os.listdir(folder))))
         self.script = GameScript(self.fake, self.clock, self.P, api=self.api, profile=self.profile)
         install_host(self, self.P, self.fake, self.clock, self.script)
 
