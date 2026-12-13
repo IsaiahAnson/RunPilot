@@ -10,6 +10,7 @@ SOUNDS = "sounds"              # the preset of calls.watch that counts the sound
 MAX_METHODS = 16
 SKILLS = ("primary", "secondary", "utility", "special", "equipment", "dot", "hazard", "none")
 DAMAGE_NAMES = ("attacker", "victim", "inflictor", "dot")
+TEAMS = ("enemies", "allies")    # a sample step takes these two, a damage check can't
 DAMAGE_RANGES = ("hits", "each", "total", "proc")
 SERIES_EXPECT = ("never", "present_on_all", "dropped_on_all", "unchanged", "decreasing", "increasing", "constant",
                  "present", "absent")
@@ -84,8 +85,9 @@ def _damage_args(a, phases):
     for key in DAMAGE_NAMES:
         _need(key not in a or (isinstance(a[key], str) and a[key]), "%s is a name; * stands for anything" % key)
     for key in ("attacker", "victim"):
-        _need(a.get(key) is None or a[key] not in groups,
-              "%s takes a body name such as GolemBody, not the spawn group %s" % (key, a.get(key)))
+        name = a[key].casefold() if key in a else ""
+        _need(name not in groups, "%s takes a body name such as GolemBody, not the spawn group %s" % (key, a.get(key)))
+        _need(name not in TEAMS, "%s takes a body name such as GolemBody, not %s: a hit's row has no teams" % (key, a.get(key)))
     _need(a.get("skill", "any") in SKILLS + ("any",), "skill is one of %s, any" % ", ".join(SKILLS))
     _need(isinstance(a.get("crit", True), bool), "crit is true or false")
     for key in DAMAGE_RANGES:

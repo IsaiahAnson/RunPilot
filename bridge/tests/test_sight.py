@@ -185,6 +185,17 @@ class DamageTests(unittest.TestCase):
             self.assertEqual(ev("damage", vr, after="fight", before="end", hits={"min": 0}, **args).data["hits"], hits,
                              args)
 
+    def test_the_words_among_the_names_are_the_same_in_capitals(self):
+        vr = fought(R(hits=10), R("GolemBody", "CommandoBody", hits=2, inflictor=None), R(None, "BeetleBody", hits=1, dot="Bleed"))
+        for args, hits in (({"attacker": "Player"}, 10), ({"victim": "PLAYER"}, 2), ({"attacker": "None"}, 1),
+                           ({"victim": "Any"}, 13), ({"inflictor": "None"}, 3), ({"dot": "NONE"}, 12), ({"dot": "Any"}, 13)):
+            row = ev("damage", vr, after="fight", hits={"max": 0}, **args)
+            self.assertEqual((row.status, row.data.get("hits")), ("FAIL", hits), args)
+            self.assertEqual(row.name, ev("damage", vr, after="fight", hits={"max": 0},
+                                          **{k: v.lower() for k, v in args.items()}).name)
+        hidden = fought(god=[{"body": "CommandoBody", "player": True}])
+        self.no_data(ev("damage", hidden, after="fight", victim="Player", hits={"max": 0}), "god master hides hits")
+
     def test_skills(self):
         vr = fought(R(hits=1), R(hits=2, skill="Secondary"), R(hits=4, skill="Utility"), R(hits=8, skill="Special"),
                     R(hits=16, skill="Equipment"), R(hits=32, skill="DOT"), R(hits=64, skill="Hazard"),
@@ -590,7 +601,8 @@ checks:
         for args in ("{}", "{after: fight, before: end}", "{before: end, hits: {max: 0}}",
                      "{after: fight, attacker: player, victim: GolemBody, skill: special, inflictor: '*Javelin*', "
                      "dot: none, crit: true, hits: {min: 1, max: 3}, each: {min: 9.5}, total: {max: 100}, proc: {min: 0}}",
-                     "{attacker: any, victim: '*Body', skill: any, dot: Bleed, crit: false, health_lost_by: beast}"):
+                     "{attacker: any, victim: '*Body', skill: any, dot: Bleed, crit: false, health_lost_by: beast}",
+                     "{attacker: Player, victim: None, inflictor: Any}"):
             self.assertIsNone(self.wrong(args), args)
 
     def test_bad_damage_says_why(self):
@@ -598,7 +610,9 @@ checks:
                           ("{before: 3}", "before"), ("{after: end, before: fight}", "comes before"),
                           ("{after: fight, before: fight}", "comes before"), ("{attacker: 3}", "attacker"),
                           ("{victim: ''}", "victim"), ("{victim: beast}", "body name"),
-                          ("{attacker: beast}", "body name"), ("{skill: r}", "primary, secondary"),
+                          ("{attacker: beast}", "body name"), ("{victim: Beast}", "body name"),
+                          ("{victim: enemies}", "body name"), ("{attacker: Allies, hits: {max: 0}}", "body name"),
+                          ("{skill: r}", "primary, secondary"), ("{skill: Primary}", "primary, secondary"),
                           ("{inflictor: [a]}", "inflictor"), ("{dot: 2}", "dot"), ("{crit: 'yes'}", "crit"),
                           ("{hits: 3}", "hits"), ("{hits: {}}", "hits"), ("{hits: {min: 1.5}}", "whole"),
                           ("{hits: {min: -1}}", "hits"), ("{hits: {least: 1}}", "hits"),

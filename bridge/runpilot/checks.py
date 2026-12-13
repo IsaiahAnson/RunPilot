@@ -345,6 +345,14 @@ def _like(name, want):
 
 # ---- damage ----------------------------------------------------------------------------------------------
 
+WORDS = ("player", "any", "none")             # what can stand in a name's place
+
+
+def _lowered(args):
+    """The arguments with those words in lowercase. In a name capitals don't count, so they don't in a word for one."""
+    return {k: v.casefold() if isinstance(v, str) and v.casefold() in WORDS else v for k, v in args.items()}
+
+
 def _fits(name, want):
     """True when a name the game gave is the one the check asks for. `*` stands for anything, `none` for no name."""
     if want in (None, "any"):
@@ -446,6 +454,7 @@ def _damage_texts(args, wants):
 
 
 def _damage(args, vr):
+    args = _lowered(args)
     wants = dict({"hits": {"min": 1}}, **{k: args[k] for k in DAMAGE_RANGES if args.get(k)})
     name, expect = _damage_texts(args, wants)
     target, evidence = args.get("health_lost_by"), []

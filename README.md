@@ -86,12 +86,12 @@ checks:
 `damage` grades the hits that fit all of these, each of them optional:
 
 - `after`, `before`: two marks. Without them the check runs from the run's start to the variant's end.
-- `attacker`, `victim`: `player`, a body name such as `GolemBody`, or `none`. `attacker: player` includes what the player owns, such as turrets and drones.
+- `attacker`, `victim`: `player`, a body name such as `GolemBody`, or `none`. `attacker: player` includes what the player owns, such as turrets and drones. A spawn group, `enemies` and `allies` aren't taken: the game side counts hits by body name.
 - `skill`: the game's own tag: `primary`, `secondary`, `utility`, `special`, `equipment`, `dot`, `hazard`, or `none`, which most item damage has.
 - `inflictor`: the object that dealt the hit, such as a projectile's prefab. `dot`: the dot's name. Both take `none`.
 - `crit`: `true` or `false`.
 
-In a name `*` stands for anything, and upper and lower case are the same. What it expects:
+In a name `*` stands for anything, and upper and lower case are the same, in `player` and `none` too. What it expects:
 
 - `hits`: how many, as `{min, max}`. At least one unless it says otherwise; `hits: {max: 0}` is none.
 - `each`: the damage of every single hit. `total`: all of it. `proc`: the sum of the proc coefficients. Damage is after crits, items and armour.
