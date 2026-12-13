@@ -39,10 +39,9 @@ namespace RunPilot
         public static MethodBase Method(GameMember row)
         {
             var type = TypeOf(row);
-            var ps = row.Params.Select(ParamType).ToArray();
             MethodBase m = row.Name == ".ctor"
-                ? (MethodBase)type.GetConstructor(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null, ps, null)
-                : type.GetMethod(row.Name, All, null, ps, null);
+                ? (MethodBase)Signatures.Pick(type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance), row.Params)
+                : Signatures.Pick(type.GetMethods(All).Where(c => c.Name == row.Name), row.Params);
             if (m == null) throw new LayerFailed("no method " + row.Type + "." + row.Name + "(" + string.Join(", ", row.Params) + ")");
             return m;
         }
@@ -141,15 +140,6 @@ namespace RunPilot
             }
             if (!from.IsValueType && !to.IsValueType && to.IsAssignableFrom(from)) return;
             throw new LayerFailed(row.Type + "." + row.Name + " is " + from.FullName + ", not " + to.FullName);
-        }
-
-        /// <summary>A Params entry: a full type name, with a trailing &amp; for a ref parameter.</summary>
-        static Type ParamType(string name)
-        {
-            if (name.EndsWith("&", StringComparison.Ordinal)) return ParamType(name.Substring(0, name.Length - 1)).MakeByRefType();
-            var type = Type.GetType(name, false) ?? AccessTools.TypeByName(name.Replace('/', '+'));
-            if (type == null) throw new LayerFailed("no parameter type " + name);
-            return type;
         }
     }
 
