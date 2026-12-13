@@ -297,6 +297,7 @@ def _run_variant(paths, sc, variant, attempt):
         v["error"] = "the launch failed: %s" % e
         return v, False, None
     v["run_id"] = handle.run_id
+    v.update(ready.tested(paths, sc))
     runner = steps.Runner(handle)
     inconclusive, died = False, False
     try:
@@ -351,8 +352,7 @@ def run(paths, sc, variants=None, say=None, prepare=True):
     now = datetime.now().astimezone()
     rs = {"set_id": "%s-%s" % (now.strftime("%Y%m%d-%H%M%S"), sc.name), "scenario": sc.name, "issue": sc.issue,
           "regression": sc.regression, "created": now.isoformat(timespec="seconds"), "variants": [], "rows": {},
-          "comparable": None, "diffs": [], "held": None, "profile_kind": sc.profile.get("kind"),
-          "sideload_md5": [s["md5"] for s in sc.profile.get("sideload") or []]}
+          "comparable": None, "diffs": [], "held": None, "profile_kind": sc.profile.get("kind")}
     rs["prepared"] = ready.make(paths, sc, say, prepare)
     for name in names:
         v, inconclusive, held = _run_variant(paths, sc, name, 1)
@@ -362,6 +362,7 @@ def run(paths, sc, variants=None, say=None, prepare=True):
         if held is not None:
             rs["held"] = held
             break
+    rs["sideload_md5"] = ready.md5s(rs["variants"])
     checks.grade(sc, rs)
     out = paths.lab_root / "results" / rs["set_id"] / "results.json"
     config.assert_writable(paths, out)

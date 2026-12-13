@@ -9,13 +9,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import cli, jsonio, lab, launcher, procs, profiles, ready, scenario
+from runpilot import cli, drafts, jsonio, lab, launcher, procs, profiles, ready, scenario
 from tests import fake_host, fixtures
 from tests.test_scenario import ONE_PHASE, ScenarioTestCase
 
 # ScenarioTestCase puts fakes in these places.
 REAL = [(profiles, fn, getattr(profiles, fn)) for fn in ("create", "verify", "toggle", "list")]
-REAL.append((ready, "make", ready.make))
+REAL += [(ready, fn, getattr(ready, fn)) for fn in ("make", "tested")]
 
 ONE, TWO = b"MZ the patch, build one", b"MZ the patch, build two"
 PLACE = "patchers/Mentalize-Patch"
@@ -48,6 +48,9 @@ def md5(data):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+RUNPILOT = {name: sha(data) for name, data in fixtures.BUILD_FILES.items()}
 
 
 def pinned(data):
@@ -396,6 +399,58 @@ class SetTests(ReadyTestCase):
         self.source(ONE)
         self.assertEqual(self.run_set(prepare=False)["prepared"], [])
         self.assertEqual(self.did, ["launch patch-off", "launch patch-on"])
+
+
+class TestedTests(ReadyTestCase):
+    def after_each(self, fn, then):
+        """Has then() happen right after each launch or stop."""
+        real = getattr(launcher, fn)
+
+        def call(*args, **kw):
+            result = real(*args, **kw)
+            then()
+            return result
+        return mock.patch.object(launcher, fn, call)
+
+    def test_a_set_says_which_files_it_ran(self):
+        """As the profile's marker has them: the file a sideload came from can hold another build by then."""
+        with self.after_each("launch", lambda: self.source(TWO)):
+            rs = self.run_set()
+        ran = {"runpilot": RUNPILOT, "sideloads": [{"to": PLACE + "/Patch.dll", "md5": md5(ONE), "sha256": sha(ONE)}]}
+        self.assertEqual([v["build"] for v in rs["variants"]], [ran, ran])
+        self.assertEqual(rs["sideload_md5"], [md5(ONE)])
+        self.assertEqual((rs["comparable"], rs["diffs"]), (True, []))
+        kept = jsonio.read(self.P.lab_root / "results" / rs["set_id"] / "results.json")
+        self.assertEqual((kept["variants"][1]["build"], kept["sideload_md5"]), (ran, [md5(ONE)]))
+        text = drafts.testing_round(rs)
+        self.assertIn("for build %s\n" % md5(ONE)[:8], text)
+        self.assertIn("patch DLL md5 `%s`" % md5(ONE), text)
+
+    def test_the_first_sideload_of_the_file_is_the_first_of_the_set(self):
+        """The drafts quote it. Another order in the file is no reason to rebuild, so the marker can have the old one."""
+        self.source(TWO, "Looks")
+        looks = SIDELOAD.replace("Projects/Patch", "Projects/Looks").replace(PLACE, "plugins/Looks")
+        self.run_set(SCENARIO.replace(SIDELOAD, looks + ", " + SIDELOAD))
+        rs = self.run_set(SCENARIO.replace(SIDELOAD, SIDELOAD + ", " + looks))
+        self.assertEqual((rs["prepared"], rs["sideload_md5"]), ([], [md5(ONE), md5(TWO)]))
+
+    def test_two_builds_in_one_set_are_not_comparable(self):
+        def refresh_by_hand():
+            fixtures.put(self.checkout / "plugin" / "out" / "RunPilot.dll", b"MZ a new plugin")
+            profiles.refresh_runpilot(self.P, "demo")
+        with self.after_each("stop", refresh_by_hand):
+            rs = self.run_set()
+        old, new = RUNPILOT["RunPilot.dll"][:8], sha(b"MZ a new plugin")[:8]
+        self.assertEqual((rs["comparable"], rs["diffs"]), (False, ["build: RunPilot.dll %s vs %s" % (old, new)]))
+
+    def test_a_game_whose_build_nobody_can_read_is_still_played_and_stopped(self):
+        def break_the_marker():
+            (self.prof() / profiles.MARKER).write_text("{", encoding="utf-8")
+        with self.after_each("launch", break_the_marker):
+            rs = self.run_set(variants=["patch-on"])
+        v = rs["variants"][0]
+        self.assertEqual((v["error"], v["phases"]["main"]["status"], self.stops), (None, "ok", [v["run_id"]]))
+        self.assertEqual((v["build"], rs["sideload_md5"]), (None, []), "not what the file asks for")
 
 
 class CliTests(ReadyTestCase):

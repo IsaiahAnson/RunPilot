@@ -475,6 +475,27 @@ class GradeTests(unittest.TestCase):
         self.assertIs(rs["comparable"], False)
         self.assertIn("seed: 4242 vs 7", rs["diffs"][0])
 
+    def test_variants_of_two_builds_are_not_comparable(self):
+        def build(plugin, *loads):
+            return {"runpilot": {"RunPilot.dll": plugin * 64},
+                    "sideloads": [{"to": to, "md5": "0" * 32, "sha256": digit * 64} for to, digit in loads]}
+        patch, looks = "patchers/P/P.dll", "plugins/L/L.dll"
+        one = build("a", (patch, "b"), (looks, "c"))
+        for other, diffs in (
+                (build("a", (looks, "c"), (patch, "b")), []),
+                (build("d", (patch, "b"), (looks, "c")), ["build: RunPilot.dll aaaaaaaa vs dddddddd"]),
+                (build("a", (patch, "e")), ["build: patchers/P/P.dll bbbbbbbb vs eeeeeeee",
+                                            "build: plugins/L/L.dll cccccccc vs none"]),
+                (None, ["build: not on record for patch-on"])):
+            self.off["build"], self.on["build"] = one, other
+            rs = checks.grade(self.sc, self.rs(self.off, self.on))
+            self.assertEqual((rs["comparable"], rs["diffs"]), (not diffs, diffs))
+        self.off["build"] = None
+        self.assertEqual(checks.grade(self.sc, self.rs(self.off, self.on))["diffs"],
+                         ["build: not on record for patch-off and patch-on"])
+        del self.off["build"], self.on["build"]                          # a set from before it was on record
+        self.assertIs(checks.grade(self.sc, self.rs(self.off, self.on))["comparable"], True)
+
     def test_toggled_plugins_may_differ(self):
         self.off["manifest"]["plugins"] = ["com.rune580.riskofoptions@2.8.2"]
         self.off["toggled_plugins"] = ["com.Some.Mod"]

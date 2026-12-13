@@ -399,12 +399,16 @@ def _check_sideloads(paths, sideloads):
     return loads
 
 
+def sideload_dest(item):
+    """The place of a Sideload as a marker names it: its folder under BepInEx and its file name."""
+    return "/".join(_rel_parts(item.dest_rel) + [Path(os.path.realpath(item.src)).name])
+
+
 def asked_sideload(paths, item):
-    """(dest, item) for a Sideload that is asked for: its place as a marker names it, and its md5 filled in. One
-    without an md5 asks for the file as it is now, which is read under create's rules."""
+    """(dest, item) for a Sideload that is asked for: its place, and its md5 filled in. One without an md5 asks for
+    the file as it is now, which is read under create's rules."""
     md5 = item.md5 if item.md5 is not None else _check_sideloads(paths, [item])[0].md5
-    name = Path(os.path.realpath(item.src)).name
-    return "/".join(_rel_parts(item.dest_rel) + [name]), item._replace(md5=md5.lower())
+    return sideload_dest(item), item._replace(md5=md5.lower())
 
 
 def _rel_parts(rel):

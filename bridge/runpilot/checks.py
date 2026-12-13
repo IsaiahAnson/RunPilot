@@ -431,6 +431,19 @@ def compare(a, b, toggled):
     return not diffs, diffs
 
 
+def _build_diffs(a, b):
+    """The same for what two variants' profiles held: RunPilot's own files and the sideloads, by sha256. Sets from
+    before that was on record have nothing to compare."""
+    if "build" not in a and "build" not in b:
+        return []
+    unknown = [v["variant"] for v in (a, b) if not v.get("build")]
+    if unknown:
+        return ["build: not on record for %s" % " and ".join(unknown)]
+    one, two = (dict(v["build"]["runpilot"], **{s["to"]: s["sha256"] for s in v["build"]["sideloads"]}) for v in (a, b))
+    return ["build: %s %s vs %s" % (name, one.get(name, "none")[:8], two.get(name, "none")[:8])
+            for name in sorted(set(one) | set(two)) if one.get(name) != two.get(name)]
+
+
 SAVES_CHECK = {"kind": "saves_unchanged", "args": {}}
 
 
@@ -478,6 +491,7 @@ def grade(sc, rs):
         first, diffs = usable[0], []
         for other in usable[1:]:
             _, d = compare(first.get("manifest"), other.get("manifest"), toggled)
+            d += _build_diffs(first, other)
             diffs += ["%s vs %s: %s" % (first["variant"], other["variant"], line) for line in d] \
                 if len(usable) > 2 else d
         rs["comparable"], rs["diffs"] = not diffs, diffs

@@ -63,6 +63,8 @@ Before its first launch, `rp scenario run` makes the lab ready for the file:
 
 Each thing it does is one line on screen and one entry in the set's `prepared`. It refuses while a run is live, and between two variants only their toggles change. With `--as-is` it changes nothing: it stops, says what differs and names the command for it. Use that for a series of rounds that must all test one build.
 
+Each variant's `build` in `results.json` says which files ran: the hashes of RunPilot's own files and of every sideload, read from the profile's marker once the game was up. The md5 in the drafts comes from there, not from the scenario file. Two variants with different builds are not comparable.
+
 A sideload in a scenario file has `from` (the DLL), `to` (a folder under the profile's `BepInEx`) and `md5`, which pins the build. Leave `md5` out, or write `auto`, to test the file as it is when the run starts.
 
 `rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.

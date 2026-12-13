@@ -37,6 +37,21 @@ def make(paths, sc, say=None, prepare=True):
     return done
 
 
+def tested(paths, sc):
+    """What a game that has just come up runs, for its variant's record: {build}, from the profile's marker. The
+    pre-flight has held every file against that, and nobody can change a DLL the game has in use. None when it can't
+    be read."""
+    try:
+        return {"build": _build(paths, sc)}
+    except Exception:                  # whatever it is: the game is up, and has to be played and stopped
+        return {"build": None}
+
+
+def md5s(variants):
+    """The md5 of each sideload in the first build of a set that ran, in the order of the scenario file."""
+    return next(([s["md5"] for s in v["build"]["sideloads"]] for v in variants if v.get("build")), [])
+
+
 def check_members(paths, say):
     """Runs the member check for this checkout against the installed game and puts it on record. Returns the game
     build it passed for, or None when it failed; say hears that it starts and how a failure ended."""
@@ -60,8 +75,7 @@ def check_members(paths, say):
 def _profile_job(paths, p):
     name = p["name"]
     marker = profiles.marker_of(paths, name)
-    loads = [profiles.asked_sideload(paths, profiles.Sideload(Path(s["from"]), s["to"], s["md5"]))
-             for s in p["sideload"]]
+    loads = [profiles.asked_sideload(paths, item) for item in _sideloads(p)]
 
     def create(line):
         packages = p["packages"]
@@ -119,6 +133,21 @@ def _lab_held(paths, name):
         yield
     finally:
         lock.release()
+
+
+# ---- what there is ---------------------------------------------------------------------------------------
+
+def _sideloads(p):
+    return [profiles.Sideload(Path(s["from"]), s["to"], s["md5"]) for s in p["sideload"]]
+
+
+def _build(paths, sc):
+    """{runpilot: {file name: sha256}, sideloads: [{to, md5, sha256}]}, the sideloads as the scenario file has them."""
+    marker = profiles.marker_of(paths, sc.profile["name"])
+    place = {profiles.sideload_dest(item).casefold(): i for i, item in enumerate(_sideloads(sc.profile))}
+    held = sorted(marker["sideloads"], key=lambda record: place.get(record["dest"].casefold(), len(place)))
+    return {"runpilot": {file_name: marker["runpilot"][key] for key, _, file_name in profiles.BUILD_FILES},
+            "sideloads": [{"to": record["dest"], "md5": record["md5"], "sha256": record["sha256"]} for record in held]}
 
 
 # ---- comparing -------------------------------------------------------------------------------------------
