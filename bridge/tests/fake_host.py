@@ -88,6 +88,7 @@ class FakeProc:
     def __init__(self, pid, exe, image, cmdline="", ppid=1, created=1, alive=True):
         self.pid, self.exe, self.image, self.cmdline = pid, exe, str(image), cmdline
         self.ppid, self.created, self.alive, self.code = ppid, created, alive, None if alive else 0
+        self.closing = False              # it has ended itself and is still giving its memory back
 
 
 class FakeHandle:
@@ -142,6 +143,8 @@ class FakeHandle:
         if not self.proc.alive:
             return False
         self._check(expect)
+        if self.proc.closing:
+            raise real_procs.ProcError("can't end process %d: access is denied" % self.pid)
         self.proc.alive, self.proc.code = False, code
         self.fake.terminated.append(self.pid)
         self.fake.terminate_expects.append(expect)
@@ -330,7 +333,8 @@ class GameScript:
         self.hello_at, self.hello, self.listener, self.quit_exit_s = hello_at, dict(hello or {}), listener, quit_exit_s
         self.proc = self.run_dir = None
         self.done = set()
-        self.quit_at = None
+        self.quit_at = self.gone_at = None
+        self.close_s = 0                  # seconds the process stays after its exit record (a busy PC, issue 73)
         self.log_later = None             # (seconds, text): the log is rewritten again, e.g. with HookGenerator's Done.
 
     def start(self, proc, run_dir):
@@ -372,13 +376,21 @@ class GameScript:
             self.fake.listener[hello["port"]] = self.listener if self.listener is not None else self.proc.pid
         if self.api is not None and self.api.quit_requested and self.quit_at is None:
             self.quit_at = self.clock.time() + self.quit_exit_s
+        if self.gone_at is not None:
+            if self.clock.time() >= self.gone_at:
+                self.proc.alive = False
+            return
         if self.quit_at is not None and self.clock.time() >= self.quit_at:
             self.exit("quit-requested")
 
     def exit(self, reason="quit-requested", code=0):
         jsonio.write_atomic(self.run_dir / "exit.json", {"reason": reason, "code": code, "frame": 10,
                                                          "utc": "2026-12-09T15:00:00.000Z"})
-        self.proc.alive, self.proc.code = False, code
+        self.proc.code = code
+        if self.close_s:
+            self.proc.closing, self.gone_at = True, self.clock.time() + self.close_s
+        else:
+            self.proc.alive = False
 
 
 def install_host(test, paths, fake, clock, script=None, watcher=True):

@@ -312,7 +312,7 @@ def cmd_stop(ns, out, stdin):
         out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
         return 0 if launcher.unchanged(result.get("diff")) else 1
     out.say("stopping run %s" % handle.run_id)
-    result = launcher.stop(paths, handle, yes=ns.yes)
+    result = launcher.stop(paths, handle, yes=ns.yes, say=out.say)
     if result.get("held"):
         if result.get("steam_error"):
             out.say("the Steam check failed, so the run is held as if Steam's cloud copy changed: %s"

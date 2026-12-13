@@ -13,6 +13,11 @@ namespace RunPilot
         [DllImport("kernel32.dll")]
         public static extern IntPtr GetCurrentProcess();
 
+        public const uint HIGH_PRIORITY_CLASS = 0x80;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetPriorityClass(IntPtr process, uint priorityClass);
+
         public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr data);
 
         [DllImport("user32.dll")]

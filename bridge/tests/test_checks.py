@@ -245,6 +245,11 @@ class BuiltInTests(unittest.TestCase):
         self.assertIn("no data", row.evidence[0])
         self.assertEqual(ev("saves_unchanged", V(stop={"diff": {"error": "can't read the baseline"}})).status, "FAIL")
 
+    def test_a_game_still_closing_isnt_called_a_change(self):
+        row = ev("saves_unchanged", V(stop={"closing": True, "diff": None}))
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("not known yet", row.evidence[0])
+
     def test_guard_blocked_write_fails_saves_unchanged(self):
         bad = V(events=[E("harness.guard_blocked", what="OutputBadFileResults", files=["a.xml"])])
         row = ev("saves_unchanged", bad)

@@ -42,12 +42,15 @@ MEMBER_CHECKS_KEPT = 8         # member checks on record, one for each branch's 
 QUIET_S = 300                  # after a failure the lock waits for this long without a RoR2 start
 STOP_WAIT_S = 60               # stop and a failed launch wait this long for the watcher's stop.json
 QUIT_GRACE_S = 10              # a quitting game gets this long before it is ended through its handle
+CLOSE_WAIT_S = 300             # a game that wrote its exit record gets this long to go: 177 s on a full PC (issue 73)
+CLOSE_GRACE_S = 60             # one that is still there after this may have hung, so it is ended too
+CLOSE_SAY_S = 15               # how often a stop says it is still waiting for that
 HEALTH_TIMEOUT_S = 2
 LEASE_WAIT_S = 6
 TICK_S = 0.25
 LAUNCH_WAIT_S = HOOKGEN_LIMIT_S + HELLO_NO_MMHOOK_S + FIND_DEADLINE_S
 GAME_EXIT_WAIT_MS = 5000
-REGWATCH_WAIT_MS = 15_000
+REGWATCH_WAIT_MS = 60_000     # regwatch checks the registry once the game is gone, and starts late on a full PC
 CRASH_EXE = "unitycrashhandler64.exe"
 GUI_EXE = "bepinex_gui.exe"
 DOORSTOP_FILES = ("winhttp.dll", ".doorstop_version")
@@ -546,11 +549,17 @@ SETTLE_PENDING = ("The check after Steam settles is still to come (about %d minu
 
 def failure_text(reason, stop, run_id):
     diff = stop.get("diff") if isinstance(stop, dict) else None
+    if isinstance(stop, dict) and stop.get("closing"):
+        return "%s. %s" % (reason, STILL_CLOSING)
     if not isinstance(diff, dict):
         return reason
     if "error" in diff:
         return "%s. The save check failed: %s" % (reason, diff["error"])
     return "%s. %s" % (reason, baseline.describe(diff, run_id))
+
+
+STILL_CLOSING = ("The save check is not known yet: the game has ended its run but its process is still closing. "
+                 "The watcher checks the saves once it is gone; rp status prints the result")
 
 
 class _Ended(Exception):
@@ -797,11 +806,15 @@ def _watcher_alive(paths, run_id):
     return isinstance(info, dict) and info.get("runId") == run_id and bool(info.get("alive"))
 
 
-def stop(paths, handle, yes=False):
+def stop(paths, handle, yes=False, say=None):
     """Ends the run. A Steam cloud change found first pauses and holds the run instead and returns
     {steam_changed, paused, held}. Otherwise quits, waits for stop.json and returns it. yes answers a hold: it
     skips the Steam check only for a run that is already held (held.json exists). On a run nobody held, the
-    check still runs first, because once the game exits Steam uploads a changed cloud file to every device."""
+    check still runs first, because once the game exits Steam uploads a changed cloud file to every device.
+
+    A game whose exit record exists may take minutes to go on a full PC. Only the watcher, which waits for the
+    process, can make the whole save check then, so this waits for it (say gets a line now and then), and at
+    the limit returns {closing: True, exit, diff: None} instead of a half-made check."""
     run_dir, run_id = handle.run_dir, handle.run_id
     answered = yes and isinstance(_read(run_dir / "held.json"), dict)
     if not answered and not handle.proc.wait(0):
@@ -852,25 +865,39 @@ def stop(paths, handle, yes=False):
             quit_error = e
     c = _clock()
     t0 = c.monotonic()
-    stop_path = run_dir / "stop.json"
+    stop_path, exit_path = run_dir / "stop.json", run_dir / "exit.json"
+    gone_at, next_say = None, CLOSE_SAY_S
     while not os.path.lexists(stop_path):
         waited = c.monotonic() - t0
-        if not handle.proc.wait(0) and (waited >= QUIT_GRACE_S or lease_id is None or quit_error is not None):
-            try:
-                if handle.proc.terminate(handle.expect):
-                    _write(paths, run_dir / "terminated.json", {"by": "rp stop", "why": "it didn't quit"})
-            except procs.ProcError:
-                pass
-        if handle.proc.wait(0) and not _watcher_alive(paths, run_id):
-            break
-        if waited >= STOP_WAIT_S:
-            break
+        if handle.proc.wait(0):
+            gone_at = waited if gone_at is None else gone_at
+            if not _watcher_alive(paths, run_id) or waited - gone_at >= STOP_WAIT_S:
+                break
+        else:
+            closing = os.path.lexists(exit_path)
+            if waited >= (CLOSE_WAIT_S if closing else STOP_WAIT_S):
+                break
+            if closing and waited >= next_say:
+                next_say += CLOSE_SAY_S
+                if say is not None:
+                    say("the game is still closing (%d s)" % waited)
+            if waited >= CLOSE_GRACE_S if closing else (waited >= QUIT_GRACE_S or lease_id is None
+                                                        or quit_error is not None):
+                try:
+                    if handle.proc.terminate(handle.expect):
+                        _write(paths, run_dir / "terminated.json", {"by": "rp stop", "why": "it didn't quit"})
+                except procs.ProcError:
+                    pass
         c.sleep(TICK_S)
     for keeper in (handle.keeper, temp):
         if keeper is not None:
             keeper.stop(release=not handle.proc.wait(0))
     result = _read(stop_path)
     if not isinstance(result, dict):
+        if not handle.proc.wait(0) and _watcher_alive(paths, run_id):
+            ended = _read(exit_path)
+            return {"runId": run_id, "closing": True, "diff": None,
+                    "exit": {k: ended.get(k) for k in ("reason", "code")} if isinstance(ended, dict) else None}
         _end_children(paths, handle)
         result = collect(paths, run_id)
     return result

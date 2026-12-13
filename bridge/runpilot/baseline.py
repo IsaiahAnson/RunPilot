@@ -351,6 +351,10 @@ def describe(diff, run=None):
     if (not diff["changed"] and not diff["added"] and not diff["removed"] and not diff["steam"] and not guard
             and registry_unchanged(registry)):
         return UNCHANGED
+    found = diff["changed"] or diff["added"] or diff["removed"] or diff["steam"] or guard
+    if not found and (registry is None or "error" in registry):
+        return "Your saves and settings couldn't be fully checked:\n" + "\n".join(
+            "- " + line for line in _registry_lines(registry, run) + ["No other change was found"])
     lines = ["the guard failed: BepInEx's preloader crashed and wrote %s in the game folder" % g for g in sorted(guard)]
     lines += ["Changed: %s" % x for x in diff["changed"]]
     lines += ["Added: %s" % x for x in diff["added"] if not (x.startswith("game_root/") and x[10:] in guard)]

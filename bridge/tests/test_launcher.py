@@ -442,6 +442,51 @@ class AttachStopTests(HostTestCase):
         # the watcher reads this to tell a game rp stop is ending from a crash (M2 review)
         self.assertEqual(jsonio.read(handle.run_dir / "stopping.json"), {"by": "rp stop"})
 
+    def test_a_game_that_closes_slowly_is_waited_for(self):
+        """Issue 73: on a busy PC the process lived two minutes past its exit record. Only the watcher, which waits
+        for the process, can make the whole save check; the stop made its own half of one and called it a change."""
+        handle = self.launch()
+        self.script.close_s = 150
+        said = []
+        result = launcher.stop(self.P, handle, say=said.append)
+        self.assertEqual(result["exit"], {"reason": "quit-requested", "code": 0})
+        self.assertNotIn("closing", result)
+        self.assertEqual(self.verify.call_count, 1, "only the watcher made the save check")
+        self.assertEqual(self.fake.terminated, [])
+        self.assertFalse((handle.run_dir / "terminated.json").exists())
+        self.assertIsNone(lab.lock_info(self.P))
+        self.assertEqual(said[:2], ["the game is still closing (15 s)", "the game is still closing (30 s)"])
+
+    def test_a_game_still_closing_at_the_limit_has_no_verdict_yet(self):
+        handle = self.launch()
+        self.script.close_s = launcher.CLOSE_WAIT_S + 60
+        result = launcher.stop(self.P, handle)
+        self.assertIs(result["closing"], True)
+        self.assertEqual(result["exit"], {"reason": "quit-requested", "code": 0})
+        self.assertFalse((handle.run_dir / "stop.json").exists(), "the watcher writes it once the game is gone")
+        self.assertFalse(launcher.unchanged(result.get("diff")))
+        text = launcher.failure_text("run %s is collected" % handle.run_id, result, handle.run_id)
+        self.assertIn("not known yet", text)
+        self.assertNotIn("Your saves and settings", text)
+        self.clock.advance(90)
+        self.assertEqual(jsonio.read(handle.run_dir / "stop.json")["exit"]["reason"], "quit-requested")
+        self.assertIsNone(lab.lock_info(self.P))
+
+    def test_a_game_that_hangs_after_its_exit_record_is_ended(self):
+        handle = self.launch()
+        self.script.close_s = 10_000
+        real = self.script.exit
+
+        def hang(*args, **kw):
+            real(*args, **kw)
+            self.script.proc.closing = False                       # it never got to ending itself
+
+        self.script.exit = hang
+        result = launcher.stop(self.P, handle)
+        self.assertEqual(self.fake.terminated, [handle.pid])
+        self.assertEqual(result["exit"], "terminated")
+        self.assertNotIn("closing", result)
+
     def change_remote(self):
         target = self.P.remote_dir / "UserProfiles" / (fixtures.HIS_GUID + ".xml")
         target.write_bytes(fixtures.HIS_XML + b"<!-- changed -->")

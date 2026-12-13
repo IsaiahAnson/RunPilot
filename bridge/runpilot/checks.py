@@ -289,6 +289,8 @@ def _saves_unchanged(args, vr):
     data = {"blocked": blocked}
     stop = vr.get("stop")
     diff = stop.get("diff") if isinstance(stop, dict) else None
+    if isinstance(stop, dict) and stop.get("closing"):
+        return Row(name, "FAIL", expect, ["not known yet: the game's process was still closing"], data)
     if not isinstance(diff, dict):
         return Row(name, "FAIL", expect, ["no data: the run has no save check"], data)
     if "error" in diff:
