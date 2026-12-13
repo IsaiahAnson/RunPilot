@@ -30,6 +30,8 @@ UNTIL_CONDITIONS = ("alive", "ready", "riding", "grounded", "still", "vulnerable
                     "no_buff", "hp_below", "hp_above", "near")
 UNTIL_OTHERS = ("who", "any", "for_s", "timeout_s", "optional")
 UNTIL_TIMEOUT_S = 30       # a condition's timeout_s when it gives none (UntilSpec.DefaultTimeoutS)
+AUTOPILOT_KEYS = ("until", "loot", "timeout_s")      # autopilot.start's args (a test compares them) and the job's deadline
+AUTOPILOT_LOOT = ("full", "near", "none")
 LOG_POLL_S = 0.25          # the game holds no request open for a log line, so wait_for asks again this often
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
                  "capture", "give", "call", "autopilot")
@@ -142,6 +144,9 @@ def _check(kind, a):
         _need(isinstance(d.get("args", {}), dict), "args is a mapping")
     elif kind == "autopilot":
         _need(_num(d.get("timeout_s")), "it needs timeout_s")
+        unknown = [str(k) for k in d if k not in AUTOPILOT_KEYS]
+        _need(not unknown, "it doesn't know %s; it takes %s" % (", ".join(unknown), ", ".join(AUTOPILOT_KEYS)))
+        _need(d.get("loot", "full") in AUTOPILOT_LOOT, "loot is one of %s" % ", ".join(AUTOPILOT_LOOT))
 
 
 def _check_wait_for(d):
@@ -475,5 +480,5 @@ class Runner:
     def _autopilot(self, a, step, *_):
         """Waits for the autopilot job; its summary is kept under the step's id. A cancelled or failed job fails
         the step with the job's message."""
-        self.results[step["id"]] = self.call("autopilot.start", {k: a[k] for k in ("until", "goals", "seed") if k in a},
+        self.results[step["id"]] = self.call("autopilot.start", {k: v for k, v in a.items() if k != "timeout_s"},
                                              timeout_s=a["timeout_s"])

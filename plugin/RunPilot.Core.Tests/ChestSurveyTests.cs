@@ -298,6 +298,17 @@ namespace RunPilot.Core.Tests
             s2.Offer("b", 30);
             Asks("survey_a_new_chest_asks_for_the_teleporter_reading_first", s2, ChestSurvey.PairS, SurveyLeg.HereToTeleporter, null);
 
+            // loot: near leaves out the free first two minutes, with or without a teleporter to go to instead; none
+            // leaves out every chest. Without the option nothing changes.
+            T.Check("pick_loot_near_leaves_a_far_chest_early", Make(500, "c", 120, 150, 900).Pick(true, early).id == "c"
+                && Make(500, "c", 120, 150, 900).Pick(true, early, LootMode.Near).id == null);
+            T.Check("pick_loot_near_takes_a_chest_close_by", Make(500, "c", 20, 25, 900).Pick(true, early, LootMode.Near).id == "c");
+            T.Check("pick_loot_near_takes_a_chest_on_the_way", Make(500, "c", 120, 150, 400).Pick(true, early, LootMode.Near).id == "c");
+            T.Check("pick_loot_near_without_a_teleporter", Make(500, "c", 120, 150, 900).Pick(false, early, LootMode.Near).id == null
+                && Make(500, "c", 20, 25, 900).Pick(false, early, LootMode.Near).id == "c");
+            T.Check("pick_loot_none_takes_no_chest", Make(500, "c", 20, 25, 500).Pick(true, early, LootMode.None).id == null
+                && Make(500, "c", 20, 25, 500).Pick(false, early, LootMode.None).id == null);
+
             // A reading for a chest that was never offered is ignored, not a crash.
             var odd = new ChestSurvey();
             odd.Begin(true);

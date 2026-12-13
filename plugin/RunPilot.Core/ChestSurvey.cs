@@ -194,8 +194,8 @@ namespace RunPilot.Core
         /// <summary>The chest to go for now. teleporterWaits: there is an idle teleporter to go to instead, so
         /// a chest has to be worth the walk; without one every chest with a way to it counts. A chest with no
         /// path to it counts only when it is close by in a straight line: that is a ledge above it, and the
-        /// walker steps off those.</summary>
-        public ChestPick Pick(bool teleporterWaits, double stageSeconds)
+        /// walker steps off those. With less than full looting a chest has to be worth the walk either way.</summary>
+        public ChestPick Pick(bool teleporterWaits, double stageSeconds, LootMode loot = LootMode.Full)
         {
             var best = new ChestPick();
             var mine = new ChestPick();
@@ -209,7 +209,7 @@ namespace RunPilot.Core
                 var c = new ChestPick { id = r.id, dist = noPath ? r.line : r.here, kind = noPath ? RouteProgress.Line : r.hereKind, kept = isCurrent };
                 bool legs = !noPath && !double.IsNaN(r.tpThen) && !double.IsInfinity(r.tpThen) && !double.IsNaN(r.toTp) && !double.IsInfinity(r.toTp);
                 if (legs) c.detour = Math.Max(r.here + r.toTp - r.tpThen, 0.01);
-                if (teleporterWaits && !AutopilotPolicy.WorthTheWalk(stageSeconds, c.dist, c.detour, isCurrent)) continue;
+                if ((teleporterWaits || loot != LootMode.Full) && !AutopilotPolicy.WorthTheWalk(stageSeconds, c.dist, c.detour, isCurrent, loot)) continue;
                 if (isCurrent) { mine = c; mineRow = r; }
                 if (best.id == null || c.dist < best.dist) { best = c; bestRow = r; }
             }

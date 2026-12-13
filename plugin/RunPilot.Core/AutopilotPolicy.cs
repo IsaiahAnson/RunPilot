@@ -8,6 +8,10 @@ namespace RunPilot.Core
 
     public enum TpState { Unknown, Idle, Charging, Charged, Finished }
 
+    /// <summary>How much of a round goes into chests and dropped items (autopilot.start loot). Full is what it always
+    /// did. Near takes only what lies close by or on the way and never saves up. None walks past everything.</summary>
+    public enum LootMode { Full, Near, None }
+
     /// <summary>What the autopilot sees this tick. A distance of 0 means there is none.</summary>
     public struct WorldView
     {
@@ -39,6 +43,8 @@ namespace RunPilot.Core
         public double saveUpChestDist;
         /// <summary>The goal it is on now is SaveUp.</summary>
         public bool saving;
+        /// <summary>What autopilot.start's loot said: how much of the round goes into chests and items.</summary>
+        public LootMode loot;
     }
 
     /// <summary>What ends a teleporter's charge (director.set charge): the zone's own clock, or the death of the
@@ -152,6 +158,21 @@ namespace RunPilot.Core
         /// back up, and the charge took 156 s for 90 (issue 49).</summary>
         public const double ZoneLeaveFrac = 0.9, ZoneBackFrac = 0.5;
 
+        /// <summary>A dropped item comes into question within this many metres in a straight line; ItemErrand then
+        /// decides by path. 0: none does.</summary>
+        public static double ItemRangeM(LootMode loot)
+        {
+            return loot == LootMode.Full ? 60 : loot == LootMode.Near ? NearLootM : 0;
+        }
+
+        /// <summary>Whether a chest is worth anything at this point of the stage: not while the teleporter charges or
+        /// waits to be left, and not once it has finished, when the stage is over in seconds. 98 of 436 recorded
+        /// walks to a chest began after that.</summary>
+        public static bool ChestsCount(TpState teleporter)
+        {
+            return teleporter == TpState.Unknown || teleporter == TpState.Idle;
+        }
+
         public static Goal Choose(in WorldView v)
         {
             if (v.noBody) return Goal.Wait;
@@ -162,23 +183,27 @@ namespace RunPilot.Core
             if (v.tpState == TpState.Charging)
                 return !v.inZone || v.zoneFrac > ZoneLeaveFrac || v.returning || !enemies ? Goal.HoldZone : Goal.Fight;
             if (enemies) return Goal.Fight;
-            if (v.pickupDist > 0) return Goal.Pickup;
+            bool full = v.loot == LootMode.Full;
+            if (v.pickupDist > 0 && v.loot != LootMode.None) return Goal.Pickup;
             if (v.tpState == TpState.Charged) return Goal.Leave;
             bool teleporterWaits = v.tpState == TpState.Idle && v.tpDist > 0;
-            if (v.affordableChestDist > 0 && (!teleporterWaits || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting))) return Goal.Loot;
+            bool anyChest = full && !teleporterWaits;
+            if (v.affordableChestDist > 0 && ChestsCount(v.tpState) && (anyChest || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting, v.loot))) return Goal.Loot;
             // Not ready for the boss yet: the money for the next chest comes from what it fights by that chest.
-            if (teleporterWaits && v.saveUpChestDist > 0 && v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalkByLine(v, v.saveUpChestDist, v.saving)) return Goal.SaveUp;
+            if (full && teleporterWaits && v.saveUpChestDist > 0 && v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalkByLine(v, v.saveUpChestDist, v.saving)) return Goal.SaveUp;
             if (teleporterWaits) return v.tpDist <= StartRangeM ? Goal.StartTeleporter : Goal.GoToTeleporter;
             return Goal.Wander;
         }
 
         /// <summary>With an idle teleporter to go to, is a chest still worth walking to? chestDist: metres to it.
         /// detour: how much longer the way to the teleporter is through it, 0 when nobody measured. onIt: it is
-        /// already on its way there, which keeps it a little past each line so the goal doesn't flip.</summary>
-        public static bool WorthTheWalk(double stageSeconds, double chestDist, double detour, bool onIt)
+        /// already on its way there, which keeps it a little past each line so the goal doesn't flip. The free time
+        /// at the start of a stage is for a round that loots in full.</summary>
+        public static bool WorthTheWalk(double stageSeconds, double chestDist, double detour, bool onIt, LootMode loot = LootMode.Full)
         {
+            if (loot == LootMode.None) return false;
             bool near = chestDist <= (onIt ? KeepLootM : NearLootM);
-            bool early = stageSeconds + chestDist / WalkMps < FreeLootS + (onIt ? KeepFreeS : 0);
+            bool early = loot == LootMode.Full && stageSeconds + chestDist / WalkMps < FreeLootS + (onIt ? KeepFreeS : 0);
             bool onTheWay = stageSeconds < LootBudgetS && detour > 0 && detour <= DetourM + (onIt ? KeepDetourM : 0);
             return near || early || onTheWay;
         }

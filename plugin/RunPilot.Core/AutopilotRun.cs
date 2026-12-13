@@ -1,7 +1,47 @@
+using System;
+
 namespace RunPilot.Core
 {
     /// <summary>How an autopilot job ended, or None while it runs.</summary>
     public enum ApEnd { None, Done, Stopped, Cancelled, RunOver }
+
+    /// <summary>What autopilot.start was asked for. With none of it the autopilot plays as it always has.</summary>
+    public sealed class AutopilotOptions
+    {
+        /// <summary>The wire names of LootMode, in its order.</summary>
+        public static readonly string[] LootModes = { "full", "near", "none" };
+
+        /// <summary>Args it took and never used, so a caller could think they did something.</summary>
+        static readonly string[] Gone = { "goals", "seed" };
+
+        public UntilClock Until = new UntilClock(null, null, null);
+        public LootMode Loot;
+
+        public string LootName { get { return LootModes[(int)Loot]; } }
+
+        /// <summary>Reads autopilot.start's args. It runs on the request's thread, so it looks at nothing else.</summary>
+        public static AutopilotOptions Parse(ArgReader args)
+        {
+            foreach (string name in Gone)
+                if (args.All.Has(name))
+                    throw ArgReader.Invalid(name, "left out", "the autopilot never used it; loot (full, near or none) says how much it collects");
+            var o = new AutopilotOptions { Until = ParseUntil(args.Obj("until")) };
+            o.Loot = (LootMode)Array.IndexOf(LootModes, args.Enum("loot", LootModes, LootModes[0]));
+            args.Done();
+            return o;
+        }
+
+        static UntilClock ParseUntil(JsonObject until)
+        {
+            if (until == null) return new UntilClock(null, null, null);
+            var u = new ArgReader(until, "autopilot.start until");
+            double? seconds = u.Raw("seconds") != null ? u.Num("seconds", min: 1, max: 7200) : (double?)null;
+            int? stage = u.Raw("stage") != null ? (int)u.Int("stage", min: 1, max: 99) : (int?)null;
+            string ev = u.Str("event");
+            u.Done();
+            return new UntilClock(seconds, stage, ev);
+        }
+    }
 
     /// <summary>The one autopilot run: its goal, counters and when it ends. One at a time; a second start is a
     /// Conflict. The plugin's loop drives it every frame.</summary>
@@ -12,6 +52,8 @@ namespace RunPilot.Core
 
         readonly UntilClock until;
         bool stop;
+
+        public AutopilotOptions Options { get; private set; }
 
         public Goal Goal { get; private set; }
 
@@ -25,20 +67,24 @@ namespace RunPilot.Core
         public int Purchases { get; private set; }
         public int Stucks;
 
-        AutopilotRun(UntilClock until, double now)
+        AutopilotRun(AutopilotOptions options, double now)
         {
-            this.until = until;
+            Options = options;
+            until = options.Until;
             Began = Since = now;
         }
 
         public static AutopilotRun Current { get { lock (gate) return current; } }
 
-        public static AutopilotRun Begin(UntilClock until, double now)
+        /// <summary>A run with nothing but an end.</summary>
+        public static AutopilotRun Begin(UntilClock until, double now) { return Begin(new AutopilotOptions { Until = until }, now); }
+
+        public static AutopilotRun Begin(AutopilotOptions options, double now)
         {
             lock (gate)
             {
                 if (current != null) throw new ApiException(ErrorKind.Conflict, "the autopilot is already running; stop it first (autopilot.stop)");
-                current = new AutopilotRun(until, now);
+                current = new AutopilotRun(options, now);
                 return current;
             }
         }

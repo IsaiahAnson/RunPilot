@@ -75,6 +75,37 @@ namespace RunPilot.Core.Tests
             var reader = new ArgReader(args, "autopilot.start");
             reader.Obj("until");
             T.Check("ap_policy_arg_refused", Throws(ErrorKind.InvalidRequest, () => reader.Done()));
+
+            Options();
+        }
+
+        static AutopilotOptions Parse(string json)
+        {
+            return AutopilotOptions.Parse(new ArgReader((JsonObject)Json.Parse(json), "autopilot.start"));
+        }
+
+        /// <summary>What autopilot.start takes. A call without the newer options has to play as it always has.</summary>
+        static void Options()
+        {
+            T.Equal("options_loot_modes", "full,near,none", string.Join(",", AutopilotOptions.LootModes));
+            var plain = Parse("{}");
+            T.Check("options_default_is_today", plain.Loot == LootMode.Full && !plain.Until.Done(1e9, 99, "run.end"));
+            T.Check("options_loot_is_read", Parse("{\"loot\":\"full\"}").Loot == LootMode.Full && Parse("{\"loot\":\"near\"}").Loot == LootMode.Near
+                && Parse("{\"loot\":\"none\"}").Loot == LootMode.None);
+            T.Check("options_unknown_loot_is_refused", T.Throws<ApiException>(() => Parse("{\"loot\":\"some\"}"), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("full, near, none")));
+            // They were accepted and dropped, so a caller thought the autopilot would play only those goals.
+            foreach (string old in new[] { "{\"goals\":[\"Loot\"]}", "{\"goals\":[]}", "{\"seed\":7}", "{\"until\":{\"stage\":2},\"seed\":0}" })
+                T.Check("options_" + old + "_is_refused_and_names_loot", T.Throws<ApiException>(() => Parse(old), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("loot")
+                    && e.Message.Contains("near") && e.Message.Contains("none")));
+            T.Check("options_unknown_names_say_what_it_takes", T.Throws<ApiException>(() => Parse("{\"policy\":\"greedy\"}"), e => e.Kind == ErrorKind.InvalidRequest
+                && e.Message.Contains("until, loot") && !e.Message.Contains("goals")));
+            T.Check("options_until_stage", !Parse("{\"until\":{\"stage\":2}}").Until.Done(0, 1, null) && Parse("{\"until\":{\"stage\":2}}").Until.Done(0, 2, null));
+            T.Check("options_until_event", Parse("{\"until\":{\"event\":\"boss.defeated\"}}").Until.Done(0, 1, "boss.defeated"));
+            var secs = Parse("{\"until\":{\"seconds\":5}}").Until;
+            T.Check("options_until_seconds", !secs.Done(100, 1, null) && secs.Done(105, 1, null));
+            T.Check("options_until_refuses_what_it_doesnt_know", T.Throws<ApiException>(() => Parse("{\"until\":{\"boss\":1}}"), e => e.Message.Contains("boss"))
+                && T.Throws<ApiException>(() => Parse("{\"until\":{\"seconds\":0}}"), e => e.Kind == ErrorKind.InvalidRequest)
+                && T.Throws<ApiException>(() => Parse("{\"until\":{\"stage\":1.5}}"), e => e.Kind == ErrorKind.InvalidRequest));
         }
     }
 }

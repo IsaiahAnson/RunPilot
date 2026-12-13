@@ -575,7 +575,8 @@ def build(server):
     @tool
     def autopilot(action: str = "status", options: Optional[dict] = None, wait_s: float = 60) -> CallToolResult:
         """Autopilot start, status or stop. start is a job: follow it with status. options for start: until
-        ({stage: N}, {seconds: N} or {event: kind}) and timeout_s. act and setup are busy while it runs."""
+        ({stage: N}, {seconds: N} or {event: kind}), loot (full, near or none: how much of the round goes into
+        chests and items) and timeout_s. act and setup are busy while it runs."""
         return server.autopilot(action, options, wait_s)
 
     @tool

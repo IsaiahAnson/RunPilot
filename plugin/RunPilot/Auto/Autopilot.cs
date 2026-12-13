@@ -72,7 +72,7 @@ namespace RunPilot
             return f;
         }
 
-        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f;
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, LookAtWithinM = 12f;
         const double TargetPatienceS = 30;
         /// <summary>Saving up, it stands this close to the chest: near enough to buy at once, with room to fight.</summary>
         const double SaveUpWithinM = 4;
@@ -105,16 +105,16 @@ namespace RunPilot
             public List<SceneTargets.Found> Loot = new List<SceneTargets.Found>();
         }
 
-        public static IEnumerator Start(UntilClock until)
+        public static IEnumerator Start(AutopilotOptions options)
         {
-            return Run(until);
+            return Run(options);
         }
 
-        static IEnumerator Run(UntilClock until)
+        static IEnumerator Run(AutopilotOptions options)
         {
             // Take first: when input control is off it throws, and no run may be left behind to block the next start.
             VirtualInput.Take();
-            var run = AutopilotRun.Begin(until, Time.time);
+            var run = AutopilotRun.Begin(options, Time.time);
             var nav = new Navigator();
             var mover = new FightMover();
             var skip = new SkipList();
@@ -169,7 +169,7 @@ namespace RunPilot
                     if (now >= sight.NextSense)
                     {
                         sight.NextSense = now + SenseEveryS;
-                        Sense(body, sight, skip, now, nav, survey, items, StageSeconds(now - stageBegan));
+                        Sense(body, sight, skip, now, nav, survey, items, StageSeconds(now - stageBegan), options.Loot);
                         foreach (var kv in sight.Left)
                         {
                             if (!leftSaid.Add(kv.Key)) continue;        // once per pickup and stage
@@ -555,6 +555,7 @@ namespace RunPilot
             if (ended != null) o["ended"] = new JsonString(ended);
             o["goal"] = new JsonString(run.Goal.ToString());
             o["stage"] = new JsonNumber(Stage());
+            o["loot"] = new JsonString(run.Options.LootName);
             o["kills"] = new JsonNumber(run.Kills);
             o["items"] = new JsonNumber(run.Items);
             o["purchases"] = new JsonNumber(run.Purchases);
@@ -586,9 +587,10 @@ namespace RunPilot
             LookController.Aim(new LookTarget { Label = label, Point = point });
         }
 
-        static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds)
+        static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds, LootMode loot)
         {
-            var v = new WorldView();
+            var v = new WorldView { loot = loot };
+            double itemRange = AutopilotPolicy.ItemRangeM(loot);
             s.Enemy = null;
             var savingFor = s.SaveChest != null ? s.SaveChest.Object : null;
             s.Chest = s.Pickup = s.SaveChest = null;
@@ -663,9 +665,9 @@ namespace RunPilot
                 double d = Vector3.Distance(foot, f.Object.transform.position);
                 if (f.Info.Kind == "pickup")
                 {
-                    // An item comes into question within PickupRangeM; the one it has set out for stays in
+                    // An item comes into question within itemRange; the one it has set out for stays in
                     // question wherever the way to it leads. While the teleporter charges none is fetched.
-                    if (v.tpState != TpState.Charging && (d <= PickupRangeM || f.Info.Id == items.Current))
+                    if (itemRange > 0 && v.tpState != TpState.Charging && (d <= itemRange || f.Info.Id == items.Current))
                     {
                         // One the game only gives for the interact button is not the autopilot's to fetch: it
                         // would stand on it, get nothing and give up. A lunar coin would also change the profile.
@@ -687,13 +689,14 @@ namespace RunPilot
                     if (p == null || !p.available) continue;
                     if (p.cost > v.money)
                     {
+                        if (loot != LootMode.Full) continue;        // only full looting saves up
                         s.Short.Add(f);
                         s.ShortCosts.Add(p.cost);
                         s.ShortDists.Add(d);
                         continue;
                     }
-                    // While the teleporter charges or waits to be left no chest is bought: nothing to measure.
-                    if (v.tpState == TpState.Charging || v.tpState == TpState.Charged) continue;
+                    // Once the teleporter is started no chest is bought on this stage: nothing to measure.
+                    if (loot == LootMode.None || !AutopilotPolicy.ChestsCount(v.tpState)) continue;
                     survey.Offer(f.Info.Id, d);
                     s.Offers[f.Info.Id] = f;
                 }
@@ -761,7 +764,7 @@ namespace RunPilot
                 // nothing walks the whole graph: that is enough path finding for one frame.
                 if (canMeasure && (kind == RouteProgress.Bold || double.IsInfinity(metres))) break;
             }
-            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds);
+            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot);
             SceneTargets.Found picked;
             if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))
             {
