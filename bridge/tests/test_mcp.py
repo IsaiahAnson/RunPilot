@@ -528,9 +528,9 @@ class ReviewFixTests(McpTestCase):
 
     def test_redaction_that_makes_rows_longer_keeps_the_cursor_line(self):
         self.call("status")
-        for _ in range(300):
+        for i in range(300):
             self.game.push_event("zz", {})
-            self.game.push_log({"level": "error", "source": "zz", "text": "t", "sig": "x"})
+            self.game.push_log({"level": "error", "source": "zz", "text": "t%d" % (i % 10), "sig": "x"})
         real = mcp_server.redact.text
         with mock.patch.object(mcp_server.redact, "text", lambda s, ctx: real(s, ctx).replace("zz", "<profile name>")):
             results = self.calls(("events", {}), ("logs", {}))

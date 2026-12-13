@@ -224,12 +224,13 @@ class Runner:
         self.events, self.logs = [], []
         self.event_cursor = after.event_cursor if after is not None else 0
         self.log_cursor = after.log_cursor if after is not None else 0
+        self.log_at = after.log_at if after is not None else (0, 0)    # the newest line read: (its record, its repeat)
         self.markers, self.samples, self.frames = [], [], []
         self.groups = {}                       # spawn `as` -> the bodies that call returned
-        self.results = {}                      # the id of a call, act, console or autopilot step -> its answer
+        self.results = {}                      # a step's id -> the answer of its call, act, console, condition or round
         self.steps = []                        # one record a step: where it was and how long it took
         self._prev_cursor = self.event_cursor  # the event cursor when the step before this one began
-        self._prev_log = self.log_cursor       # and the log cursor
+        self._prev_log = self.log_at           # and the newest log line
 
     # --- talking to the game ---
 
@@ -279,6 +280,9 @@ class Runner:
     def call(self, command, args=None, timeout_s=CALL_S):
         """The command's result. A job is followed in 5 s looks, with the game's handle checked between them."""
         self.alive()
+        if command == "run.start":
+            self.pull()
+            self._prev_log = self.log_at       # a first wait for a log line isn't met by what the boot wrote
         try:
             waited_from, lost = None, None
             request_id = client.new_request_id()             # the same for every try, so the game runs it once
@@ -332,8 +336,16 @@ class Runner:
                 if done:
                     break
             while True:
-                got, nxt, _, _ = self.api.logs(after=self.log_cursor, limit=500)
-                self.logs += got
+                # The newest record is read again: the same line within a second only counts up its repeat.
+                got, nxt, _, _ = self.api.logs(after=max(0, self.log_cursor - 1), limit=500)
+                if got:
+                    self.log_at = (got[-1]["seq"], got[-1].get("repeat") or 1)
+                if got and got[0]["seq"] == self.log_cursor:
+                    if self.logs:
+                        self.logs[-1].update(got[0])
+                    self.logs += got[1:]
+                else:
+                    self.logs += got
                 done = nxt == self.log_cursor or len(got) < 500
                 self.log_cursor = max(self.log_cursor, nxt)
                 if done:
@@ -349,18 +361,18 @@ class Runner:
         """Runs one step. Raises StepFailed, Inconclusive or Died."""
         self.pull()
         before = self._prev_cursor
-        self._log_before, self._prev_log = self._prev_log, self.log_cursor
+        self._log_before, self._prev_log = self._prev_log, self.log_at
         self._prev_cursor = self.event_cursor
         self.markers.append({"id": step["id"], "phase": phase, "step": index, "kind": step["kind"],
                              "eventCursor": self.event_cursor, "logCursor": self.log_cursor,
                              "t": round(_clock().time(), 3)})
-        started, ok = time.monotonic(), False
+        started, ok, missed = time.monotonic(), False, None
         try:
-            getattr(self, "_" + step["kind"])(step["arg"], step, phase, before)
+            missed = getattr(self, "_" + step["kind"])(step["arg"], step, phase, before)
             ok = True
         finally:
-            self.steps.append({"phase": phase, "step": index, "id": step["id"], "kind": step["kind"], "ok": ok,
-                               "s": round(time.monotonic() - started, 2)})
+            self.steps.append(dict({"phase": phase, "step": index, "id": step["id"], "kind": step["kind"], "ok": ok,
+                                    "s": round(time.monotonic() - started, 2)}, **missed or {}))
 
     def _teleport(self, a, *_):
         args = {"to": a["pos"]} if "pos" in a else {"target": a["target"]}
@@ -395,6 +407,7 @@ class Runner:
         self._act([{"wait": {WAIT_KEYS[key]: value}}])
 
     def _wait_for(self, a, step, phase, before):
+        """Returns what the step's record says beyond ok: notMet, for an optional condition that never came true."""
         if "skill_ready" in a:
             r = self.call("skills.ready", {"skill": a["skill_ready"], "wait_s": a["timeout_s"]},
                           timeout_s=a["timeout_s"] + CALL_S)
@@ -405,7 +418,9 @@ class Runner:
         if "log" in a:
             return self._wait_for_log(a)
         if "event" not in a:
-            return self.call("state.wait", dict(a), timeout_s=a.get("timeout_s", UNTIL_TIMEOUT_S) + CALL_S)
+            r = self.call("state.wait", dict(a), timeout_s=a.get("timeout_s", UNTIL_TIMEOUT_S) + CALL_S)
+            self.results[step["id"]] = r
+            return {"notMet": r.get("notMet")} if isinstance(r, dict) and r.get("met") is False else None
         kind = a["event"]
         want = {k: v for k, v in a.items() if k not in ("event", "timeout_s")}
         # From the step before this one: the event may come while that step (the tap) is still answering.
@@ -434,18 +449,23 @@ class Runner:
 
     def _wait_for_log(self, a):
         """Waits for a log line that contains the text (and has the source and level, when given), from the step
-        before this one on: the line may come while that step is still answering."""
+        before this one on: the line may come while that step is still answering. A line that came again in the
+        record it was counted in before is a new line."""
         deadline = _clock().monotonic() + a["timeout_s"]
-        at = sum(1 for r in self.logs if (r.get("seq") or 0) <= self._log_before)
+        seq, repeat = self._log_before
+        at = sum(1 for r in self.logs if r["seq"] < seq)
         while True:
             self.pull()
             for rec in self.logs[at:]:
+                if rec["seq"] == seq and (rec.get("repeat") or 1) <= repeat:
+                    continue
                 if a["log"] in "%s\n%s" % (rec.get("text") or "", rec.get("stack") or "") and all(
                         key not in a or str(rec.get(key)).casefold() == str(a[key]).casefold()
                         for key in ("source", "level")):
-                    self._prev_log = max(self._prev_log, rec["seq"])      # a second wait_for needs a second line
+                    # A second wait_for needs a second line, also one that was there before this wait began.
+                    self._prev_log = (rec["seq"], repeat + 1 if rec["seq"] == seq else 1)
                     return
-            at = len(self.logs)
+            at = max(0, len(self.logs) - 1)
             if _clock().monotonic() >= deadline:
                 raise StepFailed("no log line with %r%s within %s s" % (
                     a["log"], "".join(" and %s %s" % (k, a[k]) for k in ("source", "level") if k in a), a["timeout_s"]))

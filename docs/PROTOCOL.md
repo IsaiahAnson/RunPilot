@@ -314,6 +314,7 @@ v0.1 kinds:
 - **plugin**: the GUID of the plugin whose assembly holds the first non-game, non-framework stack frame. It is null when there is none.
 - **sig**: FNV-1a 32-bit (hex) over level, source, the first line with numbers, hex ids and GUIDs normalized, and the top 3 stack frames without offsets.
 - **Limits**: `text` is capped at 2,000 characters and `stack` at 4,000.
+- **repeat**: how many times the line came within 1 s of the record's `t`, with no other line between. Only a line with the same text joins a record; one that differs in a number shares the `sig` but is a record of its own. A reader that waits for a line has to ask for the newest record again (`after` = its `seq` - 1), because a repeat adds no record.
 - **Files**: every record is appended to `runs\<id>\logs.jsonl`. The startup lines logged before RunPilot loaded are read back from `LogOutput.log` and flagged `startup: true`.
 - **summary**: `{bySig:[{sig, level, plugin, count, first, last, text}], counts:{level:n}}`.
 

@@ -591,6 +591,20 @@ steps:
         self.assertIn("in no vehicle", v["error"])
         self.assertEqual(self.bodies(self.games[0], "act"), [])
 
+    def test_an_optional_wait_that_was_never_met_says_so(self):
+        """The step goes on either way, so only its record can tell a reader that the setup was never reached."""
+        answer = {"who": "player", "met": False, "notMet": "riding: in no vehicle", "waitedS": 1}
+        v, _ = self.state_waits("steps:\n  - {wait_for: {riding: true, timeout_s: 1, optional: true}, id: seat}\n"
+                                "  - wait_for: {still: true}\n",
+                                lambda args: answer if "riding" in args else {"met": True, "waitedS": 0})
+        self.assertIsNone(v["error"])
+        self.assertEqual(v["results"]["seat"], answer)
+        self.assertEqual([s.get("notMet") for s in v["steps"]], ["riding: in no vehicle", None])
+
+    def test_the_answer_of_an_act_step_is_kept_under_its_id(self):
+        v, _ = self.state_waits("steps:\n  - {act: [{tap: jump}], id: hop}\n")
+        self.assertEqual(v["results"], {"hop": {"steps": []}})
+
     def log_wait(self, steps_text, lines):
         """Plays the steps against a game that writes each (seconds after the tap, record) line."""
         def setup(game, variant):
@@ -630,10 +644,52 @@ steps:
         v = self.log_wait("steps:\n  - mark: before\n  - tap: special\n  - wait_for: {log: 'the axe', timeout_s: 0.3}\n", [])
         self.assertIn("no log line with 'the axe' within 0.3 s", v["error"] or "")
 
+    def test_a_log_wait_wants_the_level_it_names(self):
+        v = self.log_wait("steps:\n  - tap: special\n  - wait_for: {log: 'the axe', level: error, timeout_s: 0.3}\n",
+                          [(0, {"text": "the axe hits", "level": "info"})])
+        self.assertIn("no log line with 'the axe' and level error", v["error"] or "")
+
+    def test_a_log_wait_reads_the_stack_too(self):
+        v = self.log_wait("steps:\n  - tap: special\n  - wait_for: {log: Axe.Throw, timeout_s: 2}\n",
+                          [(0, {"text": "NullReferenceException", "stack": "at Axe.Throw ()", "level": "error"})])
+        self.assertIsNone(v["error"])
+
     def test_two_log_waits_need_two_lines(self):
         v = self.log_wait("steps:\n  - tap: special\n  - wait_for: {log: 'the axe', timeout_s: 2}\n"
                           "  - wait_for: {log: 'the axe', timeout_s: 0.4}\n", [(0, {"text": "the axe hits"})])
         self.assertIn("step 3", v["error"] or "")
+
+    def test_a_log_wait_starts_right_behind_the_line_that_met_the_last_one(self):
+        """Both lines are there before the first wait begins, so the second one must not be skipped."""
+        v = self.log_wait("steps:\n  - tap: special\n  - wait_for: {log: 'charge 1', timeout_s: 2}\n"
+                          "  - wait_for: {log: 'charge 2', timeout_s: 0.4}\n",
+                          [(0, {"text": "charge 1"}), (0, {"text": "charge 2"})])
+        self.assertIsNone(v["error"])
+
+    def test_a_log_wait_counts_a_line_that_came_again_at_once(self):
+        """The game keeps the same line within a second in one record and counts its repeats there."""
+        v = self.log_wait("steps:\n  - tap: special\n  - wait_for: {log: 'the axe', timeout_s: 2}\n"
+                          "  - tap: special\n  - wait_for: {log: 'the axe', timeout_s: 0.4}\n",
+                          [(0, {"text": "the axe hits"})])
+        self.assertIsNone(v["error"])
+        self.assertEqual(sum(l["repeat"] for l in v["logs"] if l["text"] == "the axe hits"), 2)
+
+    def test_one_record_of_two_lines_meets_two_log_waits(self):
+        wait = "  - wait_for: {log: 'the axe', timeout_s: 0.4}\n"
+        v = self.log_wait("steps:\n  - tap: special\n" + 3 * wait, 2 * [(0, {"text": "the axe hits"})])
+        self.assertIn("step 4", v["error"] or "")
+
+    def test_a_first_log_wait_begins_at_the_runs_start(self):
+        """A line from the boot never meets it: the same run later in the same game would fail."""
+        text = "steps:\n  - wait_for: {log: '%s', timeout_s: 0.4}\n"
+        self.assertIn("step 1", self.log_wait(text % "the axe", [])["error"] or "")
+
+        def setup(game, variant):
+            real = game.on_call["run.start"]
+            game.on_call["run.start"] = lambda a: game.push_log({"text": "hooks applied"}) or real(a)
+        self.setup_game = setup
+        v = scenario.run(self.P, self.load(BASE + text % "hooks applied"), variants=["mod-on"])["variants"][0]
+        self.assertIsNone(v["error"])
 
     def test_a_respawn_can_skip_the_wait_for_its_body(self):
         scenario.run(self.P, self.load(BASE + "steps:\n  - respawn: {wait_ready: false, yaw: 90}\n  - respawn: {}\n"),

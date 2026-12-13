@@ -121,13 +121,20 @@ class FakeGame:
             self._lock.notify_all()
 
     def push_log(self, rec):
+        """Stores one line as LogStore.Add does: the same line within 1 s of the last record counts up its repeat.
+        The default sig is the same for every line, so what the real one is made from is compared too."""
         if rec.get("level", "info") not in LEVELS:
             raise ValueError("not a log level: %r" % (rec.get("level"),))
         with self._lock:
-            self._log_seq += 1
-            entry = {"t": round(time.monotonic() - self._started, 3), "frame": 100 + self._log_seq, "level": "info",
+            entry = {"t": round(time.monotonic() - self._started, 3), "frame": 101 + self._log_seq, "level": "info",
                      "source": "Fake", "plugin": None, "sig": "00000000", "text": "", "stack": None, "repeat": 1}
             entry.update(rec)
+            last = self._logs[-1] if self._logs else None
+            if last is not None and 0 <= entry["t"] - last["t"] <= 1.0 and all(
+                    entry.get(k) == last.get(k) for k in ("sig", "level", "source", "text", "stack", "startup")):
+                last["repeat"] += 1
+                return
+            self._log_seq += 1
             entry["seq"] = self._log_seq
             self._logs.append(entry)
             del self._logs[:max(0, len(self._logs) - self.log_ring)]
@@ -260,10 +267,10 @@ class FakeGame:
             out, nxt = self._page(matching, after, self._log_seq, limit)
             by_sig, counts = {}, {}
             for r in self._logs:
-                counts[r["level"]] = counts.get(r["level"], 0) + 1
+                counts[r["level"]] = counts.get(r["level"], 0) + r["repeat"]
                 s = by_sig.setdefault(r["sig"], {"sig": r["sig"], "level": r["level"], "plugin": r["plugin"],
                                                  "count": 0, "first": r["seq"], "last": r["seq"], "text": r["text"]})
-                s["count"] += 1
+                s["count"] += r["repeat"]
                 s["last"] = r["seq"]
         summary = {"bySig": sorted(by_sig.values(), key=lambda s: (-s["count"], s["sig"])), "counts": counts}
         return _ok({"logs": out, "next": nxt, "dropped": dropped, "summary": summary})

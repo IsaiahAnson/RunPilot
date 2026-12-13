@@ -202,6 +202,14 @@ namespace RunPilot.Core.Tests
             Equal("logs_plugin_filter", "1", Seqs(store.Read(0, null, null, "com.example.mod", 100)));
             Check("logs_bad_min", Throws<ApiException>(() => store.Read(0, "loud", null, null, 10), e => e.Kind == ErrorKind.InvalidRequest));
 
+            // "charge 1" and "charge 2" share a signature; merged, the second line's text would be gone
+            var numbered = new LogStore();
+            numbered.Add(Rec("info", "s", 5.0, "charge 1"));
+            numbered.Add(Rec("info", "s", 5.2, "charge 2"));
+            var third = numbered.Add(Rec("info", "s", 5.4, "charge 2"));
+            Check("logs_other_text_not_merged", third.Seq == 2 && third.Text == "charge 2" && third.Repeat == 2,
+                "seq " + third.Seq + " '" + third.Text + "' repeat " + third.Repeat);
+
             var mixed = new LogStore();
             mixed.Add(Rec("error", "s", 5.0, "x"));
             var startup = Rec("error", "s", 5.2, "x");
