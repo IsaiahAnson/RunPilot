@@ -191,6 +191,11 @@ def parse(args, phases, folder):
         _need(key not in args or (isinstance(args[key], str) and args[key] in captured),
               "%s: no step captures a frame named %s" % (key, args.get(key)))
     _need(args["frame"] != args.get("differs_from"), "a frame can't differ from itself")
+    if "region" in args:
+        _need(_inside(args["region"]), "region is [x, y, width, height] in fractions of the picture, 0 to 1, and "
+              "lies inside it, not %r" % (args["region"],))
+        if args["region"] == [0, 0, 1, 1]:
+            del args["region"]               # the whole picture by another name
     share = "min_changed" if "differs_from" in args else "max_changed"
     _need(share in args, "%s needs %s, a share of the pixels. How much changes by itself depends on the view and the "
           "region, so there is no default" % (others[0], share))
@@ -203,9 +208,6 @@ def parse(args, phases, folder):
     else:
         most = args[share]
         _need(_number(most) and 0 <= most < 1, "max_changed is a share from 0 and below 1, not %r" % (most,))
-    if "region" in args:
-        _need(_inside(args["region"]), "region is [x, y, width, height] in fractions of the picture, 0 to 1, and "
-              "lies inside it, not %r" % (args["region"],))
     if "matches" in args:
         args["matches"] = _reference(args["matches"], folder)
     return args
