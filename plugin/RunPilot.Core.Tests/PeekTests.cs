@@ -32,6 +32,7 @@ namespace SomeMod.Sim
     using UnityEngine.Sim;
 
     public enum Mood { Calm, Angry }
+    public enum Rank : byte { Low, High }
     [Flags] public enum Marks { None = 0, One = 1, Two = 2 }
     public struct Spot { public float x, y, z; }
     public struct Cache { public Motor motor; public Spot spot; public int n; }
@@ -113,6 +114,7 @@ namespace SomeMod.Sim
         public ListOfMine mine = new ListOfMine { 1, 2 };
         public Dictionary<string, int> map = new Dictionary<string, int> { { "a", 1 } };
         public Motor gone = new Motor("old") { Gone = true };
+        public byte[] ticket = new byte[] { 20, 0, 0, 0 }.Concat(BitConverter.GetBytes(76561190000000001)).ToArray();
     }
 
     /// <summary>What has rules of its own.</summary>
@@ -176,6 +178,7 @@ namespace SomeMod.Sim
         public const int Version = 12;
         public const Mood Temper = Mood.Angry;
         public static List<string> queue = new List<string> { "first", "second" };
+        public static Rank[] ranks = { Rank.High, Rank.Low };
         static int hidden = 42;
         public int own = hidden;
         public static Plugin Instance { get; private set; } = new Plugin();
@@ -201,7 +204,7 @@ namespace RunPilot.Core.Tests
     public static class PeekTests
     {
         const string Token = "the-token-of-this-run-0123456789abcdefghijklm", Home = @"C:\Users\Somebody";
-        const string Account = "it has to do with saves, the user profile or the platform account";
+        const string Account = "it has to do with saves, the user profile, the platform account or signing in to a server";
 
         sealed class World : IPeekWorld
         {
@@ -445,6 +448,13 @@ namespace RunPilot.Core.Tests
                 ("longerId", "\"865611900000000012\""),                 // more digits than a JSON number keeps
             })
                 Equal("peek_mask " + field, want, Read(values, field)["value"].ToString());
+            // An id is eight bytes of a ticket, and nothing in a row of small numbers says so.
+            var ticket = Read(values, "ticket");
+            None("peek_no_bytes_in_a_row", ticket, "ticket is a list of bytes", "ticket[0]");
+            Check("peek_bytes_are_counted", ticket.Str("type") == "System.Byte[]" && ticket.Num("count") == 12, ticket.ToString());
+            Value("peek_one_byte", "System.Byte", "20", Read(values, "ticket[0]"));
+            Says("peek_names_that_are_bytes", "{\"type\":\"SomeMod.Sim.Rank[]\",\"value\":[\"High\",\"Low\"],\"count\":2}", Static(typeof(Plugin), "ranks"));
+            Equal("peek_field ticket", "{\"type\":\"System.Byte[]\",\"count\":12}", Read(new Holder(values), "Values").Obj("fields")?["ticket"].ToString());
             string cut = Read(values, "cut").Str("value");
             Check("peek_masks_before_it_cuts", cut != null && cut.Length == Peeker.MaxText && !cut.Contains("76"), cut);
             var endless = Read(values, "endless");

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.Loader;
+using System.Text.RegularExpressions;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -28,6 +29,13 @@ namespace RunPilot.Core.Tests
             var states = types.Where(t => t.StartsWith("EntityStates.", StringComparison.Ordinal)).ToList();
             var refused = states.Where(t => OffLimits.Why("RoR2", t) != null).ToList();
             T.Check("offlimits_leaves_the_states", states.Count > 1000 && refused.Count == 0, states.Count + " states; refused: " + string.Join(", ", refused.Take(10)));
+
+            // A ticket, a password, a mail address or the player's name, kept as text or bytes, by what the game calls the field.
+            var secrets = All(Load("RoR2.dll").MainModule.Types).SelectMany(t => t.Fields).Where(f => !f.IsLiteral
+                && Regex.IsMatch(f.Name, "password|ticket|email|username|^nameoverride$", RegexOptions.IgnoreCase)
+                && Regex.IsMatch(f.FieldType.FullName, @"System\.String|System\.Byte\[\]|StringConVar")).ToList();
+            var told = secrets.Where(f => OffLimits.Why("RoR2", f.DeclaringType.FullName) == null).Select(f => f.FullName).ToList();
+            T.Check("offlimits_covers_every_secret", secrets.Count > 5 && told.Count == 0, secrets.Count + " fields; open: " + string.Join(", ", told));
 
             var row = PluginRows.SoundPostEvent;
             T.Check("sounds_row", GameMembers.All.Contains(row) && OffLimits.Why(Path.GetFileNameWithoutExtension(row.Assembly), row.Type) == null);
