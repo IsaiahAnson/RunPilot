@@ -324,9 +324,11 @@ def game_cmdline(paths, args):
 
 def start_block(asked):
     """hello's start object, as the plugin answers what the session asked for."""
-    left = list(boots.SHORTCUTS) if asked == "game" else asked["without"] if asked else []
+    left = set(boots.SHORTCUTS if asked == "game" else asked["without"] if asked else ())
+    if left & {"title", "intro", "splash"}:
+        left |= {"intro", "splash"}               # neither goes without the title, nor without the other
     return {"mode": "game" if asked == "game" else "lab", "on": [n for n in boots.SHORTCUTS if n not in left],
-            "leftOut": left, "missing": []}
+            "leftOut": [n for n in boots.SHORTCUTS if n in left], "missing": []}
 
 
 class GameScript:

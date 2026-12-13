@@ -74,7 +74,7 @@ class LaunchTests(HostTestCase):
         want = {"without": ["splash", "assets"]}
         self.assertEqual(jsonio.read(handle.run_dir / "session.json")["start"], want)
         self.assertEqual(jsonio.read(handle.run_dir / "run.json")["boot"]["start"], want)
-        self.assertEqual(handle.client.hello()["start"]["leftOut"], want["without"])
+        self.assertEqual(handle.client.hello()["start"]["leftOut"], ["intro", "splash", "assets"])
 
     def test_the_usual_start_asks_for_nothing(self):
         self.script.hello = {"start": None}                      # a build from before the choice
