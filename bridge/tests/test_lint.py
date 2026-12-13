@@ -155,6 +155,64 @@ class Steps(LintTestCase):
             self.load(step=fine)
 
 
+class Reviewed(LintTestCase):
+    """What the review of the first version found."""
+
+    def test_the_watcher_s_own_events_are_for_checks_only(self):
+        self.assertEqual(set(catalog.WATCHER_EVENTS), set(scenario.WATCH_KINDS))
+        self.load(check="event: {kind: harness.focus_stolen, max: 0}")
+        self.load(check="event: {kind: harness.cursor_released, match: {afterExit: true}, max: 0}")
+        self.refused("harness.focus_stolen", step="wait_for: {event: harness.focus_stolen, timeout_s: 1}")
+
+    def test_a_nested_state_type(self):
+        self.load(step="call: {command: events.watch, args: {states: [Inner]}}",
+                  check="event: {kind: state.entered, match: {state: Outer+Inner}}")
+        self.refused("Inner", "did you mean Outer+Inner?", step="call: {command: events.watch, args: {states: [A.Outer+Inner]}}",
+                     check="event: {kind: state.entered, match: {state: Inner}}")
+
+    def test_a_watch_that_is_no_list(self):
+        for wrong in ("5", "Flower", "[5]", "true"):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "demo.yaml"
+                path.write_text((BASE % {"run": RUN, "step": "tap: jump", "check": "single_player: {}"}).replace(
+                    "[Flower]", wrong), encoding="utf-8")
+                with self.assertRaisesRegex(scenario.ScenarioError, "watch: projectiles is a list of texts"):
+                    scenario.Scenario.load(path)
+
+    def test_the_game_s_own_waits_need_a_state_s_full_name(self):
+        for at in ("act: [{wait_for: {event: state.entered, match: {state: %s}, timeout_s: 3}}]",
+                   "autopilot: {timeout_s: 60, until: {event: state.entered, match: {state: %s}}}"):
+            self.refused("full name", step=at % "FirePistol2")
+            self.load(step=at % "EntityStates.Commando.FirePistol2")
+
+    def test_assert_near_knows_only_the_groups_of_spawn_steps(self):
+        self.load(step="assert_near: {of: last_projectile, targets: group-a, max_m: 5}")
+        for wrong in ("enemies", "LemurianBody"):
+            self.refused(wrong, "spawn step", step="assert_near: {of: last_projectile, targets: %s, max_m: 5}" % wrong)
+
+    def test_the_values_inside_an_act_step(self):
+        for wrong in ("choose: {index: one}", "move: {x: '1'}", "wait: {s: '1'}", "key_item_cycle: next", "move_to: {}",
+                      "interact: {}", "look: {}", "wait: {}", "choose: {}", "wait_for: {who: enemies}",
+                      "wait_for: {alive: null}", "wait: {s: 1, ticks: 2}"):
+            with self.subTest(wrong):
+                self.refused("act step 1", step="act: [{%s}]" % wrong)
+        self.refused("condition", step="call: {command: state.wait, args: {who: enemies}}")
+
+    def test_the_values_of_until_and_loadout(self):
+        self.refused("stage", "whole number", step="autopilot: {timeout_s: 60, until: {stage: two}}")
+        self.refused("loadout", run=RUN[:-1] + ", loadout: {special: 2}}")
+
+    def test_a_target_word_where_it_does_not_apply(self):
+        for wrong in ("look: {at: enemies}", "look: {at: player}", "wait_for: {who: enemy, count: 0}",
+                      "sample: {targets: enemy, fields: [hp], every_s: 1, for_s: 1}",
+                      "sample: {targets: group-a.center, fields: [hp], every_s: 1, for_s: 1}"):
+            with self.subTest(wrong):
+                self.refused("target", step=wrong)
+        for fine in ("look: {at: enemy}", "look: {at: golembodyinvincible}", "wait_for: {near: {to: enemies, m: 3}}",
+                     "give: {item: Syringe, to: player}"):
+            self.load(step=fine)
+
+
 class NoFalseAlarm(unittest.TestCase):
     def test_every_scenario_of_the_repo_is_valid(self):
         files = sorted((ROOT / "scenarios").glob("*.yaml"))

@@ -143,6 +143,10 @@ class Scenario:
         _need(isinstance(watch, dict) and set(watch) <= {"projectiles", "states", "calls"},
               "watch takes projectiles, states and calls")
         _need(sight.wrong_watch(watch) is None, sight.wrong_watch(watch))
+        try:
+            lint.watch_lists(watch)
+        except lint.Wrong as e:
+            raise ScenarioError("watch: %s" % e) from None
         console_allow = raw.get("console_allow") or []
         _need(isinstance(console_allow, list) and all(isinstance(c, str) for c in console_allow),
               "console_allow is a list of commands")

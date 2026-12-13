@@ -125,10 +125,19 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "time.scale": "value",
 }.items()}
 
-# An act step's kinds: the fields of its value when that is a mapping, else None.
-ACT_STEPS = {"hold": None, "tap": None, "release": None, "move": ("x", "y"), "move_to": ("target", "point"),
-             "look": ("target", "point", "yaw", "pitch", "track"), "interact": ("target",), "choose": ("index",),
-             "wait": ("s", "frames", "ticks"), "wait_for": ("event", "match", "timeout_s"), "key_item_cycle": None}
+# Records of the bridge's own watcher. They join a run's events before it is graded, so only a check can ask for them.
+WATCHER_EVENTS = {"harness.focus_stolen": ("pid", "hwnd"), "harness.focus_returned": ("hwnd", "heldMs"),
+                  "harness.cursor_clipped": ("rect",), "harness.cursor_released": ("rect", "afterExit"),
+                  "focus_user": ("pid", "hwnd")}
+
+# An act step's kinds: the arguments of its value when that is a mapping, else None.
+ACT_STEPS = {"hold": None, "tap": None, "release": None, "move": _args("x:number y:number"),
+             "move_to": _args("target:string point:number[3]"),
+             "look": _args("target:string point:number[3] yaw:number pitch:number track:bool"),
+             "interact": _args("target:string!"), "choose": _args("index:integer!"),
+             "wait": _args("s:number frames:integer ticks:integer"),
+             "wait_for": _args("event:string! match:object timeout_s:number"), "key_item_cycle": None}
+AUTOPILOT_UNTIL = _args("seconds:number stage:integer event:string match:object")
 
 
 def near(word, words):
