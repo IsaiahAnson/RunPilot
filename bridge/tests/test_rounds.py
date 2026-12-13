@@ -161,6 +161,34 @@ class SharedGameTests(RoundsTestCase):
         self.assertIn("demo_god isn't in this scenario's console_allow", sets[3]["variants"][0]["error"],
                       "the game allows it for another scenario; alone, this one would fail")
 
+    def console_after(self, allow, step, own=""):
+        """The error of a run with this step, played in a game that also allows another scenario's commands."""
+        def text(name, allow, step):
+            return SHORT.replace("name: demo\n", "name: %s\n" % name, 1).replace(
+                "watch:", "console_allow: [%s]\nfresh: false\nwatch:" % allow).replace(
+                "  - tap: special\n", "  - tap: special\n  - %s\n" % step)
+        self.launches.clear()
+        sets = self.play(self.job(text("one", allow, "mark: one")), self.job(text("two", own, step)))
+        self.assertEqual(len(self.launches), 1)
+        return sets[1]["variants"][0]["error"]
+
+    def test_a_command_of_another_scenario_is_found_however_it_is_sent(self):
+        for step in ("console: 'echo hi; demo_god on'", "console: DEMO_GOD on", "console: '\"demo_god\" on'",
+                     "console: '/* x; */ demo_god on'", "call: {command: console.run, args: {line: 'echo hi; Demo_God on'}}"):
+            with self.subTest(step=step):
+                self.assertIn("demo_god isn't in this scenario's console_allow", self.console_after("demo_god", step) or "")
+        for step in ("console: \"echo 'x; demo_god'\"", "console: echo demo_god", "console: 'echo hi // ; demo_god'"):
+            with self.subTest(step=step):
+                self.assertIsNone(self.console_after("demo_god", step), "it only prints the name")
+
+    def test_a_command_a_scenario_may_use_alone_is_not_refused(self):
+        """Every game allows DebugToolkit's and the game's own harmless commands, and a name's capitals don't count."""
+        for allow, step, own in (("kill_all", "console: kill_all", ""), ("God", "console: god", ""),
+                                 ("run_print_seed", "console: run_print_seed", ""),
+                                 ("demo_size", "console: demo_size 3", "Demo_Size")):
+            with self.subTest(step=step):
+                self.assertIsNone(self.console_after(allow, step, own))
+
     def test_a_scenario_that_sends_console_commands_gets_its_own_launches(self):
         """DebugToolkit keeps its toggles to itself: the same `no_enemies` in the next run would switch enemies back on."""
         for step in ("console: no_enemies", "call: {command: console.run, args: {line: god}}"):

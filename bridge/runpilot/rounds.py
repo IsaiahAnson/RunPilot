@@ -11,8 +11,8 @@ import math
 import time
 from datetime import datetime
 
-from . import (baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, ready, scenario,
-               sight, steps, watch)
+from . import (baseline, checks, client, config, consolenames, issuewatch, jsonio, lab, launcher, procs, profiles,
+               ready, scenario, sight, steps, watch)
 
 RUNS_PER_GAME = 4             # more than this in one game hasn't been tried
 FREE_MB = 3000                # below this a game that has grown isn't kept for another run: the PC needs that memory back
@@ -298,7 +298,8 @@ class _Player:
             self.say("run %d in this game: %s" % (nth, run))
         # The game allows every command a run in it needs. One that isn't this scenario's own would fail it when it
         # plays alone, so it fails here too.
-        borrowed = set(game.allowed) - set(run.job.sc.console_allow)
+        own = {c.casefold() for c in run.job.sc.console_allow} | consolenames.BUILT_IN
+        borrowed = {c.casefold() for c in game.allowed} - own
         runner = game.runner = run.runner = steps.Runner(handle, after=game.runner, borrowed=borrowed)
         try:
             self._steps(game, run, runner)

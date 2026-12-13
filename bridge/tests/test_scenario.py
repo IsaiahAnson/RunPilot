@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, client, jsonio, launcher, profiles, ready, scenario, steps
+from runpilot import baseline, client, consolenames, jsonio, launcher, profiles, ready, scenario, steps
 from tests import fake_game, fixtures
 
 TOKEN = "t" * 43
@@ -858,6 +858,15 @@ class SetTests(ScenarioTestCase):
         self.assertEqual(kinds[-1], "harness.cursor_clipped")
         self.assertIn("run.start", kinds)
         self.assertNotIn("tick", kinds)
+
+    def test_the_names_every_game_allows_are_the_games(self):
+        source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "ConsoleRules.cs").read_text(
+            encoding="utf-8")
+        for name, mine in (("VanillaAllow", consolenames.VANILLA), ("DebugToolkitAllow", consolenames.DEBUG_TOOLKIT)):
+            found = re.search(name + r" =(.*?)\n        \}", source, re.S)
+            self.assertIsNotNone(found, "ConsoleRules.cs has no %s" % name)
+            self.assertEqual({n.casefold() for n in re.findall(r'"([^"]+)"', found.group(1))}, set(mine))
+            self.assertGreater(len(mine), 100)
 
     def test_launch_gets_console_allow(self):
         text = ONE_PHASE.replace("watch:", "console_allow: [kill_all]\nwatch:")
