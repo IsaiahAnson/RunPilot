@@ -77,6 +77,7 @@ class _Game:
         self.handle, self.allowed, self.launch_s = handle, allowed, launch_s
         self.toggles, self.toggled_plugins = toggles, toggled_plugins
         self.played, self.starts, self.runner, self.died = [], [], None, False
+        self.boot = None                  # (logs, events) from before its first run.start, marked boot: every run's
         self.tested = {}                  # the build and the saved settings it runs with, from ready.tested
         try:
             self.hello = handle.client._get("/v1/hello")["result"]
@@ -259,7 +260,7 @@ class _Player:
         borrowed = set(game.allowed) - set(run.job.sc.console_allow)
         runner = game.runner = steps.Runner(handle, after=game.runner, borrowed=borrowed)
         try:
-            self._steps(run, runner)
+            self._steps(game, run, runner)
             sight.finish(runner)
         except steps.StepFailed as e:
             v["error"] = str(e)
@@ -270,17 +271,24 @@ class _Player:
         except steps.Died as e:
             game.died = True
             v["error"] = "%s during the run" % e
-        v["logs"] = [r for r in runner.logs if not r.get("startup")]
+        logs, events = ([], []) if nth == 1 else game.boot        # the first run's runner read them itself
+        v["logs"] = logs + [r for r in runner.logs if not r.get("startup")]
         v["startup_logs"] = [r for r in runner.logs if r.get("startup")] if nth == 1 \
             else game.played[0].v["startup_logs"]
         v["samples"], v["frames"], v["markers"] = runner.samples, runner.frames, runner.markers
-        v["results"], v["steps"], v["events"] = runner.results, runner.steps, list(runner.events)
+        v["results"], v["steps"], v["events"] = runner.results, runner.steps, events + runner.events
 
-    def _steps(self, run, runner):
+    def _steps(self, game, run, runner):
         sc, v = run.job.sc, run.v
         started = time.monotonic()
         if sc.watch:                       # at the title: it needs no run, and its scan would stall the first steps
             sight.start_watch(runner, sc.watch, scenario.WATCH_S)
+        if game.boot is None:
+            runner.pull()
+            for rec in runner.logs + runner.events:
+                if not rec.get("startup"):
+                    rec["boot"] = True
+            game.boot = [r for r in runner.logs if r.get("boot")], list(runner.events)
         v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=scenario.RUN_START_S)
         if not (isinstance(v["manifest"], dict) and v["manifest"].get("ready") is True):
             runner.settle()
@@ -495,8 +503,9 @@ def _window(starts, i):
 
 
 def _wall(rec):
+    """When a record was made: the game writes that as wall (its t is game time), the watcher as t."""
     try:
-        return datetime.fromisoformat(rec.get("wall")).timestamp()
+        return datetime.fromisoformat(rec.get("wall") or rec.get("t")).timestamp()
     except (TypeError, ValueError):
         return math.inf
 

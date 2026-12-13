@@ -75,8 +75,15 @@ def _entry(rec):
 def _log_line(rec):
     line = "[%s] %s: %s" % (rec.get("level"), rec.get("source"), rec.get("text") or "")          # whole: the report cuts it after redaction
     repeat = rec.get("repeat") or 1
-    where = "startup" if rec.get("startup") else "t=%s" % rec.get("t")
+    where = "startup" if rec.get("startup") else "%st=%s" % ("while the game started, " if rec.get("boot") else "",
+                                                             rec.get("t"))
     return "%s%s (%s)" % (line, " x%d" % repeat if repeat > 1 else "", where)
+
+
+def _live(vr):
+    """The log records of the run itself. A run also holds those of its game's start, marked boot, and they don't show
+    that anything was read after it."""
+    return [r for r in vr.get("logs") or [] if not r.get("boot")]
 
 
 def _same(a, b):
@@ -112,7 +119,7 @@ def _log(args, vr):
             mark = _marker(vr, args["after"])
         except _NoData as e:                    # under the check's own name: the A/B table joins rows by name
             return _no_data(name, expect, str(e))
-        if not vr.get("logs"):                  # a marker alone doesn't show that the lines after it were read
+        if not _live(vr):                       # a marker alone doesn't show that the lines after it were read
             return _no_data(name, expect, "no live log records were read")
         pool = [r for r in vr.get("logs") or [] if isinstance(r.get("t"), (int, float)) and r["t"] >= mark["t"]]
     else:
@@ -167,7 +174,7 @@ def _event(args, vr):
         events = [e for e in events if isinstance(e.get("t"), (int, float)) and e["t"] >= start]
     if args.get("within_s") is not None:
         if start is None:
-            times = [e["t"] for e in vr.get("events") or [] if isinstance(e.get("t"), (int, float))]
+            times = [e["t"] for e in vr.get("events") or [] if isinstance(e.get("t"), (int, float)) and not e.get("boot")]
             if not times:
                 return _no_data(name, expect, "no timed events were recorded")
             start = min(times)
@@ -175,7 +182,8 @@ def _event(args, vr):
     hits = [e for e in events
             if all(k in (e.get("data") or {}) and matches(e["data"][k], v) for k, v in match.items())]
     evidence = ["%d such event%s" % (len(hits), "" if len(hits) == 1 else "s")]
-    evidence += ["t=%s %s %s" % (e.get("t"), e.get("kind"), e.get("data") or {}) for e in hits[:EVIDENCE_MAX]]
+    evidence += ["%st=%s %s %s" % ("while the game started, " if e.get("boot") else "", e.get("t"), e.get("kind"),
+                                   e.get("data") or {}) for e in hits[:EVIDENCE_MAX]]
     return Row(name, "PASS" if _count_ok(len(hits), lo, hi) else "FAIL", expect, evidence,
                {"count": len(hits), "short": lo is not None and len(hits) < lo})
 
@@ -708,14 +716,15 @@ def _pc_untouched(args, vr):
 def _no_new_errors(args, vr):
     skip = args.get("except") or []
     name, expect = "no new errors", "no error or fatal line during the run"
-    if not vr.get("logs"):                      # an empty capture proves nothing about the run
+    live = _live(vr)
+    if not live:                                # an empty capture proves nothing about the run
         return _no_data(name, expect, "no live log records were read")
     hits = [r for r in vr.get("logs") or []
             if str(r.get("level")).casefold() in ERROR_LEVELS and not any(s in _entry(r) for s in skip)]
     if hits:
         return Row(name, "FAIL", expect, [_log_line(r) for r in hits[:EVIDENCE_MAX]],
                    {"count": sum(r.get("repeat") or 1 for r in hits)})
-    return Row(name, "PASS", expect, ["no error or fatal line in %d live records" % len(vr.get("logs") or [])])
+    return Row(name, "PASS", expect, ["no error or fatal line in %d live records" % len(live)])
 
 
 def _plugin_loaded(args, vr):

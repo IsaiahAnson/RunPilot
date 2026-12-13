@@ -4,6 +4,8 @@ it shared (rounds.py)."""
 import io
 import json
 import re
+import time
+import types
 import unittest
 from unittest import mock
 
@@ -577,6 +579,62 @@ class RecordTests(RoundsTestCase):
         self.assertEqual([l["text"] for l in first["after"]["logs"]], ["the run broke"])
         self.assertNotIn("after", second)
 
+    def boot(self, *logs, **events):
+        """Every game writes these while it loads, after RunPilot's own start."""
+        def setup(game, variant):
+            for rec in logs:
+                game.push_log(rec)
+            for kind, data in events.items():
+                game.push_event(kind.replace("__", "."), data)
+        self.setup_game = setup
+
+    def test_what_the_game_wrote_at_its_start_is_graded_in_every_run(self):
+        self.boot({"text": "hook not applied", "level": "error"}, {"text": "patching", "startup": True},
+                  harness__startup_unfinished={"steps": False})
+        text = BASE + ("steps:\n  - tap: special\nchecks:\n  all:\n    - no_new_errors: {}\n"
+                       "    - log: {none_of: [hook not applied]}\n    - event: {kind: harness.startup_unfinished, max: 0}\n"
+                       "    - log: {text: patching, phase: startup}\n")
+
+        def act(n, game, args):
+            game.push_log({"text": "the axe flies"})
+        before = self.setup_game
+        self.each_run("act", act)
+        tap = self.setup_game
+        self.setup_game = lambda game, variant: (before(game, variant), tap(game, variant))
+        sets = self.play(self.job(text), self.job(text), self.job(text))
+        self.assertEqual(len(self.launches), 1)
+        for rs in sets:
+            self.assertEqual([r["status"] for r in rs["rows"]["mod-on"]], ["FAIL", "FAIL", "FAIL", "PASS"])
+            for row, line in ((0, 0), (1, 0), (2, 1)):
+                self.assertIn("while the game started", rs["rows"]["mod-on"][row]["evidence"][line])
+            v = rs["variants"][0]
+            self.assertEqual([(l["text"], l.get("boot")) for l in v["logs"]],
+                             [("hook not applied", True), ("the axe flies", None)])
+            self.assertEqual([e["kind"] for e in v["events"] if e.get("boot")], ["harness.startup_unfinished"])
+
+    def test_bad_profile_files_fail_every_run_of_the_game(self):
+        """The game says it once, while it loads."""
+        self.boot(harness__guard_blocked={"what": "OutputBadFileResults", "files": ["a.xml"]})
+        sets = self.play(self.job(), self.job())
+        self.assertEqual(len(self.launches), 1)
+        for rs in sets:
+            row = next(r for r in rs["rows"]["mod-on"] if r["name"] == "saves unchanged")
+            self.assertEqual(row["status"], "FAIL")
+            self.assertIn("a.xml", " ".join(row["evidence"]))
+
+    def test_the_start_of_the_game_is_not_the_start_of_a_later_run(self):
+        self.boot(harness__ready={})
+        text = BASE + "steps:\n  - tap: special\nchecks:\n  all:\n    - event: {kind: projectile.spawned, within_s: 0.2}\n"
+
+        def start(n, game, args):
+            time.sleep(0.3)
+        boot = self.setup_game
+        self.each_run("run.start", start)
+        slow = self.setup_game
+        self.setup_game = lambda game, variant: (boot(game, variant), slow(game, variant))
+        sets = self.play(self.job(text), self.job(text))
+        self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["PASS", "PASS"])
+
     def test_a_wait_does_not_see_the_run_before(self):
         def act(n, game, args):
             if n == 1:
@@ -597,13 +655,15 @@ class RecordTests(RoundsTestCase):
         self.assertIn("NullReferenceException in the axe", [l["text"] for l in v["logs"]])
 
     def test_the_watchers_records_go_to_the_run_they_fell_in(self):
-        walls = []
-        self.each_run("run.start", lambda n, game, args: walls.append(rounds.now()) and None)
+        log = lambda: self.handles[0].run_dir / "watch.jsonl"
+
+        def act(n, game, args):
+            watcher = types.SimpleNamespace(clock=time, log_path=log())
+            rounds.watch.Watcher.log(watcher, "harness.focus_stolen", {"n": n - 1})
+        self.each_run("act", act)
 
         def stop(paths, handle, yes=False, say=None):
-            lines = [{"kind": "harness.focus_stolen", "wall": w.isoformat(timespec="milliseconds"), "data": {"n": i}}
-                     for i, w in enumerate(walls)]
-            (handle.run_dir / "watch.jsonl").write_text("\n".join(map(json.dumps, lines)), encoding="utf-8")
+            lines = [json.loads(line) for line in log().read_text(encoding="utf-8").splitlines()]
             return dict(self.fake_stop(paths, handle), focus=lines, logs={"watch": True})
         with mock.patch.object(scenario.launcher, "stop", stop):
             sets = self.play(self.job(), self.job())

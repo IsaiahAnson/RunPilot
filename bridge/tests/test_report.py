@@ -96,6 +96,17 @@ class ReportTests(unittest.TestCase):
         self.assertIn("&times;4", page, "the two records of one signature are one excerpt")
         self.assertNotIn("quiet line", page)
 
+    def test_what_the_game_wrote_at_its_start_says_so(self):
+        """A run that shared its game holds those records too, and it didn't make them."""
+        rs = make_rs(self.P, self.home)
+        v = rs["variants"][0]
+        v["logs"] = [{"text": "hook not applied", "level": "error", "sig": "a1", "boot": True}]
+        v["events"] = [{"kind": "harness.ready", "data": {}, "wall": "2026-12-09T10:15:00-05:00", "boot": True}]
+        _, path = report.write(self.P, rs, redact.Context.load(self.P, self.env))
+        page = path.read_text(encoding="utf-8")
+        self.assertIn("signature a1, first logged while the game started", page)
+        self.assertIn("harness.ready (while the game started)", page)
+
     def test_redaction_removes_personal_ids(self):
         _, md, page = self.build()
         for text in (md, page):
