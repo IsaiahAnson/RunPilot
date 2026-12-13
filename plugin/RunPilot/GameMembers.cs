@@ -196,9 +196,12 @@ namespace RunPilot
         public static readonly GameMember Logbook = Fld("RoR2.UI.LogBook.LogBookController", "availability", "shortcuts: the title waits for the logbook");
         public static readonly GameMember Available = Prop(R, "ResourceAvailability", "available", "shortcuts: whether the logbook is built");
         public static readonly GameMember AssetLoads = Prop("LegacyResourcesAPI.dll", "RoR2.LegacyResourcesAPI", "ActiveCount", "shortcuts: ready waits for the assets the last steps asked for");
+        public static readonly GameMember PreloadSurvivors = M(R, "RoR2.Networking.NetworkPreloadManager", "PreloadSurvivors", new[] { "System.Boolean" }, "shortcuts: not every survivor is loaded ahead");
+        public static readonly GameMember PreloadSurvivor = M(R, "RoR2.SurvivorDef", "PreloadAssets", new[] { "System.Boolean" }, "shortcuts: run.start loads its own ahead");
         public static readonly GameMember[] Faster =
         {
             SplashStart, SplashFinish, StartLoadScene, IntroStart, IntroFinish, StartupSteps, LateStartupPhase, Logbook, Available, AssetLoads,
+            PreloadSurvivors, PreloadSurvivor,
         };
 
         // prefs_block

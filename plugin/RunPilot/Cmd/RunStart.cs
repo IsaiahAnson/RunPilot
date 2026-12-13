@@ -46,8 +46,22 @@ namespace RunPilot
             }, args =>
             {
                 var spec = RunSpec.Parse(args);
-                return Start(spec);
+                return UntilOver(Start(spec));
             });
+        }
+
+        /// <summary>The game loads the run's survivor ahead only while the run starts, however that ends.</summary>
+        static IEnumerator UntilOver(IEnumerator start)
+        {
+            try
+            {
+                while (start.MoveNext()) yield return start.Current;
+            }
+            finally
+            {
+                (start as IDisposable)?.Dispose();
+                Shortcuts.SurvivorDone();
+            }
         }
 
         /// <summary>One applied row: what was set, what was asked for, what the game holds.</summary>
@@ -92,6 +106,7 @@ namespace RunPilot
             var named = NamedChoices(spec);
             var picks = Picks(spec, bodyIndex);
             RunEnd.Remember();
+            Shortcuts.SurvivorFor(SurvivorCatalog.GetSurvivorDef(SurvivorCatalog.GetSurvivorIndexFromBodyIndex(bodyIndex)));
 
             // 2. Single player: the title menu's own string.
             var console = GameReads.ConsoleInstance();

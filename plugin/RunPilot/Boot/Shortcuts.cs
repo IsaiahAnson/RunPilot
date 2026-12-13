@@ -19,6 +19,7 @@ namespace RunPilot
         static object intro;
         static Func<bool> logbookBuilt;
         static Func<int> assetLoads;
+        static OneSurvivor<RoR2.SurvivorDef> survivors;
         static int lateSteps;
         static bool lateStepsWatched, lateStepsDone;
 
@@ -45,6 +46,12 @@ namespace RunPilot
             Part(StartParts.LateSteps, () => WatchLateSteps(harmony, First(nameof(LateStepsFaster))));
             Part(StartParts.Logbook, BindLogbook);
             Part(StartParts.Assets, BindAssetLoads);
+            Part(StartParts.Survivors, () =>
+            {
+                var load = Bind.Call<Func<RoR2.SurvivorDef, bool, object>>(PluginRows.PreloadSurvivor);
+                harmony.Patch(Bind.Method(PluginRows.PreloadSurvivors), prefix: First(nameof(OnlyTheRunsSurvivor)));
+                survivors = new OneSurvivor<RoR2.SurvivorDef>((def, now) => load(def, now));
+            });
 
             // What was left out is still looked at, for the marks and so that the wait for the steps ends when they do.
             if (!lateStepsWatched && !start.Game) Quietly(() => WatchLateSteps(harmony, null));
@@ -120,6 +127,20 @@ namespace RunPilot
                 lateStepsDone = true;
             }
         }
+
+        /// <summary>The game loads every survivor with all its skins ahead of the lobby. Nothing needs that: whatever shows a
+        /// survivor loads what is missing itself, and waits for it.</summary>
+        static bool OnlyTheRunsSurvivor(bool __0)
+        {
+            survivors.All(__0);
+            return false;
+        }
+
+        /// <summary>run.start names the run's survivor before it leaves the title: while a scene loads, the game turns down
+        /// what isn't loaded yet.</summary>
+        internal static void SurvivorFor(RoR2.SurvivorDef def) { survivors?.Starts(def); }
+
+        internal static void SurvivorDone() { survivors?.Over(); }
 
         /// <summary>True once the game has nothing left to start up, or has had its time for it.</summary>
         internal static bool Settled { get { return title.Settled; } }

@@ -521,6 +521,12 @@ class NamesTests(unittest.TestCase):
         consts = dict(re.findall(r'(\w+) = "([a-z-]+)"', text))
         [names] = re.findall(r"string\[\] Names = \{([^}]+)\}", text)
         self.assertEqual(tuple(consts[n.strip()] for n in names.split(",")), boots.SHORTCUTS)
+        self.assertIn("survivors", boots.SHORTCUTS)
+
+    def test_the_protocol_explains_every_shortcut(self):
+        text = (REPO / "docs" / "PROTOCOL.md").read_text(encoding="utf-8")
+        listed = text.split("The shortcuts, by name:")[1].split("\n\n")[0]
+        self.assertEqual(tuple(re.findall(r"^- `([a-z-]+)`:", listed, re.M)), boots.SHORTCUTS)
 
     def test_the_plugin_tells_every_stage_this_side_knows(self):
         text = (REPO / "plugin" / "RunPilot.Core" / "BootMoments.cs").read_text(encoding="utf-8")

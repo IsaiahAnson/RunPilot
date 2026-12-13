@@ -54,8 +54,11 @@ The bridge's watcher ends a game whose `guard.json` doesn't name its PID and sho
 - `late-steps`: the start-up steps after loading run five a frame, as the earlier ones do, not one.
 - `logbook`: the title and `ready` wait until the logbook is built.
 - `assets`: `ready` waits until the assets the last steps asked for are in.
+- `survivors`: the game loads every survivor's look, with all its skins, before anything shows it: at the end of loading, on the title and in the lobby. With this it loads none of them, and `run.start` asks for its own survivor before it leaves the title.
 
 `intro` needs `title`, and `splash` needs both: a splash held with nobody to end it, or over an intro the game has loaded but not shown, would stop the start for good. So leaving `title` out leaves all three out.
+
+What `survivors` leaves out still comes, only later: everything that shows a survivor loads what is missing and waits for it. That goes for the one the lobby shows until `run.start` has set its own, for one picked by hand or opened in the logbook, and for a mod's survivor or skin. The lobby's own call, which waits for the animators, waits for the run's survivor only. A body swapped in during a run is the same as a player's: 12 to 24 s into the first stage the game lets go of every survivor that isn't in use. Two things aren't waited for: the look a skin gives to projectiles, so the first shots of a body swapped in before that can have the plain one, and what a mod asks for while a scene still loads, which the game turns down when it isn't there yet. And a mod's survivor that can't be loaded shows its error only in a run that uses it; with `start: {without: [survivors]}` it shows on the title.
 
 Once its server is listening, the plugin writes `runs\<id>\hello.json` (write to `.tmp`, then rename). It has the same shape as `GET /v1/hello` (section 3). Before the bridge sends the token for the first time, it checks that the owner of the `127.0.0.1:<port>` listener is the game PID in hello.
 
@@ -139,7 +142,7 @@ The hello result:
   "layers": [ { "name": "cloud_redirect", "state": "ok|failed", "detail": "..." } ],
   "pins": { "user_profile_main": "<testguid>", "volume_master": "0", "audio_focused_only": "1",
             "window_mode": "Window", "resolution": "1280x720x60", "fps_max": "60" },
-  "start": { "mode": "lab|game", "on": [ "title", "intro", "splash", "late-steps", "logbook", "assets" ], "leftOut": [], "missing": [ { "name": "...", "why": "..." } ] },
+  "start": { "mode": "lab|game", "on": [ "title", "intro", "splash", "late-steps", "logbook", "assets", "survivors" ], "leftOut": [], "missing": [ { "name": "...", "why": "..." } ] },
   "window": { "cursorWritersPatched": 2, "wasForeground": false, "demoted": true, "monitor": 1 },
   "selftests": [ { "name": "input_shim", "ok": true, "detail": "PollInputToButtonBuffers 10/2, Update 4" } ],
   "plugins": [ { "guid": "...", "name": "...", "version": "...", "file": "plugins\\...\\x.dll" } ],
