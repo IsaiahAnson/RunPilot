@@ -136,6 +136,19 @@ class SharedGameTests(RoundsTestCase):
         self.assertEqual(rs["variants"][0]["start"], said)
         self.assertEqual(self.written(rs)["variants"][0]["start"], said)
 
+    def test_a_game_that_never_said_how_it_started_keeps_what_it_was_asked_for(self):
+        """The launch may have failed because of that very start."""
+        own, without = "The game's own start, with none of RunPilot's shortcuts", "The lab's start without splash, assets"
+
+        def starts(*asked):
+            return [self.written(self.play(self.job(SHORT + text))[0])["variants"][0]["start"] for text in asked]
+        texts = "", "start: game\n", "start: {without: [assets, splash]}\n"
+        self.fail_launch = {"mod-on"}
+        self.assertEqual(starts(*texts), [None, own, without])
+        self.fail_launch = set()
+        self.setup_game = lambda game, variant: setattr(game, "hello", None)
+        self.assertEqual(starts(*texts), [None, own, without])
+
     def test_a_mods_own_console_commands_ask_for_a_launch(self):
         """They can leave something switched on that nothing here knows how to put back."""
         text = SHORT.replace("watch:", "console_allow: [demo_god]\nwatch:")

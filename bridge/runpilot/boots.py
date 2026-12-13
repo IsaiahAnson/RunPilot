@@ -98,6 +98,11 @@ def start_note(hello):
     return "The lab's start" + said if said else None
 
 
+def asked_note(asked):
+    """start_note for a game that never said how it started: what it was asked for."""
+    return None if asked is None else start_note({"start": {"mode": "game"} if asked == "game" else {"leftOut": asked["without"]}})
+
+
 # ---- reading what a run left --------------------------------------------------------------------------------
 
 def _known(fn, *args):
