@@ -58,8 +58,11 @@ def tested(paths, sc):
 
 
 def md5s(variants):
-    """The md5 of each sideload in the first build of a set that ran, in the order of the scenario file."""
-    return next(([s["md5"] for s in v["build"]["sideloads"]] for v in variants if v.get("build")), [])
+    """The md5 of each sideload that was on in a variant of the set, in the order of the scenario file. One that was
+    off in all of them never loaded, so it isn't what the set tested."""
+    builds = [v["build"]["sideloads"] for v in variants if v.get("build")]
+    ran = {s["to"]: s["md5"] for loads in reversed(builds) for s in loads if s["on"]}
+    return [ran[s["to"]] for s in (builds[0] if builds else []) if s["to"] in ran]
 
 
 def check_members(paths, say):
@@ -157,12 +160,14 @@ def _sideloads(p):
 
 
 def _build(paths, sc):
-    """{runpilot: {file name: sha256}, sideloads: [{to, md5, sha256}]}, the sideloads as the scenario file has them."""
+    """{runpilot: {file name: sha256}, sideloads: [{to, on, md5, sha256}]}, the sideloads in the scenario file's order.
+    on is False for a DLL that is there but turned off."""
     marker = profiles.marker_of(paths, sc.profile["name"])
     place = {profiles.sideload_dest(item).casefold(): i for i, item in enumerate(_sideloads(sc.profile))}
     held = sorted(marker["sideloads"], key=lambda record: place.get(record["dest"].casefold(), len(place)))
     return {"runpilot": {file_name: marker["runpilot"][key] for key, _, file_name in profiles.BUILD_FILES},
-            "sideloads": [{"to": record["dest"], "md5": record["md5"], "sha256": record["sha256"]} for record in held]}
+            "sideloads": [{"to": record["dest"], "on": profiles.is_on(marker, record["dest"]), "md5": record["md5"],
+                           "sha256": record["sha256"]} for record in held]}
 
 
 # ---- comparing -------------------------------------------------------------------------------------------

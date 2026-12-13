@@ -1085,7 +1085,7 @@ def verify(paths, name, build_dir=None):
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
-    toggles = [(k.casefold(), state) for k, state in marker.get("toggles", {}).items()]
+    toggles = _toggles(marker)
     own = [(rel, _current(prof, rel, toggles), digest) for rel, digest in marker.get("files", {}).items()]
     for key, root, file_name in BUILD_FILES:
         rel = "BepInEx/%s/%s/%s" % (root, RUNPILOT_FOLDER, file_name)
@@ -1124,16 +1124,28 @@ def verify(paths, name, build_dir=None):
     return not problems, problems
 
 
+def is_on(marker, dest):
+    """False for a DLL that a toggle has off, so that it doesn't load. dest is its place under BepInEx."""
+    return not _is_off("BepInEx/" + dest, _toggles(marker))
+
+
+def _toggles(marker):
+    return [(key.casefold(), state) for key, state in marker.get("toggles", {}).items()]
+
+
+def _is_off(rel, toggles):
+    """Whether the file the marker calls rel is a DLL whose most specific toggle (casefolded key, state) is off."""
+    if not rel.casefold().endswith(".dll") or not rel.startswith("BepInEx/"):
+        return False
+    inner = rel[len("BepInEx/"):].casefold()
+    hits = [(len(key), state) for key, state in toggles if inner == key or inner.startswith(key + "/")]
+    return bool(hits) and max(hits)[1] == "off"
+
+
 def _current(prof, rel, toggles):
-    """Where the file the marker calls rel is now: a DLL whose most specific toggle (casefolded key, state)
-    is off has .old on its name."""
+    """Where the file the marker calls rel is now: one that is off has .old on its name."""
     path = prof.joinpath(*rel.split("/"))
-    if rel.casefold().endswith(".dll") and rel.startswith("BepInEx/"):
-        inner = rel[len("BepInEx/"):].casefold()
-        hits = [(len(key), state) for key, state in toggles if inner == key or inner.startswith(key + "/")]
-        if hits and max(hits)[1] == "off":
-            return path.with_name(path.name + ".old")
-    return path
+    return path.with_name(path.name + ".old") if _is_off(rel, toggles) else path
 
 
 def source_of(paths, record):
@@ -1324,7 +1336,7 @@ def sideload_settings(paths, name):
     the DLLs whose settings can't be found: a patcher has no GUID, and a file may not be readable."""
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
-    toggles = [(k.casefold(), state) for k, state in marker.get("toggles", {}).items()]
+    toggles = _toggles(marker)
     changed, unread = [], []
     for record in marker.get("sideloads", []):
         path = _current(prof, "BepInEx/" + record["dest"], toggles)

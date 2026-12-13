@@ -509,12 +509,13 @@ class TestedTests(ReadyTestCase):
         """As the profile's marker has them: the file a sideload came from can hold another build by then."""
         with self.after_each("launch", lambda: self.source(TWO)):
             rs = self.run_set()
-        ran = {"runpilot": RUNPILOT, "sideloads": [{"to": PLACE + "/Patch.dll", "md5": md5(ONE), "sha256": sha(ONE)}]}
-        self.assertEqual([v["build"] for v in rs["variants"]], [ran, ran])
+        off, on = ({"runpilot": RUNPILOT, "sideloads": [
+            {"to": PLACE + "/Patch.dll", "on": state, "md5": md5(ONE), "sha256": sha(ONE)}]} for state in (False, True))
+        self.assertEqual([v["build"] for v in rs["variants"]], [off, on])
         self.assertEqual(rs["sideload_md5"], [md5(ONE)])
         self.assertEqual((rs["comparable"], rs["diffs"]), (True, []))
         kept = jsonio.read(self.P.lab_root / "results" / rs["set_id"] / "results.json")
-        self.assertEqual((kept["variants"][1]["build"], kept["sideload_md5"]), (ran, [md5(ONE)]))
+        self.assertEqual((kept["variants"][1]["build"], kept["sideload_md5"]), (on, [md5(ONE)]))
         text = drafts.testing_round(rs)
         self.assertIn("for build %s\n" % md5(ONE)[:8], text)
         self.assertIn("patch DLL md5 `%s`" % md5(ONE), text)
@@ -526,6 +527,19 @@ class TestedTests(ReadyTestCase):
         self.run_set(SCENARIO.replace(SIDELOAD, looks + ", " + SIDELOAD))
         rs = self.run_set(SCENARIO.replace(SIDELOAD, SIDELOAD + ", " + looks))
         self.assertEqual((rs["prepared"], rs["sideload_md5"]), ([], [md5(ONE), md5(TWO)]))
+
+    def test_a_sideload_that_never_loaded_is_not_the_tested_build(self):
+        """It is in the profile, but with .old on its name."""
+        rs = self.run_set(variants=["patch-off"])
+        self.assertEqual(rs["verdicts"]["patch-off"], "PASS")
+        for text in (drafts.testing_round(rs), drafts.issue_comment(rs, 3)):
+            self.assertNotIn(md5(ONE)[:8], text)
+        self.assertEqual((rs["sideload_md5"], rs["variants"][0]["build"]["sideloads"][0]["on"]), ([], False))
+        self.source(TWO, "Looks")
+        looks = SIDELOAD.replace("Projects/Patch", "Projects/Looks").replace(PLACE, "plugins/Looks")
+        text = SCENARIO.replace(SIDELOAD, SIDELOAD + ", " + looks)
+        self.assertEqual(self.run_set(text, variants=["patch-off"])["sideload_md5"], [md5(TWO)], "the drafts' first")
+        self.assertEqual(self.run_set(text)["sideload_md5"], [md5(ONE), md5(TWO)], "both were on in patch-on")
 
     def test_two_builds_in_one_set_are_not_comparable(self):
         def refresh_by_hand():
