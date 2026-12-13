@@ -201,7 +201,8 @@ def _series_ranges(args):
 
 
 def _series_texts(args, ranges):
-    """The row's name and its expectation: the word, then the numbers."""
+    """The row's name and its expectation: the word, then the numbers. A report shows one row per name, so the name has
+    all that tells two checks apart. A word alone needs no more than itself."""
     want = args.get("expect")
     words = {"never": "0 in every sample of every member", "absent": "0 in every sample of every member",
              "present_on_all": "above 0 at least once on every member", "present": "above 0 at least once",
@@ -211,10 +212,10 @@ def _series_texts(args, ranges):
              "increasing": "every member ends above its baseline",
              "constant": "every member stays within 1% of its baseline"}
     asked, expect = ([], []) if want is None and ranges else ([str(want)], [words.get(want, "a known expectation")])
-    asked += [k for k in ("min", "max") + SERIES_RANGES if args.get(k) is not None]
     asked += ["%s %s" % (k, args[k]) for k in ("after", "before") if args.get(k)]
-    expect += ["%s %s" % (k, _range_text(r)) for k, r in ranges.items()]
-    return "series: %s %s" % (args.get("of"), " ".join(asked)), "; ".join(expect)
+    asked += ["for %s s" % args["for_s"]] if args.get("for_s") is not None else []
+    numbers = ["%s %s" % (k, _range_text(r)) for k, r in ranges.items()]
+    return ", ".join([" ".join(["series:", str(args.get("of"))] + asked)] + numbers), "; ".join(expect + numbers)
 
 
 def _series_line(member, s, numbers, outside):
@@ -439,7 +440,8 @@ def _health_lost(vr, target, windows):
 
 
 def _damage_texts(args, wants):
-    """The row's name, which says whose hits, and its expectation, which says how many and how much."""
+    """The row's name, which says whose hits, and its expectation, which says how many and how much. The name ends with
+    the expectation too: a report shows one row per name, and the same hits may be asked for twice."""
     who = [{None: "anyone", "any": "anyone", "none": "no body"}.get(args.get(k), args.get(k)) for k in ("attacker", "victim")]
     parts = ["%s on %s" % tuple(who)]
     parts += ["%s %s" % (k, args[k]) for k in ("skill", "inflictor", "dot") if args.get(k) not in (None, "any")]
@@ -449,7 +451,7 @@ def _damage_texts(args, wants):
     expect += ["%s %s" % (k, _range_text(r)) for k, r in wants.items() if k != "hits"]
     if args.get("health_lost_by"):
         expect.append("the health %s lost in the samples" % args["health_lost_by"])
-    return "damage: %s, %s" % (", ".join(parts), _edges_text(args)), "; ".join(expect)
+    return "damage: %s" % ", ".join(parts + [_edges_text(args)] + expect), "; ".join(expect)
 
 
 def _damage(args, vr):
@@ -561,7 +563,8 @@ def _sound_lines(rows):
 def _calls(args, vr):
     of = str(args.get("of"))
     wants = {k: args[k] for k in ("min", "max") if args.get(k) is not None} or {"min": 1}
-    name, expect, evidence = "calls: %s, %s" % (of, _edges_text(args)), _count_text(wants, "call"), []
+    expect, evidence = _count_text(wants, "call"), []
+    name = "calls: %s, %s, %s" % (of, _edges_text(args), expect)
     try:
         windows, sound = _windows(vr, "calls.window", args), of.startswith(SOUNDS + ".")
         for w in windows:

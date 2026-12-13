@@ -2,10 +2,11 @@
 windows."""
 
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 from unittest import mock
 
-from runpilot import scenario, steps
+from runpilot import report, scenario, steps
 from tests import fake_game
 from tests.test_checks import E, S, V, ev
 from tests.test_scenario import BASE, ONE_PHASE, ScenarioTestCase
@@ -301,11 +302,12 @@ class DamageTests(unittest.TestCase):
         have, lack = ev("damage", fought(R()), **args), ev("damage", V(markers=[], events=[]), **args)
         self.assertEqual((lack.name, lack.expect), (have.name, have.expect))
         self.assertEqual(have.name, "damage: player on GolemBody, skill special, inflictor *Javelin*, dot Bleed, crits "
-                                    "only, after fight, before end")
+                                    "only, after fight, before end, 1 to 3 hits, each at least 9.5, proc at most 2")
         self.assertEqual(have.expect, "1 to 3 hits; each at least 9.5; proc at most 2")
         self.no_data(lack, "no marker named fight")
         row = ev("damage", fought(), attacker="none", victim="any", skill="any", dot="any", crit=False, hits={"max": 1})
-        self.assertEqual((row.name, row.expect), ("damage: no body on anyone, no crits, in the whole run", "at most 1 hit"))
+        self.assertEqual((row.name, row.expect), ("damage: no body on anyone, no crits, in the whole run, at most 1 hit",
+                                                  "at most 1 hit"))
 
 
 class CallsTests(unittest.TestCase):
@@ -330,7 +332,7 @@ class CallsTests(unittest.TestCase):
             self.assertEqual(ev("calls", vr, of="shot", max=count - 1, **args).status, "FAIL", args)
             self.assertEqual(ev("calls", vr, of="shot", min=count + 1, **args).status, "FAIL", args)
         row = ev("calls", vr, of="shot", after="fight", before="end")
-        self.assertEqual((row.name, row.expect), ("calls: shot, after fight, before end", "at least 1 call"))
+        self.assertEqual((row.name, row.expect), ("calls: shot, after fight, before end, at least 1 call", "at least 1 call"))
         self.assertEqual(row.evidence, ["shot: 9 calls, the first at t=101, the last at t=119"])
 
     def test_no_calls_pass_only_while_the_watch_was_in_place(self):
@@ -495,7 +497,7 @@ class SeriesNumberTests(unittest.TestCase):
         row = self.row(min=400, max=450, last={"max": 300})
         self.assertEqual(row.evidence, ["GolemBody#7: first 480, last 380.2, change -99.8, lowest 380.2, highest 480 "
                                         "over 3 samples; outside: every sample, last"])
-        self.assertEqual(row.name, "series: beast.hp min max last after fight before end")
+        self.assertEqual(row.name, "series: beast.hp after fight before end, every sample 400 to 450, last at most 300")
         self.assertEqual(row.expect, "every sample 400 to 450; last at most 300")
 
     def test_a_word_and_numbers_both_count(self):
@@ -503,13 +505,42 @@ class SeriesNumberTests(unittest.TestCase):
         self.assertEqual(self.row(expect="decreasing", change={"max": -100}).status, "FAIL")
         self.assertEqual(self.row(expect="increasing", change={"min": -100}).status, "FAIL")
         row = self.row(expect="decreasing", change={"min": -100})
-        self.assertEqual((row.name, row.expect), ("series: beast.hp decreasing change after fight before end",
+        self.assertEqual((row.name, row.expect), ("series: beast.hp decreasing after fight before end, change at least -100",
                                                   "every member ends below its baseline; change at least -100"))
         # A word alone reads as it always did.
         row = self.row(before=None, expect="decreasing")
         self.assertEqual((row.name, row.expect), ("series: beast.hp decreasing after fight",
                                                   "every member ends below its baseline"))
         self.assertEqual(row.evidence, ["GolemBody#7: baseline 480, min 10, max 480, last 10 over 4 samples"])
+
+
+class NameTests(unittest.TestCase):
+    """A report shows one row per name, so two checks that ask for different things have two names."""
+    ASKED = {"damage": ({}, {"after": "fight"}, {"before": "end"}, {"attacker": "player"}, {"attacker": "none"},
+                        {"victim": "player"}, {"skill": "special"}, {"inflictor": "none"}, {"dot": "none"}, {"crit": True},
+                        {"crit": False}, {"hits": {"min": 2}}, {"hits": {"max": 2}}, {"hits": {"min": 2, "max": 2}},
+                        {"hits": {"max": 0}}, {"each": {"min": 3}}, {"each": {"max": 3}}, {"total": {"min": 3}},
+                        {"total": {"min": 4}}, {"proc": {"min": 3}}, {"health_lost_by": "beast"}, {"health_lost_by": "wisps"}),
+             "calls": ({}, {"after": "fight"}, {"before": "end"}, {"min": 2}, {"max": 2}, {"min": 2, "max": 2}, {"max": 0}),
+             "series": ({"expect": "never"}, {"expect": "present"}, {"min": 3}, {"max": 3}, {"min": 4}, {"min": 3, "max": 4},
+                        {"first": {"min": 3}}, {"last": {"min": 3}}, {"change": {"min": 3}}, {"change": {"max": -3}},
+                        {"expect": "never", "min": 3}, {"min": 3, "after": "fight"}, {"min": 3, "before": "end"},
+                        {"min": 3, "for_s": 2}, {"min": 3, "for_s": 4}, {"expect": "never", "for_s": 2})}
+
+    def test_every_argument_shows_in_the_name(self):
+        vr = V(markers=MARKS)
+        for kind, asked in self.ASKED.items():
+            of = {} if kind == "damage" else {"of": "beast.hp"}
+            names = [ev(kind, vr, **dict(of, **args)).name for args in asked]
+            same = sorted({n for n in names if names.count(n) > 1})
+            self.assertEqual(same, [], kind)
+
+    def test_a_failing_check_isnt_hidden_by_one_that_passes(self):
+        vr = fought(R(hits=12))
+        rs = {"rows": {"mod-on": [asdict(ev("damage", vr, after="fight", hits={"min": 10})),
+                                  asdict(ev("damage", vr, after="fight", total={"min": 500}))]}}
+        shown = [report._row(rs, "mod-on", name)["status"] for name in report._row_names(rs, ["mod-on"])]
+        self.assertEqual(shown, ["PASS", "FAIL"])
 
 
 class ArgTests(ScenarioTestCase):
