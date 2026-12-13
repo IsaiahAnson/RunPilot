@@ -194,6 +194,35 @@ def _points(vr, target, fld):
     return {m: sorted(pts) for m, pts in members.items()}
 
 
+def _sample_steps(vr, target):
+    """Each sample step that read the target, in order: (when it began, when its last point was taken, {member: its
+    fields}, whether the game cut it). One that found nobody has no times of its own. It began after the last event
+    before it, and after the last point of the step before it."""
+    steps, last = [], 0
+    for sample in vr.get("samples") or []:
+        result = sample.get("result") or {}
+        series = result.get("series") or {}
+        times = [p[0] for members in series.values() for fields in members.values() for pts in fields.values() for p in pts]
+        began = min(times, default=max(last, sample.get("afterT") or 0))
+        last = max(times, default=last)
+        if target in series:
+            steps.append((began, last, series[target], bool(result.get("truncated"))))
+    return steps
+
+
+def _ended(steps, ends):
+    """{member: when} for the bodies that died or vanished before their own time in ends. The sampler's last point of such
+    a body is alive false. One that was gone before the next step began is just not in that one: its time is None."""
+    ended = {}
+    for member, end in ends.items():
+        read = [series.get(member) for began, _, series, _ in steps if began < end - SAME_S]
+        found = [fields for fields in read if fields is not None]
+        died = [t for t, alive in found[-1].get("alive") or [] if not alive and t <= end] if found else []
+        if died or (found and read[-1] is None):
+            ended[member] = died[0] if died else None
+    return ended
+
+
 def _series_ranges(args):
     """The numbers a series check gives, as ranges by what they hold for."""
     every = {k: args[k] for k in ("min", "max") if args.get(k) is not None}
@@ -218,13 +247,32 @@ def _series_texts(args, ranges):
     return ", ".join([" ".join(["series:", str(args.get("of"))] + asked)] + numbers), "; ".join(expect + numbers)
 
 
-def _series_line(member, s, numbers, outside):
+def _series_line(member, s, numbers, outside, ended):
+    tail = "; " + ended if ended else ""
     if not numbers:
-        return "%s: baseline %s, min %s, max %s, last %s over %d samples" % (
-            member, s["baseline"], s["min"], s["max"], s["last"], s["samples"])
+        return "%s: baseline %s, min %s, max %s, last %s over %d samples%s" % (
+            member, s["baseline"], s["min"], s["max"], s["last"], s["samples"], tail)
     return "%s: first %s, last %s, change %s, lowest %s, highest %s over %d samples%s" % (
         member, s["baseline"], s["last"], s["change"], s["min"], s["max"], s["samples"],
-        "; outside: " + ", ".join(outside) if outside else "")
+        ("; outside: " + ", ".join(outside) if outside else "") + tail)
+
+
+# What a check asks that a body's end can still break, that a sample the game left out can, and that takes two samples.
+END_BREAKS = {"min", "last", "change", "unchanged", "constant", "increasing"}
+GAP_BREAKS = END_BREAKS | {"max", "never", "absent", "decreasing"}
+TAKES_TWO = {"change", "unchanged", "constant"}
+
+
+def _unseen(args, members, ended, cut):
+    """What a check asks that the samples can't show, though none of them speaks against it. cut is the time of the last
+    point before the game stopped keeping them, or None."""
+    asked = {args.get("expect")} | {k for k in ("min", "max") + SERIES_RANGES if args.get(k) is not None}
+    why = ["%s %s" % end for end in sorted(ended.items())] if asked & END_BREAKS else []
+    if cut is not None and asked & GAP_BREAKS:
+        why.append("the game kept no samples after t=%s, because there were too many" % cut)
+    if asked & TAKES_TWO:
+        why += ["%s has one sample, and a change takes two" % m for m, pts in sorted(members.items()) if len(pts) == 1]
+    return why
 
 
 def _series(args, vr):
@@ -239,6 +287,7 @@ def _series(args, vr):
     except _NoData as e:
         return _no_data(name, expect, str(e))
     members = _points(vr, target, fld)
+    ends = dict.fromkeys(members, float("inf") if end is None else end)
     if start is not None:
         members = {m: [p for p in pts if p[0] >= start] for m, pts in members.items()}
     if end is not None:
@@ -246,7 +295,8 @@ def _series(args, vr):
     if args.get("for_s") is not None:
         for m, pts in members.items():
             t0 = start if start is not None else (pts[0][0] if pts else 0)
-            members[m] = [p for p in pts if p[0] <= t0 + args["for_s"]]
+            ends[m] = min(ends[m], t0 + args["for_s"])
+            members[m] = [p for p in pts if p[0] <= ends[m]]
     if not members:
         return _no_data(name, expect, "no samples of %s" % of)
     empty = sorted(m for m, pts in members.items() if not pts)
@@ -271,8 +321,17 @@ def _series(args, vr):
     if want == "present":
         bad = [] if len(bad) < len(members) else bad           # one member is enough
     bad = sorted(m for m in members if m in bad or outside[m])
+    steps = _sample_steps(vr, target)
+    ended = {m: "was gone by the next sample" if t is None else "died or vanished at t=%s" % t
+             for m, t in _ended(steps, ends).items() if t is None or fld != "alive"}         # alive tells its own end
+    cut = next((last for _, last, _, short in steps if short and (start or 0) <= last <= max(ends.values())), None)
     shown = bad if bad else sorted(members)
-    evidence = [_series_line(m, summary[m], bool(ranges), outside[m]) for m in shown[:EVIDENCE_MAX]]
+    evidence = [_series_line(m, summary[m], bool(ranges), outside[m], ended.get(m)) for m in shown[:EVIDENCE_MAX]]
+    unseen = [] if bad else _unseen(args, members, ended, cut)
+    if unseen:
+        row = _no_data(name, expect, "; ".join(unseen[:EVIDENCE_MAX]))
+        row.evidence += evidence
+        return row
     if len(shown) > EVIDENCE_MAX:
         evidence.append("and %d more" % (len(shown) - EVIDENCE_MAX))
     return Row(name, "FAIL" if bad else "PASS", expect, evidence, {"members": summary, "failed": bad})

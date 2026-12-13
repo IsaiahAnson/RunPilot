@@ -145,6 +145,16 @@ class ClosingMarkTests(ScenarioTestCase):
         self.assertEqual(self.bodies(self.games[0], "harness.mark"), [])
 
 
+class SampleTests(ScenarioTestCase):
+    def test_a_sample_is_kept_with_the_time_of_the_last_event_before_it(self):
+        """A step that finds no body has no times of its own, and a check has to know on which side of a mark it was."""
+        self.setup_game = lambda game, variant: game.on_call.update(
+            {"player.respawn": lambda args: game.push_event("buff.added", {"buff": "x"})})
+        v = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])["variants"][0]
+        self.assertIsNone(v["error"])
+        self.assertEqual(v["samples"][0]["afterT"], next(e["t"] for e in v["events"] if e["kind"] == "buff.added"))
+
+
 class DamageTests(unittest.TestCase):
     """The damage check: the hits between two marks, from the windows the game sent."""
 
@@ -485,7 +495,7 @@ class SeriesNumberTests(unittest.TestCase):
         self.assertEqual(self.row(min=300).status, "PASS")
         self.assertEqual(self.row(before="later", last={"min": 430.5, "max": 430.5}).status, "PASS")
         self.assertEqual(ev("series", V(markers=MARKS, samples=[S("beast", self.HP)]), of="beast.hp", before="fight",
-                            expect="constant").status, "PASS")
+                            min=500).status, "PASS")
         self.assertEqual(self.row(after="later", before="fight", min=0).evidence,
                          ["no data: no samples of beast.hp for GolemBody#7 in that window"])
         self.assertEqual(self.row(before="nope", min=0).evidence, ["no data: no marker named nope"])
@@ -512,6 +522,102 @@ class SeriesNumberTests(unittest.TestCase):
         self.assertEqual((row.name, row.expect), ("series: beast.hp decreasing after fight",
                                                   "every member ends below its baseline"))
         self.assertEqual(row.evidence, ["GolemBody#7: baseline 480, min 10, max 480, last 10 over 4 samples"])
+
+
+class EndTests(unittest.TestCase):
+    """A series check asks about a body up to the end of its window. The samples may stop before that: the body died or
+    vanished, or the game cut a sample that grew too long. What they can't show is no data."""
+    LIVED = [[100.5, 480], [101.0, 480]]
+    # What a body's end leaves open, and what it doesn't.
+    OPEN = ({"min": 240}, {"last": {"min": 400}}, {"change": {"min": -144, "max": 0}}, {"expect": "unchanged"},
+            {"expect": "constant"})
+    SHOWN = ({"max": 480}, {"first": {"min": 480, "max": 480}}, {"expect": "present"}, {"expect": "present_on_all"})
+
+    def step(self, members, after=None, cut=False, **others):
+        """A sample step that read beast: {member: {field: points}}, and other targets with it."""
+        result = {"series": dict(others, beast=members), "points": 1}
+        return {"targets": ["beast"], "afterT": after, "result": dict(result, truncated=True) if cut else result}
+
+    def row(self, *steps, **args):
+        """A check from fight (t=100) to end (t=120) on these steps."""
+        return ev("series", V(markers=MARKS, samples=list(steps)), **dict({"of": "beast.hp", "after": "fight", "before": "end"}, **args))
+
+    def no_data(self, row, *words):
+        self.assertEqual(row.status, "FAIL", row)
+        for word in ("no data: ",) + words:
+            self.assertIn(word, row.evidence[0])
+
+    def test_a_body_that_died_has_no_last_sample(self):
+        golem = self.step({"GolemBody#7": {"hp": self.LIVED, "alive": [[101.5, False]]}})
+        for args in self.OPEN:
+            self.no_data(self.row(golem, **args), "GolemBody#7 died or vanished at t=101.5")
+        for args in self.SHOWN:
+            self.assertEqual(self.row(golem, **args).status, "PASS", args)
+        row = self.row(golem, min=481)                                          # what a sample breaks stays broken
+        self.assertEqual(row.status, "FAIL")
+        self.assertNotIn("no data", row.evidence[0])
+        self.assertIn("died or vanished at t=101.5", row.evidence[0])
+        late = self.step({"GolemBody#7": {"hp": self.LIVED, "alive": [[121.0, False]]}})
+        for args in self.OPEN + self.SHOWN:
+            self.assertEqual(self.row(late, **args).status, "PASS", args)
+        self.assertEqual(self.row(golem, min=240, for_s=1).status, "PASS", "it lived through that second")
+        self.assertEqual(self.row(late, min=240, for_s=60).status, "PASS", "before comes first")
+
+    def test_a_body_that_is_gone_by_the_next_sample_step(self):
+        """The README's own layout: samples before and after a hit that kills."""
+        golem, other = self.step({"GolemBody#7": {"hp": self.LIVED}}), {"GolemBody#8": {"hp": [[105.0, 480], [106.0, 480]]}}
+        for after in (self.step({}, after=104.0), self.step({}), self.step(other, after=104.0)):
+            for args in self.OPEN:
+                self.no_data(self.row(golem, after, **args), "GolemBody#7 was gone by the next sample")
+            for args in self.SHOWN:
+                self.assertEqual(self.row(golem, after, **args).status, "PASS", args)
+        # A step after the window says nothing about it, and neither does one before the body was there.
+        player = {"CommandoBody#1": {"hp": [[125.0, 110]]}}
+        for after in (self.step({}, after=120.0), self.step({}, after=119.9995), self.step({}, after=104.0, player=player)):
+            self.assertEqual(self.row(golem, after, min=240).status, "PASS", after)
+        self.assertEqual(self.row(self.step({}, after=90.0), golem, min=240).status, "PASS")
+        back = self.step({"GolemBody#7": {"hp": [[110.0, 480]]}})
+        self.assertEqual(self.row(golem, self.step({}, after=104.0), back, min=240).status, "PASS", "it came back")
+        # With no event between two steps the second still began after the first one's last point, here at t=101.
+        gone = self.step({}, after=100.0)
+        self.assertEqual(self.row(golem, gone, min=240, for_s=0.9).status, "PASS", "it lived past those 0.9 s")
+        self.no_data(self.row(golem, gone, min=240, for_s=2), "gone by the next sample")
+
+    def test_one_sample_shows_no_change(self):
+        one = self.step({"GolemBody#7": {"hp": [[100.5, 480]]}})
+        for args in ({"change": {"max": 0}}, {"expect": "unchanged"}, {"expect": "constant"}):
+            self.no_data(self.row(one, **args), "GolemBody#7 has one sample")
+        for args in ({"min": 240}, {"first": {"min": 480}}, {"last": {"min": 480}}, {"expect": "present"}):
+            self.assertEqual(self.row(one, **args).status, "PASS", args)
+
+    def test_a_sample_the_game_cut_shows_only_what_is_in_it(self):
+        golem = {"GolemBody#7": {"hp": [[100.5, 480], [101.0, 300], [101.5, 290]]}}
+        for args in ({"min": 240}, {"max": 480}, {"last": {"min": 200}}, {"change": {"max": -72}}, {"expect": "decreasing"}):
+            self.no_data(self.row(self.step(golem, cut=True), **args), "t=101.5")
+            self.assertEqual(self.row(self.step(golem), **args).status, "PASS", args)
+        for args in ({"first": {"min": 480}}, {"expect": "present"}, {"expect": "dropped_on_all"}):
+            self.assertEqual(self.row(self.step(golem, cut=True), **args).status, "PASS", args)
+        none = {"GolemBody#7": {"hp": [[100.5, 0], [101.5, 0]]}}
+        for want in ("never", "absent", "unchanged", "constant"):
+            self.no_data(self.row(self.step(none, cut=True), expect=want), "t=101.5")
+            self.assertEqual(self.row(self.step(none), expect=want).status, "PASS", want)
+        early, long = {"GolemBody#7": {"hp": [[99.0, 480]]}}, {"GolemBody#7": {"hp": [[100.5, 480], [119.0, 480], [121.0, 480]]}}
+        self.assertEqual(self.row(self.step(early, cut=True), self.step(long, cut=True), min=240).status, "PASS",
+                         "both were cut outside the window")
+
+    def test_a_body_that_grew_and_died(self):
+        hp = [[100.5, 400], [101.0, 480]]
+        self.assertEqual(self.row(self.step({"GolemBody#7": {"hp": hp}}), expect="increasing").status, "PASS")
+        self.no_data(self.row(self.step({"GolemBody#7": {"hp": hp, "alive": [[101.5, False]]}}), expect="increasing"), "died")
+        self.no_data(self.row(self.step({"GolemBody#7": {"hp": hp}}, cut=True), expect="increasing"), "t=101.0")
+
+    def test_alive_is_a_number_that_a_death_ends(self):
+        died = self.step({"GolemBody#7": {"alive": [[100.5, True], [101.0, True], [101.5, False]]}})
+        lived, gone = self.step({"GolemBody#7": {"alive": [[100.5, True], [101.0, True]]}}), self.step({}, after=104.0)
+        self.assertEqual(self.row(died, of="beast.alive", last={"max": 0}).status, "PASS")
+        self.assertEqual(self.row(died, gone, of="beast.alive", last={"max": 0}).status, "PASS")
+        self.assertEqual(self.row(lived, of="beast.alive", last={"min": 1}).status, "PASS")
+        self.no_data(self.row(lived, gone, of="beast.alive", last={"min": 1}), "gone by the next sample")
 
 
 class NameTests(unittest.TestCase):

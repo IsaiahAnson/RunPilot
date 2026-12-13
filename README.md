@@ -99,6 +99,8 @@ In a name `*` stands for anything, and upper and lower case are the same, in `pl
 
 `series` grades a number that a `sample` step read, here the health of the spawn group `beast`, for every body in it. It takes a word (`never`, `present`, `present_on_all`, `dropped_on_all`, `unchanged`, `constant`, `decreasing`, `increasing`, `absent`), numbers, or both: `min` and `max` hold for every sample, and `first`, `last` and `change` (the last less the first) take `{min, max}`. `before` is an edge like `after`.
 
+The samples of a body stop when it dies. What its end can still break (`min`, `last`, `change`, `unchanged`, `constant`, `increasing`) is then a FAIL, `no data`, not a PASS on the last sample before the kill. So is a change over a single sample.
+
 `calls` grades how often something in `watch: {calls: [...]}` ran: `of` is a method's `as`, or `sounds.<name>` for a sound the game asked for (`*` stands for anything). It takes the same two edges, and `min` and `max`; at least one call unless it says otherwise. A method is named by its type's full name, its own name, and `params`, the types of its parameters, when it has several overloads. It can be the game's or a mod's. One that can't be counted fails its checks with the reason, and no calls pass only while the counter was in place. `docs/PROTOCOL.md` section 4.2 says what a count can't see.
 
 To look at one field of the game or of a mod, public or private, call `state.peek` and grade what it found with a `state` check:

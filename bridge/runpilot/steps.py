@@ -452,9 +452,10 @@ class Runner:
         args = {"targets": targets, "fields": a["fields"], "everyS": a["every_s"], "forS": a["for_s"]}
         if "as" in a:
             args["as"] = a["as"]
+        after = self.events[-1].get("t") if self.events else None       # a sample of nobody has no time of its own
         result = self.call("state.sample", args, timeout_s=3 * a["for_s"] + CALL_S)
         self.samples.append({"id": step["id"], "phase": phase, "targets": targets, "fields": a["fields"],
-                             "result": result})
+                             "afterT": after, "result": result})
 
     def _capture(self, a, step, phase, *_):
         r = self.call("capture.save", {k: a[k] for k in ("name", "size", "hud") if k in a})
