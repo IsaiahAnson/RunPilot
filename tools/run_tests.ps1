@@ -65,14 +65,26 @@ if ($csharp.Count -gt 0) {
         # it has ended, in the same order every time.
         $said = Join-Path ([IO.Path]::GetTempPath()) ('runpilot-tests-' + [guid]::NewGuid())
         [void](New-Item -ItemType Directory -Path $said)
+        $dotnet = (Get-Command dotnet -CommandType Application -TotalCount 1).Path
         $running = @{}
+        $copies = @{}
         foreach ($suite in $csharp) {
-            $running[$suite] = Start-Process dotnet "`"$tests`" --only $suite" -NoNewWindow -PassThru `
-                -RedirectStandardOutput "$said\$suite.out" -RedirectStandardError "$said\$suite.err"
-            [void]$running[$suite].Handle        # held from here on, or there is no exit code to read when it has ended
+            # Start-Process can't start it where two environment names differ only in case, as Git Bash can set them.
+            $start = New-Object Diagnostics.ProcessStartInfo $dotnet, "`"$tests`" --only $suite"
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+            $running[$suite] = [Diagnostics.Process]::Start($start)
+            $logs = [IO.File]::Create("$said\$suite.out"), [IO.File]::Create("$said\$suite.err")
+            $copies[$suite] = @{
+                Logs = $logs
+                Tasks = @($running[$suite].StandardOutput.BaseStream.CopyToAsync($logs[0])
+                          $running[$suite].StandardError.BaseStream.CopyToAsync($logs[1]))
+            }
         }
         foreach ($suite in $csharp) {
             $running[$suite].WaitForExit()
+            [void][Threading.Tasks.Task]::WaitAll($copies[$suite].Tasks)
+            foreach ($log in $copies[$suite].Logs) { $log.Dispose() }
             cmd /d /c "type `"$said\$suite.out`" & type `"$said\$suite.err`" 1>&2"
             if ($running[$suite].ExitCode -ne 0) { $failed += $suite }
         }
