@@ -94,6 +94,34 @@ namespace RunPilot.Core
         }
     }
 
+    /// <summary>When a saved picture is taken: once the game's fade to black is gone. After a scene unloads the game
+    /// keeps the screen black for a second and needs another to clear it, so a picture taken right after stage.start
+    /// would show nothing.</summary>
+    public sealed class FadeWait
+    {
+        /// <summary>A picture is clear with this much of the fade left: 0 is none, 1 and more is black.</summary>
+        public const double Clear = 0.02;
+
+        /// <summary>The longest wait in real time, twice what a fade takes. The picture's own fade says when it
+        /// wasn't enough.</summary>
+        public const long LimitMs = 4000;
+
+        readonly long fromMs;
+
+        public FadeWait(long nowMs) { fromMs = nowMs; }
+
+        /// <summary>How long it had waited when Over was last asked, in seconds.</summary>
+        public double WaitedS { get; private set; }
+
+        /// <summary>Ask once a frame. True when the picture can be taken: the fade is gone, the game can't fade yet
+        /// (null, in its first seconds), or the limit has passed.</summary>
+        public bool Over(double? fade, long nowMs)
+        {
+            WaitedS = (nowMs - fromMs) / 1000.0;
+            return fade == null || fade <= Clear || nowMs - fromMs >= LimitMs;
+        }
+    }
+
     /// <summary>What a picture says about itself. capture.save's answer and /v1/capture's headers both come from
     /// here, so they can't say different things.</summary>
     public sealed class CaptureInfo
@@ -104,6 +132,16 @@ namespace RunPilot.Core
         public long Frame;
         public double? GameTime;
         public bool Hud;
+
+        /// <summary>The picture's mean, 0 (black) to 255.</summary>
+        public double Brightness;
+
+        /// <summary>What was left of the game's fade to black: 0 is none, 1 and more is black. Null before the game
+        /// can fade.</summary>
+        public double? Fade;
+
+        /// <summary>How long a saved picture waited for that fade, in seconds.</summary>
+        public double WaitedS;
 
         /// <summary>How long the main thread worked on the picture, in milliseconds.</summary>
         public double MainMs;
@@ -117,6 +155,9 @@ namespace RunPilot.Core
             r["gameTime"] = Number(GameTime, 3);
             r["hud"] = Hud ? JsonBool.True : JsonBool.False;
             r["capturePath"] = new JsonString(TakenBy);
+            r["brightness"] = Number(Brightness, 2);
+            r["fade"] = Number(Fade, 3);
+            r["waitedS"] = Number(WaitedS, 3);
             r["mainMs"] = Number(MainMs, 1);
             r["bytes"] = new JsonNumber(bytes);
             return r;
@@ -128,7 +169,18 @@ namespace RunPilot.Core
             yield return Header("X-Frame", Frame.ToString(CultureInfo.InvariantCulture));
             yield return Header("X-Game-Time", Text(GameTime, 3));
             yield return Header("X-Capture-Path", TakenBy);
+            yield return Header("X-Brightness", Text(Brightness, 2));
+            yield return Header("X-Fade", Text(Fade, 3));
             yield return Header("X-Main-Ms", Text(MainMs, 1));
+        }
+
+        /// <summary>The mean of every pixel's red, green and blue; alpha isn't seen.</summary>
+        public static double MeanBrightness(byte[] rgba)
+        {
+            if (rgba == null || rgba.Length == 0 || rgba.Length % 4 != 0) throw new ArgumentException("a picture has 4 bytes for every pixel");
+            long sum = 0;
+            for (int i = 0; i < rgba.Length; i += 4) sum += rgba[i] + rgba[i + 1] + rgba[i + 2];
+            return sum / (rgba.Length * 0.75);
         }
 
         static KeyValuePair<string, string> Header(string name, string value) { return new KeyValuePair<string, string>(name, value); }

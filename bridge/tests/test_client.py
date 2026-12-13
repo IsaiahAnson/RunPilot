@@ -179,7 +179,7 @@ class StreamTests(ClientTestCase):
         self.fake.capture_bytes = b"jpeg"
         cap = self.c.capture_frame()
         self.assertEqual((cap.data, cap.frame, cap.game_time, cap.path), (b"jpeg", 100, 41.3, "sync"))
-        self.assertEqual(cap.main_ms, 6.3)
+        self.assertEqual((cap.brightness, cap.fade, cap.main_ms), (117.26, 0.0, 6.3))
 
     def test_the_fake_answers_with_the_games_headers(self):
         source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "CaptureArgs.cs").read_text(
@@ -189,7 +189,7 @@ class StreamTests(ClientTestCase):
     def test_capture_frame_without_headers_gives_none(self):
         self.fake.capture_headers = {"X-Frame": "soon"}
         cap = self.c.capture_frame()
-        self.assertEqual((cap.frame, cap.game_time, cap.path, cap.main_ms), (None, None, None, None))
+        self.assertEqual((cap.frame, cap.game_time, cap.path, cap.brightness, cap.fade, cap.main_ms), (None,) * 6)
         self.assertEqual(cap.data, self.fake.capture_bytes)
 
     def test_capture_times_out_unavailable(self):

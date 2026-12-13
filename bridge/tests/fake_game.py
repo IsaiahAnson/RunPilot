@@ -23,7 +23,8 @@ DEFAULT_MUTATING = frozenset({
     "autopilot.stop", "debug.hang", "debug.app_quit"})
 ROUTES = {"/v1/hello": "GET", "/v1/health": "GET", "/v1/commands": "GET", "/v1/call": "POST", "/v1/events": "GET",
           "/v1/logs": "GET", "/v1/lease": "POST", "/v1/capture": "GET", "/v1/quit": "POST"}
-CAPTURE_HEADERS = {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "sync", "X-Main-Ms": "6.3"}
+CAPTURE_HEADERS = {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "sync", "X-Brightness": "117.26",
+                   "X-Fade": "0", "X-Main-Ms": "6.3"}
 
 
 class GameError(Exception):

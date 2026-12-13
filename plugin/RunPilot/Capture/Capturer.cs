@@ -68,6 +68,14 @@ namespace RunPilot
             asks.Enqueue(new Ask { W = wh.w, H = wh.h, Quality = Math.Max(1, Math.Min(100, quality)), Hud = hud, Done = done });
         }
 
+        /// <summary>How much of the game's fade to black lies over the picture: 0 is none, 1 and more is black. Null
+        /// in the first seconds, before the game has made the image it fades with. Main thread.</summary>
+        public static double? Fade()
+        {
+            try { return RoR2.FadeToBlackManager.GetFadeAmount(); }
+            catch (NullReferenceException) { return null; }
+        }
+
         void Update()
         {
             if (busy || !asks.TryDequeue(out var ask)) return;
@@ -119,7 +127,7 @@ namespace RunPilot
             }
             yield return new WaitForEndOfFrame();
 
-            var info = new CaptureInfo { Frame = Events.Frame, GameTime = Events.GameTime, Hud = ask.Hud };
+            var info = new CaptureInfo { Frame = Events.Frame, GameTime = Events.GameTime, Hud = ask.Hud, Fade = Fade() };
             var clock = System.Diagnostics.Stopwatch.StartNew();
             byte[] rgba = Pixels(Pooled(ask.W, ask.H));
             info.MainMs = clock.Elapsed.TotalMilliseconds;
@@ -128,6 +136,7 @@ namespace RunPilot
             {
                 try
                 {
+                    info.Brightness = CaptureInfo.MeanBrightness(rgba);
                     byte[] jpg = ImageConversion.EncodeArrayToJPG(rgba, GraphicsFormat.R8G8B8A8_SRGB, (uint)ask.W, (uint)ask.H, (uint)(ask.W * 4), ask.Quality);
                     Finish(ask, jpg, info, null);
                 }
