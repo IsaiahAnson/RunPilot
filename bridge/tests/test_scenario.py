@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, client, jsonio, launcher, profiles, ready, scenario, steps
+from runpilot import baseline, client, consolenames, jsonio, launcher, profiles, ready, scenario, steps
 from tests import fake_game, fixtures
 
 TOKEN = "t" * 43
@@ -88,6 +88,7 @@ class ScenarioTestCase(unittest.TestCase):
         self.projectile_at = [0.0, 0.0, 0.0]
         self.steam_changed = []             # what the Steam check between two runs of a game finds
         self.after_settle = self.CLEAN      # what the watcher's check finds some minutes after a crash (None: it never ran)
+        self.died_of = "gone"               # the exit of a game that ended by itself
         patcher = mock.patch.object(baseline, "steam_check", lambda paths, run_dir: list(self.steam_changed))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -165,9 +166,10 @@ class ScenarioTestCase(unittest.TestCase):
             return {"steps": []}
 
         game.on_call.update({
-            "run.start": lambda a: {"applied": [], "runSeedRead": a.get("seed"), "manifest": {"seed": a.get("seed")}},
+            "run.start": lambda a: {"seed": a.get("seed"), "runSeedRead": a.get("seed"), "unlocks": self.UNLOCKS,
+                                    "applied": [], "ready": True, "notReady": None},
             "run.end": lambda a: {"left": "run", "stage": "title", "seconds": 2.5, "settingsRestored": [],
-                                  "settingsStuck": [], "unlocks": 485},
+                                  "settingsStuck": [], "unlocks": self.UNLOCKS},
             "events.watch": lambda a: {}, "player.teleport": lambda a: {}, "spawn": spawn,
             "look.at": lambda a: {"errorDeg": 0.1}, "act": tap, "harness.mark": mark, "player.respawn": lambda a: {},
             "state.sample": lambda a: {"series": {}, "points": 0},
@@ -188,6 +190,8 @@ class ScenarioTestCase(unittest.TestCase):
     CLEAN = {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
              "registry": {"added": [], "changed": [], "removed": [], "deviceId": "unchanged"}}
 
+    UNLOCKS = 485                           # what the test profile holds, at run.start and at run.end
+
     def fake_stop(self, paths, handle, yes=False, say=None):
         self.stops.append(handle.run_id)
         return self.stop_answers.get(handle.run_id) or {
@@ -200,7 +204,7 @@ class ScenarioTestCase(unittest.TestCase):
         if self.after_settle is not None:
             stop["diffAfterSettle"] = dict(self.after_settle)
         jsonio.write_atomic(self.P.lab_root / "runs" / run_id / "stop.json", stop)
-        return {"runId": run_id, "exit": "gone", "diff": dict(self.CLEAN), "registry": None, "steam": None, "focus": []}
+        return {"runId": run_id, "exit": self.died_of, "diff": dict(self.CLEAN), "registry": None, "steam": None, "focus": []}
 
     # --- helpers ---
 
@@ -966,6 +970,15 @@ class SetTests(ScenarioTestCase):
         self.assertIn("run.start", kinds)
         self.assertNotIn("tick", kinds)
 
+    def test_the_names_every_game_allows_are_the_games(self):
+        source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "ConsoleRules.cs").read_text(
+            encoding="utf-8")
+        for name, mine in (("VanillaAllow", consolenames.VANILLA), ("DebugToolkitAllow", consolenames.DEBUG_TOOLKIT)):
+            found = re.search(name + r" =(.*?)\n        \}", source, re.S)
+            self.assertIsNotNone(found, "ConsoleRules.cs has no %s" % name)
+            self.assertEqual({n.casefold() for n in re.findall(r'"([^"]+)"', found.group(1))}, set(mine))
+            self.assertGreater(len(mine), 100)
+
     def test_launch_gets_console_allow(self):
         text = ONE_PHASE.replace("watch:", "console_allow: [kill_all]\nwatch:")
         scenario.run(self.P, self.load(text), variants=["mod-on"])
@@ -1212,6 +1225,17 @@ class BusyTests(ScenarioTestCase):
         self.assertIsNone(rs["variants"][0]["error"])
         self.assertEqual(len(self.launches), 1)
 
+    def test_a_stale_game_that_was_ended_is_not_waited_past(self):
+        """The refusal names its save check too, and the next one wouldn't."""
+        def launch(paths, profile, **kw):
+            self.launches.append(profile)
+            raise launcher.LaunchError("%s; run 1's game was stale" % launcher.BUSY_PROBLEM, stop={"diff": None})
+        with mock.patch.object(scenario.launcher, "launch", launch), mock.patch.object(scenario, "BUSY_POLL_S", 0.01), \
+                mock.patch.object(scenario, "BUSY_WAIT_S", 0.1):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        self.assertEqual(len(self.launches), 1)
+        self.assertIn("was stale", rs["variants"][0]["error"])
+
     def test_launch_gives_up_after_the_wait(self):
         self.refuse(10 ** 6)
         with mock.patch.object(scenario, "BUSY_POLL_S", 0.01), mock.patch.object(scenario, "BUSY_WAIT_S", 0.1):
@@ -1236,8 +1260,8 @@ class SettleTests(ScenarioTestCase):
         def setup(game, variant):
             game.health["frameAgeMs"] = 4000
             game.on_call["player.teleport"] = lambda a: self.stepped.append(time.monotonic()) or {}
-            if ready is not None:
-                game.on_call["run.start"] = lambda a: {"seed": a.get("seed"), "ready": ready}
+            said = {} if ready is None else {"ready": ready}
+            game.on_call["run.start"] = lambda a: dict({"seed": a.get("seed")}, **said)
             timer = threading.Timer(seconds, lambda: game.health.update(frameAgeMs=16))
             timer.daemon = True
             timer.start()

@@ -357,6 +357,24 @@ class LedgerTests(HostTestCase):
             jsonio.append_jsonl(folder / "logs.jsonl", l)
         return folder
 
+    def test_a_game_is_on_file_whole_or_not_at_all(self):
+        """A game counts as recorded once its first row is there, so rows missing after that would never come."""
+        paths, run_id, real, calls = self.paths(), "20261213-010000-smoke", jsonio.append_jsonl, []
+        self.make_run(paths, run_id, [{"kind": "run.start", "t": t, "data": {}} for t in (10, 20, 30)])
+
+        def append(*args):
+            calls.append(args)
+            if len(calls) == 2:
+                raise OSError("the ledger is in use")
+            return real(*args)
+        with mock.patch.object(issuewatch.jsonio, "append_jsonl", append):
+            try:
+                issuewatch.record(paths, run_id)
+            except OSError:
+                pass
+        issuewatch.backfill(paths)
+        self.assertEqual([r["run"] for r in issuewatch.rounds(paths)], [run_id, run_id + "#02", run_id + "#03"])
+
     def test_record_writes_one_row_per_run(self):
         paths = self.paths()
         self.make_run(paths, "20261211-152119-smoke-default", two_stages(charge2=130.0))

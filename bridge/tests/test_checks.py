@@ -549,6 +549,15 @@ class BuiltInTests(unittest.TestCase):
         self.assertIn("x4", " ".join(row.evidence))
         self.assertEqual(ev("no_new_errors", vr, **{"except": ["Mod.Hook"]}).status, "PASS")
 
+    def test_lines_of_the_games_start_count_but_show_nothing_of_the_run(self):
+        boot = dict(L("patched"), boot=True)
+        self.assertIn("no data", ev("no_new_errors", V(logs=[boot])).evidence[0])
+        row = ev("no_new_errors", V(logs=[dict(L("no hook", level="error"), boot=True), L("fine")]))
+        self.assertEqual(row.status, "FAIL")
+        self.assertIn("while the game started", row.evidence[0])
+        vr = V(logs=[boot], markers=[{"name": "go", "t": 0}])
+        self.assertIn("no live log records", ev("log", vr, text="x", after="go", max=0).evidence[0])
+
     def test_no_new_errors_without_live_log_records_is_no_data(self):     # rule 7: missing data is a FAIL
         for vr in (V(logs=[]), V(logs=None), V(logs=[], startup_logs=[L("s", startup=True)])):
             row = ev("no_new_errors", vr)

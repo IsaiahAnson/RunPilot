@@ -4,10 +4,11 @@ They are drafts only: nothing here posts, and labels stay his call. They say pla
 bot round on an isolated profile and which evidence level it reached. They are built from fixed fields only
 (check kinds and results, versions, the survivor and the skill), so they carry no check text, log source,
 plugin GUID, package name or profile name, and never name the mod's item: they refer to the issue number, the
-survivor and the skill. The one thing they quote is the tested mod's settings that weren't at their defaults.
+survivor and the skill. They quote the tested mod's settings that weren't at their defaults and, when only some
+phases were played, the names of the phases.
 """
 
-from runpilot import redact, report
+from runpilot import checks, redact, report
 
 ROUND = report.ROUND
 ROUND_SETTINGS = 600            # how many characters of those settings a round lists
@@ -102,6 +103,17 @@ def _seen(rs):
     return "; ".join(parts) or "nothing ran"
 
 
+def _partial(rs):
+    """"only grab was played and throw was left out" for a set of some of the phases, else None."""
+    played = rs.get("phases")
+    if not played:
+        return None
+    left = dict.fromkeys(p for v in rs.get("variants") or [] for p in v.get("phases") or {} if p not in played)
+    return "only %s %s played and %s %s left out" % (
+        ", ".join(played), "was" if len(played) == 1 else "were", ", ".join(left) or "the rest",
+        "were" if len(left) > 1 else "was")
+
+
 def _narrowed(rs):
     if rs.get("held"):
         return "the set was held before every variant ran, so the variants aren't compared"
@@ -132,7 +144,8 @@ def testing_round(rs, ctx=None):
         "",
     ] + _kind_table(rs) + [
         "",
-        "- **Seen** (bot round): %s." % _seen(rs),
+        "- **Seen** (bot round): %s.%s" % (
+            _seen(rs), " It isn't a whole round: %s." % _partial(rs) if _partial(rs) else ""),
         "- **Narrowed** (bot round): %s." % _narrowed(rs),
         "- **Isolated** (bot round): %s." % (
             "it ran on a minimal lab profile, so nothing outside the mod, its dependencies and the patch took part"
@@ -160,6 +173,11 @@ def issue_comment(rs, issue, ctx=None):
     elif word == "PASS" and looks:
         result = "every graded check passed and %d frame%s still need%s a look" % (
             looks, "" if looks == 1 else "s", "s" if looks == 1 else "")
+    if _partial(rs):
+        other = [r for rows in (rs.get("rows") or {}).values() for r in rows
+                 if r.get("status") == "INCONCLUSIVE" and r.get("name") != checks.PARTIAL]
+        result = "%s, so it is inconclusive" % _partial(rs) if word == "INCONCLUSIVE" and not other and not skipped \
+            else "%s; %s" % (result, _partial(rs))
     lines = [
         "%s on #%s, evidence level %s." % (ROUND, str(issue).lstrip("#"), report.evidence_level(rs)),
         "",

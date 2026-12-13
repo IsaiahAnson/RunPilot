@@ -35,6 +35,9 @@ AUTOPILOT_KEYS = ("until", "loot", "speed", "timeout_s")    # autopilot.start's 
 AUTOPILOT_LOOT = ("full", "near", "none")
 AUTOPILOT_SPEED = (1, 3)
 AUTOPILOT_UNTIL = ("seconds", "stage", "event", "match")
+# One piece of a console line, as the game cuts it: a comment, a quoted text, the end of a command, or a word.
+CONSOLE_TOKEN = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|(?P<quoted>"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)|(?P<end>[;\n])"""
+                           r"""|(?P<word>[\w.:-]+)""", re.DOTALL)
 LOG_POLL_S = 0.25          # the game holds no request open for a log line, so wait_for asks again this often
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
                  "capture", "give", "call", "autopilot")
@@ -182,6 +185,19 @@ def matches(value, want):
     return value == want
 
 
+def console_commands(line):
+    """The names of the commands on a console line, in small letters: the game takes several with ; between them, and
+    a name's capitals don't count."""
+    names, first = [], True
+    for token in CONSOLE_TOKEN.finditer(line):
+        if token["end"]:
+            first = True
+        elif first and (token["quoted"] or token["word"]):
+            names.append((token["word"] or token["quoted"].strip("\"'")).casefold())
+            first = False
+    return names
+
+
 def walk_seconds(act_steps):
     """The real seconds an act list's walk steps (move_to, interact) may take: each one's timeout_s, or the
     game's default when it gives none."""
@@ -218,7 +234,7 @@ class Runner:
 
     def __init__(self, handle, after=None, borrowed=()):
         """after is the runner of the run before this one in the same game: this one reads on where that one stopped.
-        borrowed are the console commands that game allows for other scenarios only."""
+        borrowed are the console commands that game allows for other scenarios only, in small letters."""
         self.handle, self.api, self.borrowed = handle, handle.client, borrowed
         self._dedupe = None
         self.lease = handle.keeper.lease_id if handle.keeper is not None else None
@@ -339,14 +355,16 @@ class Runner:
             while True:
                 # The newest record is read again: the same line within a second only counts up its repeat.
                 got, nxt, _, _ = self.api.logs(after=max(0, self.log_cursor - 1), limit=500)
+                new, again = got, self.log_at
                 if got:
                     self.log_at = (got[-1]["seq"], got[-1].get("repeat") or 1)
                 if got and got[0]["seq"] == self.log_cursor:
                     if self.logs:
                         self.logs[-1].update(got[0])
-                    self.logs += got[1:]
-                else:
-                    self.logs += got
+                        new = got[1:]
+                    elif (got[0]["seq"], got[0].get("repeat") or 1) <= again:
+                        new = got[1:]              # the run before this one read it, and it hasn't come again since
+                self.logs += new
                 done = nxt == self.log_cursor or len(got) < 500
                 self.log_cursor = max(self.log_cursor, nxt)
                 if done:
@@ -512,10 +530,14 @@ class Runner:
         self.frames.append(dict(r if isinstance(r, dict) else {}, name=a["name"], phase=phase))
 
     def _console(self, a, step, *_):
-        command = a.split()[0] if a.split() else ""
-        if command in self.borrowed:
-            raise StepFailed("%s isn't in this scenario's console_allow" % command)
+        self._own_commands(a)
         self.results[step["id"]] = self.call("console.run", {"line": a})
+
+    def _own_commands(self, line):
+        """Fails a console line that the game runs only because another scenario in it asked for the command."""
+        for command in console_commands(str(line)):
+            if command in self.borrowed:
+                raise StepFailed("%s isn't in this scenario's console_allow" % command)
 
     def _give(self, a, *_):
         self.call("items.give", {k: a[k] for k in ("item", "count") if k in a})
@@ -524,6 +546,8 @@ class Runner:
         self.call("player.god", {"mode": a})
 
     def _call(self, a, step, *_):
+        if a["command"] == "console.run":
+            self._own_commands((a.get("args") or {}).get("line"))
         usual = STAGE_SET_S if a["command"] == "stage.set" else CALL_S
         self.results[step["id"]] = self.call(a["command"], a.get("args") or {}, timeout_s=a.get("timeout_s", usual))
 

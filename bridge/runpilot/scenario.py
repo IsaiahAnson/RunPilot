@@ -252,7 +252,7 @@ def _launch_when_free(paths, sc, variant, allow):
                                    reason="scenario %s variant %s" % (sc.name, variant),
                                    scenario={"consoleAllow": list(allow), "l1": sc.run.get("level") == "L1"})
         except launcher.LaunchError as e:
-            if launcher.BUSY_PROBLEM not in str(e):
+            if launcher.BUSY_PROBLEM not in str(e) or e.stop is not None:       # a game it ended has to be read first
                 raise
             waited = time.monotonic() - started
             if waited >= BUSY_WAIT_S:

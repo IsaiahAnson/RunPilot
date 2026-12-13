@@ -405,7 +405,8 @@ def _page(paths, rs, ctx):
             for ev in events:
                 data = json.dumps(ev.get("data") or {}, ensure_ascii=False, sort_keys=True)
                 b.append("<li><time>%s</time><span>%s %s</span></li>" % (
-                    e(clock(ev.get("wall"))), e(ev.get("kind")), e(data if data != "{}" else "")))
+                    e(clock(ev.get("wall"))), e(ev.get("kind")),
+                    e(((data if data != "{}" else "") + (" (while the game started)" if ev.get("boot") else "")).strip())))
             b.append("</ol>%s</details>" % ("<p class=\"dim\">%d more in events.jsonl.</p>" % more if more else ""))
 
     b.append('<h2 id="logs">Log excerpts</h2>')
@@ -419,8 +420,9 @@ def _page(paths, rs, ctx):
             b.append("<details><summary>%s &times;%d: %s</summary><pre>%s</pre><p class=\"dim\">%s</p></details>" % (
                 e(str(rec.get("level", "")).lower()), count, e(redact.text(rec.get("text") or "", ctx)[:160]),
                 e("%s\n%s" % (rec.get("text") or "", stack)),
-                e("plugin %s, source %s, signature %s" % (rec.get("plugin") or "unknown", rec.get("source") or "unknown",
-                                                         rec.get("sig") or "none"))))
+                e("plugin %s, source %s, signature %s%s" % (
+                    rec.get("plugin") or "unknown", rec.get("source") or "unknown", rec.get("sig") or "none",
+                    ", first logged while the game started" if rec.get("startup") or rec.get("boot") else ""))))
         if more:
             b.append('<p class="dim">%d more signatures in logs.jsonl.</p>' % more)
 

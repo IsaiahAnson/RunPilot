@@ -92,7 +92,12 @@ A sideload in a scenario file has `from` (the DLL), `to` (a folder under the pro
 
 A launch takes the better part of a minute and the next run in the same game a few seconds. So `rp scenario run` plays runs that need the same profile, files and level in one game, one after another: the repeats of `--times`, and variants of several files that have the same toggles. `run.end` leaves the run for the title and puts back what it was given.
 
-- The next run gets a fresh game after 4 runs in one, an error, an inconclusive phase, a death, an unlock, a plugin setting that won't go back, a change in Steam's cloud copy, or when the game has grown while the PC is low on memory.
+- The next run gets a fresh game after 4 runs in one, an error, an inconclusive phase, a death, an unlock, or when the game has grown while the PC is low on memory.
+- A change in Steam's cloud copy holds the run for your decision, and nothing more is played.
+- A run that sets a plugin setting (`config.set`) goes back to the title before its game stops too, which takes 5 to 10 s and puts the setting back. A setting that won't go back, or may not have, ends the play with a line that names it: the mods keep their settings in the lab's profile, so the next launch would start with it.
+- Nothing more is played after a save check that isn't clean, also when a failed launch made it, or after a game that ended itself because a lobby appeared. The lobby fails the run it came in; the runs before it keep their result.
+- After a crash the watcher checks the saves once more, some minutes after Steam goes quiet. The play waits for that check, also after the last game, and it counts for every run of the crashed game.
+- What the game and the mods wrote before its first `run.start` is in the result of every run of that game, marked `boot`, and is graded in each. So an error from the start fails the third run as it fails the first.
 - A scenario that checks something a mod does once per game says `fresh: true`. One that sends or allows console commands (`console`, `console.run`, `console_allow`) gets its own launches unless it says `fresh: false`, because a command can leave something switched on that nothing puts back.
 - `--fresh` gives every run its own game. The report says when a run wasn't the first in its game, and a run in a fresh game is the final proof.
 

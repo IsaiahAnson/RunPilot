@@ -66,10 +66,13 @@ def read(path, default=None):
     return json.loads(raw.decode("utf-8-sig"))
 
 
-def append_jsonl(path, obj):
-    """Append obj to path as one line of JSON: UTF-8, LF, in a single write."""
-    line = _dumps(obj, separators=(",", ":"))
-    for ch, escaped in _LINE_BREAKS.items():
-        line = line.replace(ch, escaped)
+def append_jsonl(path, *objs):
+    """Append each obj to path as one line of JSON: UTF-8, LF, all in a single write."""
+    text = ""
+    for obj in objs:
+        line = _dumps(obj, separators=(",", ":"))
+        for ch, escaped in _LINE_BREAKS.items():
+            line = line.replace(ch, escaped)
+        text += line + "\n"
     with open(path, "ab") as f:
-        f.write((line + "\n").encode("utf-8"))
+        f.write(text.encode("utf-8"))
