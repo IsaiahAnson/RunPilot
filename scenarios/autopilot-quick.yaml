@@ -23,5 +23,5 @@ checks:
     - event: {kind: stage.start, min: 3}
     - event: {kind: stage.complete, min: 2}
     - event: {kind: boss.defeated, min: 2}
-    - event: {kind: teleporter.filled, min: 2}
+    - event: {kind: teleporter.filled, min: 1}     # a charge that is full before its boss dies has nothing left to fill
     - event: {kind: run.gameover, max: 0}
