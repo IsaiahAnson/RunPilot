@@ -40,9 +40,10 @@ while not (ROOT / "{other}").exists():
 
 
 # Stands in for dotnet: built once, each suite run once. A suite waits until all the SUITES run, and then for the ones
-# that are shown after it, so they end in the opposite order.
+# that are shown after it, so they end in the opposite order. The one named in LONG has 6 MB to say before that. The one
+# named in STUCK begins one more line, and ends only when the cmd.exe it runs in is ended.
 DOTNET = """
-import os, sys, time
+import _winapi, os, sys, time
 from pathlib import Path
 HERE = Path(__file__).parent
 WHAT = "build" if sys.argv[1] == "build" else sys.argv[sys.argv.index("--only") + 1]
@@ -57,14 +58,33 @@ def wait_for(names):
         time.sleep(0.02)
 
 
-(HERE / WHAT).touch(exist_ok=False)
+with open(HERE / WHAT, "x") as mark:
+    mark.write(str(os.getpid()))
 if WHAT != "build":
     wait_for(SUITES)
-    wait_for([name + ".ended" for name in SUITES[SUITES.index(WHAT) + 1:]])
-    sys.stdout.buffer.write(b"PASS \\x81\\xff\\r\\nRESULT " + WHAT.encode() + b"\\r\\n")
+    wait_for([name + ".said" for name in SUITES[SUITES.index(WHAT) + 1:]])
+    stuck, long = WHAT == os.environ["STUCK"], WHAT == os.environ["LONG"]
+    sys.stdout.buffer.write(b"a line\\r\\n" * (800000 * long))
+    sys.stdout.buffer.write(b"PASS \\x81\\xff\\r\\nRESULT " + WHAT.encode() + b"\\r\\n" + b"half a line" * stuck)
+    sys.stdout.flush()
     sys.stderr.write("an error line of " + WHAT + "\\n")
-    (HERE / (WHAT + ".ended")).touch()
+    (HERE / (WHAT + ".said")).touch()
+    if stuck:
+        _winapi.WaitForSingleObject(_winapi.OpenProcess(0x100000, False, os.getppid()), 300000)
 sys.exit(WHAT == os.environ["BROKEN"])
+"""
+# Runs a command in this process's own console, and presses Ctrl+C there once the file named first exists.
+CTRL_C = """
+import ctypes, subprocess, sys, time
+from pathlib import Path
+set_handler = ctypes.windll.kernel32.SetConsoleCtrlHandler
+set_handler(None, False)                # whatever started the tests may be deaf to Ctrl+C, and that is inherited
+command = subprocess.Popen(sys.argv[2:])
+while command.poll() is None and not Path(sys.argv[1]).exists():
+    time.sleep(0.05)
+set_handler(None, True)
+ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)
+command.wait()
 """
 
 
@@ -335,7 +355,8 @@ class CSharpTests(ToolTestCase):
     def setUp(self):
         super().setUp()
         (self.root / "dotnet.py").write_text(DOTNET, encoding="utf-8")
-        (self.root / "dotnet.cmd").write_text('@"%s" -B -I "%%~dp0dotnet.py" %%*\n' % sys.executable)
+        # the interpreter itself, because a venv's python.exe only starts it, as one more process
+        (self.root / "dotnet.cmd").write_text('@"%s" -B -I "%%~dp0dotnet.py" %%*\n' % sys._base_executable)
         self.temp = self.root / "temp & more"
         self.temp.mkdir()
 
@@ -343,16 +364,16 @@ class CSharpTests(ToolTestCase):
         script = str(self.root / "tools" / "run_tests.ps1")
         return ["powershell", "-NoProfile", "-File", script, "-Only", ",".join(suites)]
 
-    def environment(self, suites, broken=""):
+    def environment(self, suites, broken="", stuck="", long=""):
         """One with the stand-in first in PATH."""
-        return dict(os.environ, SUITES=",".join(suites), BROKEN=broken, TMP=str(self.temp), TEMP=str(self.temp),
-                    PATH="%s;%s" % (self.root, os.environ["PATH"]))
+        return dict(os.environ, SUITES=",".join(suites), BROKEN=broken, STUCK=stuck, LONG=long, TMP=str(self.temp),
+                    TEMP=str(self.temp), PATH="%s;%s" % (self.root, os.environ["PATH"]))
 
-    def start_suites(self, *suites, command=None, **kw):
+    def start_suites(self, *suites, command=None, flags=0, **kw):
         """run_tests.ps1 as its own process. What it says goes to out.txt and err.txt."""
         with open(self.root / "out.txt", "wb") as out, open(self.root / "err.txt", "wb") as err:
             process = subprocess.Popen(command or self.command(*suites), env=self.environment(suites, **kw),
-                                       stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+                                       stdin=subprocess.DEVNULL, stdout=out, stderr=err, creationflags=flags)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         return process
@@ -369,18 +390,82 @@ class CSharpTests(ToolTestCase):
     def run_suites(self, *suites, **kw):
         return self.end_of(self.start_suites(*suites, **kw))
 
+    def start_with_core_stuck(self, *suites, **kw):
+        """The script once it has shown core's lines but the one core is stuck in, and a handle to core's process."""
+        process, until = self.start_suites("core", *suites, stuck="core", **kw), time.monotonic() + 120
+        while (self.said(), self.said("err.txt")) != (self.rows("core"), self.errors("core")):
+            self.assertIsNone(process.poll(), self.said())
+            self.assertLess(time.monotonic(), until, "nothing shows what core has said: %s" % self.said())
+            time.sleep(0.05)
+        core = procs.open_process(int((self.root / "core").read_text()))
+        self.addCleanup(core.close)
+        self.addCleanup(core.terminate, core.expect())
+        return process, core
+
     def rows(self, *suites):
         return [line for name in suites for line in (b"PASS \x81\xff", b"RESULT " + name.encode())]
+
+    def errors(self, *suites):
+        return [b"an error line of " + name.encode() for name in suites]
 
     def test_they_run_at_the_same_time_and_are_shown_in_order(self):
         code, out, err = self.run_suites("core", "members", "guard")
         self.assertEqual((code, out), (0, self.rows("core", "members", "guard")
                                        + [b"All suites passed: core, members, guard"]), err)
-        self.assertEqual(err, [b"an error line of core", b"an error line of members", b"an error line of guard"])
+        self.assertEqual(err, self.errors("core", "members", "guard"))
 
     def test_one_that_fails_is_named_and_hides_no_other(self):
         code, out, err = self.run_suites("core", "members", "guard", broken="members")
         self.assertEqual((code, out), (1, self.rows("core", "members", "guard") + [b"FAILED: members"]), err)
+
+    def test_one_that_hangs_is_shown_as_it_goes_and_ended_at_the_limit(self):
+        script, late = self.root / "tools" / "run_tests.ps1", self.root / "late"
+        text, watch = script.read_text(encoding="utf-8"), "[Diagnostics.Stopwatch]::StartNew()"
+        clock = """(New-Object psobject | Add-Member -PassThru ScriptProperty Elapsed {
+            New-TimeSpan -Seconds $(if (Test-Path -LiteralPath '%s') { 300 } else { 0 }) })""" % late
+        script.write_text(text.replace(watch, clock), encoding="utf-8")
+        process, core = self.start_with_core_stuck("members", "guard", broken="members")
+        self.assertEqual(text.count(watch), 1)
+        late.touch()
+        code, out, err = self.end_of(process)
+        ended = [b"half a line", b"core still ran after 300 s, so it was ended."]
+        self.assertEqual((code, out), (1, self.rows("core") + ended + self.rows("members", "guard")
+                                       + [b"FAILED: core, members"]), err)
+        self.assertEqual(err, self.errors("core", "members", "guard"))
+        self.assertTrue(core.wait(30000), "core still runs")
+
+    def in_a_console(self, *suites):
+        """Runs the script in a console of its own, in which Ctrl+C is pressed once there is a file named pressed."""
+        command = [sys.executable, "-B", "-I", "-c", CTRL_C, str(self.root / "pressed"), *self.command(*suites)]
+        return {"command": command, "flags": subprocess.CREATE_NO_WINDOW}
+
+    def test_ctrl_c_ends_the_suites_and_shows_what_they_said(self):
+        process, core = self.start_with_core_stuck("members", "guard", **self.in_a_console("core", "members", "guard"))
+        (self.root / "pressed").touch()
+        out = b"\n".join(self.end_of(process)[1])
+        # Not whole lines: cmd.exe can ask whether to end its batch file, right in front of the next suite's first row.
+        self.assertEqual(re.findall(b"PASS \x81\xff|RESULT \\w+", out), self.rows("core", "members", "guard"), out)
+        self.assertNotIn(b"All suites passed", out)
+        self.assertTrue(core.wait(30000), "core still runs")
+
+    def test_ctrl_c_loses_nothing_of_what_is_being_shown(self):
+        process = self.start_suites("core", "members", long="core", **self.in_a_console("core", "members"))
+        until = time.monotonic() + 120
+        while not (self.root / "out.txt").stat().st_size:
+            self.assertLess(time.monotonic(), until, "nothing is shown")
+            time.sleep(0.01)
+        (self.root / "pressed").touch()
+        self.assertEqual([line for line in self.end_of(process)[1] if line.startswith(b"RESULT")],
+                         [b"RESULT core", b"RESULT members"])
+
+    def test_a_script_that_is_ended_itself_leaves_no_file_behind(self):
+        process, _ = self.start_with_core_stuck("members")
+        process.kill()
+        process.wait()
+        until = time.monotonic() + 30
+        while left := list(self.temp.iterdir()):
+            self.assertLess(time.monotonic(), until, left)
+            time.sleep(0.05)
 
     def test_two_environment_names_that_differ_only_in_case(self):
         """Git Bash can set http_proxy next to HTTP_PROXY. Popen would keep only one of the two."""

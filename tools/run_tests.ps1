@@ -1,5 +1,5 @@
 # Runs RunPilot's offline test suites.
-#   core, members, guard  the C# suites in plugin\RunPilot.Core.Tests, at the same time
+#   core, members, guard  the C# suites in plugin\RunPilot.Core.Tests, at the same time, for 5 minutes at most
 #   bridge         the Python bridge tests, their files side by side (tools\bridge_tests.py)
 # Usage: tools/run_tests.ps1 [-Only core|members|guard|bridge[,...]] [-Files test_rounds[,...]]
 #   -Files         only these files of the bridge suite, and no other suite unless -Only names it
@@ -51,6 +51,65 @@ if ($named -and $suites -notcontains 'bridge') {
 }
 
 $failed = @()
+$limitS = 300          # the C# suites take a few seconds; one that hangs must not keep the rest from being seen
+
+# Starts a C# suite. What it says is copied to two files, stdout and stderr, which Windows deletes with their last
+# handle: none is left behind, however this script ends. Start-Process can't start it where two environment names differ
+# only in case, as Git Bash can set them.
+function Start-Suite($Name) {
+    $logs = foreach ($way in 'out', 'err') {
+        New-Object IO.FileStream("$said-$Name.$way", [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
+            [IO.FileShare]'ReadWrite, Delete', 1, [IO.FileOptions]::DeleteOnClose)
+    }
+    $start = New-Object Diagnostics.ProcessStartInfo (Get-Command dotnet -CommandType Application -TotalCount 1).Path
+    $start.Arguments = "`"$tests`" --only $Name"
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    @{
+        Name = $Name
+        Process = $process
+        Copies = @($process.StandardOutput.BaseStream.CopyToAsync($logs[0])
+                   $process.StandardError.BaseStream.CopyToAsync($logs[1]))
+        Logs = $logs
+        Readers = @(foreach ($log in $logs) { [IO.File]::Open($log.Name, 'Open', 'Read', 'ReadWrite, Delete') })
+    }
+}
+
+# Shows what a suite has said since the last look. A line it hasn't finished waits for the next look, or for the end.
+function Show-Suite($Suite, [switch]$AtEnd) {
+    foreach ($reader in $Suite.Readers) {
+        $from = $reader.Position
+        $new = New-Object byte[] ($reader.Length - $from)
+        [void]$reader.Read($new, 0, $new.Length)
+        $reader.Position = $from               # it moves on once the lines are out, because Ctrl+C can come before that
+        $size = if ($AtEnd) { $new.Length } else { [Array]::LastIndexOf($new, [byte]10) + 1 }
+        if ($size -eq 0) { continue }
+        [Array]::Resize([ref]$new, $size)
+        if ($new[-1] -ne 10) { $new += 13, 10 }
+        [IO.File]::WriteAllBytes("$said.part", $new)
+        $to = if ($reader -eq $Suite.Readers[1]) { '1>&2' }
+        cmd /d /c "type `"$said.part`" $to & del `"$said.part`""
+        $reader.Position = $from + $size
+    }
+}
+
+# Ends a suite if it still runs, and shows the rest of what it said.
+function Close-Suite($Suite) {
+    $late = -not $Suite.Process.HasExited
+    if ($late) {
+        try { $Suite.Process.Kill() } catch { }                        # it has just ended by itself
+        [void]$Suite.Process.WaitForExit(10000)
+    }
+    [void][Threading.Tasks.Task]::WaitAll($Suite.Copies, 10000)        # they end when the process has
+    Show-Suite $Suite -AtEnd
+    $Suite.Closed = $true
+    if ($late) {
+        Write-Host ("{0} still ran after {1:0} s, so it was ended." -f $Suite.Name, $since.Elapsed.TotalSeconds)
+    }
+    $Suite.Passed = -not $late -and $Suite.Process.ExitCode -eq 0
+    foreach ($file in $Suite.Readers + $Suite.Logs) { $file.Dispose() }
+}
 
 $csharp = @($known | Where-Object { $_ -ne 'bridge' -and $suites -contains $_ })
 if ($csharp.Count -gt 0) {
@@ -61,34 +120,28 @@ if ($csharp.Count -gt 0) {
         $failed += $csharp
     } else {
         $tests = Join-Path $root 'plugin\RunPilot.Core.Tests\bin\Release\net6.0\RunPilot.Core.Tests.dll'
-        # They share nothing, so they run at the same time. What each one says goes to files first, and is shown once
-        # it has ended, in the same order every time.
+        # They share nothing, so they run at the same time. Their lines come out in the same order every time: each
+        # suite's as it says them, once the suites before it have ended.
         $said = Join-Path ([IO.Path]::GetTempPath()) ('runpilot-tests-' + [guid]::NewGuid())
-        [void](New-Item -ItemType Directory -Path $said)
-        $dotnet = (Get-Command dotnet -CommandType Application -TotalCount 1).Path
         $running = @{}
-        $copies = @{}
-        foreach ($suite in $csharp) {
-            # Start-Process can't start it where two environment names differ only in case, as Git Bash can set them.
-            $start = New-Object Diagnostics.ProcessStartInfo $dotnet, "`"$tests`" --only $suite"
-            $start.UseShellExecute = $false
-            $start.RedirectStandardOutput = $start.RedirectStandardError = $true
-            $running[$suite] = [Diagnostics.Process]::Start($start)
-            $logs = [IO.File]::Create("$said\$suite.out"), [IO.File]::Create("$said\$suite.err")
-            $copies[$suite] = @{
-                Logs = $logs
-                Tasks = @($running[$suite].StandardOutput.BaseStream.CopyToAsync($logs[0])
-                          $running[$suite].StandardError.BaseStream.CopyToAsync($logs[1]))
+        $since = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            foreach ($suite in $csharp) { $running[$suite] = Start-Suite $suite }
+            foreach ($suite in $csharp) {
+                while (-not $running[$suite].Process.WaitForExit(250) -and $since.Elapsed.TotalSeconds -lt $limitS) {
+                    Show-Suite $running[$suite]
+                }
+                Close-Suite $running[$suite]
+            }
+        } finally {
+            # Ctrl+C comes here too. What the suites said so far may hold the failure one is looking for.
+            foreach ($suite in $csharp) {
+                if ($running[$suite] -and -not $running[$suite].Closed) {
+                    try { Close-Suite $running[$suite] } catch { Write-Host "${suite}: $_" }
+                }
             }
         }
-        foreach ($suite in $csharp) {
-            $running[$suite].WaitForExit()
-            [void][Threading.Tasks.Task]::WaitAll($copies[$suite].Tasks)
-            foreach ($log in $copies[$suite].Logs) { $log.Dispose() }
-            cmd /d /c "type `"$said\$suite.out`" & type `"$said\$suite.err`" 1>&2"
-            if ($running[$suite].ExitCode -ne 0) { $failed += $suite }
-        }
-        Remove-Item -LiteralPath $said -Recurse -ErrorAction SilentlyContinue
+        $failed += @($csharp | Where-Object { -not $running[$_].Passed })
     }
 }
 

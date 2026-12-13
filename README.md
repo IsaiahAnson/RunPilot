@@ -41,7 +41,7 @@ powershell -NoProfile -File tools/build.ps1
 powershell -NoProfile -File tools/run_tests.ps1
 ```
 
-It runs the core, member and guard suites at the same time, then the bridge suite, and ends `All suites passed`. Only some bridge files: `-Files test_scenario,test_rounds`.
+It runs the core, member and guard suites at the same time, then the bridge suite, and ends `All suites passed`. One of those three that still runs after 5 minutes is ended and fails, and what the others found is shown all the same. Only some bridge files: `-Files test_scenario,test_rounds`.
 
 The bridge's test files run side by side, each in its own process, through `tools/bridge_tests.py`: half the processors at a time and at most 8 (`--jobs <n>` changes it), the slowest of the last runs first. A file whose tests need something there is only one of on the PC, or measure time, has a line `ALONE = "why"`; such files run one at a time, next to the others. Each file gets a line when it ends, with its tests and seconds, and its whole output only when it fails. A file that can't be imported, runs no test, ends without a summary or takes longer than 10 minutes is a failure too.
 
