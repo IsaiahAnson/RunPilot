@@ -505,13 +505,17 @@ class ScanTests(ProfilesTestCase):
         self.assertEqual(profiles.scan_dll(dlls / "Two.dll"), ({"b.mod": ["x.lib", "y.lib"]}, False))
         fixtures.make_plugin_dll(dlls / "Lib.dll", None, persist=True)
         self.assertEqual(profiles.scan_dll(dlls / "Lib.dll"), ({}, True))
-        built = config.REPO_ROOT / "plugin" / "out" / "RunPilot.dll"       # from tools/build.ps1
-        self.assertEqual(profiles.scan_dll(built).plugins, {"com.Mentalize.RunPilot": []})
         fixtures.put(dlls / "Stub.dll", b"MZ stub")
         fixtures.put(dlls / "notes.dll", b"just text")
         for path in (Path(sys.executable), dlls / "Stub.dll", dlls / "notes.dll"):
             with self.subTest(path=path.name):
                 self.assertEqual(profiles.scan_dll(path), ({}, False))
+
+    def test_scan_dll_reads_built_plugin(self):
+        built = config.REPO_ROOT / "plugin" / "out" / "RunPilot.dll"       # from tools/build.ps1
+        if not built.is_file():
+            self.skipTest("plugin/out/RunPilot.dll isn't built (needs tools/build.ps1)")
+        self.assertEqual(profiles.scan_dll(built).plugins, {"com.Mentalize.RunPilot": []})
 
     def test_scan_dll_refuses_broken_metadata(self):
         dlls = self.root / "dlls"
