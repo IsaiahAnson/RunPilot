@@ -139,3 +139,9 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **Not done here (#48):** the walker still gets stuck on some items that have a path (thirteen times in thirteen rounds, in eight of them) and gives up on them. The time this costs is bounded, the cause is not found.
 - **Not done here:** round 51, on the build before the last fixes, died on stage 2 in the teleporter fight, switching between holding the zone and retreating. Not seen in the thirteen rounds after.
 - **Don't build while a batch of rounds plays.** `tools/build.ps1` copies the DLLs to `plugin\out`, and the launcher checks the lab profile against that folder: the next round refuses to launch ("RunPilot build changed"). During rounds, `tools/run_tests.ps1 -Only core` and `dotnet build plugin/RunPilot/RunPilot.csproj` are safe; build and `rp profile refresh` between batches.
+
+### Wildborn scenarios (2026-12-12)
+
+- **Tracking an enemy that stands against the player swings the aim round.** Symptom: Wildborn's watcher failed "the saddle never aims back through the beast" with samples up to 171 degrees off, in 3 of 3 riding runs. Cause: `look` with `track: true` kept the camera on an enemy less than 2 m from the rider, and the game's aim direction (from the body to the point under the crosshair) flipped from tick to tick. Aimed once, without `track`, 2 of 2 runs had no flip. From the saddle, use `look` without `track`.
+- **A mod can load without its artwork.** The first Wildborn runs played on stand-in models, because the art is a separate plugin with its own files. Sideload every file of it, and add a `log` check for the line it writes when a model goes on.
+- **Wildborn's `wildborn_god` is a toggle.** A second one turns god mode off, and the player can die before the phase ends. Use it once in `setup`.

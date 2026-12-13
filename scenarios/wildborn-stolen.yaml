@@ -1,0 +1,153 @@
+name: wildborn-stolen
+# Wildborn's regression checks: the beast's stolen skills. Ported from Wildborn's tools/wildborn_checks.txt (the old test bot's sections).
+# The steps only play; Wildborn's own trace (BepInEx/WildbornSpike/trace-*.jsonl in the lab profile) carries the numbers,
+# and its tools/wildborn_watch.py grades it. wildborn_god covers only the player, so the beast can go down.
+profile:
+  name: wildborn
+  kind: minimal
+  source: ItemConcepts Test
+  packages: [RiskofThunder-R2API_Core, RiskofThunder-R2API_ContentManagement, RiskofThunder-R2API_Language,
+             RiskofThunder-R2API_Networking, RiskofThunder-R2API_Prefab, RiskofThunder-RoR2BepInExPack,
+             IHarbHD-DebugToolkit]
+  sideload:
+    - from: "%USERPROFILE%/Projects/wildborn-worktrees/round-60/mod/WildbornSpike/bin/Release/WildbornSpike.dll"
+      to: plugins/Mentalize-WildbornSpike
+      md5: 5f731deee8525e0be22ffed006dbe55d
+    - from: "%USERPROFILE%/Projects/GameGuards/bin/Release/netstandard2.1/GameGuards.dll"
+      to: patchers/Mentalize-GameGuards
+      md5: fa1f099b908e3cf62ea85f20b573f1f0
+    # The artwork: the Chief (him) and the Brute (the beast). Without these files both play as stand-ins.
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/WildbornLooks.dll"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 7355f38095d763138f1769eb6d732f17
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 73afd99beea0bf86b81cb717b91310d0
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: d7e365dd2849e9cb50f4286820fb0e38
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 6c6c6be1840b82aa94b257970dc497e4
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 09bdb3e395a746dc4decc2d84aec53b1
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: a9346a9950f864326b53a6168ac608f6
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 63cc4e9d9061274df658d7c8b3bfce84
+run: {survivor: WildbornBody, seed: 4242, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: "off"}
+console_allow: [wildborn_clear, wildborn_endless, wildborn_god, wildborn_hurt, wildborn_refresh, wildborn_steal]
+phases:
+  setup:
+    - call: {command: director.set, args: {combat: "off"}}
+    - wait: {seconds: 4}
+    - console: wildborn_god
+    - console: wildborn_endless
+    - capture: {name: artwork, hud: true}
+  stolen-shots-take-turns-from-the:   # stolen shots take turns from the saddle
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: stolen-shots-take-turns-from-the
+    - console: wildborn_clear
+    - console: wildborn_steal LemurianBody 0
+    - console: wildborn_steal GolemBody 1
+    - spawn: {master: LemurianMaster, count: 3, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}]
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {move: {x: 0, y: -1}, for_s: 1.5}, {tap: utility}, {wait: {s: 7}}, {move: {x: 0, y: -1}, for_s: 1.5}, {tap: utility}, {wait: {s: 7}}, {move: {x: 0, y: -1}, for_s: 1.5}, {tap: utility}, {wait: {s: 5}}, {tap: special}, {wait: {s: 1.5}}]
+  stolen-shot-at-the-ground:   # a stolen shot aimed at the ground just in front of the beast (check 125, #43)
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: stolen-shot-at-the-ground
+    - console: wildborn_clear
+    - console: wildborn_steal GolemBody 1
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {yaw: 0, pitch: 60}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 6}}, {tap: special}, {wait: {s: 1.5}}]
+  bite-is-skipped-past-5-m:   # Bite is skipped past 5 m
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: bite-is-skipped-past-5-m
+    - console: wildborn_clear
+    - console: wildborn_steal LemurianBody 0
+    - console: wildborn_steal LemurianBody 1
+    - spawn: {master: LemurianMaster, count: 1, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}]
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {move: {x: 0, y: -1}, for_s: 2.5}, {tap: utility}, {wait: {s: 4}}, {tap: special}, {wait: {s: 1.5}}]
+  a-cast-that-outlasts-the-ride:   # a cast that outlasts the ride
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: a-cast-that-outlasts-the-ride
+    - console: wildborn_clear
+    - console: wildborn_steal GolemBody 1
+    - spawn: {master: LemurianMaster, count: 2, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}]
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {move: {x: 0, y: -1}, for_s: 2}, {tap: utility}, {wait: {s: 0.7}}, {tap: special}, {wait: {s: 1.5}}, {wait: {s: 4}}]
+  titan-fist-from-the-saddle:   # Titan Fist from the saddle
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: titan-fist-from-the-saddle
+    - console: wildborn_clear
+    - console: wildborn_steal TitanBody 1
+    - spawn: {master: LemurianMaster, count: 2, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}]
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {move: {x: 0, y: -1}, for_s: 2}, {tap: utility}, {wait: {s: 5}}, {tap: special}, {wait: {s: 1.5}}]
+  the-beast-s-stolen-skills-on:   # the beast's stolen skills on foot
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: the-beast-s-stolen-skills-on
+    - console: wildborn_clear
+    - console: wildborn_steal BellBody 0
+    - spawn: {master: LemurianMaster, count: 3, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}, {wait: {s: 14}}]
+    - console: wildborn_clear
+    - console: wildborn_steal GolemBody 1
+    - spawn: {master: LemurianMaster, count: 3, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}, {wait: {s: 14}}]
+  the-void-trait-holds-an-enemy:   # the Void trait holds an enemy
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: the-void-trait-holds-an-enemy
+    - console: wildborn_clear
+    - console: wildborn_steal VoidBarnacleBody 0
+    - spawn: {master: LemurianMaster, count: 2, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}, {wait: {s: 12}}]
+  steals-it-refuses:   # steals it refuses
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: steals-it-refuses
+    - console: wildborn_clear
+    - console: wildborn_steal BeetleBody 1
+    - console: wildborn_steal JellyfishBody
+    - act: [{wait: {s: 1}}]
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - plugin_loaded: {guid: com.Mentalize.WildbornSpike}
+    - plugin_loaded: {guid: com.Mentalize.WildbornLooks}
+    - log: {source: WildbornLooks, contains: "chief on WildbornBody", min: 1}
+    - log: {source: WildbornLooks, contains: "brute on WildbornSpikeCompanionBody", min: 1}
+    - log: {contains_any: ["WildbornSpike."], level: error, max: 0}

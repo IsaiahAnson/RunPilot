@@ -55,6 +55,8 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
 
+`tools/wildborn_lab.py run <wildborn worktree> scenarios/wildborn-<part>.yaml` plays a Wildborn scenario and grades the mod's own trace with that worktree's watcher. `tools/wildborn_lab.py table` lists every check that any of those runs failed or flagged. The scenarios fail if the artwork mod isn't on the bodies, so a run never counts with stand-in models.
+
 `rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
 
 `rp issues` says where the open issues that show only once in a while stand. Every finished round goes into a ledger in the lab (`issue-watch.jsonl`, which outlives the run folders), whatever the round was run for. Each watched issue gets one line: the rounds it showed in, the last of them, and its clean streak against its done-when. `rp scenario run` prints the same lines after a set with an autopilot round. It posts and closes nothing. The list of watched issues is `WATCHES` in `bridge/runpilot/issuewatch.py`; take an issue's line out when it closes.
