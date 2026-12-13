@@ -355,9 +355,8 @@ def _build_files(paths, build_dir):
 
 
 def build_shas(paths, build_dir=None):
-    """{file name: (its key in a marker, sha256)} for RunPilot's current build."""
-    return {file_name: (key, hashlib.sha256(data).hexdigest())
-            for key, (_, file_name, data) in _build_files(paths, build_dir).items()}
+    """{key: sha256} for RunPilot's current build, as a marker's runpilot has them."""
+    return {key: hashlib.sha256(data).hexdigest() for key, (_, _, data) in _build_files(paths, build_dir).items()}
 
 
 def _home(paths):
@@ -1187,11 +1186,16 @@ def _source_drift(paths, marker):
                 out.append("source profile changed: %s (none) %s %s" % (mod.name, ARROW, mod.version))
     files = []
     for rel, digest in marker.get("files", {}).items():
-        parts = rel.split("/")
-        package = parts[2] if len(parts) >= 4 and parts[0] == "BepInEx" else None
+        package = package_of(rel)
         if package is None or package.casefold() not in changed:
-            files.append((rel, src.joinpath(*parts), digest))
+            files.append((rel, src.joinpath(*rel.split("/")), digest))
     return out, files
+
+
+def package_of(rel):
+    """The package folder that rel, a file as a marker names it, is in, or None for one of BepInEx's own files."""
+    parts = rel.split("/")
+    return parts[2] if len(parts) >= 4 and parts[0] == "BepInEx" else None
 
 
 def refresh_runpilot(paths, name, build_dir=None):

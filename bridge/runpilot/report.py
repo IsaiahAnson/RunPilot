@@ -275,7 +275,7 @@ def _markdown(rs, ctx):
     word, sentence = overall(rs)
     out = ["# RunPilot: %s" % r(rs.get("scenario")), "", r(sentence), "",
            "%s. Evidence level: %s. Ran %s." % (ROUND, evidence_level(rs), day(rs.get("created"))), ""]
-    out += _settings_note(rs, r)
+    out += _settings_note(rs, r) + _prepared_note(rs, cut)
     names = _row_names(rs, variants)
     if names:
         out += ["| Check | Expectation | " + " | ".join(r(v) for v in variants) + " |",
@@ -308,6 +308,13 @@ def _settings_note(rs, clean):
     elif not said and any(v["build"]["sideloads"] for v in variants):
         said.append("No setting of what was side-loaded differs from this build's defaults")
     return [". ".join(said) + ".", ""] if said else []
+
+
+def _prepared_note(rs, clean):
+    """What was done to the lab before the set's first launch. A rebuild can have taken in other versions of the mods,
+    and nothing else in a report shows that."""
+    said = ["- " + clean(line) for line in rs.get("prepared") or []]
+    return ["Before the first launch:", ""] + said + [""] if said else []
 
 
 def _cut(s):

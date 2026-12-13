@@ -57,11 +57,11 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 
 Before its first launch, `rp scenario run` makes the lab ready for the file:
 
-- It builds the profile when there is none, and builds it again when its kind, source, packages or sideloads differ from what the file asks for. An empty `packages` list isn't compared.
+- It builds the profile when there is none, and builds it again when its kind, source, packages or sideloads differ from what the file asks for. An empty `packages` list isn't compared. A rebuild copies the mods as the source profile has them now, so it also takes in what was updated there since, and names it.
 - It puts this checkout's RunPilot build in.
 - It runs the member check when that isn't on record for this game build.
 
-Each thing it does is one line on screen and one entry in the set's `prepared`. It refuses while a run is live, and between two variants only their toggles change. With `--as-is` it changes nothing: when something differs it stops, says what, and names the command for it. Use that for a series of rounds that must all test one build.
+Each thing it does is one line on screen, one entry in the set's `prepared` and one line in `report.md`. It refuses while a run is live, and between two variants only their toggles change. With `--as-is` it changes nothing: when something differs it stops, says what, and names the command for it. Use that for a series of rounds that must all test one build.
 
 Each variant's `build` in `results.json` says which files ran: the hashes of RunPilot's own files and of every sideload, read from the profile's marker once the game was up. The md5 in the drafts comes from there, not from the scenario file. Two variants with different builds are not comparable.
 

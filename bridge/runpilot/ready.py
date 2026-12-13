@@ -11,6 +11,7 @@ from . import lab, launcher, procs, profiles
 
 MEMBERS_S = 1800               # the member check builds the C# tests first
 SHOWN = 8                      # characters of a hash in a line
+LOCAL = "(local build)"        # the version of a mod folder that the mod manager doesn't list
 
 
 def make(paths, sc, say=None, prepare=True):
@@ -19,6 +20,9 @@ def make(paths, sc, say=None, prepare=True):
     from the file, and refreshed when only RunPilot's build is another one. The member check runs when it isn't on
     record for this game build. With prepare=False nothing changes, and a ProfileError names each difference and the
     command that puts it right.
+
+    A rebuild copies the mods as the source profile has them now. What has changed there since gets a line too: the
+    set would otherwise credit the build it tests with what an update of another mod did.
 
     Call it once, before a set's first launch: all variants of a set test one build. The lab lock is held while
     something changes, so a live run refuses it."""
@@ -31,9 +35,9 @@ def make(paths, sc, say=None, prepare=True):
     done = []
     with _lab_held(paths, sc.profile["name"]):
         for _, _, put_right in todo:
-            line = put_right()
-            say(line)
-            done.append(line)
+            for line in put_right():
+                say(line)
+                done.append(line)
     return done
 
 
@@ -76,39 +80,44 @@ def check_members(paths, say):
 
 
 # ---- what there is to do ---------------------------------------------------------------------------------
-# A job is (what is wrong, the command that puts it right, a function that does and returns the line for it).
+# A job is (what is wrong, the command that puts it right, a function that does and returns the lines for it).
 
 def _profile_job(paths, p):
     name = p["name"]
     marker = profiles.marker_of(paths, name)
     loads = [profiles.asked_sideload(paths, item) for item in _sideloads(p)]
 
-    def create(line):
+    def create():
         packages = p["packages"]
         if not packages and marker is not None and p["kind"] == "minimal":
             packages = marker.get("requested") or []          # the file leaves them open, so they stay
-        profiles.create(paths, name, p["kind"], p["source"], packages, sideloads=[load for _, load in loads],
-                        replace=marker is not None)
-        return line
-
-    def refresh(line):
-        profiles.refresh_runpilot(paths, name)
-        return line
+        return profiles.create(paths, name, p["kind"], p["source"], packages, sideloads=[load for _, load in loads],
+                               replace=marker is not None)
 
     if marker is None:
-        return ("there is no profile %s" % name, "rp scenario run without --as-is builds it",
-                lambda: create("there was no profile %s; built it as the scenario asks" % name))
+        def build():
+            create()
+            return ["there was no profile %s; built it as the scenario asks" % name]
+        return "there is no profile %s" % name, "rp scenario run without --as-is builds it", build
+
+    old, new = _in_words(_other_build(marker, profiles.build_shas(paths)))
+    refreshed = ["the profile held %s; refreshed it with %s from this checkout's build" % (old, new)] if old else []
     held, asked = _in_words(_differences(paths, p, loads, marker))
     if held:
+        def rebuild():
+            changed = _source_changes(marker, create())
+            lines = ["the profile held %s; rebuilt it with %s as the scenario asks" % (held, asked)] + refreshed
+            if changed:
+                lines.append("the rebuild also took in what has changed in %s: %s" % (p["source"], ", ".join(changed)))
+            return lines
         return ("the profile holds %s and the scenario asks for %s" % (held, asked),
-                "rp scenario run without --as-is rebuilds it",
-                lambda: create("the profile held %s; rebuilt it with %s as the scenario asks" % (held, asked)))
-    held, asked = _in_words(_other_build(paths, marker))
-    if held:
-        return ("the profile holds %s and this checkout's build has %s" % (held, asked),
-                "run rp profile refresh %s" % name,
-                lambda: refresh("the profile held %s; refreshed it with %s from this checkout's build"
-                                % (held, asked)))
+                "rp scenario run without --as-is rebuilds it", rebuild)
+    if old:
+        def refresh():
+            profiles.refresh_runpilot(paths, name)
+            return refreshed
+        return ("the profile holds %s and this checkout's build has %s" % (old, new),
+                "run rp profile refresh %s" % name, refresh)
     return None
 
 
@@ -121,7 +130,7 @@ def _members_job(paths, say):
         passed = check_members(paths, say)
         if passed is None:
             raise profiles.ProfileError("the member check failed for build %s, so nothing is launched" % build)
-        return "ran the member check: members ok for build %s" % passed
+        return ["ran the member check: members ok for build %s" % passed]
     return "the member check hasn't run for build %s" % build, "run rp doctor --members", check
 
 
@@ -197,13 +206,48 @@ def _other_file(a, b):
     return a is None or os.path.normcase(os.path.realpath(a)) != os.path.normcase(os.path.realpath(b))
 
 
-def _other_build(paths, marker):
-    """The same pairs for RunPilot's own files that aren't the ones of this checkout's build."""
+def _other_build(marker, build):
+    """The same pairs for RunPilot's own files that aren't the ones of build."""
     held, pairs = marker.get("runpilot") or {}, []
-    for file_name, (key, digest) in profiles.build_shas(paths).items():
-        if held.get(key) != digest:
-            pairs.append((_with_hash(file_name, held[key]) if held.get(key) else "no " + file_name, digest[:SHOWN]))
+    for key, _, file_name in profiles.BUILD_FILES:
+        if held.get(key) != build[key]:
+            pairs.append((_with_hash(file_name, held[key]) if held.get(key) else "no " + file_name, build[key][:SHOWN]))
     return pairs
+
+
+def _source_changes(old, new):
+    """What is different in the source profile between the times of two markers, in words: the mods with another
+    version, then those with other files under the same one. Nothing that follows from what was asked for: a mod that
+    came or went counts only when both were asked for the same kind and list, and a side-loaded file never does."""
+    if str(old.get("source")).casefold() != new["source"].casefold():
+        return []
+    had, has, alike = _mods(old), _mods(new), _asked(old) == _asked(new)
+    other = [mod for mod in dict.fromkeys([*had, *has]) if had.get(mod) != has.get(mod)]
+    found = ["%s %s %s %s" % (mod, had.get(mod, "(none)"), profiles.ARROW, has.get(mod, "(none)"))
+             for mod in other if alike or (mod in had and mod in has)]
+    return found + _other_files(old, new, {mod.casefold() for mod in other})
+
+
+def _mods(marker):
+    """{mod: version}, with the folders a mirror found without an entry in mods.yml."""
+    return dict(marker.get("packages") or {}, **{mod: LOCAL for mod in marker.get("unlisted") or []})
+
+
+def _asked(marker):
+    return marker.get("kind"), {mod.casefold() for mod in marker.get("requested") or []}
+
+
+def _other_files(old, new, left_out):
+    """In words, whose files differ between two markers. left_out are the mods that don't count."""
+    loaded = {"bepinex/" + s["dest"].casefold() for marker in (old, new) for s in marker.get("sideloads") or []}
+    had, has, mods, found = old.get("files") or {}, new["files"], _mods(new), {}
+    for rel in dict.fromkeys([*had, *has]):
+        mod = profiles.package_of(rel)
+        if had.get(rel) == has.get(rel) or rel.casefold() in loaded or (mod or "").casefold() in left_out:
+            continue
+        found[mod] = "BepInEx's own files" if mod is None \
+            else "%s (%s)" % (mod, "other files" if mods.get(mod) == LOCAL else "the same version, other files")
+    return [*found.values()]
 
 
 def _in_words(pairs):
