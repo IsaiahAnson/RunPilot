@@ -309,10 +309,11 @@ def _group(role, target, groups, spawned):
     if target in BODIES + POINTS:
         words = {"look": POINTS, "teleport": ("teleporter",), "bodies": BODIES}.get(role, BODIES + POINTS)
         need(target in words, "%s is no target here; it takes %s%s" % (
-            target, ", ".join(words), "" if role == "bodies" else " or <group>.center"))
+            target, ", ".join(words), {"bodies": "", "teleport": " or a spawn group"}.get(role, " or <group>.center")))
         return
     name, center, _ = target.partition(".center")
-    need(not center or role != "bodies", "%s is no target here: a center is a point, so give the group, %s" % (target, name))
+    need(not center or role not in ("bodies", "teleport"), "%s is no target here; give the group, %s" % (target, name))
+    need(role != "look" or center or name not in groups, "a look aims at a point: give %s.center" % name)
     if center or (GROUP.fullmatch(name) and not name.endswith("body")):
         hint = near(name, groups)
         need(name in groups or (role == "look" and not center and not hint),

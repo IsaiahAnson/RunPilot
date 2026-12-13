@@ -202,6 +202,19 @@ class Reviewed(LintTestCase):
         self.refused("stage", "whole number", step="autopilot: {timeout_s: 60, until: {stage: two}}")
         self.refused("loadout", run=RUN[:-1] + ", loadout: {special: 2}}")
 
+    def test_a_teleport_takes_a_group_and_not_its_center(self):
+        self.load(step="teleport: {target: group-a}")
+        self.load(step="teleport: {target: teleporter}")
+        for step in ("teleport: {target: group-a.center}",
+                     "call: {command: player.teleport, args: {target: group-a.center}}"):
+            self.refused("give the group, group-a", step=step)
+        self.refused("it takes teleporter or a spawn group", step="teleport: {target: player}")
+
+    def test_a_look_takes_a_group_s_center_and_not_the_group(self):
+        for step in ("look: {at: group-a}", "act: [{look: {target: group-a}}]",
+                     "call: {command: look.at, args: {target: group-a}}"):
+            self.refused("give group-a.center", step=step)
+
     def test_a_target_word_where_it_does_not_apply(self):
         for wrong in ("look: {at: enemies}", "look: {at: player}", "wait_for: {who: enemy, count: 0}",
                       "sample: {targets: enemy, fields: [hp], every_s: 1, for_s: 1}",
