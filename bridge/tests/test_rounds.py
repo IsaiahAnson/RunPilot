@@ -365,6 +365,31 @@ class RecordTests(RoundsTestCase):
         self.assertEqual([l["text"] for l in first["after"]["logs"]], ["the run broke"])
         self.assertNotIn("after", second)
 
+    def broken_start(self):
+        """Every game's log has a mod whose Start threw while the game loaded, then a run.start event per run."""
+        self.each_run("run.start", lambda n, game, args: game.push_event("run.start", {}))
+        real = self.setup_game
+
+        def setup(game, variant):
+            real(game, variant)
+            game.push_log({"text": "boot line", "startup": True})
+            game.push_log({"text": "NullReferenceException: no such item", "level": "error", "plugin": "com.Some.Mod",
+                           "stack": "Some.Mod.SomePlugin.Start () (at <0a1b>:IL_0000)", "exception": True})
+        self.setup_game = setup
+
+    def test_a_later_run_has_the_start_it_shares(self):
+        """The mod broke once, while the game loaded. Every run in that game stands on it."""
+        self.broken_start()
+        sets = self.play(self.job(), self.job())
+        self.assertEqual(len(self.launches), 1)
+        for rs in sets:
+            row = self.written(rs)["rows"]["mod-on"][0]
+            self.assertEqual((row["kind"], row["status"]), ("startup_threw", "FAIL"))
+            self.assertIn("no such item", row["evidence"][0])
+        self.assertNotIn("boot_logs", sets[0]["variants"][0], "its own lines hold them")
+        self.assertEqual([r["text"] for r in sets[1]["variants"][0]["boot_logs"]], ["NullReferenceException: no such item"])
+        self.assertEqual(sets[1]["variants"][0]["logs"], [])
+
     def test_a_wait_does_not_see_the_run_before(self):
         def act(n, game, args):
             if n == 1:
@@ -495,6 +520,14 @@ class CliTests(RoundsTestCase):
     def test_fresh(self):
         self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on", "--times", "2", "--fresh")
         self.assertEqual(len(self.launches), 2)
+
+    def test_a_broken_start_is_the_first_thing_said(self):
+        RecordTests.broken_start(self)
+        code, text = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on")
+        self.assertEqual(code, 1, text)
+        said = text[text.index("result set"):].splitlines()
+        self.assertRegex(said[1], r"mod-on: FAIL .*: com\.Some\.Mod .*NullReferenceException: no such item")
+        self.assertEqual(text.count("no such item"), 1, "once is enough")
 
     def test_a_partial_run_says_so_and_exits_0(self):
         self.each_run("act", lambda n, game, args: game.push_log({"text": "the axe is here"}))

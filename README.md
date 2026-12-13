@@ -69,6 +69,16 @@ A launch takes the better part of a minute and the next run in the same game a f
 
 `--phase <name>` plays that phase and the ones it stands on: a phase called `setup` always, and those its `needs` names, as in `throw: {needs: [grab], steps: [...]}`. A set with phases left out says so and is never a pass for the scenario.
 
+### What every scenario checks by itself
+
+Three checks need no line in the file. They add a row only when they have something to say.
+
+- `saves_unchanged`: no save, setting or cloud file changed.
+- `startup_threw`: no mod had an error in its own `Awake`, `Start` or `OnEnable` before the first run. The row names the mod and quotes the error.
+- `mod_applied`: no log line of a mod the scenario side-loads says `not applied` or `was skipped`. The row quotes the line. `- mod_applied: {except: ["<text>"]}` under `checks` lets a line through that is fine.
+
+A failed `startup_threw` or `mod_applied` comes first in the report, in the drafts and in what `rp scenario run` prints: nothing after a broken start means much. A scenario that shows a broken version says which plugin breaks, by GUID or name: `expect_startup_errors: <plugin>`, or a list. Its row then passes and still shows the error.
+
 ## MCP server
 
 `bridge/rp_mcp.py` serves 15 tools over stdio: `status`, `profile_create`, `profile_toggle`, `launch`, `quit`, `run_start`, `setup`, `act`, `autopilot`, `observe`, `events`, `logs`, `check`, `scenario_run` and `report`. Results are short, start with the run's state and end with the tools that make sense next.

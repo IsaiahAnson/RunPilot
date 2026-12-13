@@ -56,6 +56,21 @@ class DraftTests(unittest.TestCase):
                      "- **Not proven**"):
             self.assertIn(want, text)
 
+    def test_what_broke_the_start_comes_first(self):
+        for kind, want in (("startup_threw", "a mod had an error while the game started"),
+                           ("mod_applied", "a side-loaded mod said that it wasn't applied in full")):
+            with self.subTest(kind):
+                rs = test_report.make_rs(self.P, self.home)
+                row = {"name": "x", "kind": kind, "expect": "", "data": {}}
+                rs["rows"]["mod-off"].append(dict(row, status="PASS", evidence=[]))
+                rs["rows"]["mod-on"].insert(0, dict(row, status="FAIL", evidence=["com.Some.Mod threw"]))
+                text = drafts.testing_round(rs)
+                table = [line for line in text.splitlines() if line.startswith("|")]
+                self.assertEqual(table[2], "| %s | PASS | FAIL |" % kind)
+                self.assertIn("- **Seen** (bot round): %s (mod-on)" % want, text)
+                self.assertIn("Result: %s (mod-on)" % want, drafts.issue_comment(rs, 3))
+                self.assertNotIn("com.Some", text + drafts.issue_comment(rs, 3))
+
     def test_round_names_no_check_text_guid_or_profile(self):
         d = drafts.testing_round(self.RS)
         for bad in ("com.Some", "group-a", "rooted", "Unity Log", "demo", "pluginsHash", "abc123", ".dll"):

@@ -526,6 +526,8 @@ def _say_set(job, out):
     """One set's outcome; returns the exit code it asks for."""
     rs = job.rs
     out.say("result set %s" % rs["set_id"])
+    for name, r in checks.causes(rs):            # what broke at the start: everything below follows from it
+        out.say("%s: FAIL %s: %s" % (name, r["name"], "; ".join(r["evidence"][:2])))
     for v in rs["variants"]:
         phases = ", ".join("%s %s" % (name, p["status"]) for name, p in v["phases"].items())
         nth = (v.get("game") or {}).get("nth") or 1
@@ -552,7 +554,7 @@ def _say_set(job, out):
         rows = rs["rows"][name]
         out.say("%s: %s (%d of %d rows pass)" % (name, verdict, sum(r["status"] == "PASS" for r in rows), len(rows)))
         for r in rows:
-            if r["status"] in ("FAIL", "INCONCLUSIVE"):
+            if r["status"] in ("FAIL", "INCONCLUSIVE") and not checks.is_cause(r):
                 out.say("  %s %s: %s" % (r["status"], r["name"], "; ".join(r["evidence"][:2])))
     if rs["comparable"] is not None:
         out.say("comparable: %s" % ("yes" if rs["comparable"] else "no (%s)" % "; ".join(rs["diffs"][:3])))

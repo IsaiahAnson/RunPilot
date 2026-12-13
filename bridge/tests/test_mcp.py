@@ -19,7 +19,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from runpilot import client, launcher, mcp_server, steps
+from runpilot import client, jsonio, launcher, mcp_server, steps
 from tests import fake_game, fixtures
 
 logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request" line per call
@@ -534,6 +534,20 @@ class CliBackedTests(McpTestCase):
         is_error, text, _ = self.call("check", {"file": str(f)})
         self.assertTrue(is_error)
         self.assertRegex(text, r"^scenario: ")
+
+    def test_check_leads_with_what_broke_the_start(self):
+        row = {"expect": "", "data": {}, "status": "FAIL"}
+        rs = {"set_id": "20261209-101500-demo", "scenario": "demo", "verdicts": {"off": "FAIL", "on": "FAIL"}, "variants": [],
+              "rows": {"off": [dict(row, name="log: the axe", kind="log", evidence=["0 matching lines"])],
+                       "on": [dict(row, name="log: the axe", kind="log", evidence=["0 matching lines"]),
+                              dict(row, name="the mods started without errors", kind="startup_threw",
+                                   evidence=["Some Mod 1.0 threw in SomePlugin.Start"])]}}
+        folder = self.P.lab_root / "results" / rs["set_id"]
+        folder.mkdir(parents=True)
+        jsonio.write_atomic(folder / "results.json", rs)
+        is_error, text, _ = self.call("check", {"set_id": rs["set_id"]})
+        self.assertFalse(is_error, text)
+        self.assertLess(text.index("Some Mod 1.0 threw"), text.index("the axe"))
 
     def test_check_needs_a_file_or_a_set(self):
         is_error, text, _ = self.call("check")

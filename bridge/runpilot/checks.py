@@ -4,8 +4,10 @@ A row is PASS, FAIL, SKIP, LOOK or INCONCLUSIVE. Missing data is FAIL with `no d
 pass. evaluate() grades one check against one variant; compare() says whether two variants' manifests differ
 only by the toggle; grade() fills a result set's rows, verdicts, comparable and diffs."""
 
+import math
 import re
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from . import launcher
 from .steps import matches
@@ -22,6 +24,19 @@ SERIES_EXPECT = ("never", "present_on_all", "dropped_on_all", "unchanged", "decr
 OPS = {"eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b,
        "gt": lambda a, b: a > b, "ge": lambda a, b: a >= b, "contains": lambda a, b: b in a,
        "in": lambda a, b: a in b}
+CAUSES = ("startup_threw", "mod_applied")     # how the game and the mod under test started: nothing after it means much
+STARTS = "Awake|Start|OnEnable"
+# Such a method in a stack: Type.Start (), Type:Start(), the body of one that is a coroutine, or the detour a hook on it
+# leaves, which names the method between angle brackets.
+START_FRAME = re.compile(
+    r"^\s*(?:at )?(?:\(wrapper [^)]*\) )?(?:[^\s(<]*<([^\s<>]+)::(%s)>|([^\s(<]+)[.:](%s) ?\(|"
+    r"([^\s(<]+)[+/]<(%s)>d__\d+[.:]MoveNext ?\()" % (STARTS, STARTS, STARTS))
+# How the names of types that aren't a mod's begin: the game's and those of what ships with it, and the loader's, which is
+# under everything a plugin does in Awake. The game has types without a namespace too. Those count as a mod's: a plugin
+# owns the record, and a scenario can say that it expects the error.
+NOT_A_MODS = frozenset(("RoR2", "EntityStates", "HG", "ThreeEyedGames", "VultureHunter", "KinematicCharacterController", "AK",
+                        "Tayx", "UnityEngine", "Unity", "TMPro", "Rewired", "BepInEx"))
+NOT_APPLIED = ("not applied", "was skipped")
 
 
 @dataclass
@@ -395,9 +410,120 @@ def _plugin_loaded(args, vr):
     return Row(name, "FAIL", expect, ["not among the run's %d plugins" % len(manifest["plugins"])])
 
 
+# ---- how the game started ---------------------------------------------------------------------------------
+
+def boot_logs(vr):
+    """The live records from before the game's first run began. A later run in the same game holds a copy of them."""
+    if vr.get("boot_logs") is not None:
+        return vr["boot_logs"]
+    began = min((e["t"] for e in vr.get("events") or [] if e.get("kind") == "run.start"
+                 and isinstance(e.get("t"), (int, float))), default=math.inf)
+    return [r for r in vr.get("logs") or [] if not isinstance(r.get("t"), (int, float)) or r["t"] < began]
+
+
+def _plugins(vr):
+    """The game's own list of the plugins it loaded: {guid, name, version, file} each."""
+    hello = vr.get("hello")
+    return [p for p in (hello.get("plugins") or [] if isinstance(hello, dict) else []) if isinstance(p, dict)]
+
+
+def _first(lines):
+    return lines[:EVIDENCE_MAX] + (["and %d more" % (len(lines) - EVIDENCE_MAX)] if len(lines) > EVIDENCE_MAX else [])
+
+
+def _own_start(stack):
+    """The first frame that is a mod's own Awake, Start or OnEnable, as Type.Method, or None."""
+    for line in str(stack or "").splitlines():
+        found = START_FRAME.match(line)
+        if found:
+            owner, method = (g for g in found.groups() if g)
+            if owner.split(".")[0] not in NOT_A_MODS:
+                return "%s.%s" % (owner, method)
+    return None
+
+
+def _startup_threw(args, vr):
+    """args: expected, the plugins (GUID or name) whose error the scenario counts on."""
+    name = "the mods started without errors"
+    expect = "no error from a mod's own Awake, Start or OnEnable before the first run"
+    named = {str(p.get("guid")).casefold(): p for p in _plugins(vr)}
+    known = {str(x).casefold() for x in args.get("expected") or []}
+    pool, found = list(vr.get("startup_logs") or []) + list(boot_logs(vr)), {}
+    for rec in pool:
+        guid = rec.get("plugin")
+        if not guid or str(rec.get("level")).casefold() not in ERROR_LEVELS:
+            continue
+        where = _own_start(rec.get("stack"))
+        if where is not None:
+            same = found.setdefault((guid, rec.get("sig") or rec.get("text")), {"rec": rec, "where": where, "count": 0})
+            same["count"] += rec.get("repeat") or 1
+    bad, good, count = [], [], 0
+    for (guid, _), hit in found.items():
+        p = named.get(str(guid).casefold()) or {}
+        mod = "%s %s" % (p["name"], p.get("version")) if p.get("name") else guid
+        line = "%s %s in %s: %s" % (mod, "threw" if hit["rec"].get("exception") else "had an error", hit["where"],
+                                    _log_line(dict(hit["rec"], repeat=hit["count"])))
+        if {str(guid).casefold(), str(p.get("name")).casefold()} & known:
+            good.append("expected: %s" % line)
+        else:
+            bad.append(line)
+            count += hit["count"]
+    if bad:
+        return Row(name, "FAIL", expect, _first(bad), {"count": count})
+    if not vr.get("startup_logs"):
+        return _no_data(name, expect, "no startup log records were read")
+    if good:
+        return Row(name, "PASS", expect, _first(good), {"expected": len(good)})
+    return Row(name, "PASS", expect, ["no such error in the %d records of the start" % len(pool)])
+
+
+def _letters(text):
+    return re.sub(r"[^a-z0-9]", "", str(text or "").casefold())
+
+
+def _side_loaded(loads, vr):
+    """Whether a record is a side-loaded mod's own. A plugin is known by its file: the game's list has its GUID and its
+    log's name. A patcher isn't in that list, so its log's name is compared with its file's and its package's."""
+    loaded = {str(p.get("file")).replace("\\", "/").casefold(): p for p in _plugins(vr)}
+    guids, names = set(), set()
+    for load in loads:
+        dll, to = Path(load["from"]), load["to"].replace("\\", "/").strip("/")
+        if dll.suffix.casefold() != ".dll":                  # a mod's pictures and data go in as side-loads too
+            continue
+        package = to.rsplit("/", 1)[-1]
+        p = loaded.get(("%s/%s" % (to, dll.name)).casefold()) or {}
+        names |= {_letters(dll.stem), _letters(package.partition("-")[2] or package), _letters(p.get("name"))}
+        guids.add(str(p.get("guid") or "").casefold())
+    guids.discard("")
+    names.discard("")
+    return lambda rec: str(rec.get("plugin") or "").casefold() in guids or _letters(rec.get("source")) in names
+
+
+def _mod_applied(args, vr):
+    """args: sideload, the scenario's side-loads, and except, texts of lines that say so and are fine."""
+    name, expect = "the side-loaded mods applied", "no line of theirs says %s" % " or ".join(map(repr, NOT_APPLIED))
+    loads, skip = args.get("sideload") or [], args.get("except") or []
+    if not loads:
+        return _no_data(name, expect, "the scenario side-loads nothing")
+    theirs = _side_loaded(loads, vr)
+    pool = list(vr.get("startup_logs") or []) + list(vr.get("boot_logs") or []) + list(vr.get("logs") or [])
+    hits = []
+    for rec in filter(theirs, pool):
+        said = next((line for line in _entry(rec).splitlines() if any(w in line.casefold() for w in NOT_APPLIED)), None)
+        if said is not None and not any(s in _entry(rec) for s in skip):
+            hits.append(dict(rec, text=said.strip()))
+    if hits:
+        return Row(name, "FAIL", expect, _first([_log_line(r) for r in hits]),
+                   {"count": sum(r.get("repeat") or 1 for r in hits)})
+    if not vr.get("startup_logs"):
+        return _no_data(name, expect, "no startup log records were read")
+    return Row(name, "PASS", expect, ["no such line among their %d" % sum(map(theirs, pool))])
+
+
 EVALUATORS = {"log": _log, "event": _event, "series": _series, "state": _state, "screen": _screen,
               "saves_unchanged": _saves_unchanged, "single_player": _single_player, "pc_untouched": _pc_untouched,
-              "no_new_errors": _no_new_errors, "plugin_loaded": _plugin_loaded}
+              "no_new_errors": _no_new_errors, "plugin_loaded": _plugin_loaded, "startup_threw": _startup_threw,
+              "mod_applied": _mod_applied}
 
 
 def evaluate(check, vr):
@@ -440,6 +566,20 @@ AT_STOP = ("saves_unchanged", "single_player", "pc_untouched")       # only the 
 PARTIAL = "every phase was played"                                   # the row of a run that played only some
 
 
+def _nothing_read(row):
+    return str((row.get("evidence") or [""])[0]).startswith("no data")
+
+
+def is_cause(row):
+    """Whether a row says what broke before anything the run tests. It leads every report."""
+    return row.get("kind") in CAUSES and row.get("status") == "FAIL" and not _nothing_read(row)
+
+
+def causes(rs):
+    """[(variant, row)] for every such row of a set."""
+    return [(name, row) for name, rows in (rs.get("rows") or {}).items() for row in rows if is_cause(row)]
+
+
 def _graded(check, vr, cut=None):
     """The check's row, as a set holds it. While the game still runs (pending), what its stop answers is INCONCLUSIVE.
     cut says why part of the run wasn't played. What a check misses may lie in that part then, so no data is SKIP and
@@ -448,15 +588,32 @@ def _graded(check, vr, cut=None):
     if check["kind"] in AT_STOP:
         if vr.get("pending"):
             row.status, row.evidence = "INCONCLUSIVE", ["the game is still running; its stop answers this"]
-    elif cut and row.status == "FAIL":
-        none = bool(row.evidence) and str(row.evidence[0]).startswith("no data")
+    elif cut and row.status == "FAIL" and check["kind"] not in CAUSES:       # the start was over before that part
+        none = _nothing_read(asdict(row))
         if none or row.data.get("short"):
             row.status, row.evidence = "SKIP" if none else "INCONCLUSIVE", [cut] + row.evidence
     return dict(asdict(row), kind=check["kind"])
 
 
+def _told(sc, check):
+    """The check with what it has to know about the scenario."""
+    more = {"startup_threw": {"expected": sc.expect_startup_errors},
+            "mod_applied": {"sideload": sc.profile.get("sideload") or []}}.get(check["kind"], {})
+    return dict(check, args=dict(more, **check["args"]))
+
+
+def _start_row(sc, kind, vr):
+    """One of CAUSES for a variant, whether or not the scenario asks for it. None when it can't apply: the scenario
+    side-loads nothing, or no game came up to read."""
+    if kind == "mod_applied" and not sc.profile.get("sideload"):
+        return None
+    if not isinstance(vr.get("manifest"), dict) and not (vr.get("startup_logs") or vr.get("logs")):
+        return None
+    return _graded(_told(sc, {"kind": kind, "args": {}}), vr)
+
+
 def _rows(sc, vr, partial):
-    """Every row of a variant that was launched or should have been."""
+    """Every row of a variant that was launched or should have been. One that says what broke at the start is first."""
     out, cut = [], None
     if vr.get("error"):
         out.append(Row("the variant ran", "FAIL", "the run plays every phase", [str(vr["error"])]))
@@ -469,15 +626,20 @@ def _rows(sc, vr, partial):
                 "the setup reaches the condition under test",
                 ["attempt %s" % vr.get("attempt")], {"evidence": p.get("evidence")})
             for pname, p in (vr.get("phases") or {}).items() if p.get("status") == "inconclusive"]
-    if vr.get("error") and not isinstance(vr.get("manifest"), dict):
-        return [asdict(r) for r in out]          # no run began, so there is nothing to check
-    wanted = list(sc.checks.get("all", [])) + list(sc.checks.get(vr["variant"], []))
+    began = not vr.get("error") or isinstance(vr.get("manifest"), dict)
+    wanted = [_told(sc, c) for c in list(sc.checks.get("all", [])) + list(sc.checks.get(vr["variant"], []))]
+    if not began:
+        wanted = []                              # no run began, so there is nothing to check but the start itself
+    asked = {c["kind"] for c in wanted}
     rows = [asdict(r) for r in out] + [_graded(c, vr, cut) for c in wanted]
-    if not any(c["kind"] == "saves_unchanged" for c in wanted):
+    for row in (_start_row(sc, kind, vr) for kind in CAUSES if kind not in asked):
+        if row and (row["status"] != "PASS" or row["data"].get("expected")):      # a clean one is no news
+            rows.append(row)
+    if began and "saves_unchanged" not in asked:
         row = _graded(SAVES_CHECK, vr)           # a dirty save check fails the variant whatever the scenario asks
         if row["status"] != "PASS":
             rows.append(row)
-    return rows
+    return sorted(rows, key=lambda r: not is_cause(r))
 
 
 def _verdict(rows):
@@ -502,6 +664,11 @@ def grade(sc, rs):
                                      "", ["variant %s didn't run%s" % (name, why)])) for c in wanted]
         else:
             rows[name] = _rows(sc, vr, partial)
+    for kind in CAUSES:                          # next to a variant that started badly, the others say that they didn't
+        if any(r.get("kind") == kind for mine in rows.values() for r in mine):
+            for name in set(rows) & set(ran):
+                if not any(r.get("kind") == kind for r in rows[name]):
+                    rows[name] += [r for r in [_start_row(sc, kind, ran[name])] if r]
     rs["rows"] = rows
     rs["verdicts"] = {name: _verdict(r) for name, r in rows.items()}
 

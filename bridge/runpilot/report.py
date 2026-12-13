@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from runpilot import baseline, config, jsonio, launcher, redact
+from runpilot import baseline, checks, config, jsonio, launcher, redact
 
 SET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 
@@ -188,7 +188,7 @@ def key_events(v):
 def log_groups(v):
     """Warnings and errors grouped by signature: (count, record), most frequent first."""
     groups = {}
-    for r in (v.get("startup_logs") or []) + (v.get("logs") or []):
+    for r in (v.get("startup_logs") or []) + (v.get("boot_logs") or []) + (v.get("logs") or []):
         if str(r.get("level", "")).lower() not in ("error", "warning", "fatal", "exception"):
             continue
         key = r.get("sig") or r.get("text")
@@ -280,12 +280,14 @@ def _cut(s):
 
 
 def _row_names(rs, variants):
+    """Every check once, in the variants' order. One that says what broke at the start is first, in whichever variant."""
     names = []
     for variant in variants:
         for row in (rs.get("rows") or {}).get(variant) or []:
             if row["name"] not in names:
                 names.append(row["name"])
-    return names
+    broke = {row["name"] for variant, row in checks.causes(rs) if variant in variants}
+    return sorted(names, key=lambda name: name not in broke)
 
 
 def _row(rs, variant, name):

@@ -165,6 +165,8 @@ class ScenarioTestCase(unittest.TestCase):
             "console.run": lambda a: {"lines": []}, "game.status": lambda a: {},
             "state.wait": lambda a: {"who": a.get("who", "player"), "met": True, "waitedS": 0}})
         self.setup_game(game, variant)
+        if not game._logs:                   # a game that loaded has always logged something
+            game.push_log({"text": "Loading [Some Mod 1.0.0]", "source": "BepInEx", "startup": True})
         api = client.Client(game.port, TOKEN)
         run_id = "20261209-10150%d-%s" % (len(self.handles), profile)
         run_dir = self.P.lab_root / "runs" / run_id
@@ -296,6 +298,16 @@ class LoadTests(ScenarioTestCase):
                          list(steps.UNTIL_CONDITIONS))
         self.assertEqual(names(r"Others = \{(.*?)\};"), list(steps.UNTIL_OTHERS))
         self.assertEqual(re.search(r"DefaultTimeoutS = (\d+);", source).group(1), str(steps.UNTIL_TIMEOUT_S))
+
+    def test_a_scenario_can_expect_a_broken_start(self):
+        play = "steps:\n  - tap: jump\n"
+        self.assertEqual(self.load(BASE + play).expect_startup_errors, [])
+        for text, want in (("com.Some.Mod", ["com.Some.Mod"]), ("[com.Some.Mod, Other]", ["com.Some.Mod", "Other"])):
+            self.assertEqual(self.load(BASE + "expect_startup_errors: %s\n" % text + play).expect_startup_errors, want)
+        for bad in ("true", "3", "''", "[3]", "{mod: x}"):
+            with self.subTest(bad=bad), self.assertRaises(scenario.ScenarioError) as cm:
+                self.load(BASE + "expect_startup_errors: %s\n" % bad + play)
+            self.assertIn("expect_startup_errors", str(cm.exception))
 
     def test_phases_keep_file_order_and_exclude_top_level_steps(self):
         sc = self.load(BASE + "phases:\n  zeta:\n    - tap: jump\n  alpha:\n    - tap: primary\n")

@@ -11,7 +11,7 @@ import yaml
 from . import lab, launcher, profiles, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
-               "no_new_errors", "plugin_loaded")
+               "no_new_errors", "plugin_loaded", "startup_threw", "mod_applied")
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
@@ -20,7 +20,7 @@ BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-scr
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
 KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "fresh", "phases",
-        "steps", "checks"}
+        "steps", "checks", "expect_startup_errors"}
 
 
 class ScenarioError(Exception):
@@ -49,12 +49,13 @@ class Scenario:
     """A loaded, checked scenario. phases keeps file order; a file with top-level steps has one phase, main."""
 
     def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, fresh, phases, needs,
-                 checks, path):
+                 checks, path, expect_startup_errors=()):
         self.name, self.issue, self.regression, self.profile = name, issue, regression, profile
         self.variants, self.run, self.watch, self.console_allow = variants, run, watch, console_allow
         self.fresh = fresh                     # every run needs its own launch
         self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
+        self.expect_startup_errors = list(expect_startup_errors)      # plugins that break at the start, as the test wants
 
     @property
     def check_count(self):
@@ -108,6 +109,10 @@ class Scenario:
         # that allows any gets its own launches unless it says it leaves the game as it found it.
         fresh = raw.get("fresh", bool(console_allow))
         _need(isinstance(fresh, bool), "fresh is true or false")
+        broken = raw.get("expect_startup_errors", [])
+        broken = [broken] if isinstance(broken, str) else broken
+        _need(isinstance(broken, list) and all(isinstance(p, str) and p for p in broken),
+              "expect_startup_errors names a plugin, or a list of them, by GUID or name")
 
         _need(("phases" in raw) != ("steps" in raw), "a scenario has either phases or top-level steps")
         raw_phases = raw["phases"] if "phases" in raw else {"main": raw["steps"]}
@@ -126,7 +131,8 @@ class Scenario:
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
-                        list(console_allow), fresh, phases, needs, _checks(raw.get("checks") or {}, variants), str(path))
+                        list(console_allow), fresh, phases, needs, _checks(raw.get("checks") or {}, variants), str(path),
+                        broken)
 
 
 def _profile(profile):

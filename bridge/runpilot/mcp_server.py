@@ -24,7 +24,8 @@ import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import baseline, cli, client, config, lab, launcher, procs, profiles, redact, report, rounds, scenario, steps
+from . import (baseline, checks, cli, client, config, lab, launcher, procs, profiles, redact, report, rounds, scenario,
+               steps)
 
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
@@ -476,10 +477,10 @@ class Server:
         rs = report.load(self.paths, set_id)
         word, sentence = report.overall(rs)
         lines = ["%s: %s" % (word, sentence)]
-        for name, rows in (rs.get("rows") or {}).items():
-            for r in rows:
-                if r.get("status") in ("FAIL", "INCONCLUSIVE"):
-                    lines.append("%s %s %s: %s" % (name, r["status"], r.get("name"), "; ".join((r.get("evidence") or [])[:1])))
+        bad = [(name, r) for name, rows in (rs.get("rows") or {}).items() for r in rows
+               if r.get("status") in ("FAIL", "INCONCLUSIVE")]
+        for name, r in sorted(bad, key=lambda x: not checks.is_cause(x[1])):
+            lines.append("%s %s %s: %s" % (name, r["status"], r.get("name"), "; ".join((r.get("evidence") or [])[:1])))
         return self.reply(lines)
 
     def scenario_run(self, file, variants=None, phases=None, times=1, fresh=False, wait_s=60):

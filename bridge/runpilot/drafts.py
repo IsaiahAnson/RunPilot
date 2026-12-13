@@ -7,9 +7,12 @@ plugin GUID, package name or profile name, and never name the mod's item: they r
 survivor and the skill.
 """
 
-from runpilot import redact, report
+from runpilot import checks, redact, report
 
 ROUND = report.ROUND
+# What broke at the start, in a draft's own words: the check's text names the plugin.
+BROKE = {"startup_threw": "a mod had an error while the game started",
+         "mod_applied": "a side-loaded mod said that it wasn't applied in full"}
 
 
 def _clean(s, ctx):
@@ -60,6 +63,14 @@ def _version(rs):
     return "build %s" % md5[:8] if md5 else "this build"
 
 
+def _broke(rs):
+    """What broke at the start and in which variants, ready to stand before the rest, or ""."""
+    found = {}
+    for variant, row in checks.causes(rs):
+        found.setdefault(row["kind"], []).append(variant)
+    return "".join("%s (%s); " % (BROKE[kind], ", ".join(variants)) for kind, variants in found.items())
+
+
 def _kind_table(rs):
     variants = [v["variant"] for v in rs.get("variants") or []]
     kinds = []
@@ -75,6 +86,8 @@ def _kind_table(rs):
             if label not in kinds:
                 kinds.append(label)
             per[(variant, label)] = row.get("status")
+    broke = {row["kind"] for _, row in checks.causes(rs)}
+    kinds.sort(key=lambda label: label not in broke)
     lines = ["| Check | " + " | ".join(variants) + " |", "|---|" + "---|" * len(variants)]
     for label in kinds:
         lines.append("| %s | %s |" % (label, " | ".join(per.get((v, label)) or "not run" for v in variants)))
@@ -123,7 +136,7 @@ def testing_round(rs, ctx=None):
         "",
     ] + _kind_table(rs) + [
         "",
-        "- **Seen** (bot round): %s." % _seen(rs),
+        "- **Seen** (bot round): %s%s." % (_broke(rs), _seen(rs)),
         "- **Narrowed** (bot round): %s." % _narrowed(rs),
         "- **Isolated** (bot round): %s." % (
             "it ran on a minimal lab profile, so nothing outside the mod, its dependencies and the patch took part"
@@ -155,7 +168,7 @@ def issue_comment(rs, issue, ctx=None):
         "%s on #%s, evidence level %s." % (ROUND, str(issue).lstrip("#"), report.evidence_level(rs)),
         "",
         "Setup: %s, seed %s. Result: %s (%s). %s." % (
-            _subject(rs), _manifest(rs).get("seed"), result, _seen(rs), _narrowed(rs).capitalize()),
+            _subject(rs), _manifest(rs).get("seed"), _broke(rs) + result, _seen(rs), _narrowed(rs).capitalize()),
         "",
         "A bot drove this on a lab profile, so it doesn't replace a person seeing it in a normal game.%s" % (
             " " + report.shared(rs) if report.shared(rs) else ""),

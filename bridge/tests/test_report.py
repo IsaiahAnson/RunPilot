@@ -183,6 +183,22 @@ class ReportTests(unittest.TestCase):
     def test_a_game_still_closing_is_not_an_unchecked_one(self):
         self.assertIn("not known yet", report.safety({"stop": {"closing": True, "diff": None}}))
 
+    def test_what_broke_the_start_leads_the_checks(self):
+        """One variant's mod threw while the game started. Nothing below that row means much, so it isn't below them."""
+        rs = make_rs(self.P, self.home)
+        bad = {"name": "the mods started without errors", "kind": "startup_threw", "status": "FAIL", "expect": "no error",
+               "evidence": ["Some Mod threw in SomePlugin.Start"], "data": {}}
+        rs["rows"]["mod-off"].append(dict(bad, status="PASS", evidence=["nothing"]))
+        rs["rows"]["mod-on"].insert(0, bad)
+        md, page = report.write(self.P, rs, redact.Context.load(self.P, self.env))
+        table = [line for line in md.read_text(encoding="utf-8").splitlines() if line.startswith("|")]
+        self.assertIn("Some Mod threw in SomePlugin.Start", table[2])
+        body = page.read_text(encoding="utf-8").partition("<tbody>")[2]
+        self.assertLess(body.index("the mods started without errors"), body.index("log: no errors from"))
+        rs["rows"]["mod-on"][0]["status"] = "PASS"
+        self.assertEqual(report._row_names(rs, list(RUNS))[0], "log: no errors from com.Some.AncientScepter",
+                         "one that passes stays where it is")
+
     def test_a_run_that_shared_its_game_says_so(self):
         """It can pass or fail because of the run before it, so it isn't the last word."""
         rs, md, page = self.build()

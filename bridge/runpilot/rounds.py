@@ -228,8 +228,11 @@ class _Player:
             game.died = True
             v["error"] = "%s during the run" % e
         v["logs"] = [r for r in runner.logs if not r.get("startup")]
-        v["startup_logs"] = [r for r in runner.logs if r.get("startup")] if nth == 1 \
-            else game.played[0].v["startup_logs"]
+        if nth == 1:
+            v["startup_logs"] = [r for r in runner.logs if r.get("startup")]
+        else:                              # the game started once, and every run in it stands on that
+            first = game.played[0].v
+            v["startup_logs"], v["boot_logs"] = first["startup_logs"], checks.boot_logs(first)
         v["samples"], v["frames"], v["markers"] = runner.samples, runner.frames, runner.markers
         v["results"], v["steps"], v["events"] = runner.results, runner.steps, list(runner.events)
 
