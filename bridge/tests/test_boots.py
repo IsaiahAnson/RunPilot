@@ -286,6 +286,13 @@ class SaidTests(Case):
         self.history(**later)
         self.assertEqual(len(self.said(self.run_folder(run=self.PC))), 1)
 
+    def test_a_stage_that_counts_from_another_one_isnt_called_slower(self):
+        """Without the loaded mark the last steps count from hello, so all of the loading is in their number."""
+        self.history(n=4)
+        events = [e for e in EVENTS if e["data"].get("name") != "loaded"]
+        self.assertEqual(self.said(self.run_folder(events=events, run=self.PC)),
+                         ["ready in 41 s: 2 to the process, 14 to patch, 25 to the title"])
+
     def test_two_launches_on_file_are_no_usual(self):
         self.history(n=2, loaded=17.0)
         self.assertEqual(len(self.said(self.run_folder(run=self.PC))), 1)
