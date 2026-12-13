@@ -175,9 +175,12 @@ def parse(args, phases, folder):
     for key, partners in (("min_changed", ("differs_from",)), ("max_changed", ("matches",)),
                           ("region", ("differs_from", "matches"))):
         _need(key not in args or set(partners) & set(others), "%s goes with %s" % (key, " or ".join(partners)))
+    captured = [step["arg"]["name"] for steps in phases.values() for step in steps if step["kind"] == "capture"]
+    for key in ("frame", "differs_from"):
+        _need(captured.count(args.get(key)) < 2, "%s: more than one step captures a frame named %s, and a row shows "
+              "only one of them; give each capture its own name" % (key, args.get(key)))
     if not others:
         return args
-    captured = [step["arg"]["name"] for steps in phases.values() for step in steps if step["kind"] == "capture"]
     for key in ("frame", "differs_from"):
         _need(key not in args or (isinstance(args[key], str) and args[key] in captured),
               "%s: no step captures a frame named %s" % (key, args.get(key)))

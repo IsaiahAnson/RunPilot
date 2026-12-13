@@ -356,9 +356,9 @@ class ScreenArgsTests(ScenarioTestCase):
     def args(self, text):
         return self.load(SHOTS % text).checks["all"][0]["args"]
 
-    def refused(self, text):
+    def refused(self, text, shots=SHOTS):
         with self.assertRaises(scenario.ScenarioError, msg=text) as cm:
-            self.load(SHOTS % text)
+            self.load(shots % text)
         self.assertIn("checks.all 1: ", str(cm.exception))
         return str(cm.exception)
 
@@ -388,6 +388,27 @@ class ScreenArgsTests(ScenarioTestCase):
                 ("{frame: after, region: [0, 0, 1, 1]}", "region goes with"),
                 ("{frame: after, matches: 3, max_changed: 0.1}", "matches is")):
             self.assertIn(why, self.refused(text), text)
+
+    def test_a_frame_has_one_capture(self):
+        """A row shows one frame, so with two captures of a name the other one would go unseen."""
+        shots = BASE + """
+phases:
+  one:
+    - capture: {name: before}
+    - capture: {name: after}
+  two:
+    - capture: {name: after}
+    - capture: {name: alone}
+checks:
+  all:
+    - screen: %s
+"""
+        for text in ("{frame: after}", "{frame: after, differs_from: before, min_changed: 0.1}",
+                     "{frame: alone, differs_from: after, min_changed: 0.1}",
+                     "{frame: after, matches: view.jpg, max_changed: 0.1}"):
+            self.assertIn("more than one step captures a frame named after", self.refused(text, shots), text)
+        for text in ("{frame: alone}", "{frame: alone, differs_from: before, min_changed: 0.1}"):
+            self.assertEqual(list(self.load(shots % text).phases), ["one", "two"], text)
 
     def test_a_check_that_grades_names_its_share(self):
         """What changes by itself depends on the view and the region, so no default would be right."""

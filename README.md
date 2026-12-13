@@ -55,7 +55,7 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
 
-A `screen` check hands a captured frame to a person: its row says LOOK and names the file. LOOK doesn't stop a PASS, so `rp scenario run` (and the `check` tool) prints one line per variant with the frames that a person still has to judge. A black frame (a mean brightness under 3 of 255) shows nothing, so its row fails with `no data`, the brightness, and how much of the game's fade to black was left. With a second picture to compare, the check grades itself:
+A `screen` check hands a captured frame to a person: its row says LOOK and names the file. A row shows one frame, so a name that more than one step captures is refused. LOOK doesn't stop a PASS, so `rp scenario run` (and the `check` tool) prints one line per variant with the frames that a person still has to judge. A black frame (a mean brightness under 3 of 255) shows nothing, so its row fails with `no data`, the brightness, and how much of the game's fade to black was left. With a second picture to compare, the check grades itself:
 
 ```yaml
 - screen: {frame: after, differs_from: before, region: [0.4, 0.3, 0.2, 0.4], min_changed: 0.4}
