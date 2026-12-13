@@ -31,6 +31,7 @@ PLUGIN_GUID = "com.Mentalize.RunPilot"
 PLUGIN_VERSION = "0.2.0"
 
 GUARD_DEADLINE_S = 30          # BepInEx's log and a finished guard.json, from the process start: max(10 s, 3 x 9.7 s), LIVE A
+PRELOADER_LIMIT_S = 120        # the same wait while BepInEx is still patching with the guard loaded: no game code runs yet
 HOOKGEN_LIMIT_S = 600          # while HookGenerator runs, the guard wait extends up to this
 HELLO_DEADLINE_S = 240
 HELLO_NO_MMHOOK_S = 600        # the first boot of a profile builds MMHOOK

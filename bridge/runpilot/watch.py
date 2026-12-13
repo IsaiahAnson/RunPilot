@@ -34,6 +34,8 @@ RENEW_EVERY_S = 2.0
 ADOPT_WAIT_S = 30.0           # how long the watcher waits for launch to hand it the lock
 LOG_READ_MAX = 1 << 20
 FILETIME_EPOCH_S = 11644473600
+GUARD_LOADED = " from [RunPilot.Guard "            # BepInEx's line for the guard's patcher, before any patcher runs
+PRELOADER_DONE = "BepInEx] Preloader finished"     # after the last patcher, before any game code
 _ATTACH = re.compile(r"--attach\s+(\d+)", re.IGNORECASE)
 
 
@@ -706,12 +708,16 @@ class Run:
         # After HookGenerator's Done. the guard still has to patch and finish, so it gets the base deadline
         # again from the moment Done. was seen; falling back to 30 s from the process start would end every
         # first boot of a new profile (M2 review).
+        # BepInEx names the guard's patcher before any patcher runs, says PRELOADER_DONE after the last one, and
+        # starts no game code in between, so a busy PC gets longer during that stretch.
+        preloader_done = PRELOADER_DONE in text
+        base = launcher.PRELOADER_LIMIT_S if GUARD_LOADED in text and not preloader_done else launcher.GUARD_DEADLINE_S
         if hookgen:
             limit = launcher.HOOKGEN_LIMIT_S
         elif self.hookgen_done is not None:
-            limit = max(launcher.GUARD_DEADLINE_S, self.hookgen_done - game.start_mono + launcher.GUARD_DEADLINE_S)
+            limit = max(base, self.hookgen_done - game.start_mono + base)
         else:
-            limit = launcher.GUARD_DEADLINE_S
+            limit = base
         w.kill_after_s = limit
         if self.expect_kind == "lab":
             return                                  # the game should end itself; the watcher ends it at the limit
@@ -721,7 +727,9 @@ class Run:
             self.log("guard_ok", {"seconds": round(self.clock.monotonic() - game.start_mono, 1)})
             self.phase = "hello"
             return
-        if self.clock.monotonic() - game.start_mono >= limit:
+        # past the preloader the game's own code runs: no finished guard by then is a failure whatever the time.
+        # guard.json was read after the log, and the guard finishes it before BepInEx writes that line.
+        if preloader_done or self.clock.monotonic() - game.start_mono >= limit:
             what = "the guard didn't finish" if names_game else "the guard didn't run"
             raise launcher.LaunchError("%s; %s" % (what, "BepInEx started from the lab profile" if started
                                                    else "BepInEx didn't start"))

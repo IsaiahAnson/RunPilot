@@ -441,6 +441,38 @@ class RunTests(HostTestCase):
         self.assertGreaterEqual(waited, launcher.HOOKGEN_LIMIT_S)
         self.assertLess(waited, launcher.HOOKGEN_LIMIT_S + 2)
 
+    PATCHING = ("[Message:   BepInEx] Preloader started\r\n"
+                "[Info   :   BepInEx] Loaded 1 patcher method from [RunPilot.Guard 0.2.0.0]\r\n"
+                "[Info   :   BepInEx] 4 patcher plugins loaded\r\n")
+
+    def test_a_busy_pc_gets_longer_while_bepinex_is_still_patching(self):
+        self.script.log_text = self.PATCHING                 # the guard is loaded, and no game code runs yet
+        self.script.guard_at, self.script.hello_at = 70, 90
+        handle = self.launch()
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue(self.fake.table[handle.pid].alive)
+
+    def test_the_longer_wait_ends_at_its_own_limit(self):
+        self.script.log_text = self.PATCHING
+        self.script.guard_at = self.script.hello_at = None
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the guard didn't run", str(cm.exception))
+        started = unix_time(self.fake.table[self.game_pid()].created)
+        waited = self.fake.terminated_at[0] - started
+        self.assertGreaterEqual(waited, launcher.PRELOADER_LIMIT_S)
+        self.assertLess(waited, launcher.PRELOADER_LIMIT_S + 2)
+
+    def test_a_finished_preloader_without_a_finished_guard_ends_at_once(self):
+        self.script.log_text = self.PATCHING
+        self.script.log_later = (8, self.PATCHING + "[Message:   BepInEx] Preloader finished\r\n")
+        self.script.guard_at = self.script.hello_at = None    # the game's own code starts now, unguarded
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the guard didn't run", str(cm.exception))
+        started = unix_time(self.fake.table[self.game_pid()].created)
+        self.assertLess(self.fake.terminated_at[0] - started, 10)
+
     def test_watch_keeps_lock_after_failed_launch(self):    # Review Focus 1
         self.script.guard_at = None
         with self.assertRaises(launcher.LaunchError):
