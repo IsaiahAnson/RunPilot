@@ -18,7 +18,7 @@
     </Reference>
   </ItemGroup>
 
-  <!-- MembersTests reads the DLL folders from its own assembly metadata. -->
+  <!-- MembersTests reads the DLL folders from its own assembly metadata, TypeSearchTests the plugin's source folder. -->
   <ItemGroup>
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>Managed</_Parameter1>
@@ -27,6 +27,10 @@
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>BepInExCore</_Parameter1>
       <_Parameter2>$(BepInExCore)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>PluginSource</_Parameter1>
+      <_Parameter2>$(MSBuildProjectDirectory)\..</_Parameter2>
     </AssemblyAttribute>
   </ItemGroup>
 </Project>
