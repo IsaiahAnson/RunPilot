@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, client, jsonio, launcher, profiles, scenario, steps
+from runpilot import baseline, client, jsonio, launcher, procs, profiles, scenario, steps
 from tests import fake_game, fixtures
 
 TOKEN = "t" * 43
@@ -88,6 +88,9 @@ class ScenarioTestCase(unittest.TestCase):
         self.steam_changed = []             # what the Steam check between two runs of a game finds
         self.after_settle = self.CLEAN      # what the watcher's check finds some minutes after a crash (None: it never ran)
         patcher = mock.patch.object(baseline, "steam_check", lambda paths, run_dir: list(self.steam_changed))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(procs, "free_mb", lambda: 9000)      # whatever this PC has to spare right now
         patcher.start()
         self.addCleanup(patcher.stop)
         for target, fn in ((scenario.launcher, "launch"), (scenario.launcher, "stop"), (scenario.launcher, "collect")):
