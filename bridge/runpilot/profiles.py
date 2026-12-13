@@ -1161,15 +1161,18 @@ def is_on(marker, dest):
 def left_off(marker, named):
     """{toggle: path to turn on} for what is off in a profile although nothing says it should be. Two things may say
     so: the paths named, which a scenario's variants set before each launch, and create, which has outside writers
-    off. For a toggle inside a named path that whole path is turned on: the variants look at no toggle but their own."""
-    toggles = _toggles(marker)
+    off, with all that is in their folders. For a toggle inside a named path that whole path is turned on: the variants
+    look at no toggle but their own."""
+    toggles, kept = _toggles(marker), _kept_off(marker)
     named = {"/".join(_rel_parts(rel)).casefold(): rel for rel in named}
-    known = set(named) | _kept_off(marker)
     found = {}
     for rel in _dlls(marker):
         toggle = _off_by(rel, toggles)
-        if toggle is not None and toggle.casefold() not in known:
-            found[toggle] = next((named[path] for path in named if toggle.casefold().startswith(path + "/")), toggle)
+        if toggle is None or toggle.casefold() in named:
+            continue
+        around = next((named[path] for path in named if toggle.casefold().startswith(path + "/")), None)
+        if around or not any(_covers(path, rel) for path in kept):
+            found[toggle] = around or toggle
     return found
 
 

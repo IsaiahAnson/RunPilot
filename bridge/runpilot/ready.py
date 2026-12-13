@@ -127,8 +127,7 @@ def _profile_job(paths, p, prepare):
 
     if marker is None:
         def build():
-            create()
-            return ["there was no profile %s; built it as the scenario asks" % name]
+            return ["there was no profile %s; built it as the scenario asks" % name] + _turned_off({}, create())
         return "there is no profile %s" % name, way("build"), build
 
     old, new = _in_words(_other_build(marker, profiles.build_shas(paths)))
@@ -136,11 +135,12 @@ def _profile_job(paths, p, prepare):
     held, asked = _in_words(_differences(p, loads, marker) + _moved(paths, loads, marker))
     if held:
         def rebuild():
-            changed = _source_changes(marker, create())
+            new = create()
             lines = ["the profile held %s; rebuilt it with %s as the scenario asks" % (held, asked)] + refreshed
+            changed = _source_changes(marker, new)
             if changed:
                 lines.append("the rebuild also took in what has changed in %s: %s" % (p["source"], ", ".join(changed)))
-            return lines
+            return lines + _turned_off(marker, new)
         return "the profile holds %s and the scenario asks for %s" % (held, asked), way("rebuild"), rebuild
     if old:
         def refresh():
@@ -309,6 +309,15 @@ def _source_changes(old, new):
     found = ["%s %s %s %s" % (mod, had.get(mod, "(none)"), profiles.ARROW, has.get(mod, "(none)"))
              for mod in other if alike or (mod in had and mod in has)]
     return found + _other_files(old, new, {mod.casefold() for mod in other})
+
+
+def _turned_off(old, new):
+    """A line on the mods that a profile has off since it was built, because they may write outside it. old is the
+    marker of the profile before that, {} without one: what was off in it isn't news."""
+    had = old.get("toggles") or {}
+    mods = [mod for mod in new["toggles"] if had.get(mod) != "off"]
+    are = "it is" if len(mods) == 1 else "they are"
+    return ["%s may write outside the profile, so %s off now" % (_listed(mods), are)] if mods else []
 
 
 def _mods(marker):
