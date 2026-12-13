@@ -1,0 +1,31 @@
+namespace RunPilot.Core
+{
+    /// <summary>When the game's title screen is loaded: once, on the first frame that has loading finished and the
+    /// game's last start-up steps done. Those run after loading, one a frame (asset references, the logbook), and a
+    /// run started before them finds nulls that look like a mod's fault.</summary>
+    public sealed class TitleOnce
+    {
+        /// <summary>How long the late steps get after loading. A mod can break the logbook for good.</summary>
+        public const double LateLimitS = 10;
+
+        double? loadedS;
+        bool asked;
+
+        /// <summary>True once the late steps are done, or have had their time.</summary>
+        public bool Settled { get; private set; }
+
+        /// <summary>True when they weren't done in time.</summary>
+        public bool GaveUp { get; private set; }
+
+        /// <summary>Call once a frame. True once, on the frame to load the title; never while it is already up.</summary>
+        public bool Frame(double nowS, bool loadFinished, bool lateDone, bool titleUp)
+        {
+            if (asked || !loadFinished) return false;
+            if (loadedS == null) loadedS = nowS;
+            GaveUp = !lateDone && nowS - loadedS.Value >= LateLimitS;
+            Settled = lateDone || GaveUp;
+            asked = Settled;
+            return asked && !titleUp;
+        }
+    }
+}

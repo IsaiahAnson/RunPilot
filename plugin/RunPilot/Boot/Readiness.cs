@@ -1,7 +1,7 @@
 namespace RunPilot
 {
     /// <summary>The game's stage and readiness (PROTOCOL section 3), read on the main thread. Ready turns true once
-    /// the game is armed, Steam started, loading and the main menu finished, the test profile is signed in on the lab
+    /// the game is armed, Steam started, loading, its last steps and the main menu finished, the test profile is signed in on the lab
     /// file system, and the title screen is up with no dialog open. After that first time, leaving the title for a
     /// lobby or a run, or the scene loads between them, keeps it true; the other conditions, an open dialog and
     /// the exit still clear it.</summary>
@@ -38,6 +38,7 @@ namespace RunPilot
             if (!RunPilotState.Armed) return "arming";
             if (RunPilotState.SteamInitFailed) return "steam init failed";
             if (!GameReads.LoadFinished()) return "loading";
+            if (!Layers.StartupSettled) return "start-up steps";
             if (!GameReads.MainMenuInitialized()) return "main menu";
             if (RunPilotState.TestProfileFileSystem != "lab") return "test profile not signed in";
             if (stage == "exiting") return "exiting";

@@ -308,9 +308,14 @@ namespace RunPilot
         // ---- pins -------------------------------------------------------------------------------------------
 
         static string resolution;
-        static MethodInfo splashFinish, introFinish;
-        static readonly IntroEnd introEnd = new IntroEnd();
+        static MethodInfo introFinish;
         static object intro;
+        static readonly TitleOnce title = new TitleOnce();
+        static Func<bool> logbookBuilt;
+        static bool lateStepsDone;
+
+        /// <summary>The intro cutscene's scene, as RoR2Application asks for it.</summary>
+        const string IntroScene = "330d792ae1727574e969e68ce8e966d2";
 
         static string Pins()
         {
@@ -323,11 +328,14 @@ namespace RunPilot
             harmony.Patch(Bind.Method(PluginRows.PinVolume), prefix: First(nameof(PinVolume)));
             harmony.Patch(Bind.Method(PluginRows.PinAudioFocused), prefix: First(nameof(PinAudioFocused)));
 
-            splashFinish = (MethodInfo)Bind.Method(PluginRows.SplashFinish);
-            harmony.Patch(Bind.Method(PluginRows.SplashStart), prefix: First(nameof(SkipSplash)));
-            Bind.Property(PluginRows.IntroShouldSkip).SetValue(null, true);
+            harmony.Patch(Bind.Method(PluginRows.SplashStart), prefix: First(nameof(HoldSplash)));
+            harmony.Patch(Bind.Method(PluginRows.SplashFinish), prefix: First(nameof(HoldSplash)));
+            harmony.Patch(Bind.Method(PluginRows.StartLoadScene), prefix: First(nameof(SkipIntroLoad)));
             introFinish = (MethodInfo)Bind.Method(PluginRows.IntroFinish);
             harmony.Patch(Bind.Method(PluginRows.IntroStart), postfix: new HarmonyMethod(typeof(Layers), nameof(IntroStarted)));
+            harmony.Patch(Bind.Method(PluginRows.StartupSteps), prefix: First(nameof(LateStepsFaster)),
+                postfix: new HarmonyMethod(typeof(Layers), nameof(LateStepsWatched)));
+            logbookBuilt = Bind.Static<bool>(PluginRows.LogbookBuilt);
 
             var pins = RunPilotState.Pins;
             lock (pins)
@@ -339,7 +347,7 @@ namespace RunPilot
                 pins["resolution"] = resolution;
                 pins["fps_max"] = "60";
             }
-            return "6 ConVars pinned; splash and intro skipped";
+            return "6 ConVars pinned; no intro, and one title, after loading";
         }
 
         static void PinProfileMain(ref string newValue) { newValue = session.TestProfileGuid; }
@@ -357,25 +365,62 @@ namespace RunPilot
 
         static void PinAudioFocused(ref string newValue) { newValue = "1"; }
 
-        /// <summary>Skipping Start alone leaves the splash up (like splash_skip 0); Finish goes on to the title,
-        /// past the intro because shouldSkip is set.</summary>
-        static bool SkipSplash(object __instance)
-        {
-            splashFinish.Invoke(__instance, null);
-            return false;
-        }
+        /// <summary>The splash stays up until LoadTitle: its own clock (and splash_skip) would leave it for the intro
+        /// or for a title with nobody signed in, while the game still loads behind it.</summary>
+        static bool HoldSplash() { return false; }
+
+        /// <summary>A skipped load answers the default handle, which counts as done, so the start-up goes on.</summary>
+        static bool SkipIntroLoad(string __0) { return __0 != IntroScene; }
 
         static void IntroStarted(object __instance) { intro = __instance; }
 
-        /// <summary>The game loads the intro's scene whatever shouldSkip says, and the cutscene acts only on a change
-        /// to shouldSkip after it has started, so setting it at arming never ends it. Called every frame by the pump:
-        /// ends the cutscene through its own Finish, which goes to the title.</summary>
-        internal static void EndIntro()
+        /// <summary>The steps after loading run one a frame; the game runs the earlier ones five a frame.</summary>
+        static void LateStepsFaster(RoR2.GameInitPhase __0, ref int __1)
         {
-            if (intro == null || !introEnd.Frame(Readiness.Alive(intro), GameReads.LoadFinished())) return;
-            introFinish.Invoke(intro, null);
-            intro = null;
+            if (__0 == RoR2.GameInitPhase.PostProgressBar && __1 < 5) __1 = 5;
         }
+
+        static void LateStepsWatched(RoR2.GameInitPhase __0, ref IEnumerator __result)
+        {
+            if (__0 == RoR2.GameInitPhase.PostProgressBar) __result = ThenDone(__result);
+        }
+
+        static IEnumerator ThenDone(IEnumerator steps)
+        {
+            try
+            {
+                while (steps.MoveNext()) yield return steps.Current;
+            }
+            finally
+            {
+                lateStepsDone = true;
+            }
+        }
+
+        /// <summary>True once the game has nothing left to start up, or has had its time for it.</summary>
+        internal static bool StartupSettled { get { return title.Settled; } }
+
+        /// <summary>Called every frame by the pump: goes to the title once the game is ready for a run, as the end of
+        /// the intro would. An intro that came up after all (a game update can move its scene) is ended instead.</summary>
+        internal static void LoadTitle()
+        {
+            if (title.Settled) return;
+            bool loaded = GameReads.LoadFinished();
+            bool logbook = loaded && logbookBuilt();
+            bool go = title.Frame(Clock.Ms / 1000.0, loaded, lateStepsDone && logbook, GameReads.MainMenuInitialized());
+            if (title.GaveUp)
+                Events.Emit("harness.startup_unfinished", w =>
+                {
+                    w.Name("steps"); w.Value(lateStepsDone);
+                    w.Name("logbook"); w.Value(logbook);
+                    w.Name("waitedS"); w.Value(TitleOnce.LateLimitS);
+                });
+            if (!go) return;
+            if (Readiness.Alive(intro)) introFinish.Invoke(intro, null);
+            else ToTitle();
+        }
+
+        static void ToTitle() { RoR2.Console.instance.SubmitCmd(null, "set_scene title"); }
 
         // ---- prefs_block ------------------------------------------------------------------------------------
 

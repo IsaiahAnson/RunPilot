@@ -90,7 +90,7 @@ namespace RunPilot
         {
             long now = Clock.Ms;
             WindowKeeper.Frame();
-            Layers.EndIntro();
+            Layers.LoadTitle();
             Events.Frame = Events.Frame + 1;
             FrameSnapshot.LastFrameMs = now;
             frames++;
