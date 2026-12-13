@@ -276,6 +276,28 @@ class MakeTests(ReadyTestCase):
             self.run_set(PLAIN)
         self.assertEqual((self.held(), self.did, self.said), (ONE, ["create"], []), "the old profile is still there")
 
+    def test_a_build_names_the_mods_that_it_turns_off(self):
+        """The file doesn't list this one, but a mod that it lists needs it, and wouldn't load either."""
+        fixtures.add_package(self.src, "aaa-Saver", "1.0.0")
+        fixtures.make_plugin_dll(self.src / "BepInEx" / "plugins" / "aaa-Saver" / "Mod.dll", "aaa.saver", persist=True)
+        fixtures.add_package(self.src, "Owner-Needy", "1.0.0", deps=["aaa-Saver-1.0.0"])
+        fixtures.put(self.src / "BepInEx" / "plugins" / "Owner-Needy" / "Needy.dll", b"MZ needy")
+        text, off = SCENARIO.replace(TOOLKIT, "Owner-Needy"), " may write outside the profile, so it is off now"
+        self.assertEqual(self.make(text), ["there was no profile demo; built it as the scenario asks",
+                                           "plugins/aaa-Saver" + off])
+        self.source(TWO)
+        self.assertEqual(len(self.make(text)), 1, "it was off before")
+        profiles.toggle(self.P, "demo", "plugins/aaa-Saver", True)
+        self.source(ONE)
+        self.assertEqual(self.make(text)[1:], ["plugins/aaa-Saver" + off], "somebody had turned it on")
+        patcher = self.src / "BepInEx" / "patchers" / "aaa-Saver" / "Early.dll"
+        fixtures.make_plugin_dll(patcher, None, persist=True)
+        self.source(TWO)
+        self.assertEqual(self.make(text)[2:], ["patchers/aaa-Saver" + off])
+        mirror = text.replace("kind: minimal", "kind: mirror").replace("Owner-Needy", "").replace("demo", "all")
+        self.assertEqual(self.make(mirror)[1:], ["plugins/aaa-Saver and patchers/aaa-Saver may write outside the "
+                                                 "profile, so they are off now"])
+
     def test_a_build_named_at_another_place_replaces_a_source_that_is_gone(self):
         """The same build can be named from a copy once its first place has been built over. The launch would refuse
         the profile for a source the scenario no longer names."""
