@@ -197,18 +197,20 @@ checks:
 `damage` grades the hits that fit all of these, each of them optional:
 
 - `after`, `before`: two marks. Without them the check runs from the run's start to the variant's end.
-- `attacker`, `victim`: `player`, a body name such as `GolemBody`, or `none`. `attacker: player` includes what the player owns, such as turrets and drones.
+- `attacker`, `victim`: `player`, a body name such as `GolemBody`, or `none`. `attacker: player` includes what the player owns, such as turrets and drones. A spawn group, `enemies` and `allies` aren't taken: the game side counts hits by body name.
 - `skill`: the game's own tag: `primary`, `secondary`, `utility`, `special`, `equipment`, `dot`, `hazard`, or `none`, which most item damage has.
 - `inflictor`: the object that dealt the hit, such as a projectile's prefab. `dot`: the dot's name. Both take `none`.
 - `crit`: `true` or `false`.
 
-In a name `*` stands for anything, and upper and lower case are the same. What it expects:
+In a name `*` stands for anything, and upper and lower case are the same, in `player` and `none` too. What it expects:
 
 - `hits`: how many, as `{min, max}`. At least one unless it says otherwise; `hits: {max: 0}` is none.
 - `each`: the damage of every single hit. `total`: all of it. `proc`: the sum of the proc coefficients. Damage is after crits, items and armour.
-- `health_lost_by: <target>`: these hits took the health that the samples of that target lose between the marks (within 1, or 1%).
+- `health_lost_by: <target>`: these hits took the health that the samples of that target lose between the marks (within 1, or 1%). When one of those bodies dies, the samples don't show all it lost: `no data`.
 
 `series` grades a number that a `sample` step read, here the health of the spawn group `beast`, for every body in it. It takes a word (`never`, `present`, `present_on_all`, `dropped_on_all`, `unchanged`, `constant`, `decreasing`, `increasing`, `absent`), numbers, or both: `min` and `max` hold for every sample, and `first`, `last` and `change` (the last less the first) take `{min, max}`. `before` is an edge like `after`.
+
+The samples of a body stop when it dies. What its end can still break (`min`, `last`, `change`, `unchanged`, `constant`, `increasing`) is then a FAIL, `no data`, not a PASS on the last sample before the kill. So is a change over a single sample. A body that dies while a step samples it gets one last sample of `alive`, 0, even when the step doesn't list that field, so `of: beast.alive, last: {max: 0}` checks that it died then.
 
 `calls` grades how often something in `watch: {calls: [...]}` ran: `of` is a method's `as`, or `sounds.<name>` for a sound the game asked for (`*` stands for anything). It takes the same two edges, and `min` and `max`; at least one call unless it says otherwise. A method is named by its type's full name, its own name, and `params`, the types of its parameters, when it has several overloads. It can be the game's or a mod's. One that can't be counted fails its checks with the reason, and no calls pass only while the counter was in place. `docs/PROTOCOL.md` section 4.2 says what a count can't see.
 
@@ -225,7 +227,7 @@ checks:
 
 `of` is `player`, `enemies`, a spawn group, a body name, or the full name of a type for its static fields. The path goes through components, fields and the items of a list. Nothing of the game's or a mod's code runs for it, so a property that computes its value can't be read. The answer says why when there is no value, and a check on it is then a FAIL. `docs/PROTOCOL.md` section 4.3 has the details.
 
-A window that isn't on record is a FAIL, `no data`. So is a check on hits the game doesn't report: it raises none for a body in god mode, so use `god: buddha` to see hits on the player. `rp scenario check` reads every argument. `docs/PROTOCOL.md` section 5 has the windows as the game sends them.
+A window that isn't on record is a FAIL, `no data`. So is a check on hits the game doesn't report: it raises none for a body in god mode, so use `god: buddha` to see hits on the player. A check without a `victim` also asks about the player, even with `attacker: player`, because he can hit himself: under `god: master` name the victim you mean. `rp scenario check` reads every argument. `docs/PROTOCOL.md` section 5 has the windows as the game sends them.
 
 `scenarios/sight-proof.yaml` checks all of this on the unmodded game: ten shots at a Golem, whose numbers are known.
 

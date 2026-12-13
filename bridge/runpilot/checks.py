@@ -224,6 +224,45 @@ def _points(vr, target, fld):
     return {m: sorted(pts) for m, pts in members.items()}
 
 
+def _sample_steps(vr, target):
+    """Each sample step that read the target, in order: (when it began, when its last point was taken, {member: its
+    fields}, whether the game cut it). One that found nobody has no times of its own. It began after the last event
+    before it, and after the last point of the step before it."""
+    steps, last = [], 0
+    for sample in vr.get("samples") or []:
+        result = sample.get("result") or {}
+        series = result.get("series") or {}
+        times = [p[0] for members in series.values() for fields in members.values() for pts in fields.values() for p in pts]
+        began = min(times, default=max(last, sample.get("afterT") or 0))
+        last = max(times, default=last)
+        if target in series:
+            steps.append((began, last, series[target], bool(result.get("truncated"))))
+    return steps
+
+
+def _ended(steps, ends):
+    """{member: when} for the bodies that died or vanished before their own time in ends. The sampler's last point of such
+    a body is alive false. One that was gone before the next step began is just not in that one: its time is None."""
+    ended = {}
+    for member, end in ends.items():
+        read = [series.get(member) for began, _, series, _ in steps if began < end - SAME_S]
+        found = [fields for fields in read if fields is not None]
+        died = [t for t, alive in found[-1].get("alive") or [] if not alive and t <= end] if found else []
+        if died or (found and read[-1] is None):
+            ended[member] = died[0] if died else None
+    return ended
+
+
+def _end_text(t):
+    return "was gone by the next sample" if t is None else "died or vanished at t=%s" % t
+
+
+def _cut_text(steps, start, end):
+    """Where a sample taken in that time stops short, as a list of one text, or of none."""
+    return ["the game kept no samples after t=%s, because there were too many" % last
+            for _, last, _, short in steps if short and start <= last <= end][:1]
+
+
 def _series_ranges(args):
     """The numbers a series check gives, as ranges by what they hold for."""
     every = {k: args[k] for k in ("min", "max") if args.get(k) is not None}
@@ -231,7 +270,8 @@ def _series_ranges(args):
 
 
 def _series_texts(args, ranges):
-    """The row's name and its expectation: the word, then the numbers."""
+    """The row's name and its expectation: the word, then the numbers. A report shows one row per name, so the name has
+    all that tells two checks apart. A word alone needs no more than itself."""
     want = args.get("expect")
     words = {"never": "0 in every sample of every member", "absent": "0 in every sample of every member",
              "present_on_all": "above 0 at least once on every member", "present": "above 0 at least once",
@@ -241,19 +281,36 @@ def _series_texts(args, ranges):
              "increasing": "every member ends above its baseline",
              "constant": "every member stays within 1% of its baseline"}
     asked, expect = ([], []) if want is None and ranges else ([str(want)], [words.get(want, "a known expectation")])
-    asked += [k for k in ("min", "max") + SERIES_RANGES if args.get(k) is not None]
     asked += ["%s %s" % (k, args[k]) for k in ("after", "before") if args.get(k)]
-    expect += ["%s %s" % (k, _range_text(r)) for k, r in ranges.items()]
-    return "series: %s %s" % (args.get("of"), " ".join(asked)), "; ".join(expect)
+    asked += ["for %s s" % args["for_s"]] if args.get("for_s") is not None else []
+    numbers = ["%s %s" % (k, _range_text(r)) for k, r in ranges.items()]
+    return ", ".join([" ".join(["series:", str(args.get("of"))] + asked)] + numbers), "; ".join(expect + numbers)
 
 
-def _series_line(member, s, numbers, outside):
+def _series_line(member, s, numbers, outside, ended):
+    tail = "; " + ended if ended else ""
     if not numbers:
-        return "%s: baseline %s, min %s, max %s, last %s over %d samples" % (
-            member, s["baseline"], s["min"], s["max"], s["last"], s["samples"])
+        return "%s: baseline %s, min %s, max %s, last %s over %d samples%s" % (
+            member, s["baseline"], s["min"], s["max"], s["last"], s["samples"], tail)
     return "%s: first %s, last %s, change %s, lowest %s, highest %s over %d samples%s" % (
         member, s["baseline"], s["last"], s["change"], s["min"], s["max"], s["samples"],
-        "; outside: " + ", ".join(outside) if outside else "")
+        ("; outside: " + ", ".join(outside) if outside else "") + tail)
+
+
+# What a check asks that a body's end can still break, that a sample the game left out can, and that takes two samples.
+END_BREAKS = {"min", "last", "change", "unchanged", "constant", "increasing"}
+GAP_BREAKS = END_BREAKS | {"max", "never", "absent", "decreasing"}
+TAKES_TWO = {"change", "unchanged", "constant"}
+
+
+def _unseen(args, members, ended, cut):
+    """What a check asks that the samples can't show, though none of them speaks against it."""
+    asked = {args.get("expect")} | {k for k in ("min", "max") + SERIES_RANGES if args.get(k) is not None}
+    why = ["%s %s" % end for end in sorted(ended.items())] if asked & END_BREAKS else []
+    why += cut if asked & GAP_BREAKS else []
+    if asked & TAKES_TWO:
+        why += ["%s has one sample, and a change takes two" % m for m, pts in sorted(members.items()) if len(pts) == 1]
+    return why
 
 
 def _series(args, vr):
@@ -268,6 +325,7 @@ def _series(args, vr):
     except _NoData as e:
         return _no_data(name, expect, str(e))
     members = _points(vr, target, fld)
+    ends = dict.fromkeys(members, float("inf") if end is None else end)
     if start is not None:
         members = {m: [p for p in pts if p[0] >= start] for m, pts in members.items()}
     if end is not None:
@@ -275,7 +333,8 @@ def _series(args, vr):
     if args.get("for_s") is not None:
         for m, pts in members.items():
             t0 = start if start is not None else (pts[0][0] if pts else 0)
-            members[m] = [p for p in pts if p[0] <= t0 + args["for_s"]]
+            ends[m] = min(ends[m], t0 + args["for_s"])
+            members[m] = [p for p in pts if p[0] <= ends[m]]
     if not members:
         return _no_data(name, expect, "no samples of %s" % of)
     empty = sorted(m for m, pts in members.items() if not pts)
@@ -300,8 +359,15 @@ def _series(args, vr):
     if want == "present":
         bad = [] if len(bad) < len(members) else bad           # one member is enough
     bad = sorted(m for m in members if m in bad or outside[m])
+    steps = _sample_steps(vr, target)
+    ended = {m: _end_text(t) for m, t in _ended(steps, ends).items() if t is None or fld != "alive"}   # alive shows its own
     shown = bad if bad else sorted(members)
-    evidence = [_series_line(m, summary[m], bool(ranges), outside[m]) for m in shown[:EVIDENCE_MAX]]
+    evidence = [_series_line(m, summary[m], bool(ranges), outside[m], ended.get(m)) for m in shown[:EVIDENCE_MAX]]
+    unseen = [] if bad else _unseen(args, members, ended, _cut_text(steps, start or 0, max(ends.values())))
+    if unseen:
+        row = _no_data(name, expect, "; ".join(unseen[:EVIDENCE_MAX]))
+        row.evidence += evidence
+        return row
     if len(shown) > EVIDENCE_MAX:
         evidence.append("and %d more" % (len(shown) - EVIDENCE_MAX))
     return Row(name, "FAIL" if bad else "PASS", expect, evidence,
@@ -376,6 +442,14 @@ def _like(name, want):
 
 # ---- damage ----------------------------------------------------------------------------------------------
 
+WORDS = ("player", "any", "none")             # what can stand in a name's place
+
+
+def _lowered(args):
+    """The arguments with those words in lowercase. In a name capitals don't count, so they don't in a word for one."""
+    return {k: v.casefold() if isinstance(v, str) and v.casefold() in WORDS else v for k, v in args.items()}
+
+
 def _fits(name, want):
     """True when a name the game gave is the one the check asks for. `*` stands for anything, `none` for no name."""
     if want in (None, "any"):
@@ -406,9 +480,8 @@ def _hidden_hits(args, windows):
     victim = args.get("victim")
     gods = [g for w in windows for g in w["god"]
             if (g.get("player") if victim == "player" else _fits(g.get("body"), victim))]
-    if args.get("attacker") == "player" and victim != "player":
-        gods = [g for g in gods if not g.get("player")]          # it asks what the player does to others
-    why = ["god master hides hits; use god: buddha"] if any(g.get("player") for g in gods) else \
+    other = ", or name another victim" if victim in (None, "any") else ""          # the player can hit himself too
+    why = ["god master hides hits; use god: buddha" + other] if any(g.get("player") for g in gods) else \
         ["%s was in god mode, and the game doesn't report hits on it" % b for b in sorted({str(g["body"]) for g in gods})]
     mixed = sum(r.get("hits") or 0 for w in windows for r in w["rows"] if r.get("other"))
     if mixed:
@@ -449,21 +522,31 @@ def _hit_line(row):
 
 
 def _health_lost(vr, target, windows):
-    """What the samples of a target lost in that time: each body's first health less its last."""
-    members = _points(vr, target, "hp")
+    """What the samples of a target lost in that time: each body's first health less its last. A body that died in it
+    lost more than they show."""
+    members, steps = _points(vr, target, "hp"), _sample_steps(vr, target)
+    start, end = windows[0]["fromT"], windows[-1]["toT"]
     if not members:
         raise _NoData("no samples of %s.hp" % target)
     lost = 0
     for member, points in sorted(members.items()):
-        inside = [v for t, v in points if windows[0]["fromT"] - SAME_S <= t <= windows[-1]["toT"] + SAME_S]
+        inside = [v for t, v in points if start - SAME_S <= t <= end + SAME_S]
         if len(inside) < 2:
             raise _NoData("fewer than two samples of %s.hp for %s in that time" % (target, member))
         lost += inside[0] - inside[-1]
+    unseen = ["%s %s" % (m, _end_text(t)) for m, t in sorted(_ended(steps, dict.fromkeys(members, end)).items())]
+    killed = {r.get("victim") for w in windows for r in w["rows"] if r.get("kills")}
+    unseen += ["a %s was killed, and the samples don't show what that took" % body
+               for body in sorted(killed & {m.rpartition("#")[0] for m in members})]
+    unseen += _cut_text(steps, start, end)
+    if unseen:
+        raise _NoData("; ".join(unseen[:EVIDENCE_MAX]))
     return round(lost, 3)
 
 
 def _damage_texts(args, wants):
-    """The row's name, which says whose hits, and its expectation, which says how many and how much."""
+    """The row's name, which says whose hits, and its expectation, which says how many and how much. The name ends with
+    the expectation too: a report shows one row per name, and the same hits may be asked for twice."""
     who = [{None: "anyone", "any": "anyone", "none": "no body"}.get(args.get(k), args.get(k)) for k in ("attacker", "victim")]
     parts = ["%s on %s" % tuple(who)]
     parts += ["%s %s" % (k, args[k]) for k in ("skill", "inflictor", "dot") if args.get(k) not in (None, "any")]
@@ -473,10 +556,11 @@ def _damage_texts(args, wants):
     expect += ["%s %s" % (k, _range_text(r)) for k, r in wants.items() if k != "hits"]
     if args.get("health_lost_by"):
         expect.append("the health %s lost in the samples" % args["health_lost_by"])
-    return "damage: %s, %s" % (", ".join(parts), _edges_text(args)), "; ".join(expect)
+    return "damage: %s" % ", ".join(parts + [_edges_text(args)] + expect), "; ".join(expect)
 
 
 def _damage(args, vr):
+    args = _lowered(args)
     wants = dict({"hits": {"min": 1}}, **{k: args[k] for k in DAMAGE_RANGES if args.get(k)})
     name, expect = _damage_texts(args, wants)
     target, evidence = args.get("health_lost_by"), []
@@ -512,6 +596,7 @@ def _damage(args, vr):
             near = max(1, abs(lost) / 100)
             short |= took < lost - near
             broken |= took > lost + near
+            limited = True
         hidden = _hidden_hits(args, windows)
         if hidden and not broken and (short or limited):
             raise _NoData("; ".join(hidden))
@@ -584,7 +669,8 @@ def _sound_lines(rows):
 def _calls(args, vr):
     of = str(args.get("of"))
     wants = {k: args[k] for k in ("min", "max") if args.get(k) is not None} or {"min": 1}
-    name, expect, evidence = "calls: %s, %s" % (of, _edges_text(args)), _count_text(wants, "call"), []
+    expect, evidence = _count_text(wants, "call"), []
+    name = "calls: %s, %s, %s" % (of, _edges_text(args), expect)
     try:
         windows, sound = _windows(vr, "calls.window", args), of.startswith(SOUNDS + ".")
         for w in windows:

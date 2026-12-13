@@ -10,6 +10,7 @@ SOUNDS = "sounds"              # the preset of calls.watch that counts the sound
 MAX_METHODS = 16
 SKILLS = ("primary", "secondary", "utility", "special", "equipment", "dot", "hazard", "none")
 DAMAGE_NAMES = ("attacker", "victim", "inflictor", "dot")
+TEAMS = ("enemies", "allies")    # a sample step takes these two, a damage check can't
 DAMAGE_RANGES = ("hits", "each", "total", "proc")
 SERIES_EXPECT = ("never", "present_on_all", "dropped_on_all", "unchanged", "decreasing", "increasing", "constant",
                  "present", "absent")
@@ -84,8 +85,9 @@ def _damage_args(a, phases):
     for key in DAMAGE_NAMES:
         _need(key not in a or (isinstance(a[key], str) and a[key]), "%s is a name; * stands for anything" % key)
     for key in ("attacker", "victim"):
-        _need(a.get(key) is None or a[key] not in groups,
-              "%s takes a body name such as GolemBody, not the spawn group %s" % (key, a.get(key)))
+        name = a[key].casefold() if key in a else ""
+        _need(name not in groups, "%s takes a body name such as GolemBody, not the spawn group %s" % (key, a.get(key)))
+        _need(name not in TEAMS, "%s takes a body name such as GolemBody, not %s: a hit's row has no teams" % (key, a.get(key)))
     _need(a.get("skill", "any") in SKILLS + ("any",), "skill is one of %s, any" % ", ".join(SKILLS))
     _need(isinstance(a.get("crit", True), bool), "crit is true or false")
     for key in DAMAGE_RANGES:
@@ -99,7 +101,10 @@ def _damage_args(a, phases):
 def _series_args(a, phases):
     _known(a, ("of", "expect", "after", "before", "for_s", "min", "max") + SERIES_RANGES)
     _edges(a, phases)
-    sampled = [of for of in _sampled(phases) if of.partition(".")[2] not in NOT_NUMBERS]
+    read = _sampled(phases)
+    sampled = [of for of in read if of.partition(".")[2] not in NOT_NUMBERS]
+    ends = dict.fromkeys(of.partition(".")[0] + ".alive" for of in read)     # the game writes a body's end unasked
+    sampled += [of for of in ends if of not in sampled]
     _need(a.get("of") in sampled, "of is <target>.<field>, a number that a sample step reads: %s"
           % (", ".join(sampled) or "there is none"))
     _need(a.get("expect") in SERIES_EXPECT or ("expect" not in a and set(a) & {"min", "max", *SERIES_RANGES}),
