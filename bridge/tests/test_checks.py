@@ -667,6 +667,10 @@ class StartupTests(unittest.TestCase):
                 row = ev("mod_applied", started(rec), sideload=[load])
                 self.assertEqual(row.status, "FAIL")
                 self.assertIn(rec["text"], row.evidence[0])
+                # A patcher is done before RunPilot loads, so what it says is in the part read back from the log's file.
+                row = ev("mod_applied", started(startup_logs=[dict(rec, startup=True, t=0)]), sideload=[load])
+                self.assertEqual(row.status, "FAIL")
+                self.assertIn(rec["text"], row.evidence[0])
         row = ev("mod_applied", started(L("Two things:", source="SomePatch", stack="one: applied\ntwo: not applied")),
                  sideload=[PATCH])
         self.assertIn("two: not applied", row.evidence[0])
