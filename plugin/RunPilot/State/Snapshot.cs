@@ -19,7 +19,7 @@ namespace RunPilot
         public const float InteractableRangeM = 60f;
 
         public static readonly string[] Sections =
-            { "meta", "scene", "run", "player", "teleporter", "holdouts", "enemies", "allies", "interactables", "pickups", "objectives", "chat", "perf", "logs" };
+            { "meta", "scene", "run", "director", "player", "teleporter", "holdouts", "enemies", "allies", "interactables", "pickups", "objectives", "chat", "perf", "logs" };
 
         /// <summary>Checks a sections list against Sections: unknown names fail with the closest ones.</summary>
         public static string[] Check(string[] sections)
@@ -101,6 +101,7 @@ namespace RunPilot
                 case "meta": Meta(w, ctx); break;
                 case "scene": Scene(w); break;
                 case "run": RunSection(w); break;
+                case "director": Director.Write(w); break;
                 case "player": Player(w, ctx); break;
                 case "teleporter": Teleporter(w, ctx); break;
                 case "holdouts": Holdouts(w, ctx); break;

@@ -179,6 +179,7 @@ namespace RunPilot
         public static readonly GameMember PinWindowMode = M(R, "RoR2.SettingsConVars/WindowModeConVar", "SetString", Str, "pins: window_mode is Window");
         public static readonly GameMember PinResolution = M(R, "RoR2.SettingsConVars/ResolutionConVar", "SetString", Str, "pins: resolution is the session's size at 60 Hz");
         public static readonly GameMember PinFpsMax = M(R, "RoR2.SettingsConVars/FpsMaxConVar", "SetString", Str, "pins: fps_max is 60");
+        public static readonly GameMember PinVSync = M(R, "RoR2.SettingsConVars/VSyncCountConVar", "SetString", Str, "pins: vsync_count is 0, or Unity ignores fps_max");
         public static readonly GameMember PinVolume = M(R, "RoR2.AudioManager/VolumeConVar", "SetString", Str, "pins: volume_master is 0");
         public static readonly GameMember ConVarName = Fld("RoR2.ConVar.BaseConVar", "name", "pins: which VolumeConVar is volume_master");
         public static readonly GameMember PinAudioFocused = M(R, "RoR2.AudioManager/AudioFocusedOnlyConVar", "SetString", Str, "pins: audio_focused_only is 1");
@@ -455,8 +456,10 @@ namespace RunPilot
         public static readonly GameMember DirectorCombatDisable = Fld("RoR2.CombatDirector", "cvDirectorCombatDisable", "L1 and director.set combat");
         public static readonly GameMember PrePopulateScene = Ev("RoR2.SceneDirector", "onPrePopulateSceneServer", "L1 and director.set interactables");
         public static readonly GameMember InteractableCredit = Prop(R, "RoR2.SceneDirector", "interactableCredit", "L1 and director.set interactables: zeroed");
+        public static readonly GameMember ZoneFill = M(R, "RoR2.HoldoutZoneController", "FullyChargeHoldoutZone", None, "director.set charge after_boss: the teleporter's zone is full when its boss dies");
         public static readonly GameMember TeleportBody = M(R, "RoR2.TeleportHelper", "TeleportBody", new[] { "RoR2.CharacterBody", "UnityEngine.Vector3", "System.Boolean" }, "player.teleport");
         public static readonly GameMember RunStopwatchShouldUpdate = M(R, "RoR2.Run", "ShouldUpdateRunStopwatch", None, "L1: the stopwatch is pinned by a postfix");
+        public static readonly GameMember SetRunStopwatch = M(R, "RoR2.Run", "SetRunStopwatch", new[] { "System.Single" }, "stopwatch.set: the clock the difficulty follows");
         public static readonly GameMember RunAdvanceStage = M(R, "RoR2.Run", "AdvanceStage", new[] { "RoR2.SceneDef" }, "stage.set");
         public static readonly GameMember FindSceneDef = M(R, "RoR2.SceneCatalog", "FindSceneDef", Str, "run.start and stage.set: scene names");
         public static readonly GameMember TeamSetLevel = M(R, "RoR2.TeamManager", "SetTeamLevel", new[] { "RoR2.TeamIndex", "System.UInt32" }, "level.set");
@@ -492,7 +495,7 @@ namespace RunPilot
         public static readonly GameMember[] All = Join(new[]
         {
             SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
-            PinProfileMain, PinWindowMode, PinResolution, PinFpsMax, PinVolume, ConVarName, PinAudioFocused,
+            PinProfileMain, PinWindowMode, PinResolution, PinFpsMax, PinVSync, PinVolume, ConVarName, PinAudioFocused,
             PrefsSetInt, PrefsSetFloat, PrefsSetString,
             BadFileOutput, BadFileResults, BadFileName,
             PersistentDataPath,
@@ -516,7 +519,7 @@ namespace RunPilot
             PreGameRunSeed, VoteFindForUser, VoteSetVote, ProfileCopyLoadout, ProfileSetLoadout, LoadoutCopy, ProfileStats, StatsUnlockCount,
             UserNetworkLoadout, NetworkLoadoutCopy,
             UserSetBodyPreference, UserBodyPreference, BodySkillSlots, SkillVariantIndex, LoadoutSetSkillVariant, LoadoutGetSkillVariant,
-            DirectorCombatDisable, PrePopulateScene, InteractableCredit, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
+            DirectorCombatDisable, PrePopulateScene, InteractableCredit, ZoneFill, TeleportBody, RunStopwatchShouldUpdate, SetRunStopwatch, RunAdvanceStage, FindSceneDef,
             TeamSetLevel, TakeDamage,
             PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, ReInputReady, ReInputControllers, ControllerList, ControllerEnabled, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay, FadeAmount,

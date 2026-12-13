@@ -42,7 +42,7 @@ NEXT_HELD = ("status", "observe", "events", "logs")
 # their own tools or none.
 SETUP = frozenset(("items.give", "items.remove", "equipment.give", "money.set", "level.set", "spawn",
                    "enemies.kill_all", "director.set", "player.god", "player.respawn", "player.teleport",
-                   "stage.set", "time.scale", "config.get", "config.set", "harness.mark", "events.watch",
+                   "stage.set", "time.scale", "stopwatch.set", "config.get", "config.set", "harness.mark", "events.watch",
                    "state.sample", "skills.ready"))
 HELD_TEXT = "held for your decision"
 OWNING_JOBS = ("launch", "scenario_run")       # jobs that start games themselves
@@ -584,7 +584,7 @@ def build(server):
     @tool
     def setup(command: str, args: Optional[dict] = None) -> CallToolResult:
         """One setup command with its arguments: items.give, spawn, player.god, director.set, money.set, stage.set,
-        time.scale, config.set, player.respawn, player.teleport and the like."""
+        stopwatch.set, time.scale, config.set, player.respawn, player.teleport and the like."""
         return server.setup(command, args)
 
     @tool
@@ -596,7 +596,9 @@ def build(server):
     @tool
     def autopilot(action: str = "status", options: Optional[dict] = None, wait_s: float = 60) -> CallToolResult:
         """Autopilot start, status or stop. start is a job: follow it with status. options for start: until
-        ({stage: N}, {seconds: N} or {event: kind}) and timeout_s. act and setup are busy while it runs."""
+        ({stage: N}, {seconds: N} or {event: kind, match: {field: value}}), loot (full, near or none: how much of
+        the round goes into chests and items), speed (1 to 3, the game's time scale for the round) and timeout_s
+        (real seconds). act and setup are busy while it runs."""
         return server.autopilot(action, options, wait_s)
 
     @tool

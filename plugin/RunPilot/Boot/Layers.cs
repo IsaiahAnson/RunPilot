@@ -332,6 +332,9 @@ namespace RunPilot
             harmony.Patch(Bind.Method(PluginRows.PinWindowMode), prefix: First(nameof(PinWindowMode)));
             harmony.Patch(Bind.Method(PluginRows.PinResolution), prefix: First(nameof(PinResolution)));
             harmony.Patch(Bind.Method(PluginRows.PinFpsMax), prefix: First(nameof(PinFpsMax)));
+            harmony.Patch(Bind.Method(PluginRows.PinVSync), prefix: First(nameof(PinVSync)));
+            // The game sets VSync only when the config has a line for it, so Unity's own default has to go too.
+            QualitySettings.vSyncCount = 0;
             Bind.Field(PluginRows.ConVarName);
             harmony.Patch(Bind.Method(PluginRows.PinVolume), prefix: First(nameof(PinVolume)));
             harmony.Patch(Bind.Method(PluginRows.PinAudioFocused), prefix: First(nameof(PinAudioFocused)));
@@ -345,10 +348,11 @@ namespace RunPilot
                 pins["window_mode"] = "Window";
                 pins["resolution"] = resolution;
                 pins["fps_max"] = "60";
+                pins["vsync_count"] = "0";
             }
             string slower = Shortcuts.Apply(harmony);
             if (slower != null) RunPilotState.Log?.LogWarning("RunPilot: the game starts slower than it could: " + slower);
-            return "6 ConVars pinned; " + (slower == null ? "no intro, and one title, after loading" : "slower start: " + slower);
+            return "7 ConVars pinned; " + (slower == null ? "no intro, and one title, after loading" : "slower start: " + slower);
         }
 
         static void PinProfileMain(ref string newValue) { newValue = session.TestProfileGuid; }
@@ -358,6 +362,9 @@ namespace RunPilot
         static void PinResolution(ref string newValue) { newValue = resolution; }
 
         static void PinFpsMax(ref string newValue) { newValue = "60"; }
+
+        /// <summary>With VSync on, Unity ignores fps_max and follows the screen.</summary>
+        static void PinVSync(ref string newValue) { newValue = "0"; }
 
         static void PinVolume(RoR2.ConVar.BaseConVar __instance, ref string newValue)
         {

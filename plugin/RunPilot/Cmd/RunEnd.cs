@@ -70,7 +70,7 @@ namespace RunPilot
             yield return Wait.Frames(2);
             VirtualInput.ReleaseAll();
             VirtualInput.Owner = InputOwner.Human;
-            TimeScales.Normal();
+            GameSpeed.Normal();
 
             // A scene load between two of them reads as boot: wait for the one it leads to.
             while (Readiness.Stage() == "boot")
@@ -99,7 +99,7 @@ namespace RunPilot
             var steady = new SteadyFrames(SteadyRow, SteadyFrameS);
             long steadyBy = Clock.Ms + (long)(SteadyWaitS * 1000);
             while (!steady.Frame(Time.unscaledDeltaTime) && Clock.Ms < steadyBy) yield return null;
-            TimeScales.Normal();             // the game puts back the scale its pause control first saw
+            GameSpeed.Normal();             // the game puts back the scale its pause control first saw
 
             var result = new JsonObject();
             result["left"] = new JsonString(left);
@@ -135,31 +135,6 @@ namespace RunPilot
         {
             var stats = GameReads.FirstLocalUser()?.userProfile?.statSheet;
             return stats != null ? (JsonValue)new JsonNumber(stats.GetUnlockableCount()) : JsonNull.Instance;
-        }
-    }
-
-    /// <summary>The time scale, through the game's own ConVar.</summary>
-    internal static class TimeScales
-    {
-        public static void Set(double value)
-        {
-            var console = GameReads.ConsoleInstance();
-            var cv = Readiness.Alive(console) ? console.FindConVar("timescale") : null;
-            if (cv == null) throw new ApiException(ErrorKind.Internal, "the timescale ConVar isn't there");
-            cv.SetString(value.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
-        }
-
-        /// <summary>Back to 1, when it isn't.</summary>
-        public static void Normal()
-        {
-            if (Time.timeScale != 1f) Set(1);
-        }
-
-        /// <summary>The lease lapsed: whoever sped the game up is gone, so it goes back to its own speed. A pause stays,
-        /// because a held run is paused on purpose.</summary>
-        public static void Abandoned()
-        {
-            if (Time.timeScale > 0f) Normal();
         }
     }
 }

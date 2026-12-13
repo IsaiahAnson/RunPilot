@@ -1,0 +1,31 @@
+name: autopilot-stage2-direct
+issue: IsaiahAnson/RunPilot#37
+profile:
+  name: smoke
+  kind: minimal
+  source: Default
+  packages: []
+run: {survivor: CommandoBody, seed: 7, stage: golemplains, pod: false, difficulty: Easy, level: L0}
+phases:
+  # Stage 2 alone, the way a round that played stage 1 gets there: the median clock and level of 84 such rounds, and
+  # the four items at least 76 of them had. Money is 0, because leaving a stage turns it into experience.
+  clear-stage-two:
+    - call: {command: level.set, args: {level: 4}}
+    - give: {item: Mushroom}
+    - give: {item: AttackSpeedOnCrit}
+    - give: {item: FreeChest}
+    - give: {item: CritAtLowerElevation}
+    - call: {command: money.set, args: {amount: 0}}
+    - call: {command: stopwatch.set, args: {seconds: 282}}
+    - call: {command: stage.set, args: {scene: ancientloft}}
+    - mark: start
+    - autopilot: {until: {stage: 3}, timeout_s: 1200}
+    - capture: {name: stage-3}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: stage.start, min: 3}
+    - event: {kind: boss.defeated, min: 1}
+    - event: {kind: run.gameover, max: 0}

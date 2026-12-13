@@ -19,8 +19,8 @@ ENDINGS = {"failed": ("internal", 500, "the command threw"), "cancelled": ("canc
 DEFAULT_MUTATING = frozenset({
     "run.start", "run.end", "console.run", "input.set", "input.release", "look.at", "act", "items.give", "items.remove",
     "equipment.give", "money.set", "level.set", "spawn", "enemies.kill_all", "director.set", "player.god",
-    "player.respawn", "player.teleport", "stage.set", "time.scale", "config.set", "autopilot.start",
-    "autopilot.stop", "debug.hang", "debug.app_quit"})
+    "player.respawn", "player.teleport", "stage.set", "time.scale", "stopwatch.set", "config.set",
+    "autopilot.start", "autopilot.stop", "debug.hang", "debug.app_quit"})
 ROUTES = {"/v1/hello": "GET", "/v1/health": "GET", "/v1/commands": "GET", "/v1/call": "POST", "/v1/events": "GET",
           "/v1/logs": "GET", "/v1/lease": "POST", "/v1/capture": "GET", "/v1/quit": "POST"}
 CAPTURE_HEADERS = {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "sync", "X-Brightness": "117.26",

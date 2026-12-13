@@ -30,6 +30,10 @@ UNTIL_CONDITIONS = ("alive", "ready", "riding", "grounded", "still", "vulnerable
                     "no_buff", "hp_below", "hp_above", "near")
 UNTIL_OTHERS = ("who", "any", "for_s", "timeout_s", "optional")
 UNTIL_TIMEOUT_S = 30       # a condition's timeout_s when it gives none (UntilSpec.DefaultTimeoutS)
+AUTOPILOT_KEYS = ("until", "loot", "speed", "timeout_s")    # autopilot.start's args, and the job's deadline
+AUTOPILOT_LOOT = ("full", "near", "none")
+AUTOPILOT_SPEED = (1, 3)
+AUTOPILOT_UNTIL = ("seconds", "stage", "event", "match")
 LOG_POLL_S = 0.25          # the game holds no request open for a log line, so wait_for asks again this often
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
                  "capture", "give", "call", "autopilot")
@@ -142,6 +146,16 @@ def _check(kind, a):
         _need(isinstance(d.get("args", {}), dict), "args is a mapping")
     elif kind == "autopilot":
         _need(_num(d.get("timeout_s")), "it needs timeout_s")
+        unknown = [str(k) for k in d if k not in AUTOPILOT_KEYS]
+        _need(not unknown, "it doesn't know %s; it takes %s" % (", ".join(unknown), ", ".join(AUTOPILOT_KEYS)))
+        _need(d.get("loot", "full") in AUTOPILOT_LOOT, "loot is one of %s" % ", ".join(AUTOPILOT_LOOT))
+        speed, (low, high) = d.get("speed", 1), AUTOPILOT_SPEED
+        _need(_num(speed) and low <= speed <= high, "speed is a number from %d to %d" % (low, high))
+        until = d.get("until", {})
+        _need(isinstance(until, dict) and all(k in AUTOPILOT_UNTIL for k in until),
+              "until takes %s, not %s" % (", ".join(AUTOPILOT_UNTIL), until))
+        _need("match" not in until or (isinstance(until["match"], dict) and "event" in until),
+              "until's match is a mapping of the event's fields, next to event")
 
 
 def _check_wait_for(d):
@@ -494,5 +508,5 @@ class Runner:
     def _autopilot(self, a, step, *_):
         """Waits for the autopilot job; its summary is kept under the step's id. A cancelled or failed job fails
         the step with the job's message."""
-        self.results[step["id"]] = self.call("autopilot.start", {k: a[k] for k in ("until", "goals", "seed") if k in a},
+        self.results[step["id"]] = self.call("autopilot.start", {k: v for k, v in a.items() if k != "timeout_s"},
                                              timeout_s=a["timeout_s"])

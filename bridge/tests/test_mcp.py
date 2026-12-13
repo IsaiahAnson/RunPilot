@@ -188,6 +188,14 @@ class ErrorTests(McpTestCase):
 
 
 class AttachTests(McpTestCase):
+    def test_setup_takes_every_setup_command_of_the_game(self):
+        source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot" / "Cmd" / "SetupCommands.cs").read_text(
+            encoding="utf-8")
+        in_game = re.findall(r'^\s+Add\("([a-z_.]+)"', source, re.M)
+        self.assertGreater(len(in_game), 15)
+        self.assertEqual([c for c in in_game if c not in mcp_server.SETUP], [])
+        self.assertIn("stopwatch.set", in_game)
+
     def test_status_attaches_to_cli_run(self):
         is_error, text, _ = self.call("status")
         self.assertFalse(is_error, text)

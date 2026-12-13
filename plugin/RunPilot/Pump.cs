@@ -23,7 +23,7 @@ namespace RunPilot
         static readonly Action ReleaseInput = () =>
         {
             VirtualInput.ReleaseAll();
-            TimeScales.Abandoned();
+            GameSpeed.Abandoned();
         };
         static readonly Action StopAutopilot = () => AutopilotRun.RequestStop();
         static readonly Action SetOwnerHuman = () => VirtualInput.Owner = InputOwner.Human;   // emits input.owner

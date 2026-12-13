@@ -295,6 +295,65 @@ class LoadTests(ScenarioTestCase):
         self.assertEqual(names(r"Others = \{(.*?)\};"), list(steps.UNTIL_OTHERS))
         self.assertEqual(re.search(r"DefaultTimeoutS = (\d+);", source).group(1), str(steps.UNTIL_TIMEOUT_S))
 
+    def test_an_autopilot_option_it_does_not_know_is_found_at_load(self):
+        # goals and seed were dropped without a word, so a scenario could think it had asked for something.
+        for bad, why in (("{goals: [Loot], timeout_s: 9}", "goals"), ("{seed: 7, timeout_s: 9}", "seed"),
+                         ("{loot: some, timeout_s: 9}", "full, near, none"), ("{until: {stage: 2}}", "timeout_s"),
+                         ("{until: {evnt: boss.defeated}, timeout_s: 9}", "evnt"), ("{until: 3, timeout_s: 9}", "until"),
+                         ("{speed: 0.5, timeout_s: 9}", "1 to 3"), ("{speed: 4, timeout_s: 9}", "1 to 3"),
+                         ("{speed: fast, timeout_s: 9}", "1 to 3"),
+                         ("{until: {stage: 2, match: {state: finished}}, timeout_s: 9}", "match"),
+                         ("{until: {event: teleporter.state, match: finished}, timeout_s: 9}", "match")):
+            with self.assertRaises(scenario.ScenarioError, msg=bad) as cm:
+                self.load(BASE + "steps:\n  - autopilot: %s\n" % bad)
+            self.assertIn(why, str(cm.exception), bad)
+        for good in ("loot: full", "loot: near", "loot: none", "speed: 1", "speed: 2.5", "speed: 3"):
+            self.load(BASE + "steps:\n  - autopilot: {%s, timeout_s: 9}\n" % good)
+        self.load(BASE + "steps:\n  - autopilot: {until: {event: teleporter.state, match: {state: finished}}, timeout_s: 9}\n")
+
+    def test_the_autopilots_options_are_the_games(self):
+        source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "AutopilotRun.cs").read_text(
+            encoding="utf-8")
+        found = re.search(r"LootModes = \{(.*?)\};", source)
+        self.assertIsNotNone(found, "AutopilotRun.cs has no LootModes")
+        self.assertEqual(re.findall(r'"(\w+)"', found.group(1)), list(steps.AUTOPILOT_LOOT))
+        speed = re.search(r'Num\("speed", def: 1, min: (\d+), max: RoundSpeed\.Max\)', source)
+        self.assertIsNotNone(speed, "AutopilotRun.cs doesn't read a speed")
+        self.assertEqual((int(speed.group(1)), re.search(r"double Max = (\d+);", source).group(1)),
+                         (steps.AUTOPILOT_SPEED[0], str(steps.AUTOPILOT_SPEED[1])))
+        commands = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot" / "Cmd" / "AutopilotCommands.cs")
+        taken = re.search(r'"autopilot\.start".*?Args = new\[\] \{(.*?)\},\s*\}', commands.read_text(encoding="utf-8"), re.S)
+        self.assertIsNotNone(taken, "AutopilotCommands.cs has no args for autopilot.start")
+        self.assertEqual(re.findall(r'A\("(\w+)"', taken.group(1)) + ["timeout_s"], list(steps.AUTOPILOT_KEYS))
+        until = re.search(r"static UntilClock ParseUntil.*?\n        }", source, re.S)
+        self.assertIsNotNone(until, "AutopilotRun.cs has no ParseUntil")
+        self.assertEqual(set(re.findall(r'u\.\w+\("(\w+)"', until.group(0))), set(steps.AUTOPILOT_UNTIL))
+
+    def test_the_autopilot_scenarios(self):
+        folder = Path(__file__).resolve().parents[2] / "scenarios"
+        on_file = {p.stem: scenario.Scenario.load(p) for p in sorted(folder.glob("autopilot-*.yaml"))}
+        self.assertEqual({name: sc.name for name, sc in on_file.items()}, {name: name for name in on_file})
+
+        def played(name):
+            (steps_of,) = on_file[name].phases.values()
+            return steps_of
+        args = lambda name, kind: [s["arg"] for s in played(name) if s["kind"] == kind]
+        calls = lambda name: [a["command"] for a in args(name, "call")]
+        both = on_file["autopilot-stage2"]
+        self.assertEqual([on_file[n].run for n in ("autopilot-stage2-direct", "autopilot-quick")], [both.run, both.run])
+        # The new stage starts with what the player has then, so all of it comes before stage.set.
+        order = [s["arg"]["command"] if s["kind"] == "call" else s["kind"] for s in played("autopilot-stage2-direct")]
+        at = order.index("stage.set")
+        self.assertEqual(order[at:at + 3], ["stage.set", "mark", "autopilot"])
+        self.assertLessEqual({"level.set", "give", "money.set", "stopwatch.set"}, set(order[:at]))
+        self.assertEqual([a["until"] for n in ("autopilot-stage2-direct", "autopilot-quick") for a in args(n, "autopilot")],
+                         [{"stage": 3}, {"stage": 3}])
+        self.assertEqual(args("autopilot-quick", "call"), [{"command": "director.set", "args": {"charge": "after_boss"}}])
+        self.assertEqual([(a["loot"], a["speed"]) for a in args("autopilot-quick", "autopilot")], [("near", 2)])
+        # The full round is the one the issue watch counts, so it takes no shortcut.
+        self.assertEqual((calls("autopilot-stage2"), [set(a) for a in args("autopilot-stage2", "autopilot")]),
+                         ([], [{"until", "timeout_s"}]))
+
     def test_phases_keep_file_order_and_exclude_top_level_steps(self):
         sc = self.load(BASE + "phases:\n  zeta:\n    - tap: jump\n  alpha:\n    - tap: primary\n")
         self.assertEqual(list(sc.phases), ["zeta", "alpha"])
@@ -586,6 +645,11 @@ steps:
         body = next(c["body"] for c in self.games[0].calls
                     if c["path"] == "/v1/call" and c.get("body") and c["body"]["command"] == "autopilot.start")
         self.assertEqual(body["timeoutMs"], 900000)
+
+    def test_an_autopilot_step_passes_its_options_on(self):
+        scenario.run(self.P, self.load(BASE + "steps:\n  - autopilot: {until: {stage: 3}, loot: near, timeout_s: 900}\n"),
+                     variants=["mod-on"])
+        self.assertEqual(self.bodies(self.games[0], "autopilot.start"), [{"until": {"stage": 3}, "loot": "near"}])
 
     def test_other_steps_map(self):
         text = BASE + """

@@ -30,6 +30,11 @@ namespace RunPilot.Core.Tests
             var third = AutopilotRun.Begin(new UntilClock(null, null, "boss.defeated"), 0);
             T.Check("ap_event_ends_it", third.Check(true, 1, 1, "purchase") == ApEnd.None && third.Check(true, 2, 1, "boss.defeated") == ApEnd.Done);
             third.End();
+            var boss2 = AutopilotRun.Begin(Parse("{\"until\":{\"event\":\"boss.defeated\",\"match\":{\"name\":\"Lynx Totem\"}}}"), 0);
+            T.Check("ap_event_with_a_match_ends_it", boss2.Check(true, 1, 1, "boss.defeated", Json.Parse("{\"name\":\"Stone Titan\"}")) == ApEnd.None
+                && boss2.Check(true, 2, 2, "boss.defeated") == ApEnd.None
+                && boss2.Check(true, 2, 2, "boss.defeated", Json.Parse("{\"name\":\"Lynx Totem\"}")) == ApEnd.Done);
+            boss2.End();
 
             var fourth = AutopilotRun.Begin(new UntilClock(null, null, null), 0);
             AutopilotRun.RequestStop();
@@ -53,6 +58,17 @@ namespace RunPilot.Core.Tests
             fifth.Count("character.death", death("Void", false));
             T.Equal("ap_kills_count_every_enemy_team", 3, fifth.Kills);
 
+            // Chests the player opened on this stage: a barrel, a shrine or a drone's purchase is none.
+            Func<string, bool, JsonValue> buy = (thing, player) => Json.Parse("{\"object\":\"" + thing + "\",\"player\":" + (player ? "true" : "false") + "}");
+            fifth.Count("purchase", buy("Chest1", true));
+            fifth.Count("purchase", buy("CategoryChestUtility", true));
+            fifth.Count("purchase", buy("ShrineChance", true));
+            fifth.Count("purchase", buy("Chest1", false));
+            T.Equal("ap_counts_the_chests_of_this_stage", 2, fifth.StageChests);
+            fifth.Count("stage.start", null);
+            fifth.Count("purchase", buy("Chest2", true));
+            T.Check("ap_a_new_stage_starts_the_chests_over", fifth.StageChests == 1 && fifth.Purchases == 6);
+
             // The interact step's proof: an interact event by the player on one of its own target's objects.
             var own = new[] { 41, 42 };
             T.Check("interact_own_target_by_the_player", ActSteps.OwnInteract(Json.Parse("{\"object\":\"Chest1\",\"id\":42,\"player\":true}"), own));
@@ -75,6 +91,106 @@ namespace RunPilot.Core.Tests
             var reader = new ArgReader(args, "autopilot.start");
             reader.Obj("until");
             T.Check("ap_policy_arg_refused", Throws(ErrorKind.InvalidRequest, () => reader.Done()));
+
+            Options();
+            Speed();
+            Spent();
+        }
+
+        /// <summary>Where the seconds of a round went, stage by stage and goal by goal.</summary>
+        static void Spent()
+        {
+            var run = AutopilotRun.Begin(new UntilClock(null, null, null), 100);
+            T.Equal("ap_no_stage_no_seconds", "[]", Json.Write(run.Stages(100)));
+            run.OnStage(1, 100);
+            run.SetGoal(Goal.Fight, 102);
+            run.SetGoal(Goal.Loot, 112);
+            run.OnStage(2, 115.04);
+            const string one = "{\"stage\":1,\"seconds\":15,\"goals\":{\"Fight\":10,\"Loot\":3,\"Wait\":2}}";
+            T.Equal("ap_seconds_by_stage_and_goal", "[" + one + ",{\"stage\":2,\"seconds\":5,\"goals\":{\"Loot\":5}}]", Json.Write(run.Stages(120.04)));
+            run.SetGoal(Goal.Fight, 120.04);
+            run.SetGoal(Goal.Loot, 127.04);
+            run.SetGoal(Goal.Fight, 128.04);
+            T.Equal("ap_seconds_of_a_goal_add_up", "[" + one + ",{\"stage\":2,\"seconds\":14,\"goals\":{\"Fight\":8,\"Loot\":6}}]", Json.Write(run.Stages(129.04)));
+            T.Equal("ap_asking_twice_changes_nothing", Json.Write(run.Stages(129.04)), Json.Write(run.Stages(129.04)));
+            run.OnStage(2, 130.04);
+            T.Equal("ap_the_same_stage_goes_on", 2, run.Stages(131.04).Count);
+            run.End();
+        }
+
+        /// <summary>Who puts the time scale back after a fast round: the round, unless the scale isn't its own any more.</summary>
+        static void Speed()
+        {
+            T.Check("speed_goes_back_to_one", new RoundSpeed().Over(2, 2) && new RoundSpeed().Over(1.1, 1.1f));
+            T.Check("speed_of_a_plain_round_is_left_alone", !new RoundSpeed().Over(1, 1) && !new RoundSpeed().Over(1, 2));
+            T.Check("speed_somebody_chose_meanwhile_stays", !new RoundSpeed().Over(2, 1) && !new RoundSpeed().Over(2, 3));
+            T.Check("speed_a_paused_game_stays_paused", !new RoundSpeed().Over(2, 0));
+
+            // The pause screen brings back the scale from before it, which is the finished round's.
+            var paused = new RoundSpeed();
+            paused.Over(2, 0);
+            T.Check("speed_goes_back_when_the_pause_ends", paused.Resumed(2) && !paused.Resumed(2));
+            T.Check("speed_no_round_left_it", !new RoundSpeed().Resumed(2));
+            var running = new RoundSpeed();
+            running.Over(2, 2);
+            T.Check("speed_a_round_that_put_it_back_owes_nothing", !running.Resumed(2));
+            var chosen = new RoundSpeed();
+            chosen.Over(2, 0);
+            chosen.Chosen();
+            T.Check("speed_chosen_after_the_round_stays", !chosen.Resumed(2));
+            var other = new RoundSpeed();
+            other.Over(2, 0);
+            T.Check("speed_of_the_pause_is_another_one", !other.Resumed(1));
+        }
+
+        static AutopilotOptions Parse(string json)
+        {
+            return AutopilotOptions.Parse(new ArgReader((JsonObject)Json.Parse(json), "autopilot.start"));
+        }
+
+        /// <summary>What autopilot.start takes. A call without the newer options has to play as it always has.</summary>
+        static void Options()
+        {
+            T.Equal("options_loot_modes", "full,near,none", string.Join(",", AutopilotOptions.LootModes));
+            var plain = Parse("{}");
+            T.Check("options_default_is_today", plain.Loot == LootMode.Full && !plain.Until.Done(1e9, 99, "run.end"));
+            T.Check("options_loot_is_read", Parse("{\"loot\":\"full\"}").Loot == LootMode.Full && Parse("{\"loot\":\"near\"}").Loot == LootMode.Near
+                && Parse("{\"loot\":\"none\"}").Loot == LootMode.None);
+            T.Check("options_unknown_loot_is_refused", T.Throws<ApiException>(() => Parse("{\"loot\":\"some\"}"), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("full, near, none")));
+            // They were accepted and dropped, so a caller thought the autopilot would play only those goals.
+            foreach (string old in new[] { "{\"goals\":[\"Loot\"]}", "{\"goals\":[]}", "{\"seed\":7}", "{\"until\":{\"stage\":2},\"seed\":0}" })
+                T.Check("options_" + old + "_is_refused_and_names_loot", T.Throws<ApiException>(() => Parse(old), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("loot")
+                    && e.Message.Contains("near") && e.Message.Contains("none")));
+            T.Check("options_unknown_names_say_what_it_takes", T.Throws<ApiException>(() => Parse("{\"policy\":\"greedy\"}"), e => e.Kind == ErrorKind.InvalidRequest
+                && e.Message.Contains("until, loot, speed") && !e.Message.Contains("goals")));
+            T.Check("options_speed", plain.Speed == 1 && Parse("{\"speed\":1}").Speed == 1 && Parse("{\"speed\":2.5}").Speed == 2.5 && Parse("{\"speed\":3}").Speed == 3);
+            foreach (string bad in new[] { "0", "0.5", "3.1", "\"2\"", "true" })
+                T.Check("options_speed_" + bad + "_is_refused", T.Throws<ApiException>(() => Parse("{\"speed\":" + bad + "}"), e => e.Kind == ErrorKind.InvalidRequest
+                    && e.Message.Contains("speed") && e.Message.Contains("1") && e.Message.Contains("3")));
+            T.Check("options_until_stage", !Parse("{\"until\":{\"stage\":2}}").Until.Done(0, 1, null) && Parse("{\"until\":{\"stage\":2}}").Until.Done(0, 2, null));
+            T.Check("options_until_event", Parse("{\"until\":{\"event\":\"boss.defeated\"}}").Until.Done(0, 1, "boss.defeated"));
+            var secs = Parse("{\"until\":{\"seconds\":5}}").Until;
+            T.Check("options_until_seconds", !secs.Done(100, 1, null) && secs.Done(105, 1, null));
+            T.Check("options_until_seconds_ends_by_itself", secs.Timed && !plain.Until.Timed && !Parse("{\"until\":{\"stage\":2}}").Until.Timed);
+            var left = Parse("{\"until\":{\"event\":\"teleporter.state\",\"match\":{\"state\":\"finished\"}}}").Until;
+            T.Check("options_until_match", !left.Done(0, 1, "teleporter.state", Json.Parse("{\"state\":\"charged\"}")) && left.Done(0, 1, "teleporter.state", Json.Parse("{\"state\":\"finished\"}")));
+            T.Check("options_until_match_goes_with_an_event", T.Throws<ApiException>(() => Parse("{\"until\":{\"stage\":2,\"match\":{\"state\":\"finished\"}}}"), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("event"))
+                && T.Throws<ApiException>(() => Parse("{\"until\":{\"event\":\"boss.defeated\",\"match\":\"x\"}}"), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("match")));
+            // autopilot.begin says what was asked for, so a report doesn't have to guess which kind of round it was.
+            Func<string, string> said = json =>
+            {
+                var w = new JsonWriter();
+                w.BeginObject();
+                Parse(json).Write(w);
+                w.EndObject();
+                return w.ToString();
+            };
+            T.Equal("options_say_what_was_asked", "{\"until\":{\"event\":\"teleporter.state\",\"match\":{\"state\":\"finished\"}},\"loot\":\"near\"}",
+                said("{\"loot\":\"near\",\"until\":{\"event\":\"teleporter.state\",\"match\":{\"state\":\"finished\"}},\"speed\":2}"));
+            T.Equal("options_say_the_default", "{\"loot\":\"full\"}", said("{}"));
+            T.Check("options_until_refuses_what_it_doesnt_know", T.Throws<ApiException>(() => Parse("{\"until\":{\"boss\":1}}"), e => e.Message.Contains("boss"))
+                && T.Throws<ApiException>(() => Parse("{\"until\":{\"seconds\":0}}"), e => e.Kind == ErrorKind.InvalidRequest)
+                && T.Throws<ApiException>(() => Parse("{\"until\":{\"stage\":1.5}}"), e => e.Kind == ErrorKind.InvalidRequest));
         }
     }
 }

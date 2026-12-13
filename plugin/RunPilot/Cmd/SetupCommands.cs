@@ -12,6 +12,7 @@ using BepInEx.Configuration;
 using RoR2;
 using RunPilot.Core;
 using UnityEngine;
+using UnityEngine.Networking;
 
 namespace RunPilot
 {
@@ -102,13 +103,14 @@ namespace RunPilot
                     args.Done();
                     return KillAll(force);
                 });
-            Add("director.set", "turns combat (with the spawn gate) and interactable spawns on or off; interactables apply at the next populate", true, Needs.Run,
-                new[] { A("combat", "string", false, OnOff), A("interactables", "string", false, OnOff) },
+            Add("director.set", "turns combat (with the spawn gate) and interactable spawns on or off; interactables apply at the next populate. charge after_boss fills the teleporter's zone when its own boss dies", true, Needs.Run,
+                new[] { A("combat", "string", false, OnOff), A("interactables", "string", false, OnOff), A("charge", "string", false, ChargeEnd.Modes) },
                 args =>
                 {
                     string combat = args.Enum("combat", OnOff), interactables = args.Enum("interactables", OnOff);
+                    string charge = args.Enum("charge", ChargeEnd.Modes);
                     args.Done();
-                    return DirectorSet(combat, interactables);
+                    return DirectorSet(combat, interactables, charge);
                 });
             Add("player.god", "off, master (CharacterMaster god mode) or buddha (no lethal damage)", true, Needs.Run,
                 new[] { A("mode", "string", true, God.Modes) },
@@ -163,6 +165,14 @@ namespace RunPilot
                     double value = args.Num("value", required: true, min: 0, max: 4);
                     args.Done();
                     return TimeScale(value);
+                });
+            Add("stopwatch.set", "sets the run's clock in seconds; the difficulty follows it. A clock that level L1 pins stays pinned at the new value", true, Needs.Run,
+                new[] { A("seconds", "number", true) },
+                args =>
+                {
+                    double seconds = args.Num("seconds", required: true, min: 0, max: 86400);
+                    args.Done();
+                    return Later(() => Stopwatch((float)seconds));
                 });
             Add("config.get", "reads one BepInEx config entry of a loaded plugin", false, Needs.None,
                 new[] { A("file", "string"), A("guid", "string"), A("section", "string", true), A("key", "string", true) },
@@ -281,8 +291,9 @@ namespace RunPilot
             });
         }
 
-        static IEnumerator DirectorSet(string combat, string interactables)
+        static IEnumerator DirectorSet(string combat, string interactables, string charge)
         {
+            if (charge != null) Director.SetCharge(charge);
             int swept = Director.Set(combat == null ? (bool?)null : combat == "on", interactables == null ? (bool?)null : interactables == "on");
             yield return Wait.Frames(1);
             var w = new JsonWriter();
@@ -438,9 +449,23 @@ namespace RunPilot
 
         static IEnumerator TimeScale(double value)
         {
-            TimeScales.Set(value);
+            GameSpeed.Set(value);
             yield return Wait.Frames(1);
             yield return Obj(w => { w.Name("timeScale"); w.Value(Math.Round(Time.timeScale, 4)); });
+        }
+
+        /// <summary>Through the game's own method, which leaves a paused clock paused. Level L1 pins it that way, and
+        /// some stages (the bazaar) have no running clock.</summary>
+        static JsonValue Stopwatch(float seconds)
+        {
+            if (!NetworkServer.active) throw new ApiException(ErrorKind.PreconditionFailed, "only the host of a run can set its clock");
+            var run = Run.instance;
+            run.SetRunStopwatch(seconds);
+            return Obj(w =>
+            {
+                w.Name("seconds"); w.Value(Math.Round(run.GetRunStopwatch(), 2));
+                w.Name("stopwatch"); w.Value(Director.Pinned ? "pinned" : run.isRunStopwatchPaused ? "paused" : "running");
+            });
         }
 
         // --- config ---
