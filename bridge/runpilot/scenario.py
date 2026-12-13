@@ -240,10 +240,10 @@ def _watch_events(run_dir):
 def _play(sc, runner, v, attempt):
     """Starts the run and plays the phases into v. True when a phase was inconclusive."""
     inconclusive = False
-    v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=RUN_START_S)
-    runner.settle()
-    if sc.watch:
+    if sc.watch:                               # at the title: it needs no run, and its scan would stall the first steps
         runner.call("events.watch", dict(sc.watch), timeout_s=WATCH_S)
+    v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=RUN_START_S)
+    if not (isinstance(v["manifest"], dict) and v["manifest"].get("ready") is True):
         runner.settle()
     for pname, plist in sc.phases.items():
         status = v["phases"][pname]

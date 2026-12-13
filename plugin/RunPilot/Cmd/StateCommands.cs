@@ -3,7 +3,7 @@ using RunPilot.Core;
 
 namespace RunPilot
 {
-    /// <summary>state.get and state.sample (PROTOCOL sections 4 and 8).</summary>
+    /// <summary>state.get, state.sample and state.wait (PROTOCOL sections 4 and 8).</summary>
     internal static class StateCommands
     {
         public static void Register()
@@ -48,6 +48,15 @@ namespace RunPilot
                     args.Num("everyS", required: true), args.Num("forS", required: true), args.Str("as"));
                 return Sampler.Sample(spec);
             });
+
+            CommandRegistry.Register(new CommandDescriptor
+            {
+                Name = "state.wait",
+                Summary = "waits until conditions hold for the player, enemies, allies, a spawn group or a body name, such as {riding: true, still: true, for_s: 0.5}; says what was missing when it times out",
+                Mutates = false,
+                Needs = Needs.Run,
+                Args = UntilSpec.Args,
+            }, args => Conditions.Command(UntilSpec.Parse(args.All)));
         }
 
         static IEnumerator Get(string[] sections, bool full)

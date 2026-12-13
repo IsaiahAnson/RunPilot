@@ -21,6 +21,11 @@ namespace RunPilot
     internal static class SetupCommands
     {
         public static readonly string[] Slots = RunSpec.Slots;
+
+        /// <summary>How long a new body may take to spawn in and the frames to steady before the answer says it isn't
+        /// ready. The spawn itself takes 1.5 s.</summary>
+        const double ReadyWaitS = 20;
+
         static readonly string[] OnOff = { "on", "off" };
 
         static ArgSpec A(string name, string type, bool required = false, string[] choices = null)
@@ -112,14 +117,15 @@ namespace RunPilot
                     args.Done();
                     return Later(() => Obj(w => { w.Name("mode"); w.Value(God.Set(mode)); }));
                 });
-            Add("player.respawn", "respawns the player at the current or a given foot position with a fixed yaw; the camera keeps its yaw", true, Needs.Run,
-                new[] { A("at", "number[3]"), A("yaw", "number") },
+            Add("player.respawn", "respawns the player at the current or a given foot position with a fixed yaw; the camera keeps its yaw. Answers once the new body reads input, or at once with wait_ready false", true, Needs.Run,
+                new[] { A("at", "number[3]"), A("yaw", "number"), A("wait_ready", "bool") },
                 args =>
                 {
                     double[] at = args.Vec3("at");
                     double? yaw = Yaw(args);
+                    bool waitReady = args.Bool("wait_ready", def: true);
                     args.Done();
-                    return Respawn(at, yaw);
+                    return Respawn(at, yaw, waitReady);
                 });
             Add("player.teleport", "moves the player's body to a point, the teleporter or a spawn group's center", true, Needs.Body,
                 new[] { A("to", "number[3]"), A("target", "string"), A("yaw", "number") },
@@ -132,7 +138,7 @@ namespace RunPilot
                     if ((to == null) == (target == null)) throw ArgReader.Invalid("to", "[x, y, z] or target, exactly one of them");
                     return Teleport(to, target, yaw);
                 });
-            Add("skills.ready", "waits up to wait_s for a skill to have a stock; never restocks", false, Needs.Body,
+            Add("skills.ready", "waits up to wait_s for a skill to have a stock and the body to have spawned in; never restocks", false, Needs.Body,
                 new[] { A("skill", "string", true, Slots), A("wait_s", "number") },
                 args =>
                 {
@@ -141,7 +147,7 @@ namespace RunPilot
                     args.Done();
                     return SkillReady(slot, waitS);
                 });
-            Add("stage.set", "advances the run to a scene and waits for its stage to start", true, Needs.Run,
+            Add("stage.set", "advances the run to a scene and waits until the player's new body there reads input", true, Needs.Run,
                 new[] { A("scene", "string", true) },
                 args =>
                 {
@@ -280,7 +286,7 @@ namespace RunPilot
 
         // --- player ---
 
-        static IEnumerator Respawn(double[] at, double? yaw)
+        static IEnumerator Respawn(double[] at, double? yaw, bool waitReady)
         {
             var master = Master();
             var old = GameReads.PlayerBody();
@@ -305,12 +311,18 @@ namespace RunPilot
                 w.Name("position"); EventHooks.Vec(w, pos);
                 w.Name("by"); w.Value("player.respawn");
             });
-            yield return Obj(w =>
+            var result = (JsonObject)Obj(w =>
             {
                 w.Name("body"); w.Value(newName);
                 w.Name("position"); EventHooks.Vec(w, pos);
                 w.Name("yaw"); w.Value(Math.Round(newYaw, 2));
             });
+            if (waitReady)
+            {
+                var ready = Conditions.PlayerReady(result, ReadyWaitS);
+                while (ready.MoveNext()) yield return ready.Current;
+            }
+            yield return result;
         }
 
         static IEnumerator Teleport(double[] to, string target, double? yaw)
@@ -366,18 +378,21 @@ namespace RunPilot
         {
             long deadline = Clock.Ms + (long)(waitS * 1000);
             GenericSkill skill;
+            string spawning;
             while (true)
             {
                 var body = Body();
                 skill = Slot(body, slot);
                 if (!Readiness.Alive(skill)) throw new ApiException(ErrorKind.PreconditionFailed, "the player's body has no " + slot + " skill");
-                if (skill.stock > 0 || Clock.Ms >= deadline) break;
+                spawning = Conditions.Spawning(body);
+                if ((skill.stock > 0 && spawning == null) || Clock.Ms >= deadline) break;
                 yield return Wait.Frames(1);
             }
             var s = skill;
             yield return Obj(w =>
             {
-                w.Name("ready"); w.Value(s.stock > 0);
+                w.Name("ready"); w.Value(s.stock > 0 && spawning == null);
+                if (spawning != null) { w.Name("notReady"); w.Value(spawning); }
                 w.Name("stock"); w.Value((long)s.stock);
                 w.Name("cooldown"); w.Value(Math.Round(s.cooldownRemaining, 3));
                 w.Name("skill"); if (s.skillDef) w.Value(s.skillDef.skillName); else w.Null();
@@ -392,10 +407,25 @@ namespace RunPilot
             if (!def) throw NameMatch.Unknown("scene", scene, SceneCatalog.allSceneDefs.Where(d => d).Select(d => d.cachedName));
             var run = Run.instance;
             var before = Stage.instance;
+            var oldBody = GameReads.PlayerBody();
             run.AdvanceStage(def);
-            yield return Wait.Until(() => Readiness.Alive(Stage.instance) && !ReferenceEquals(Stage.instance, before), 120, "stage " + scene + " to start");
+            yield return Wait.Until(() => Readiness.Alive(Stage.instance) && !ReferenceEquals(Stage.instance, before) && Stage.instance.sceneDef,
+                120, "stage " + scene + " to start");
             var now = Stage.instance.sceneDef;
-            yield return Obj(w => { w.Name("scene"); if (now) w.Value(now.cachedName); else w.Null(); });
+            var result = new JsonObject();
+            result["scene"] = new JsonString(now.cachedName);
+            if (!now.suppressPlayerEntry)
+            {
+                // The stage exists a moment before it starts and puts the player on it.
+                yield return Wait.Until(() =>
+                {
+                    var body = GameReads.PlayerBody();
+                    return Readiness.Alive(body) && !ReferenceEquals(body, oldBody);
+                }, 60, "the player's body on " + scene);
+                var ready = Conditions.PlayerReady(result, ReadyWaitS);
+                while (ready.MoveNext()) yield return ready.Current;
+            }
+            yield return result;
         }
 
         static IEnumerator TimeScale(double value)

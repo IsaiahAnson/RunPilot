@@ -20,6 +20,9 @@ namespace RunPilot.Core
             this.command = command ?? "";
         }
 
+        /// <summary>The whole args object, for a command whose own parser checks every name in it.</summary>
+        public JsonObject All { get { return args; } }
+
         public string Str(string name, bool required = false, string def = null)
         {
             const string want = "a string";

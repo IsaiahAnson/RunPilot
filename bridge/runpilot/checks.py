@@ -15,7 +15,7 @@ PC_KINDS = ("harness.focus_stolen", "harness.cursor_clipped")
 ERROR_LEVELS = ("error", "fatal")
 DROP = 0.99                                   # "dropped" and "unchanged" turn on a 1% fall below the baseline
 EVIDENCE_MAX = 6
-IGNORED_MANIFEST_KEYS = ("runId", "plugins", "profile")
+IGNORED_MANIFEST_KEYS = ("runId", "plugins", "profile", "ready", "notReady")      # the last two are about timing
 SERIES_EXPECT = ("never", "present_on_all", "dropped_on_all", "unchanged", "decreasing", "increasing", "constant",
                  "present", "absent")
 OPS = {"eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b,

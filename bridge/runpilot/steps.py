@@ -24,6 +24,13 @@ SETTLE_S = 180              # how long a fresh stage may take to draw steady fra
 SETTLE_STEADY_S = 2.0       # frames count as steady after this long with every look under SETTLE_FRAME_MS
 SETTLE_FRAME_MS = 250
 WAIT_KEYS = {"seconds": "s", "ticks": "ticks", "frames": "frames"}
+# What wait_for can ask the game about a body (UntilSpec.Conditions and Others; a test compares them). The game
+# checks the values.
+UNTIL_CONDITIONS = ("alive", "ready", "riding", "grounded", "still", "vulnerable", "count", "can_cast", "buff",
+                    "no_buff", "hp_below", "hp_above", "near")
+UNTIL_OTHERS = ("who", "any", "for_s", "timeout_s", "optional")
+UNTIL_TIMEOUT_S = 30       # a condition's timeout_s when it gives none (UntilSpec.DefaultTimeoutS)
+LOG_POLL_S = 0.25          # the game holds no request open for a log line, so wait_for asks again this often
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
                  "capture", "give", "call", "autopilot")
 
@@ -114,9 +121,7 @@ def _check(kind, a):
         _need(len(d) == 1 and next(iter(d)) in WAIT_KEYS and _num(next(iter(d.values()))),
               "it needs exactly one of seconds, ticks, frames")
     elif kind == "wait_for":
-        _need(_num(d.get("timeout_s")) and d["timeout_s"] > 0, "it needs timeout_s")
-        _need(isinstance(d.get("event"), str) != isinstance(d.get("skill_ready"), str),
-              "it needs event or skill_ready")
+        _check_wait_for(d)
     elif kind == "assert_near":
         _need(d.get("of") == "last_projectile", "of is last_projectile")
         _need(isinstance(d.get("targets"), str) and _num(d.get("max_m")), "it needs targets: <group> and max_m")
@@ -137,6 +142,22 @@ def _check(kind, a):
         _need(isinstance(d.get("args", {}), dict), "args is a mapping")
     elif kind == "autopilot":
         _need(_num(d.get("timeout_s")), "it needs timeout_s")
+
+
+def _check_wait_for(d):
+    named = [k for k in ("event", "skill_ready", "log") if k in d]
+    _need(len(named) < 2, "it takes only one of event, skill_ready and log")
+    known = {"event": None, "skill_ready": ("skill_ready", "timeout_s"),          # an event matches any other key
+             "log": ("log", "source", "level", "timeout_s")}[named[0]] if named else UNTIL_CONDITIONS + UNTIL_OTHERS
+    unknown = [str(k) for k in d if known is not None and k not in known]
+    _need(not unknown, "it doesn't know %s; it takes %s" % (", ".join(unknown), ", ".join(known or ())))
+    if named:
+        _need(isinstance(d[named[0]], str) and d[named[0]], "%s is text" % named[0])
+        _need("timeout_s" in d, "it needs timeout_s")
+    else:
+        _need(any(k in UNTIL_CONDITIONS for k in d),
+              "it needs event, skill_ready, log, or a condition: %s" % ", ".join(UNTIL_CONDITIONS))
+    _need("timeout_s" not in d or (_num(d["timeout_s"]) and d["timeout_s"] > 0), "timeout_s is seconds above 0")
 
 
 def matches(value, want):
@@ -175,6 +196,7 @@ class Runner:
         self.groups = {}                       # spawn `as` -> the bodies that call returned
         self.results = {}                      # a call step's id -> what its command answered
         self._prev_cursor = 0                  # the event cursor when the step before this one began
+        self._prev_log = 0                     # and the log cursor
 
     # --- talking to the game ---
 
@@ -294,6 +316,7 @@ class Runner:
         """Runs one step. Raises StepFailed, Inconclusive or Died."""
         self.pull()
         before = self._prev_cursor
+        self._log_before, self._prev_log = self._prev_log, self.log_cursor
         self._prev_cursor = self.event_cursor
         self.markers.append({"id": step["id"], "phase": phase, "step": index, "kind": step["kind"],
                              "eventCursor": self.event_cursor, "logCursor": self.log_cursor,
@@ -315,14 +338,18 @@ class Runner:
         self.call("look.at", {"target": a["at"]} if isinstance(a["at"], str) else {"point": a["at"]})
 
     def _act(self, a, *_):
-        total = 0
+        total, real = 0, 0
         for s in a:
+            wait_for = s.get("wait_for") if isinstance(s.get("wait_for"), dict) else {}
+            if wait_for and "event" not in wait_for:         # a condition's limit is real seconds in the game
+                real += wait_for["timeout_s"] if _num(wait_for.get("timeout_s")) else UNTIL_TIMEOUT_S
+                wait_for = {}
             for value in (s.get("for_s"), (s.get("wait") or {}).get("s") if isinstance(s.get("wait"), dict) else None,
-                          (s.get("wait_for") or {}).get("timeout_s") if isinstance(s.get("wait_for"), dict) else None):
+                          wait_for.get("timeout_s")):
                 if _num(value):
                     total += value
-        # A walk step's own timeout_s (move_to, interact) is real seconds, so it isn't tripled.
-        self.call("act", {"steps": a}, timeout_s=3 * total + walk_seconds(a) + CALL_S)
+        # A walk step's own timeout_s (move_to, interact) is real seconds too, so neither is tripled.
+        self.call("act", {"steps": a}, timeout_s=3 * total + real + walk_seconds(a) + CALL_S)
 
     def _tap(self, a, *_):
         self._act([{"tap": a}])
@@ -342,8 +369,13 @@ class Runner:
             r = self.call("skills.ready", {"skill": a["skill_ready"], "wait_s": a["timeout_s"]},
                           timeout_s=a["timeout_s"] + CALL_S)
             if isinstance(r, dict) and r.get("ready") is False:
-                raise StepFailed("skill %s wasn't ready within %s s" % (a["skill_ready"], a["timeout_s"]))
+                raise StepFailed("skill %s wasn't ready within %s s%s" % (
+                    a["skill_ready"], a["timeout_s"], ": %s" % r["notReady"] if r.get("notReady") else ""))
             return
+        if "log" in a:
+            return self._wait_for_log(a)
+        if "event" not in a:
+            return self.call("state.wait", dict(a), timeout_s=a.get("timeout_s", UNTIL_TIMEOUT_S) + CALL_S)
         kind = a["event"]
         want = {k: v for k, v in a.items() if k not in ("event", "timeout_s")}
         # From the step before this one: the event may come while that step (the tap) is still answering.
@@ -370,6 +402,25 @@ class Runner:
                     kind, (" with " + ", ".join("%s %s" % kv for kv in want.items())) if want else "",
                     a["timeout_s"]))
 
+    def _wait_for_log(self, a):
+        """Waits for a log line that contains the text (and has the source and level, when given), from the step
+        before this one on: the line may come while that step is still answering."""
+        deadline = _clock().monotonic() + a["timeout_s"]
+        at = sum(1 for r in self.logs if (r.get("seq") or 0) <= self._log_before)
+        while True:
+            self.pull()
+            for rec in self.logs[at:]:
+                if a["log"] in "%s\n%s" % (rec.get("text") or "", rec.get("stack") or "") and all(
+                        key not in a or str(rec.get(key)).casefold() == str(a[key]).casefold()
+                        for key in ("source", "level")):
+                    self._prev_log = max(self._prev_log, rec["seq"])      # a second wait_for needs a second line
+                    return
+            at = len(self.logs)
+            if _clock().monotonic() >= deadline:
+                raise StepFailed("no log line with %r%s within %s s" % (
+                    a["log"], "".join(" and %s %s" % (k, a[k]) for k in ("source", "level") if k in a), a["timeout_s"]))
+            time.sleep(LOG_POLL_S)
+
     def _assert_near(self, a, *_):
         self.pull()
         shots = [e for e in self.events if e.get("kind") == "projectile.spawned"
@@ -394,7 +445,7 @@ class Runner:
                              "eventCursor": r.get("seq"), "logCursor": self.log_cursor})
 
     def _respawn(self, a, *_):
-        self.call("player.respawn", {k: a[k] for k in ("at", "yaw") if k in a})
+        self.call("player.respawn", {k: a[k] for k in ("at", "yaw", "wait_ready") if k in a})
 
     def _sample(self, a, step, phase, *_):
         targets = [a["targets"]] if isinstance(a["targets"], str) else list(a["targets"])

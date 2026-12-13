@@ -342,6 +342,11 @@ class CompareTests(unittest.TestCase):
         b = dict(copy.deepcopy(MANIFEST), runId="r2")
         self.assertEqual(checks.compare(MANIFEST, b, set()), (True, []))
 
+    def test_a_slow_start_doesnt_make_two_runs_different(self):
+        a = dict(copy.deepcopy(MANIFEST), ready=True)
+        b = dict(copy.deepcopy(MANIFEST), ready=False, notReady="the frames are still slow")
+        self.assertEqual(checks.compare(a, b, set()), (True, []))
+
     def test_not_comparable_when_plugins_differ_beyond_toggle(self):
         b = copy.deepcopy(MANIFEST)
         b["plugins"] = ["com.rune580.riskofoptions@2.8.2"]

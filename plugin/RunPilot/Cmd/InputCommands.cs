@@ -112,8 +112,7 @@ namespace RunPilot
     /// <summary>input.set, input.release, look.at and act (PROTOCOL section 4, design 9.7).</summary>
     internal static class InputCommands
     {
-        const double SettleDeg = 0.25, SettleS = 1.5;
-        const int SettleFrames = 3;
+        const double SettleS = 1.5;
 
         static ArgSpec A(string name, string type, bool required = false)
         {
@@ -243,22 +242,23 @@ namespace RunPilot
             yield return result;
         }
 
-        /// <summary>Aims, waits until the camera's ray is on the target (or 1.5 s), and writes yaw, pitch, errorDeg
-        /// and target into result. Without track the look ends there and the camera stays. prefix names an act step
-        /// in errors.</summary>
+        /// <summary>Aims, waits until the camera's ray is on the target or gets no closer (LookSettle; 1.5 s at
+        /// most), and writes yaw, pitch, errorDeg, settled and target into result. Without track the look ends there
+        /// and the camera stays. prefix names an act step in errors.</summary>
         internal static IEnumerator Settle(LookSpec look, JsonObject result, string prefix)
         {
             if (Time.timeScale == 0f) throw Paused(prefix);
             var target = look.Resolve();
             VirtualInput.Take();
             LookController.Aim(target);
+            var settle = new LookSettle();
             long deadline = Clock.Ms + (long)(SettleS * 1000);
             while (true)
             {
                 yield return null;
                 if (LookController.Lost != null) throw new ApiException(ErrorKind.PreconditionFailed, (prefix ?? "") + LookController.Lost, true);
                 if (Time.timeScale == 0f) throw Paused(prefix);
-                if (LookController.Frames >= SettleFrames && LookController.ErrorDeg <= SettleDeg) break;
+                if (settle.Frame(LookController.Frames, LookController.ErrorDeg, LookController.StepDeg, LookController.Blending)) break;
                 if (Clock.Ms > deadline) break;
             }
             if (LookController.Frames == 0)
@@ -271,6 +271,7 @@ namespace RunPilot
             result["yaw"] = new JsonNumber(Math.Round(LookController.Yaw, 2));
             result["pitch"] = new JsonNumber(Math.Round(LookController.Pitch, 2));
             result["errorDeg"] = new JsonNumber(Math.Round(LookController.ErrorDeg, 2));
+            result["settled"] = settle.OnTarget ? JsonBool.True : JsonBool.False;
             result["tracking"] = look.Track ? JsonBool.True : JsonBool.False;
         }
 

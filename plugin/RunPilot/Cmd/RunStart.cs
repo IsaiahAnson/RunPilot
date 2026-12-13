@@ -16,10 +16,11 @@ namespace RunPilot
 {
     /// <summary>run.start (design 9.8, PROTOCOL section 7): title, single player, body, rules, seed, stage,
     /// loadout, start, then the level and god mode. Each setting is read back from the game into an applied row;
-    /// a row that isn't ok fails the command with precondition_failed and the rows.</summary>
+    /// a row that isn't ok fails the command with precondition_failed and the rows. It answers once the player's body
+    /// has spawned in and the frames are steady, so the next call can act at once.</summary>
     internal static class RunStart
     {
-        const double LobbyWaitS = 60, BallotWaitS = 30, SettleWaitS = 10, StartWaitS = 30, BodyWaitS = 120;
+        const double LobbyWaitS = 60, BallotWaitS = 30, SettleWaitS = 10, StartWaitS = 30, BodyWaitS = 120, ReadyWaitS = 20;
 
         public static void Register()
         {
@@ -171,7 +172,12 @@ namespace RunPilot
             yield return Wait.Ticks(2);
             rows.AddRange(RunRows(spec, bodyIndex, scene, picks));
             Fail(rows, "after the start");
-            yield return Manifest(spec, rows, picks, named, swept);
+            var manifest = Manifest(spec, rows, picks, named, swept);
+
+            // 10. The body plays its teleport-in for about 1.5 s and reads no input until it's over.
+            var ready = Conditions.PlayerReady(manifest, ReadyWaitS);
+            while (ready.MoveNext()) yield return ready.Current;
+            yield return manifest;
         }
 
         // --- resolving names ---
@@ -330,7 +336,7 @@ namespace RunPilot
 
         // --- the manifest ---
 
-        static JsonValue Manifest(RunSpec spec, List<Row> rows, List<SlotPick> picks, Dictionary<int, RuleChoiceDef> named, int swept)
+        static JsonObject Manifest(RunSpec spec, List<Row> rows, List<SlotPick> picks, Dictionary<int, RuleChoiceDef> named, int swept)
         {
             var plugins = PluginLines();
             var m = new JsonObject();

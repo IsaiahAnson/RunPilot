@@ -59,7 +59,7 @@ namespace RunPilot
                     var progress = new JsonObject();
                     progress["done"] = new JsonNumber(i + 1);
                     progress["of"] = new JsonNumber(steps.Count);
-                    yield return new JobProgress(progress);
+                    yield return new JobProgress(progress, goOn: steps[i].EndsClean);
                 }
             }
             finally
@@ -137,6 +137,13 @@ namespace RunPilot
                     else if (s.Wait.Has("frames")) yield return Wait.Frames((int)s.Wait.Int("frames"));
                     else yield return Wait.Ticks((int)s.Wait.Int("ticks"));
                     break;
+
+                case "wait_for" when s.Until != null:
+                {
+                    var until = Conditions.Until(s.Until, r, text => Fail(i, ErrorKind.Timeout, text));
+                    while (until.MoveNext()) yield return until.Current;
+                    break;
+                }
 
                 case "wait_for":
                 {

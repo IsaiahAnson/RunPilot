@@ -2,6 +2,7 @@
 markers, re-runs of an inconclusive variant, and what a failed launch, a dead game and a held run do to a set."""
 
 import json
+import re
 import tempfile
 import threading
 import time
@@ -148,7 +149,8 @@ class ScenarioTestCase(unittest.TestCase):
             "state.sample": lambda a: {"series": {}, "points": 0},
             "capture.save": lambda a: {"path": "x.jpg", "frame": 9, "gameTime": 1.0, "hud": False},
             "skills.ready": lambda a: {"ready": True}, "items.give": lambda a: {}, "player.god": lambda a: {},
-            "console.run": lambda a: {"lines": []}, "game.status": lambda a: {}})
+            "console.run": lambda a: {"lines": []}, "game.status": lambda a: {},
+            "state.wait": lambda a: {"who": a.get("who", "player"), "met": True, "waitedS": 0}})
         self.setup_game(game, variant)
         api = client.Client(game.port, TOKEN)
         run_id = "20261209-10150%d-%s" % (len(self.handles), profile)
@@ -241,6 +243,42 @@ class LoadTests(ScenarioTestCase):
             self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  mod-sideways:\n    - saves_unchanged: {}\n")
         self.assertIn("mod-sideways", str(cm.exception))
 
+    def wait_for_error(self, arg):
+        """What loading a scenario with this wait_for says, or None when it loads."""
+        try:
+            self.load(BASE + "steps:\n  - wait_for: %s\n" % arg)
+        except scenario.ScenarioError as e:
+            return str(e)
+        return None
+
+    def test_a_wait_for_names_one_thing_to_wait_for(self):
+        for good in ("{event: state.entered, state: Z, timeout_s: 2}", "{skill_ready: special, timeout_s: 2}",
+                     "{log: 'the line', source: Some Mod, level: error, timeout_s: 2}", "{ready: true}",
+                     "{who: group-a, count: 0, timeout_s: 8}", "{who: beast, near: {to: player, m: 12}, optional: true}",
+                     "{still: true, grounded: true, for_s: 0.5, any: false}"):
+            self.assertIsNone(self.wait_for_error(good), good)
+        for bad, why in (("{timeout_s: 2}", "a condition"), ("{who: player}", "a condition"),
+                         ("{event: a, skill_ready: special, timeout_s: 2}", "only one of"),
+                         ("{event: a}", "timeout_s"), ("{log: x}", "timeout_s"), ("{log: 3, timeout_s: 2}", "log"),
+                         ("{log: x, sorce: Some Mod, timeout_s: 2}", "sorce"), ("{redy: true}", "redy"),
+                         ("{ready: true, timeout_s: 0}", "timeout_s"),
+                         ("{skill_ready: special, still: true, timeout_s: 2}", "still")):
+            self.assertIn(why, self.wait_for_error(bad) or "(it loaded)", bad)
+
+    def test_the_conditions_are_the_games(self):
+        """The game checks a condition's values; the bridge only has to know the names, so a typo is found at load."""
+        source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "UntilSpec.cs").read_text(
+            encoding="utf-8")
+
+        def names(pattern):
+            found = re.search(pattern, source)
+            self.assertIsNotNone(found, "UntilSpec.cs has no %s" % pattern)
+            return re.findall(r'"(\w+)"', found.group(1))
+        self.assertEqual(names(r"Flags = \{(.*?)\};") + names(r"Flags\.Concat\(new\[\] \{(.*?)\}\)"),
+                         list(steps.UNTIL_CONDITIONS))
+        self.assertEqual(names(r"Others = \{(.*?)\};"), list(steps.UNTIL_OTHERS))
+        self.assertEqual(re.search(r"DefaultTimeoutS = (\d+);", source).group(1), str(steps.UNTIL_TIMEOUT_S))
+
     def test_phases_keep_file_order_and_exclude_top_level_steps(self):
         sc = self.load(BASE + "phases:\n  zeta:\n    - tap: jump\n  alpha:\n    - tap: primary\n")
         self.assertEqual(list(sc.phases), ["zeta", "alpha"])
@@ -306,7 +344,7 @@ class StepTests(ScenarioTestCase):
         rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-on"])
         game = self.games[0]
         self.assertEqual(self.commands(game),
-                         ["run.start", "events.watch", "player.teleport", "spawn", "look.at", "act", "act", "harness.mark",
+                         ["events.watch", "run.start", "player.teleport", "spawn", "look.at", "act", "act", "harness.mark",
                           "player.respawn", "state.sample", "capture.save"])
         self.assertEqual(self.bodies(game, "player.teleport"), [{"to": [1, 2, 3], "yaw": 0}])
         self.assertEqual(self.bodies(game, "look.at"), [{"target": "group-a.center"}])
@@ -338,6 +376,89 @@ steps:
         runner._act([{"move_to": {"target": "teleporter"}}, {"interact": {"target": "teleporter"}, "timeout_s": 30},
                      {"wait": {"s": 2}}])
         self.assertEqual(seen, [3 * 2 + steps.WALK_TIMEOUT_S + 30 + steps.CALL_S])
+
+    def test_an_act_call_allows_for_a_condition(self):
+        """A condition's limit is real seconds in the game, so it counts once, and has a default."""
+        runner = steps.Runner.__new__(steps.Runner)
+        seen = []
+        runner.call = lambda command, args=None, timeout_s=steps.CALL_S: seen.append(timeout_s) or {}
+        runner._act([{"tap": "interact"}, {"wait_for": {"riding": True}}, {"wait_for": {"still": True, "timeout_s": 4}},
+                     {"wait_for": {"event": "jump", "timeout_s": 5}}])
+        self.assertEqual(seen, [steps.UNTIL_TIMEOUT_S + 4 + 3 * 5 + steps.CALL_S])
+
+    def state_waits(self, text, answer=None):
+        if answer is not None:
+            self.setup_game = lambda game, variant: game.on_call.update({"state.wait": answer})
+        rs = scenario.run(self.P, self.load(BASE + text), variants=["mod-on"])
+        return rs["variants"][0], [c["body"] for c in self.games[0].calls if c["path"] == "/v1/call" and c.get("body")
+                                   and c["body"]["command"] == "state.wait"]
+
+    def test_a_condition_is_waited_for_in_the_game(self):
+        v, sent = self.state_waits("steps:\n  - wait_for: {who: group-a, count: 0, timeout_s: 8}\n"
+                                   "  - wait_for: {riding: true, for_s: 0.5}\n")
+        self.assertIsNone(v["error"])
+        self.assertEqual([s["args"] for s in sent], [{"who": "group-a", "count": 0, "timeout_s": 8},
+                                                     {"riding": True, "for_s": 0.5}])
+        self.assertEqual([s["timeoutMs"] for s in sent], [(8 + steps.CALL_S) * 1000,
+                                                          (steps.UNTIL_TIMEOUT_S + steps.CALL_S) * 1000])
+
+    def test_a_condition_that_never_comes_fails_the_step(self):
+        def never(args):
+            raise fake_game.GameError("timeout", 408, "waited 1 s for player riding: in no vehicle")
+        v, _ = self.state_waits("steps:\n  - wait_for: {riding: true, timeout_s: 1}\n  - tap: jump\n", never)
+        self.assertEqual(v["phases"]["main"]["status"], "error")
+        self.assertIn("phase main step 1", v["error"])
+        self.assertIn("in no vehicle", v["error"])
+        self.assertEqual(self.bodies(self.games[0], "act"), [])
+
+    def log_wait(self, steps_text, lines):
+        """Plays the steps against a game that writes each (seconds after the tap, record) line."""
+        def setup(game, variant):
+            game.push_log({"text": "an old line about the axe"})
+            real = game.on_call["act"]
+
+            def tap(args):
+                for after_s, rec in lines:
+                    if after_s:
+                        timer = threading.Timer(after_s, lambda rec=rec: game.push_log(rec))
+                        timer.daemon = True
+                        timer.start()
+                    else:
+                        game.push_log(rec)
+                return real(args)
+            game.on_call["act"] = tap
+        self.setup_game = setup
+        return scenario.run(self.P, self.load(BASE + steps_text), variants=["mod-on"])["variants"][0]
+
+    def test_wait_for_a_log_line(self):
+        text = ("steps:\n  - mark: before\n  - tap: special\n"
+                "  - wait_for: {log: 'the axe', source: Some Mod, timeout_s: 5}\n  - mark: after\n")
+        v = self.log_wait(text, [(0, {"text": "the axe hits", "source": "Another Mod"}),
+                                 (0.4, {"text": "now the axe hits", "source": "Some Mod"})])
+        self.assertIsNone(v["error"])
+        self.assertEqual([l["text"] for l in v["logs"]],
+                         ["an old line about the axe", "the axe hits", "now the axe hits"])
+        marks = {m["name"]: m for m in v["markers"] if m.get("name")}
+        self.assertEqual((marks["before"]["logCursor"], marks["after"]["logCursor"]), (1, 3))
+
+    def test_a_log_wait_sees_a_line_the_step_before_caused(self):
+        v = self.log_wait("steps:\n  - tap: special\n  - wait_for: {log: 'the axe', level: warning, timeout_s: 3}\n",
+                          [(0, {"text": "the axe hits", "level": "warning"})])
+        self.assertIsNone(v["error"])
+
+    def test_a_log_wait_times_out_as_an_error(self):
+        v = self.log_wait("steps:\n  - mark: before\n  - tap: special\n  - wait_for: {log: 'the axe', timeout_s: 0.3}\n", [])
+        self.assertIn("no log line with 'the axe' within 0.3 s", v["error"] or "")
+
+    def test_two_log_waits_need_two_lines(self):
+        v = self.log_wait("steps:\n  - tap: special\n  - wait_for: {log: 'the axe', timeout_s: 2}\n"
+                          "  - wait_for: {log: 'the axe', timeout_s: 0.4}\n", [(0, {"text": "the axe hits"})])
+        self.assertIn("step 3", v["error"] or "")
+
+    def test_a_respawn_can_skip_the_wait_for_its_body(self):
+        scenario.run(self.P, self.load(BASE + "steps:\n  - respawn: {wait_ready: false, yaw: 90}\n  - respawn: {}\n"),
+                     variants=["mod-on"])
+        self.assertEqual(self.bodies(self.games[0], "player.respawn"), [{"wait_ready": False, "yaw": 90}, {}])
 
     def test_an_autopilot_step_keeps_its_summary(self):
         text = BASE + """
@@ -752,33 +873,48 @@ class BusyTests(ScenarioTestCase):
 
 
 class SettleTests(ScenarioTestCase):
-    """After run.start the stage load draws a frame every few seconds for a while: steps wait for steady frames."""
+    """After run.start the stage load draws a frame every few seconds for a while. run.start answers ready once the
+    player can act and the frames are steady; a game that doesn't say so is watched from here."""
 
-    def slow_frames_for(self, seconds):
+    def slow_frames_for(self, seconds, ready=None):
         def setup(game, variant):
             game.health["frameAgeMs"] = 4000
-            game.on_call["events.watch"] = lambda a: self.watched.append(time.monotonic()) or {}
+            game.on_call["player.teleport"] = lambda a: self.stepped.append(time.monotonic()) or {}
+            if ready is not None:
+                game.on_call["run.start"] = lambda a: {"seed": a.get("seed"), "ready": ready}
             timer = threading.Timer(seconds, lambda: game.health.update(frameAgeMs=16))
             timer.daemon = True
             timer.start()
         self.setup_game = setup
 
+    def setUp(self):
+        super().setUp()
+        self.stepped = []
+
     def test_steps_start_after_frames_are_steady(self):
-        self.watched = []
-        self.slow_frames_for(1.0)
-        start = time.monotonic()
-        with mock.patch.object(steps, "SETTLE_STEADY_S", 0.5):
+        for ready in (None, False):
+            with self.subTest(ready=ready):
+                self.stepped.clear()
+                self.slow_frames_for(1.0, ready)
+                start = time.monotonic()
+                with mock.patch.object(steps, "SETTLE_STEADY_S", 0.5):
+                    rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+                self.assertIsNone(rs["variants"][0]["error"])
+                self.assertGreaterEqual(self.stepped[0] - start, 1.4, "a step came before 0.5 s of steady frames")
+
+    def test_a_run_that_starts_ready_is_played_at_once(self):
+        self.slow_frames_for(3600, ready=True)
+        with mock.patch.object(steps, "SETTLE_S", 0.6):
             rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIsNone(rs["variants"][0]["error"])
-        self.assertGreaterEqual(self.watched[0] - start, 1.4, "events.watch came before the frames were steady for 0.5 s")
+        self.assertEqual(len(self.stepped), 1)
 
     def test_a_stage_that_never_settles_fails(self):
-        self.watched = []
         self.slow_frames_for(3600)
         with mock.patch.object(steps, "SETTLE_S", 0.6):
             rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertIn("didn't reach steady frames", rs["variants"][0]["error"])
-        self.assertEqual(self.watched, [])
+        self.assertEqual(self.stepped, [])
 
 
 class WatchDeadlineTests(ScenarioTestCase):

@@ -7,7 +7,7 @@ using RunPilot.Core;
 namespace RunPilot
 {
     /// <summary>Runs command jobs on the main thread. A command's enumerator yields a Wait to wait, a JobProgress to
-    /// report progress, null to resume next frame, or a JsonValue to finish with that result (ending without one
+    /// report progress (with goOn it goes on in the same frame), null to resume next frame, or a JsonValue to finish with that result (ending without one
     /// finishes with {}). An ApiException it throws fails the job with that error; any other exception fails it as
     /// internal. Each frame the pump starts queued jobs and steps each running job at most once, within 2 ms.</summary>
     public static class JobRunner
@@ -134,24 +134,28 @@ namespace RunPilot
                     if (!r.Wait.Done()) return true;
                     r.Wait = null;
                 }
-                if (!r.Run.MoveNext())
+                while (true)
                 {
-                    Settle(r, JobState.Done, new JsonObject(), null);
-                    return false;
-                }
-                switch (r.Run.Current)
-                {
-                    case JsonValue result:
-                        Settle(r, JobState.Done, result, null);
+                    if (!r.Run.MoveNext())
+                    {
+                        Settle(r, JobState.Done, new JsonObject(), null);
                         return false;
-                    case Wait wait:
-                        r.Wait = wait;
-                        return true;
-                    case JobProgress progress:
-                        job.Progress = progress.Value;
-                        return true;
-                    default:
-                        return true;
+                    }
+                    switch (r.Run.Current)
+                    {
+                        case JsonValue result:
+                            Settle(r, JobState.Done, result, null);
+                            return false;
+                        case Wait wait:
+                            r.Wait = wait;
+                            return true;
+                        case JobProgress progress:
+                            job.Progress = progress.Value;
+                            if (progress.GoOn) continue;
+                            return true;
+                        default:
+                            return true;
+                    }
                 }
             }
             catch (ApiException e)

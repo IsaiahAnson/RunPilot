@@ -170,12 +170,13 @@ Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` 
 | `console.run` | | `line` | `{lines:[...]}`, the console output it caused. The console filter applies to every source: a vanilla command or ConVar passes only if it is on the vanilla allow list (one on neither the allow nor the deny list is denied as unclassified), a mod command passes only if allow-listed (DebugToolkit's vetted set plus `consoleAllow`), and every `sv_*` ConVar is denied. Mod ConVars built from RoR2's ConVar classes count as vanilla, because the filter decides by the ConVar type's assembly. So they are denied as unclassified, and `consoleAllow` can't enable them; set mod values with `config.set` instead. A block answers 403 and emits `harness.console_blocked` |
 | `events.watch` | | `projectiles?[prefab names], states?[state type names]` | what is watched; unknown names fail |
 | `harness.mark` | | `name` | `{seq, frame, t}`; emits `harness.mark`, which log and series checks use as an `after:` window start |
-| `run.start` | title | `survivor, seed, stage, pod?(default false), difficulty?(short name such as Easy), loadout?{slot:skill def name}, artifacts?[...], rules?{name:choice}, level?(L0/L1), god?(off/master/buddha)` | the manifest (section 7) |
+| `run.start` | title | `survivor, seed, stage, pod?(default false), difficulty?(short name such as Easy), loadout?{slot:skill def name}, artifacts?[...], rules?{name:choice}, level?(L0/L1), god?(off/master/buddha)` | the manifest (section 7). Before it answers it waits, up to 20 s, until the player's body has spawned in (until then the game reads no input) and the frames are steady; the manifest's `ready` says whether both came |
 | `state.get` | | `sections?[...], detail?(brief/full)` | the snapshot (section 8) |
 | `state.sample` | run | `targets(player/enemies/allies/body names/group names), fields[hp, hpFrac, shield, barrier, pos, alive, velocity, buffs, buffs.<BuffDef name>], everyS(min 0.05), forS, as?` | `{series:{"<target>":{"<BodyName>#<netId>":{"<field>":[[t,v],...]}}}}`: one series per entity, with `t` on the event clock so samples line up with `harness.mark`; a member that dies keeps its series plus one `alive=false` point. Also written to trace.jsonl |
+| `state.wait` | run | a condition: the keys of the act step `wait_for` without `event` (section 4.1) | waits until it's true: `{who, met, living, waitedS, frame, t}`. It fails with `timeout`, saying what was still missing; with `optional` it answers `met: false` and `notMet` instead. A condition that is already true answers at once |
 | `input.set` | body | `move?{x,y}\|{world:[x,y,z]}, hold?[btn], release?[btn], tap?[btn], look?{...}, ttlMs?` | the input state |
 | `input.release` | | | `{}` (all buttons up, move 0, look off, owner Human) |
-| `look.at` | body | `target?(enemy/pickup/interactable/body name/"teleporter"/"<group>.center"), point?[x,y,z], yaw?, pitch?, track?(bool)` | the camera's yaw and pitch, and the error to target. While `time.scale` is 0, it answers 412 `precondition_failed` "time is paused" |
+| `look.at` | body | `target?(enemy/pickup/interactable/body name/"teleporter"/"<group>.center"), point?[x,y,z], yaw?, pitch?, track?(bool)` | the camera's yaw and pitch, the error to target, and `settled`. It answers once the aim is on the target (a moving target may be one frame's movement off), or with `settled: false` when the aim stops getting closer, 1.5 s at most. While `time.scale` is 0, it answers 412 `precondition_failed` "time is paused" |
 | `act` | body | `steps:[...]` (section 4.1) | per-step results |
 | `items.give` | run | `item, count?, to?(player)` | counts after (effective and permanent) |
 | `items.remove` | run | `item, count?` | counts after |
@@ -186,10 +187,10 @@ Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` 
 | `enemies.kill_all` | run | | `{killed}` |
 | `director.set` | run | `combat?(on/off), interactables?(on/off)` | the director state |
 | `player.god` | body | `mode(off/master/buddha)` | `{mode}` |
-| `player.respawn` | run | `at?[x,y,z], yaw?` | the new body's position; event `player.respawned`. Uses `CharacterMaster.Respawn` at the current (or given) position with a fixed yaw; the old body is destroyed |
+| `player.respawn` | run | `at?[x,y,z], yaw?, wait_ready?(default true)` | the new body's position and `ready`; event `player.respawned`. It answers once the new body has spawned in (about 1.5 s); with `wait_ready: false` it answers at once. Uses `CharacterMaster.Respawn` at the current (or given) position with a fixed yaw; the old body is destroyed |
 | `player.teleport` | body | `to[x,y,z] \| target, yaw?` | position (`TeleportHelper.TeleportBody`) |
-| `skills.ready` | body | `skill(primary..special), wait_s?` | `{ready, stock, cooldown}`; waits until the skill has a stock |
-| `stage.set` | run | `scene` | event `stage.start` |
+| `skills.ready` | body | `skill(primary..special), wait_s?` | `{ready, stock, cooldown, notReady?}`; waits until the skill has a stock and the body has spawned in, because the game drops a press before that |
+| `stage.set` | run | `scene` | `{scene, ready, notReady?}`, once the new stage has started and the player's new body has spawned in; event `stage.start` |
 | `time.scale` | run | `value(0..4; 0 pauses)` | `{timeScale}` |
 | `config.get` / `config.set` | | `file\|guid, section, key, value?` | `{value, appliesAt: "now"\|"restart"}`. `file` must resolve (realpath) to a `.cfg` file inside this lab profile's `BepInEx\config\`, and `guid` must be a loaded plugin; anything else gets 400 `invalid_request` |
 | `capture.save` | | `name, size?, hud?(default false)` | `{path, frame, gameTime, hud}`; the file is `runDir\frames\<HHMMSS>-<name>.jpg`, and a path that doesn't resolve inside `runDir\frames\` gets 400 `invalid_request` |
@@ -215,7 +216,16 @@ One step is one object. A step that waits fails if its deadline passes, and ever
 | `{"choose": {"index": 0}}` | pick from an open choice (command essence, void potential) |
 | `{"wait": {"s": 1.0}}` / `{"wait": {"frames": 3}}` / `{"wait": {"ticks": 5}}` | wait |
 | `{"wait_for": {"event": "projectile.spawned", "match": {"prefab": "TreebotFlower2"}, "timeout_s": 3}}` | wait for an event (only watched prefabs and states raise one; see `events.watch`) |
+| `{"wait_for": {"riding": true, "for_s": 0.5}}` / `{"wait_for": {"who": "group-a", "count": 0, "timeout_s": 8}}` | wait until a condition is true (below) |
 | `{"key_item_cycle": 1}` / `{"key_item_cycle": -1}` | move the key-item axis (action 47) to the next or previous key item for one frame; both of the game's axis reads in that frame see it |
+
+**Conditions.** `wait_for` without `event` waits for the state of one or more bodies. All conditions given must be true at once.
+- `who` is `player` (the default), `enemies`, `allies`, a spawn group or a body name. Every living body in it must meet the conditions, or one of them with `any: true`.
+- `alive`, `ready` (spawned in, so the game reads its input), `riding` (in a vehicle seat), `grounded`, `still` (under 0.5 m/s) and `vulnerable` (no god mode, no spawn protection, not immune) take true or false.
+- `count: N` is the number of living bodies; `count: 0` waits for a group to be gone.
+- `can_cast: <slot>` is true when a press of that button would start the skill now. `buff` and `no_buff` take a BuffDef name. `hp_below` and `hp_above` take a share of full health from 0 to 1. `near: {to: <target or [x,y,z]>, m: 12}` is the distance from the body's centre.
+- `for_s` is how long it must stay true without a break, in game time. A body that was just moved can stand still for one frame before it goes on, so give `still` a `for_s` of 0.5.
+- `timeout_s` (default 30) is in real seconds. When it passes, the step fails and says what was still missing; with `optional: true` the list goes on.
 
 Buttons (the 10 the game reads in `PollInputToButtonBuffers`): `primary, secondary, utility, special, jump, sprint, interact, equipment, ping, key_item`. `key_item` activates the key item. There is no `info` button.
 
@@ -268,7 +278,7 @@ v0.1 kinds:
   "applied": [ { "what": "seed", "want": 4242, "got": 4242, "ok": true } ]
 }
 ```
-Every `applied` row has to be `ok`, or `run.start` fails with `precondition_failed` and the rows.
+Every `applied` row has to be `ok`, or `run.start` fails with `precondition_failed` and the rows. `ready` is true when the player's body had spawned in and the frames were steady before the answer; otherwise `notReady` says what was missing after 20 s. Neither counts when two manifests are compared.
 
 ## 8. State snapshot
 
