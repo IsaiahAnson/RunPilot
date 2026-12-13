@@ -101,7 +101,10 @@ def _damage_args(a, phases):
 def _series_args(a, phases):
     _known(a, ("of", "expect", "after", "before", "for_s", "min", "max") + SERIES_RANGES)
     _edges(a, phases)
-    sampled = [of for of in _sampled(phases) if of.partition(".")[2] not in NOT_NUMBERS]
+    read = _sampled(phases)
+    sampled = [of for of in read if of.partition(".")[2] not in NOT_NUMBERS]
+    ends = dict.fromkeys(of.partition(".")[0] + ".alive" for of in read)     # the game writes a body's end unasked
+    sampled += [of for of in ends if of not in sampled]
     _need(a.get("of") in sampled, "of is <target>.<field>, a number that a sample step reads: %s"
           % (", ".join(sampled) or "there is none"))
     _need(a.get("expect") in SERIES_EXPECT or ("expect" not in a and set(a) & {"min", "max", *SERIES_RANGES}),

@@ -636,6 +636,13 @@ class EndTests(unittest.TestCase):
         self.assertEqual(self.row(step(early, cut=True), step(long, cut=True), min=240).status, "PASS",
                          "both were cut outside the window")
 
+    def test_a_death_can_be_asked_for_without_sampling_alive(self):
+        """The game writes the end of a body whether the step asked for alive or not."""
+        died = step({"GolemBody#7": {"hp": self.LIVED, "alive": [[101.5, False]]}})
+        for args in ({"expect": "never"}, {"last": {"max": 0}}):
+            self.assertEqual(self.row(died, of="beast.alive", **args).status, "PASS", args)
+            self.no_data(self.row(step({"GolemBody#7": {"hp": self.LIVED}}), of="beast.alive", **args), "no samples of beast.alive")
+
     def test_a_body_that_grew_and_died(self):
         hp = [[100.5, 400], [101.0, 480]]
         self.assertEqual(self.row(step({"GolemBody#7": {"hp": hp}}), expect="increasing").status, "PASS")
@@ -754,6 +761,7 @@ checks:
 
     def test_good_series_load(self):
         for args in ("{of: beast.hp, expect: never}", "{of: player.hp, min: 0, max: 3.5}",
+                     "{of: beast.alive, expect: never}", "{of: enemies.alive, last: {max: 0}}",
                      "{of: beast.hp, after: fight, before: end, for_s: 2, first: {min: 1}, last: {max: 5}, "
                      "change: {min: -3, max: -1}}"):
             self.assertIsNone(self.wrong(args, "series"), args)
@@ -761,6 +769,7 @@ checks:
     def test_bad_series_say_why(self):
         for args, why in (("{of: beast.hp}", "expect"), ("{expect: never}", "of"), ("{of: beast, min: 1}", "of"),
                           ("{of: beast.shield, min: 1}", "beast.hp"), ("{of: enemies.hp, min: 1}", "beast.hp"),
+                          ("{of: wisps.alive, expect: never}", "beast.hp"), ("{of: alive, expect: never}", "beast.hp"),
                           ("{of: beast.pos, min: 1}", "beast.hp, player.hp"),      # a place isn't a number
                           ("{of: beast.hp, expect: sideways}", "never, present_on_all"),
                           ("{of: beast.hp, expect: never, befor: end}", "doesn't know befor"),
