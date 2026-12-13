@@ -28,8 +28,9 @@ namespace RunPilot
         static readonly Windows windows = new Windows(WriteContent, Events.T);
         static readonly Watched[] watched = new Watched[CallSpec.MaxMethods];            // by slot
         static readonly List<KeyValuePair<string, string>> failed = new List<KeyValuePair<string, string>>();   // name, why
-        static readonly List<KeyValuePair<MethodBase, MethodInfo>> patched = new List<KeyValuePair<MethodBase, MethodInfo>>();
-        static readonly HashSet<MethodInfo> stuck = new HashSet<MethodInfo>();           // prefixes that wouldn't come off
+        static readonly CounterSet counters = new CounterSet((m, prefix) => harmony.Patch(m, prefix: new HarmonyMethod(prefix)),
+            (m, prefix) => harmony.Unpatch(m, prefix), (m, prefix) => Harmony.GetPatchInfo(m)?.Prefixes.Any(p => p.PatchMethod == prefix) == true,
+            (m, e) => EventHooks.Warn("calls.watch counter on " + m.Name, e));
         static readonly MethodInfo[] slots = Enumerable.Range(0, CallSpec.MaxMethods).Select(i => Prefix("Slot" + i)).ToArray();
         static readonly MethodInfo soundByName = Prefix(nameof(SoundByName)), soundById = Prefix(nameof(SoundById));
         static volatile bool on;
@@ -108,13 +109,13 @@ namespace RunPilot
                 on = false;
                 off = why;
             }
-            TakeOff(0);
+            TakeOff();
         }
 
         /// <summary>Every fixed tick: takes off what a run's end left on.</summary>
         public static void Tick()
         {
-            if (!on && patched.Count > 0) TakeOff(0);
+            if (!on && counters.Count > 0) TakeOff();
         }
 
         static void Keep(string name, string why)
@@ -133,16 +134,11 @@ namespace RunPilot
             if (info != null && info.Owners.Any(o => o.StartsWith(Plugin.Guid, StringComparison.Ordinal)))
                 return "RunPilot has a patch of its own on it";
             int slot = 0;
-            while (slot < slots.Length && (watched[slot] != null || stuck.Contains(slots[slot]))) slot++;
+            while (slot < slots.Length && (watched[slot] != null || counters.Stuck(slots[slot]))) slot++;
             if (slot == slots.Length) return "no counter is left: an earlier one couldn't be taken off";
             bool shortOne = CallTargets.MayBeInlined(m);              // asked first: patching it turns inlining off
-            int before = patched.Count;
-            try { Patch(m, slots[slot]); }
-            catch (Exception e)
-            {
-                TakeOff(before);
-                return "Harmony can't patch it: " + FirstLine(e);
-            }
+            try { counters.Put(m, slots[slot]); }
+            catch (Exception e) { return "Harmony can't patch it: " + FirstLine(e); }
             watched[slot] = new Watched { Target = target, Method = m, Short = shortOne };
             return null;
         }
@@ -151,9 +147,9 @@ namespace RunPilot
         /// engine itself, so one sound counts once.</summary>
         static string CountSounds()
         {
-            if (stuck.Contains(soundByName) || stuck.Contains(soundById))
+            if (counters.Stuck(soundByName) || counters.Stuck(soundById))
                 return "an earlier counter couldn't be taken off, so each sound would count twice";
-            int before = patched.Count;
+            int before = counters.Count;
             try
             {
                 var row = PluginRows.SoundPostEvent;
@@ -165,40 +161,22 @@ namespace RunPilot
                     var asked = post.GetParameters().Select(p => p.ParameterType).FirstOrDefault();
                     if (asked != typeof(string) && asked != typeof(uint))
                         throw new LayerFailed("one " + row.Name + " takes neither a name nor an id first");
-                    Patch(post, asked == typeof(string) ? soundByName : soundById);
+                    counters.Put(post, asked == typeof(string) ? soundByName : soundById);
                 }
                 sounds = true;
                 return null;
             }
             catch (Exception e)
             {
-                TakeOff(before);
+                counters.TakeOff(before);
                 return "the sound engine's calls can't be counted: " + FirstLine(e);
             }
         }
 
-        static void Patch(MethodBase m, MethodInfo prefix)
+        static void TakeOff()
         {
-            patched.Add(new KeyValuePair<MethodBase, MethodInfo>(m, prefix));    // first: half a patch has to come off too
-            harmony.Patch(m, prefix: new HarmonyMethod(prefix));
-        }
-
-        /// <summary>Takes the counters off, from the given place in the list on. One that won't come off counts nothing from
-        /// here on, and its prefix isn't used again: it would add this method's calls to another's.</summary>
-        static void TakeOff(int from)
-        {
-            for (int i = patched.Count - 1; i >= from; i--)
-            {
-                var p = patched[i];
-                patched.RemoveAt(i);
-                try { harmony.Unpatch(p.Key, p.Value); }
-                catch (Exception e)
-                {
-                    stuck.Add(p.Value);
-                    EventHooks.Warn("calls.watch counter on " + p.Key.Name, e);
-                }
-            }
-            if (from == 0) sounds = false;
+            counters.TakeOff(0);
+            sounds = false;
         }
 
         static string FirstLine(Exception e)

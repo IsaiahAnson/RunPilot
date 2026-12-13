@@ -4,10 +4,10 @@ namespace RunPilot.Core
 {
     /// <summary>The types that calls.watch doesn't count in and state.peek doesn't read. A patch in RunPilot, in its guard or
     /// in the libraries both patch with could come between the guard and what it blocks. Everything runs on the runtime's
-    /// and the engine's own types. And what holds saves, the user profile or the platform account can name the player.</summary>
+    /// and the engine's own types. And what holds saves, the user profile, the platform account or a sign-in can name the player.</summary>
     public static class OffLimits
     {
-        const string Account = "it has to do with saves, the user profile or the platform account";
+        const string Account = "it has to do with saves, the user profile, the platform account or signing in to a server";
         const string Net = "it's part of .NET", Harmony = "it's part of Harmony";
 
         /// <summary>The reason for the engine's own types. What their objects are called says nothing about the player.</summary>
@@ -30,6 +30,8 @@ namespace RunPilot.Core
         {
             "Save", "UserProfile", "LocalUser", "NetworkUser", "UserManager", "Steam", "Steamworks", "EOS", "PlatformID",
             "PlatformSystems", "LobbyManager", "Achievement", "Leaderboard", "WeeklyRun", "Morgue", "RunReport",
+            // what signs the player in to a server, with his ticket and passwords, and what shows or takes his name or address
+            "Auth", "Password", "NetworkManagerSystem", "PlayerName", "ProfileName", "Signup",
         };
 
         /// <summary>What RunPilot's console filter, cloud redirect and cursor layer work on.</summary>

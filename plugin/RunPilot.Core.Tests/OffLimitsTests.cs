@@ -33,6 +33,9 @@ namespace RunPilot.Core.Tests
                 "RoR2:RoR2.Console+ConCommand", "RoR2:RoR2.LocalUser", "RoR2:RoR2.LocalUserManager", "RoR2:RoR2.NetworkUser", "RoR2:RoR2.NetworkUserId",
                 "RoR2:RoR2.MorgueManager", "RoR2:RoR2.RunReport", "RoR2:RoR2.WeeklyRun", "RoR2:RoR2.AchievementSystemSteam",
                 "RoR2:RoR2.Achievements.BaseAchievement", "SomeMod:SomeMod.AutoSave", "SomeMod:RunPilot.Arming",
+                "RoR2:RoR2.Networking.ServerAuthManager", "RoR2:RoR2.Networking.ServerAuthManager+KeyValue", "RoR2:RoR2.Networking.ClientAuthData",
+                "RoR2:RoR2.Networking.NetworkManagerSystem", "RoR2:RoR2.Networking.NetworkManagerSystem+AddPlayerMessage",
+                "RoR2:RoR2.NetworkPlayerName", "RoR2:RoR2.UI.ProfileNameLabel", "RoR2:RoR2.UI.MainMenu.SignupMainMenuScreen", "SomeMod:SomeMod.PasswordBox",
             }) Check("offlimits " + t, Why(t) != null, "it isn't refused");
 
             foreach (var t in new[]
@@ -41,6 +44,7 @@ namespace RunPilot.Core.Tests
                 "RoR2:RoR2.SporeCloudSpawnComponent", "RoR2:RoR2.TeleporterCatastropheStorage", "RoR2:EntityStates.Commando.CommandoWeapon.FirePistol2",
                 "AK.Wwise.Unity.API:AkSoundEngine", "SomeMod:SomeMod.Plugin", "SomeMod:SomeMod.SavedByTheBell", "SomeMod:SomeMod.Steamy",
                 "SystemsMod:SystemsMod.Thing", "UnityHelpers:UnityHelpers.Thing", "MonoculusMod:MonoculusMod.Boss",
+                "RoR2:RoR2.Networking.NetworkLoadout", "SomeMod:SomeMod.AuthorityMotor", "SomeMod:SomeMod.PlayerNamedThing",
             }) Check("offlimits not " + t, Why(t) == null, Why(t));
 
             // The reason says which of them it is, for whoever asked.

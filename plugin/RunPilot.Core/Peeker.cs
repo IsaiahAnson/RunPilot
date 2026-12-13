@@ -225,8 +225,10 @@ namespace RunPilot.Core
             }
             if (list != null)
             {
-                o["value"] = First(list);
+                bool bytes = type == typeof(byte[]) || type == typeof(List<byte>);
+                if (!bytes) o["value"] = First(list);
                 o["count"] = new JsonNumber(list.Count);
+                if (bytes) throw new Stop(end.At + " is a list of bytes, and an account's id in them couldn't be masked: take one, as in " + end.At + "[0]");
                 return;
             }
             string why = Closed(type);
