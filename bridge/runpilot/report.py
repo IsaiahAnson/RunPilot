@@ -298,16 +298,31 @@ def _markdown(rs, ctx):
 
 
 def _settings_note(rs, clean):
-    """The line on the settings of what was side-loaded, and the empty one after it. A set that side-loaded nothing,
-    or is from before they were on record, has none."""
+    """The line on the settings of what was side-loaded, and the empty one after it. A set that side-loaded no DLL, or
+    is from before they were on record, has none. A DLL that was off in every game has none on record either, which
+    isn't the same as none that differs."""
     variants = [v for v in rs.get("variants") or [] if "settings" in v]
     said = list(filter(None, [settings(rs, clean)]))
-    unread = dict.fromkeys(to.rsplit("/", 1)[-1] for v in variants for to in v["settings_unread"])
+    read = set().union(*map(_read, variants))
+    unread = [to for v in variants for to in [*v["settings_unread"], *_dlls(v)]
+              if to not in read or to in v["settings_unread"]]
     if unread:
-        said.append("Settings not on record: %s" % clean(", ".join(unread)))
-    elif not said and any(v["build"]["sideloads"] for v in variants):
+        names = dict.fromkeys(to.rsplit("/", 1)[-1] for to in unread)
+        said.append("Settings not on record: %s" % clean(", ".join(names)))
+    elif read and not said:
         said.append("No setting of what was side-loaded differs from this build's defaults")
     return [". ".join(said) + ".", ""] if said else []
+
+
+def _dlls(v):
+    """{place: whether it was on} for the side-loaded DLLs of a variant. Sets from before that was on record say on."""
+    loads = (v.get("build") or {}).get("sideloads") or []
+    return {s["to"]: s.get("on", True) for s in loads if s["to"].casefold().endswith(".dll")}
+
+
+def _read(v):
+    """The side-loaded DLLs whose settings a variant has on record."""
+    return {to for to, on in _dlls(v).items() if on} - set(v.get("settings_unread") or [])
 
 
 def _prepared_note(rs, clean):

@@ -655,8 +655,10 @@ class TestedTests(ReadyTestCase):
         self.assertEqual([(v["settings"], v["settings_unread"]) for v in self.run_set()["variants"]],
                          [([], []), ([], [there])])
         fixtures.make_plugin_dll(self.source(b""), "com.Mentalize.Patch")
+        self.make()
+        self.cfg("MentalizePatch", CFG)
         v = self.run_set(variants=["patch-on"])["variants"][0]
-        self.assertEqual((v["settings"], v["settings_unread"]), ([], []), "a plugin without a file has no settings")
+        self.assertEqual((v["settings"], v["settings_unread"]), ([], [there]), "its settings can be in another file")
         (self.prof() / "BepInEx" / "config" / "com.Mentalize.Patch.cfg").mkdir()
         v = self.run_set(variants=["patch-on"])["variants"][0]
         self.assertEqual((v["settings"], v["settings_unread"], v["build"]["sideloads"][0]["to"]), ([], [there], there))

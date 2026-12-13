@@ -1360,7 +1360,8 @@ def sideload_settings(paths, name):
     r"""(changed, unread) for the sideloaded DLLs of lab profile name that are on. changed has {file, key, default,
     saved} for every plugin setting among them whose saved value isn't its default. A plugin that loads writes both
     into config\<GUID>.cfg, so ask once the game is up: before that the file can be from another build. unread names
-    the DLLs whose settings can't be found: a patcher has no GUID, and a file may not be readable."""
+    the DLLs whose settings can't be found: a patcher has no GUID, and a plugin without that file has no settings or
+    keeps them in one with another name."""
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
     toggles = _toggles(marker)
@@ -1383,10 +1384,7 @@ def sideload_settings(paths, name):
 def _changed_settings(path):
     """The keys of a plugin's config file whose value isn't the one in the "# Default value:" line above it. A key
     without that line is left over from a build that had it."""
-    try:
-        lines = path.read_bytes().decode("utf-8", "replace").lstrip("\ufeff").splitlines()
-    except FileNotFoundError:                                # a plugin without settings has no file
-        return []
+    lines = path.read_bytes().decode("utf-8", "replace").lstrip("\ufeff").splitlines()
     changed = []
     for i, (section, key, saved, _) in _keys(lines):
         default = _default_above(lines, i)
