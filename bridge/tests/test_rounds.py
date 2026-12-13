@@ -452,11 +452,13 @@ class RecordTests(RoundsTestCase):
 
     def test_a_death_on_the_way_back(self):
         def end(n, game, args):
+            game.push_event("demo.way_back", {})
             game.push_log({"text": "the last words", "level": "error"})
             self.dies(game)
         self.each_run("run.end", end)
         v = self.play(self.job(), self.job())[0]["variants"][0]
         self.assertEqual([r["text"] for r in v["after"]["logs"]], ["the last words"])
+        self.assertEqual([e["kind"] for e in v["after"]["events"]], ["demo.way_back"])
         self.assertEqual(v["logs"], [])
 
     def test_a_death_after_the_last_read(self):

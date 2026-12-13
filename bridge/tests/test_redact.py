@@ -64,6 +64,11 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(sorted(ctx.profiles), ["Fake Player", "Second Slot"])       # not RunPilot Test
         self.assertEqual(ctx.tokens, (TOKEN,))
 
+    def test_without_a_user_name_the_home_folder_has_it(self):
+        _, _, env, paths = make(self)
+        self.assertEqual(redact.Context.load(paths, dict(env, USERNAME="another.name")).user, "another.name")
+        self.assertEqual(redact.Context.load(paths, dict(env, USERNAME="")).user, USER)
+
     def test_context_drops_short_and_public_names(self):
         _, _, env, paths = make(self, persona="mentalize", profiles=("A", "ab", "Zed", "Fiver"))
         ctx = redact.Context.load(paths, env)
@@ -201,7 +206,8 @@ class LazyTests(unittest.TestCase):
     def test_without_a_set_up_the_home_and_the_user_still_go(self):
         lazy = redact.Lazy(lambda: None, self.env)
         self.assertEqual(redact.text("%s\\x by %s" % (self.home, USER), lazy), "%USERPROFILE%\\x by <user>")
-        self.assertEqual(redact.text("plain", redact.Lazy(lambda: None, {})), "plain")
+        long = "plain,  (text) and " + TOKEN
+        self.assertEqual(redact.text(long, redact.Lazy(lambda: None, {})), long, "nothing is known, and nothing breaks")
 
 
 class ValueTests(unittest.TestCase):
@@ -221,6 +227,15 @@ class ValueTests(unittest.TestCase):
 
     def test_a_name_that_is_only_a_key_is_cleaned(self):
         self.assertEqual(redact.value({"kills": {"Fake Player": 3}}, self.clean), {"kills": {"<profile name>": 3}})
+
+    def test_one_personal_value_is_enough_wherever_it_is(self):
+        """Nothing else in the value calls for a closer look."""
+        for v, want in (("Fake Player", "<profile name>"), ({"a": "Fake Player"}, {"a": "<profile name>"}),
+                        (["Fake Player"], ["<profile name>"]),
+                        ({"a": [{"b": ["x", "Fake Player"]}]}, {"a": [{"b": ["x", "<profile name>"]}]}),
+                        (int(ID64), None), ([int(ID3)], [None]), ({"a": {"b": int(ID64)}}, {"a": {"b": None}})):
+            with self.subTest(v=v):
+                self.assertEqual(redact.value(v, self.clean), want)
 
     def test_a_value_with_nothing_personal_is_handed_back_as_it_is(self):
         value = {"hp": [1, 2.5, {"name": "Lemurian"}], "ok": True, "none": None}
