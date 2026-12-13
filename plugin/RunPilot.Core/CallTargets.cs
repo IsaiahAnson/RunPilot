@@ -218,10 +218,10 @@ namespace RunPilot.Core
         }
 
         /// <summary>True for a method so short that the runtime may have copied it into a caller. Patching turns that off
-        /// from then on, but a caller that was compiled before has its own copy and never gets to the counter.</summary>
+        /// from then on, but a caller that was compiled before has its own copy and never gets to the counter. A virtual
+        /// method is no exception: an override that calls its base names the one method it means.</summary>
         public static bool MayBeInlined(MethodBase m)
         {
-            if (m.IsVirtual && !m.IsFinal && !m.DeclaringType.IsSealed) return false;
             var flags = m.GetMethodImplementationFlags();
             if ((flags & (MethodImplAttributes.NoInlining | MethodImplAttributes.Synchronized)) != 0) return false;
             var body = m.GetMethodBody();

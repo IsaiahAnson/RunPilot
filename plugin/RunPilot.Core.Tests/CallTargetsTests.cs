@@ -178,7 +178,7 @@ namespace RunPilot.Core.Tests
             Check("inline_not_long", !May(typeof(Short), "Long"));
             Check("inline_not_when_told_not_to", !May(typeof(Short), "Kept"));
             Check("inline_not_with_a_handler", !May(typeof(Short), "Guarded"));
-            Check("inline_not_virtual", !May(typeof(Loose), "Tiny"));
+            Check("inline_virtual", May(typeof(Loose), "Tiny"));          // into an override that calls its base
         }
 
         static CallSpec Parse(string methods, params string[] presets)

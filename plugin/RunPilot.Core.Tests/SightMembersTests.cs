@@ -65,6 +65,12 @@ namespace RunPilot.Core.Tests
             var both = new[] { "Assembly-CSharp.dll", "RoR2.dll" }.Select(dll => game.LoadFromAssemblyPath(At(dll))).ToList();
             foreach (var name in new[] { "RoR2.Run", "EntityStates.Commando.CommandoWeapon.FirePistol2", "EntityStates.Commando.CommandoWeapon.FireBarrage" })
                 T.Check("found_once " + name, CallTargets.FindType(name, both, OffLimits.Why, out string why)?.Assembly == both[1], why);
+            // scenarios/sight-proof.yaml says how often these two run at most, and only a method that is never copied can tell.
+            foreach (var name in new[] { "EntityStates.Commando.CommandoWeapon.FirePistol2", "EntityStates.Commando.CommandoWeapon.FireBarrage" })
+            {
+                var m = CallTargets.Find(new CallTarget { As = "x", Type = name, Method = "OnEnter" }, both, OffLimits.Why, out string why);
+                T.Check("counted_in_full " + name, m != null && !CallTargets.MayBeInlined(m), why ?? "it's short");
+            }
         }
 
         static IEnumerable<string> Calls(MethodDefinition m, string name)
