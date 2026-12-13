@@ -70,13 +70,15 @@ watch:
     - sounds
 steps:
   - mark: fight
+  - sample: {targets: [beast], fields: [hp], every_s: 0.1, for_s: 0.5}
   - tap: special
   - wait: {seconds: 3}
+  - sample: {targets: [beast], fields: [hp], every_s: 0.1, for_s: 0.5}
   - mark: end
 checks:
   mod-on:
-    - damage: {after: fight, before: end, attacker: player, victim: GolemBody, skill: special, hits: {min: 1, max: 3}, each: {min: 50, max: 60}}
-    - series: {of: beast.hp, after: fight, before: end, change: {min: -180, max: -50}}
+    - damage: {after: fight, before: end, attacker: player, victim: GolemBody, skill: special, hits: {min: 6, max: 6}, each: {min: 12, max: 24}}
+    - series: {of: beast.hp, after: fight, before: end, change: {min: -144, max: -72}}
     - calls: {of: barrage, after: fight, before: end, min: 1, max: 1}
     - calls: {of: 'sounds.Play_commando_*', after: fight, before: end}
 ```
@@ -113,6 +115,8 @@ checks:
 `of` is `player`, `enemies`, a spawn group, a body name, or the full name of a type for its static fields. The path goes through components, fields and the items of a list. Nothing of the game's or a mod's code runs for it, so a property that computes its value can't be read. The answer says why when there is no value, and a check on it is then a FAIL. `docs/PROTOCOL.md` section 4.3 has the details.
 
 A window that isn't on record is a FAIL, `no data`. So is a check on hits the game doesn't report: it raises none for a body in god mode, so use `god: buddha` to see hits on the player. `rp scenario check` reads every argument. `docs/PROTOCOL.md` section 5 has the windows as the game sends them.
+
+`scenarios/sight-proof.yaml` checks all of this on the unmodded game: ten shots at a Golem, whose numbers are known.
 
 ## MCP server
 

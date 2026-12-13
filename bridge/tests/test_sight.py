@@ -2,6 +2,7 @@
 windows."""
 
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from runpilot import scenario, steps
@@ -426,6 +427,15 @@ class PeekTests(ScenarioTestCase):
                 row = ev("state", v, path="results.weapon.type", op="eq", value=idle)
                 self.assertEqual(row.status, status)
                 self.assertIn(idle if status == "PASS" else "no data", row.evidence[0])
+
+
+class OwnScenarioTests(unittest.TestCase):
+    def test_every_scenario_of_the_repo_loads(self):
+        files = sorted((Path(__file__).resolve().parents[2] / "scenarios").glob("*.yaml"))
+        self.assertIn("sight-proof.yaml", [f.name for f in files])
+        for f in files:
+            with self.subTest(f.name):
+                self.assertGreater(scenario.Scenario.load(f).check_count, 0)
 
 
 class SeriesNumberTests(unittest.TestCase):
