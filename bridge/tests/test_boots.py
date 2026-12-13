@@ -123,9 +123,9 @@ class LineTests(Case):
         self.assertEqual(self.line()["at"], dict(AT, **dict(RUN_MARKS)))
 
     def test_a_first_run_start_that_never_got_a_stage(self):
-        self.run_folder(events=EVENTS + [mark(name, at) for name, at in RUN_MARKS[:3]] + [mark("run", 90.0), mark("host", 91.0),
-                                                                                          mark("stage", 95.0)])
-        self.assertEqual(self.line()["at"], dict(AT, **dict(RUN_MARKS[:3])))
+        again = [event("harness.ready", 85.0), mark("run", 90.0), mark("host", 91.0), mark("stage", 95.0)]
+        self.run_folder(events=EVENTS + [mark(name, at) for name, at in RUN_MARKS[:3]] + again)
+        self.assertEqual(self.line()["at"], dict(AT, **dict(RUN_MARKS[:3])), "ready is the first one, not the one back at the title")
 
     def test_the_longest_silence_before_armed_and_the_line_that_ended_it(self):
         self.run_folder()
@@ -139,6 +139,8 @@ class LineTests(Case):
         line = self.line()
         self.assertEqual((list(line), line["gap"]), (list(example), example["gap"]))
         self.assertIn("cut to %d characters" % boots.LINE_CHARS, said)
+        self.run_folder("20261209-101600-smoke", logs=[log(15.0, "a"), log(16.0, "x" * 500)])
+        self.assertEqual(len(self.line("20261209-101600-smoke")["gap"]["next"]), boots.LINE_CHARS)
 
     def test_a_run_is_on_file_once(self):
         self.run_folder()
@@ -235,14 +237,15 @@ class LineTests(Case):
 
     def test_a_start_that_never_got_ready_is_measured_until_it_ended(self):
         now = datetime.now().astimezone()
-        for minutes, cpu in ((2, 70), (90, None)):           # one collected the next time the lab is used says nothing
-            run_id = RUN + str(minutes)
-            self.run_folder(run_id, events=[mark("loaded", 38.1)], run={
-                "created": (now - timedelta(minutes=minutes)).isoformat(), "boot": {"build": "1a2b3c4d", "pc": [100.0, 400.0]}})
+        # One collected the next time the lab is used says nothing, nor does the end of a run that got ready.
+        for minutes, ready, cpu in ((2, {}, 70), (90, {}, None), (3, {"ready": 41.2}, None)):
+            run_id, sent = RUN + str(minutes), now - timedelta(minutes=minutes)
+            self.run_folder(run_id, events=[mark("loaded", 38.1)] + [event("harness.ready", at) for at in ready.values()], run={
+                "created": sent.isoformat(), "pidCreated": filetime(sent.timestamp() + 1.9),
+                "boot": {"build": "1a2b3c4d", "pc": [100.0, 400.0]}})
             with mock.patch.object(boots.procs, "pc_times", lambda: (130.0, 500.0)):
                 line = self.line(run_id)
-            self.assertEqual(line["cpu"], cpu, minutes)
-            self.assertNotIn("ready", line["at"])
+            self.assertEqual((line["cpu"], line["at"]), (cpu, dict({"process": 1.9, "loaded": 38.1}, **ready)), minutes)
 
     def test_a_clock_that_was_set_back_gives_no_times(self):
         self.run_folder(run={"pidCreated": filetime(SENT - 20)})
@@ -329,7 +332,8 @@ class SaidTests(Case):
         self.assertEqual(said[1:], ["the log stood still for 3.1 s before RunPilot was armed; the line after it: RunPilot: layer lobby ok"])
 
     def test_three_seconds_of_silence_say_nothing(self):
-        logs = [log(12.0, "RunPilot: hooking"), log(15.0, "layer lobby ok"), log(16.2, "RunPilot: armed; x")]
+        logs = [log(12.0, "RunPilot: hooking"), log(15.0, "layer lobby ok"), log(13.0, "another thread's, a little late"),
+                log(16.2, "RunPilot: armed; x")]
         self.assertEqual(len(self.said(self.run_folder(logs=logs, run=self.PC))), 1)
 
     def test_a_launch_waits_for_no_redaction_it_has_no_use_for(self):
