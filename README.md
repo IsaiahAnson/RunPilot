@@ -79,6 +79,10 @@ Three checks need no line in the file. They add a row only when they have someth
 
 A failed `startup_threw` or `mod_applied` comes first in the report, in the drafts and in what `rp scenario run` prints: nothing after a broken start means much. A scenario that shows a broken version says which plugin breaks, by GUID or name: `expect_startup_errors: <plugin>`, or a list. Its row then passes and still shows the error.
 
+### What was played
+
+`results.json` keeps the scenario file a set was played from under `scenario_file`: its name, the sha256 of the file and its text, with personal values masked. The report shows all three, so a set still says what it tested after the file has changed. `sha256sum <file>` tells whether a file is the one that was played. Sets from before this say `Scenario file: not on record`.
+
 ### What PASS means
 
 A set is PASS only when every variant ran and every row says PASS or LOOK (a frame for a person to look at). Any other word, one from a newer check for example, makes it INCONCLUSIVE.

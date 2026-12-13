@@ -299,6 +299,17 @@ class LoadTests(ScenarioTestCase):
         self.assertEqual(names(r"Others = \{(.*?)\};"), list(steps.UNTIL_OTHERS))
         self.assertEqual(re.search(r"DefaultTimeoutS = (\d+);", source).group(1), str(steps.UNTIL_TIMEOUT_S))
 
+    def test_a_scenario_keeps_its_file_to_the_byte(self):
+        """Its sha256 has to be the file's own, whatever the file ends its lines with."""
+        raw = ONE_PHASE.replace("\n", "\r\n").replace("name: demo\r\n", "name: demo   # Artificer\u2019s\r\n", 1).encode("utf-8")
+        path = self.tmp / "crlf.yaml"
+        path.write_bytes(raw)
+        sc = scenario.Scenario.load(path)
+        self.assertEqual((sc.name, sc.text.encode("utf-8")), ("demo", raw))
+        path.write_bytes(b"name: \xff\xfe")
+        with self.assertRaisesRegex(scenario.ScenarioError, "isn't UTF-8 text"):
+            scenario.Scenario.load(path)
+
     def test_a_scenario_can_expect_a_broken_start(self):
         play = "steps:\n  - tap: jump\n"
         self.assertEqual(self.load(BASE + play).expect_startup_errors, [])

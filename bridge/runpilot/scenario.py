@@ -49,13 +49,14 @@ class Scenario:
     """A loaded, checked scenario. phases keeps file order; a file with top-level steps has one phase, main."""
 
     def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, fresh, phases, needs,
-                 checks, path, expect_startup_errors=()):
+                 checks, path, expect_startup_errors=(), text=""):
         self.name, self.issue, self.regression, self.profile = name, issue, regression, profile
         self.variants, self.run, self.watch, self.console_allow = variants, run, watch, console_allow
         self.fresh = fresh                     # every run needs its own launch
         self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
         self.expect_startup_errors = list(expect_startup_errors)      # plugins that break at the start, as the test wants
+        self.text = text                       # the file as it was loaded, to the byte
 
     @property
     def check_count(self):
@@ -68,9 +69,12 @@ class Scenario:
     @staticmethod
     def load(path):
         try:
-            raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+            text = Path(path).read_bytes().decode("utf-8")
+            raw = yaml.safe_load(text)
         except OSError as e:
             raise ScenarioError("can't read the scenario: %s" % e.strerror) from None
+        except UnicodeDecodeError:
+            raise ScenarioError("the scenario isn't UTF-8 text") from None
         except yaml.YAMLError as e:
             raise ScenarioError("the scenario isn't valid YAML: %s" % str(e).replace("\n", " ")) from None
         _need(isinstance(raw, dict), "a scenario is a mapping")
@@ -132,7 +136,7 @@ class Scenario:
                 raise ScenarioError(str(e)) from None
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
                         list(console_allow), fresh, phases, needs, _checks(raw.get("checks") or {}, variants), str(path),
-                        broken)
+                        broken, text)
 
 
 def _profile(profile):

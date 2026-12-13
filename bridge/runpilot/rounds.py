@@ -5,12 +5,15 @@ profile, files and level share a game, through run.end. Whatever leaves doubt ge
 error, a death, an unlock, a setting that won't go back. Nothing is played after a save check that isn't clean. Each
 set is graded and written after every run, and again when its game has stopped and the save check is in."""
 
+import hashlib
 import json
 import math
 import time
 from datetime import datetime
+from pathlib import Path
 
-from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, scenario, steps
+from . import (baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, redact, scenario,
+               steps)
 
 RUNS_PER_GAME = 4             # more than this in one game hasn't been tried
 FREE_MB = 3000                # below this the game isn't kept for another run: the PC needs its memory back
@@ -91,6 +94,7 @@ class _Player:
         self.failed = {}                  # a run's kind -> its launches that failed in a row
         self.unsettled = None             # the run before: its last save check may still be to come
         self.crashed = False              # and whether that check has to come
+        self.ctx = redact.Context.load(paths)
 
     def play(self):
         while self.todo and self.over is None:
@@ -365,7 +369,8 @@ class _Player:
                       "created": when.isoformat(timespec="seconds"), "variants": [], "rows": {}, "comparable": None,
                       "diffs": [], "held": None, "ended_early": None, "phases": job.phases if job.partial else None,
                       "profile_kind": job.sc.profile.get("kind"),
-                      "sideload_md5": [s["md5"] for s in job.sc.profile.get("sideload") or []]}
+                      "sideload_md5": [s["md5"] for s in job.sc.profile.get("sideload") or []],
+                      "scenario_file": self._file(job.sc)}
         v = run.v = blank(run.variant, run.attempt, job.sc.phases)
         for p in job.sc.phases:
             if p not in job.phases:
@@ -378,6 +383,11 @@ class _Player:
         else:
             played[before] = v             # the second attempt takes the first one's place
         return v
+
+    def _file(self, sc):
+        """The scenario as it was loaded: whoever reads the set later may find another file under its name."""
+        return {"name": redact.text(Path(sc.path).name, self.ctx), "sha256": hashlib.sha256(sc.text.encode("utf-8")).hexdigest(),
+                "text": redact.text(sc.text, self.ctx)}
 
     def _write(self, job):
         checks.grade(job.sc, job.rs)

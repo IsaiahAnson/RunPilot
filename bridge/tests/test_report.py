@@ -1,5 +1,6 @@
 """Reports (plan Task 26): what the page holds, what it never holds, and the report command."""
 
+import hashlib
 import os
 import io
 import json
@@ -274,6 +275,31 @@ class ReportTests(unittest.TestCase):
         rs["rows"]["mod-on"].pop()
         rs["verdicts"]["mod-on"] = rs["rows"]["mod-on"][0]["status"] = "FAIL"
         self.assertNotIn(said, report.overall(rs)[1], "it doesn't even show that")
+
+    def test_the_report_holds_the_scenario_it_played(self):
+        text = "name: demo   # <b>for</b> Night Owl\r\nsteps:\r\n  - tap: special   # ``` and | too\r\n"
+        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        rs = make_rs(self.P, self.home)
+        rs["scenario_file"] = {"name": "demo.yaml", "sha256": sha, "text": text}
+        md, page = (p.read_text(encoding="utf-8") for p in report.write(self.P, rs, redact.Context.load(self.P, self.env)))
+        self.assertIn("Scenario file: [`demo.yaml`](#scenario-as-played), sha256 `%s`." % sha, md)
+        self.assertIn("\n## Scenario as played\n\n````yaml\nname: demo   # <b>for</b> <steam name>\nsteps:\n"
+                      "  - tap: special   # ``` and | too\n````\n", md)
+        self.assertIn('<p>Scenario file: <a href="#scenario-text">demo.yaml</a>, sha256 <code>%s</code>.</p>' % sha, page)
+        self.assertLess(page.index('id="safety"'), page.index('id="scenario"'))
+        shown = re.search(r'(?s)<details><summary>[^<]*</summary><pre id="scenario-text"><code>(.*?)</code></pre></details>',
+                          page).group(1)
+        self.assertEqual(shown, "name: demo   # &lt;b&gt;for&lt;/b&gt; &lt;steam name&gt;\nsteps:\n"
+                                "  - tap: special   # ``` and | too\n")
+
+    def test_a_set_from_before_its_scenario_was_kept_still_has_a_report(self):
+        for odd in ({}, {"scenario_file": None}, {"scenario_file": {"name": "demo.yaml"}}):
+            rs = dict(make_rs(self.P, self.home), **odd)
+            fixtures.put(self.P.lab_root / "results" / rs["set_id"] / "results.json", json.dumps(rs).encode("utf-8"))
+            for path in report.write(self.P, report.load(self.P, rs["set_id"]), redact.Context.load(self.P, self.env)):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("Scenario file: not on record.", text)
+                self.assertNotIn("as played", text)
 
     def test_a_variant_that_did_not_run_is_not_a_pass(self):
         rs = make_rs(self.P, self.home)

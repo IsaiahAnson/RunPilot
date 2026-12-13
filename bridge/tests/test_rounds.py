@@ -1,6 +1,7 @@
 """Which runs share a game, what makes the next one take a fresh launch, and what each run's set holds of a game
 it shared (rounds.py)."""
 
+import hashlib
 import io
 import json
 import re
@@ -426,6 +427,18 @@ class RecordTests(RoundsTestCase):
         rs = self.play(self.job(), self.job())[0]
         self.assertEqual(seen, [("INCONCLUSIVE", {"saves unchanged": "INCONCLUSIVE", "event: projectile.spawned": "PASS"})])
         self.assertEqual(rs["verdicts"]["mod-on"], "PASS")
+
+    def test_a_set_holds_the_scenario_it_played(self):
+        """The file may change the minute after. Like everything that is read later, the text names nobody."""
+        home = str(self.P.locallow.parents[3])
+        path = self.write("# side-loaded from %s\\mod, for UserProfile Fake Player\n" % home + SHORT)
+        sc, sha = scenario.Scenario.load(path), hashlib.sha256(path.read_bytes()).hexdigest()
+        path.write_text("name: something else\n", encoding="utf-8")
+        for self.fail_launch in (set(), {"mod-off", "mod-on"}):              # also when no game came up
+            held = self.written(self.play(rounds.Job(sc))[0])["scenario_file"]
+            self.assertEqual((held["name"], held["sha256"]), ("demo.yaml", sha))
+            self.assertEqual(held["text"].replace("\r\n", "\n"),
+                             "# side-loaded from %USERPROFILE%\\mod, for UserProfile <profile name>\n" + SHORT)
 
     def test_where_the_time_went(self):
         first, second = [rs["variants"][0]["times"] for rs in self.play(self.job(), self.job())]

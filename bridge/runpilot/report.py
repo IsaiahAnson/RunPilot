@@ -73,6 +73,7 @@ figcaption{color:var(--dim);font-size:.9rem;margin-block-start:.25rem}
 ol.events{padding-inline-start:0;list-style:none}
 ol.events li{display:flex;gap:.75rem;border-block-start:1px solid var(--line);padding-block:.2rem}
 ol.events time{flex:none;color:var(--dim);font-variant-numeric:tabular-nums}
+code{overflow-wrap:anywhere}
 """
 
 
@@ -142,6 +143,15 @@ def shared(rs):
         return ""
     return "%s. A run in a game of its own (--fresh) is the final proof." % "; ".join(
         "%s %d in its game: %s" % ("run" if i else "Run", nth, name) for i, (nth, name) in enumerate(later))
+
+
+def scenario_file(rs):
+    """The file the set was played from, {name, sha256, text}, or None: older sets don't hold it. The sha256 is that of
+    the file, the text has personal values masked."""
+    f = rs.get("scenario_file")
+    if not isinstance(f, dict) or not all(isinstance(f.get(k), str) for k in ("name", "sha256", "text")):
+        return None
+    return dict(f, text=f["text"].replace("\r\n", "\n"))
 
 
 def frame_file(paths, run_id, record):
@@ -260,6 +270,9 @@ def _markdown(rs, ctx):
     out = ["# RunPilot: %s" % r(rs.get("scenario")), "", r(sentence), "",
            "%s. Evidence level: %s. Ran %s.%s" % (ROUND, evidence_level(rs), day(rs.get("created")),
                                                   " " + r(shared(rs)) if shared(rs) else ""), ""]
+    played = scenario_file(rs)
+    out += ["Scenario file: %s." % ("[`%s`](#scenario-as-played), sha256 `%s`" % (r(played["name"]), r(played["sha256"]))
+                                    if played else "not on record"), ""]
     names = _row_names(rs, variants)
     if names:
         out += ["| Check | Expectation | " + " | ".join(r(v) for v in variants) + " |",
@@ -278,6 +291,10 @@ def _markdown(rs, ctx):
         out.append("- %s: %s" % (r(v["variant"]), r(safety(v))))
         for what, plugin, n in guard_blocks(v):
             out.append("  - blocked %s from %s (%d)" % (r(what), r(plugin), n))
+    if played:
+        text = redact.text(played["text"], ctx).rstrip("\n")
+        fence = "`" * max([3] + [len(run) + 1 for run in re.findall("`{3,}", text)])
+        out += ["", "## Scenario as played", "", fence + "yaml", text, fence]
     return "\n".join(out) + "\n"
 
 
@@ -324,7 +341,11 @@ def _page(paths, rs, ctx):
          '<p><strong><span class="chip %s">%s</span></strong> %s</p>' % (
              word, "Held for your decision" if word == "HELD" else word, e(sentence)),
          "<p>%s. Evidence level: %s%s</p>" % (e(ROUND), e(evidence_level(rs)),
-                                              ". " + e(shared(rs)) if shared(rs) else ""), "</section>"]
+                                              ". " + e(shared(rs)) if shared(rs) else "")]
+    played = scenario_file(rs)
+    b.append("<p>Scenario file: %s.</p>" % ('<a href="#scenario-text">%s</a>, sha256 <code>%s</code>'
+                                            % (e(played["name"]), e(played["sha256"])) if played else "not on record"))
+    b.append("</section>")
 
     b.append('<h2 id="checks">Checks</h2>')
     rows = _row_names(rs, names)
@@ -427,5 +448,10 @@ def _page(paths, rs, ctx):
             b.append('<p>%s: <span class="chip %s">%s</span> %s</p>' % (
                 e("Didn't take your PC"), e(pc["status"]), e(pc["status"]),
                 e("; ".join(str(x) for x in pc.get("evidence") or []))))
+
+    if played:                             # a link to something inside a closed details opens it
+        b.append('<h2 id="scenario">Scenario as played</h2>')
+        b.append('<details><summary>%s, %d lines</summary><pre id="scenario-text"><code>%s</code></pre></details>' % (
+            e(played["name"]), len(played["text"].splitlines()), e(played["text"])))
     b += ["</main>", "</body>", "</html>"]
     return "\n".join(b) + "\n"
