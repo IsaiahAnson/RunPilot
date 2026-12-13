@@ -214,6 +214,29 @@ class LedgerTests(HostTestCase):
             f.write(b'{"kind":"autopilot.stuck","gt":5')
         self.assertEqual(issuewatch.record(paths, "20261211-152119-smoke-default")["stages"], 3)
 
+    def test_every_run_of_a_shared_game_is_a_round_of_its_own(self):
+        """Its stages, its clock and its log lines, not the game's: the run clock begins again with each run."""
+        paths = self.paths()
+        events, t = [{"kind": "harness.ready", "t": 1.0}], 10.0
+        for charge in (90.0, 130.0, 90.0):
+            events.append({"kind": "run.start", "gt": None})
+            events += [dict(e) for e in two_stages(charge2=charge)] + [{"kind": "run.end", "gt": 999.0}]
+        for e in events[1:]:
+            t += 1.0
+            e["t"] = t
+        starts = [e["t"] for e in events if e["kind"] == "run.start"]
+        logs = [{"text": "the listener died; rebuilding it", "t": at + 0.5} for at in starts[1:]] + [{"text": "no clock"}]
+        self.make_run(paths, "20261213-010000-smoke", events, logs=logs)
+        first = issuewatch.record(paths, "20261213-010000-smoke")
+        rows = issuewatch.rounds(paths)
+        self.assertEqual(first, rows[0])
+        self.assertEqual([r["run"] for r in rows],
+                         ["20261213-010000-smoke", "20261213-010000-smoke#02", "20261213-010000-smoke#03"])
+        self.assertEqual([r["stages"] for r in rows], [3, 3, 3])
+        self.assertEqual([r["charge2S"] for r in rows], [90.0, 130.0, 90.0])
+        self.assertEqual([r["listenerRebuilds"] for r in rows], [0, 1, 1])
+        self.assertEqual(issuewatch.backfill(paths), 0, "the game is on file")
+
     def test_backfill_takes_the_runs_not_on_file_and_keeps_the_order(self):
         paths = self.paths()
         self.make_run(paths, "20261211-153640-smoke-default", two_stages())

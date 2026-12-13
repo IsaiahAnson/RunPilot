@@ -268,6 +268,18 @@ class SystemTests(unittest.TestCase):
         self.assertTrue(vl <= cl <= cr <= vr and vt <= ct <= cb <= vb, (procs.clip_rect(), procs.virtual_screen()))
         self.assertGreaterEqual(procs.idle_ms(), 0)
 
+    def test_memory_numbers(self):
+        """In MB: what this process alone holds, and what the PC has free."""
+        with procs.open_process(os.getpid()) as me:
+            before = me.private_mb()
+            held = bytearray(b"x" * (64 << 20))
+            self.assertGreater(me.private_mb(), before + 32)
+            del held
+        self.assertTrue(0 < before < 4096, before)
+        self.assertTrue(0 < procs.free_mb() < 4 << 20, procs.free_mb())
+        with self.assertRaises(procs.ProcError):
+            me.private_mb()
+
     def test_current_user_sid_matches_whoami(self):
         # an ACL names the user by SID, so no user name goes on a command line; never printed here
         sid = procs.current_user_sid()

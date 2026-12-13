@@ -49,7 +49,7 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 
 1. `rp doctor <profile>`: every pre-flight check, launching nothing. Carry on when it ends `ready to launch`.
 2. `rp profile create <name> --kind minimal --source Default --packages <Package-Folder> --sideload "<dll>|<folder under BepInEx>|<md5>"`: a lab profile with one mod set.
-3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. Two variants take about 7 minutes.
+3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. `run` takes several files, `--times <n>` to repeat them, and `--variant` and `--phase` to play part of one (below).
 4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
 5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
 
@@ -58,6 +58,16 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 `rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
 
 `rp issues` says where the open issues that show only once in a while stand. Every finished round goes into a ledger in the lab (`issue-watch.jsonl`, which outlives the run folders), whatever the round was run for. Each watched issue gets one line: the rounds it showed in, the last of them, and its clean streak against its done-when. `rp scenario run` prints the same lines after a set with an autopilot round. It posts and closes nothing. The list of watched issues is `WATCHES` in `bridge/runpilot/issuewatch.py`; take an issue's line out when it closes.
+
+### Several runs in one game
+
+A launch takes the better part of a minute and the next run in the same game a few seconds. So `rp scenario run` plays runs that need the same profile, files and level in one game, one after another: the repeats of `--times`, and variants of several files that have the same toggles. `run.end` leaves the run for the title and puts back what it was given.
+
+- The next run gets a fresh game after 4 runs in one, an error, an inconclusive phase, a death, an unlock, a plugin setting that won't go back, a change in Steam's cloud copy, or when the PC is low on memory.
+- A scenario that checks something a mod does once per game says `fresh: true`. One with `console_allow` gets its own launches unless it says `fresh: false`, because a mod's own commands can leave something switched on that nothing puts back.
+- `--fresh` gives every run its own game. The report says when a run wasn't the first in its game, and a run in a fresh game is the final proof.
+
+`--phase <name>` plays that phase and the ones it stands on: a phase called `setup` always, and those its `needs` names, as in `throw: {needs: [grab], steps: [...]}`. A set with phases left out says so and is never a pass for the scenario.
 
 ## MCP server
 

@@ -10,8 +10,8 @@ import sys
 import uuid
 from datetime import datetime
 
-from . import (baseline, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact, report, ring,
-               scenario)
+from . import (baseline, checks, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact,
+               report, ring, rounds, scenario)
 
 PROG = "rp"
 
@@ -22,8 +22,12 @@ def stamp():
 
 
 class Out:
-    def __init__(self, stream):
-        self.stream = stream
+    def __init__(self, stream, progress=None):
+        self.stream, self.to = stream, progress
+
+    def progress(self, text):
+        """A line about where a long command is. A caller that wants only the outcome takes these apart."""
+        (self.to or self.say)(text)
 
     def say(self, text):
         for line in str(text).splitlines() or [""]:
@@ -130,10 +134,15 @@ def _parser(messages=None):
     s.add_argument("action", choices=["restore"])
     s.add_argument("run")
     s.add_argument("--yes", action="store_true")
-    s = sub.add_parser("scenario", help="scenario check <file> | scenario run <file> [--variant NAME]")
+    s = sub.add_parser("scenario", help="scenario check <file...> | scenario run <file...> [--times N] "
+                                        "[--variant NAME] [--phase NAME] [--fresh]")
     s.add_argument("action", choices=["check", "run"])
-    s.add_argument("file")
+    s.add_argument("file", nargs="+")
     s.add_argument("--variant", action="append", help="run only this variant (repeatable)")
+    s.add_argument("--phase", action="append", help="play only this phase (repeatable); never a pass for the scenario")
+    s.add_argument("--times", type=_count, default=1, help="play it this often, one result set each")
+    s.add_argument("--fresh", action="store_true", help="give every run its own launch; otherwise runs that need the "
+                                                        "same game share one")
 
     sub.add_parser("issues", help="issues: what the rounds on file say about the open issues that show only now and then")
     s = sub.add_parser("report", help="report <set> [--ring] [--keep] [--title T] [--note N]: write the report and drafts")
@@ -145,8 +154,8 @@ def _parser(messages=None):
     return p
 
 
-def main(argv=None, out=None, stdin=None, messages=None):
-    out = Out(out if out is not None else sys.stdout)
+def main(argv=None, out=None, stdin=None, messages=None, progress=None):
+    out = Out(out if out is not None else sys.stdout, progress)
     stdin = stdin if stdin is not None else sys.stdin
     try:
         ns = _parser(messages).parse_args(sys.argv[1:] if argv is None else argv)
@@ -462,24 +471,74 @@ def cmd_registry(ns, out, stdin):
     return 0
 
 
+def _count(text):
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("it has to be 1 or more")
+    return n
+
+
+TIMES = (("launch", "launch"), ("start", "run start"), ("steps", "steps"), ("back", "back to the title"), ("stop", "stop"))
+
+
 def cmd_scenario(ns, out, stdin):
-    sc = scenario.Scenario.load(ns.file)
+    loaded = [scenario.Scenario.load(f) for f in ns.file]
     if ns.action == "check":
-        out.say("valid: %d variants, %d phases, %d checks" % (len(sc.variant_names), len(sc.phases), sc.check_count))
+        for sc in loaded:
+            out.say("%svalid: %d variants, %d phases, %d checks" % (
+                "" if len(loaded) == 1 else "%s: " % sc.name, len(sc.variant_names), len(sc.phases), sc.check_count))
         return 0
     paths = config.load()
-    out.say("running scenario %s: %s" % (sc.name, ", ".join(ns.variant or sc.variant_names)))
-    rs = scenario.run(paths, sc, variants=ns.variant)
+    jobs = [rounds.Job(sc, ns.variant, ns.phase) for _ in range(ns.times) for sc in loaded]
+    for job in jobs[:len(loaded)]:
+        out.say("running scenario %s: %s%s" % (job.sc.name, ", ".join(job.variants),
+                                               ", %d times" % ns.times if ns.times > 1 else ""))
+        if job.brought:
+            named = [p for p in job.phases if p not in job.brought]
+            out.say("playing %s, and %s, which %s on" % (", ".join(named), ", ".join(job.brought),
+                                                         "it stands" if len(named) == 1 else "they stand"))
+    sets, over = rounds.play(paths, jobs, fresh=ns.fresh, say=out.progress)
+    words = [_word(job) for job in jobs if job.rs is not None]
+    if len(jobs) > 1:
+        out.say("%d result sets: %s" % (len(sets), ", ".join("%d %s" % (words.count(w), w)
+                                                             for w in dict.fromkeys(words))))
+    if over is not None:
+        unplayed = len(jobs) - len(sets)
+        out.say("%s; the rest wasn't played%s" % (over, ", %d sets of it" % unplayed if unplayed else ""))
+    codes = [_say_set(job, out) for job in jobs if job.rs is not None]
+    if 3 not in codes:                       # a held run is what matters then
+        _say_issue_watch(paths, sets, out)
+    return 3 if 3 in codes else max(codes + [1 if len(sets) < len(jobs) else 0])
+
+
+def _word(job):
+    """What a set came to, for the variants this command was asked to play."""
+    if job.rs["held"]:
+        return "held"
+    got = [job.rs["verdicts"].get(name) for name in job.variants]
+    return next((word for word in ("FAIL", "INCONCLUSIVE", "SKIP") if word in got), "PASS")
+
+
+def _say_set(job, out):
+    """One set's outcome; returns the exit code it asks for."""
+    rs = job.rs
     out.say("result set %s" % rs["set_id"])
     for v in rs["variants"]:
         phases = ", ".join("%s %s" % (name, p["status"]) for name, p in v["phases"].items())
-        out.say("%s (run %s, attempt %d): %s%s" % (v["variant"], v["run_id"] or "none", v["attempt"], phases,
-                                                   "; " + v["error"] if v["error"] else ""))
+        nth = (v.get("game") or {}).get("nth") or 1
+        out.say("%s (run %s, attempt %d%s): %s%s" % (
+            v["variant"], v["run_id"] or "none", v["attempt"], ", run %d in its game" % nth if nth > 1 else "", phases,
+            "; " + v["error"] if v["error"] else ""))
+        took = ["%s %.0f s" % (label, v["times"][key]) for key, label in TIMES if key in v.get("times", {})]
+        if took:
+            out.say("%s took: %s" % (v["variant"], ", ".join(took)))
         stop = v.get("stop")
         diff = stop.get("diff") if isinstance(stop, dict) else None
         if isinstance(diff, dict):               # the save check of every game that ran, whatever the scenario checks
             out.say("%s saves: %s" % (v["variant"], "the save check failed: %s" % diff["error"] if "error" in diff
                                       else baseline.describe(diff, v["run_id"])))
+        elif isinstance(stop, dict) and stop.get("closing"):
+            out.say("%s saves: %s" % (v["variant"], launcher.STILL_CLOSING))
         elif v["run_id"]:
             out.say("%s saves: no save check was recorded for run %s" % (v["variant"], v["run_id"]))
     if rs["held"]:
@@ -494,14 +553,20 @@ def cmd_scenario(ns, out, stdin):
                 out.say("  %s %s: %s" % (r["status"], r["name"], "; ".join(r["evidence"][:2])))
     if rs["comparable"] is not None:
         out.say("comparable: %s" % ("yes" if rs["comparable"] else "no (%s)" % "; ".join(rs["diffs"][:3])))
-    _say_issue_watch(paths, rs, out)
+    if job.partial:
+        out.say("only %s was played, so this set is not a pass for the scenario" % ", ".join(job.phases))
+    if any((v.get("game") or {}).get("nth", 1) > 1 and rs["verdicts"].get(v["variant"]) == "FAIL" for v in rs["variants"]):
+        out.say("it failed in a game that had played other runs; --fresh plays it in its own")
     # A variant this command was asked to run and that ends SKIP had nothing checked. That is not a pass.
     # A variant left out with --variant is SKIP on purpose and doesn't count.
-    unchecked = [name for name in (ns.variant or sc.variant_names) if rs["verdicts"].get(name) == "SKIP"]
+    unchecked = [name for name in job.variants if rs["verdicts"].get(name) == "SKIP"]
     if unchecked:
         out.say("nothing was checked for %s, so this set is not a pass" % ", ".join(unchecked))
     bad = any(v["error"] for v in rs["variants"]) or rs["comparable"] is False or bool(unchecked)
-    return 1 if bad or any(v in ("FAIL", "INCONCLUSIVE") for v in rs["verdicts"].values()) else 0
+    # With --phase the row that says so is INCONCLUSIVE; on its own it is what was asked for, not a problem.
+    wrong = [r for rows in rs["rows"].values() for r in rows
+             if r["status"] in ("FAIL", "INCONCLUSIVE") and r["name"] != checks.PARTIAL]
+    return 1 if bad or wrong else 0
 
 
 def cmd_report(ns, out, stdin):
@@ -536,18 +601,20 @@ def cmd_report(ns, out, stdin):
     return 0
 
 
-def _say_issue_watch(paths, rs, out):
-    """After a set with an autopilot round: where the watched issues stand now."""
-    if rs.get("watch_error"):
-        out.say(rs["watch_error"])
+def _say_issue_watch(paths, sets, out):
+    """After sets with an autopilot round: where the watched issues stand now."""
+    errors = dict.fromkeys(rs["watch_error"] for rs in sets if rs.get("watch_error"))
+    for error in errors:
+        out.say(error)
+    if errors:
         return
     try:
         rows = issuewatch.rounds(paths)
     except OSError as e:
         out.say("the issue watch couldn't read its ledger: %s" % e)
         return
-    mine = {v["run_id"] for v in rs["variants"]}
-    if any(r["run"] in mine and r.get("autopilot") for r in rows):
+    mine = {v["run_id"] for rs in sets for v in rs["variants"]}
+    if any(r["run"].partition("#")[0] in mine and r.get("autopilot") for r in rows):
         for line in issuewatch.report(rows):
             out.say(line)
 

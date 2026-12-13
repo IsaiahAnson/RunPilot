@@ -1,16 +1,14 @@
 """Scenarios: a YAML file that names a profile, its variants, how to start the run, the steps to play and the
-checks to grade. run() plays every variant in its own launch and writes one result set; the checks module grades
-it. Nothing here grades."""
+checks to grade. This module loads them, readies the profile and launches; rounds.py plays them, and checks.py grades
+what was played."""
 
-import json
 import os
 import time
-from datetime import datetime
 from pathlib import Path
 
 import yaml
 
-from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, steps
+from . import lab, launcher, profiles, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded")
@@ -21,8 +19,8 @@ WATCH_S = 30                  # events.watch lists state types in about 1 s (it 
 BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-screen app to leave the front
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
-KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "phases", "steps",
-        "checks"}
+KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "fresh", "phases",
+        "steps", "checks"}
 
 
 class ScenarioError(Exception):
@@ -50,9 +48,12 @@ def _on(value, where):
 class Scenario:
     """A loaded, checked scenario. phases keeps file order; a file with top-level steps has one phase, main."""
 
-    def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, phases, checks, path):
+    def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, fresh, phases, needs,
+                 checks, path):
         self.name, self.issue, self.regression, self.profile = name, issue, regression, profile
         self.variants, self.run, self.watch, self.console_allow = variants, run, watch, console_allow
+        self.fresh = fresh                     # every run needs its own launch
+        self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
 
     @property
@@ -103,20 +104,29 @@ class Scenario:
         console_allow = raw.get("console_allow") or []
         _need(isinstance(console_allow, list) and all(isinstance(c, str) for c in console_allow),
               "console_allow is a list of commands")
+        # A mod's own commands can leave something switched on that nothing here knows how to put back, so a scenario
+        # that allows any gets its own launches unless it says it leaves the game as it found it.
+        fresh = raw.get("fresh", bool(console_allow))
+        _need(isinstance(fresh, bool), "fresh is true or false")
 
         _need(("phases" in raw) != ("steps" in raw), "a scenario has either phases or top-level steps")
         raw_phases = raw["phases"] if "phases" in raw else {"main": raw["steps"]}
         _need(isinstance(raw_phases, dict) and raw_phases, "phases is a mapping of name to steps")
-        phases = {}
+        phases, needs = {}, {}
         for pname, plist in raw_phases.items():
             _name(pname, "a phase's name")
+            if isinstance(plist, dict):
+                _need(set(plist) <= {"needs", "steps"}, "phase %s is a list of steps or {needs: [...], steps: [...]}" % pname)
+                needs[pname], plist = plist.get("needs") or [], plist.get("steps")
+                _need(isinstance(needs[pname], list) and all(n in phases for n in needs[pname]),
+                      "phase %s needs phases that come before it: %s" % (pname, ", ".join(phases) or "there are none"))
             _need(isinstance(plist, list) and plist, "phase %s needs a list of steps" % pname)
             try:
                 phases[pname] = [steps.parse(s, "phase %s step %d" % (pname, i + 1)) for i, s in enumerate(plist)]
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
-                        list(console_allow), phases, _checks(raw.get("checks") or {}, variants), str(path))
+                        list(console_allow), fresh, phases, needs, _checks(raw.get("checks") or {}, variants), str(path))
 
 
 def _profile(profile):
@@ -161,12 +171,11 @@ def _checks(raw_checks, variants):
 
 # ---- running ---------------------------------------------------------------------------------------------
 
-def _blank(variant, attempt, phases):
-    return {"variant": variant, "run_id": None, "attempt": attempt, "manifest": None, "hello": None, "events": [],
-            "logs": [], "startup_logs": [], "samples": [], "frames": [], "markers": [], "results": {},
-            "toggles": {}, "toggled_plugins": [],
-            "phases": {p: {"status": "not_run", "why": None} for p in phases},
-            "exit": None, "registry": None, "steam": None, "focus": [], "stop": None, "error": None}
+def toggles(sc, variant):
+    """Every file any variant turns on or off, for this one: its own state, or on when it doesn't name the file."""
+    wanted = {rel: True for v in sc.variants.values() for rel in v["toggle"]}
+    wanted.update(sc.variants.get(variant, {}).get("toggle", {}))
+    return wanted
 
 
 def _ensure_profile(paths, sc, variant):
@@ -178,10 +187,7 @@ def _ensure_profile(paths, sc, variant):
         ok, problems = profiles.verify(paths, p["name"])
         if not ok:
             raise profiles.ProfileError("profile %s doesn't verify: %s" % (p["name"], "; ".join(problems[:5])))
-    # Every file any variant toggles is set for this one: its own state, or on when it doesn't name the file.
-    wanted = {rel: True for v in sc.variants.values() for rel in v["toggle"]}
-    wanted.update(sc.variants.get(variant, {}).get("toggle", {}))
-    now = {}
+    wanted, now = toggles(sc, variant), {}
     for entry in profiles.list(paths):
         if entry.get("name") == p["name"]:
             now = {_key(k): state for k, state in (entry.get("toggles") or {}).items()}
@@ -214,58 +220,7 @@ def _toggled_plugins(paths, profile, rels):
     return sorted(guids)
 
 
-def _wall(rec):
-    try:
-        return datetime.fromisoformat(rec.get("wall")).timestamp()
-    except (TypeError, ValueError):
-        return float("inf")
-
-
-def _watch_events(run_dir):
-    out = []
-    try:
-        lines = (Path(run_dir) / "watch.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return out
-    for line in lines:
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(rec, dict) and rec.get("kind") in WATCH_KINDS:
-            out.append(dict(rec, source="watch"))
-    return out
-
-
-def _play(sc, runner, v, attempt):
-    """Starts the run and plays the phases into v. True when a phase was inconclusive."""
-    inconclusive = False
-    if sc.watch:                               # at the title: it needs no run, and its scan would stall the first steps
-        runner.call("events.watch", dict(sc.watch), timeout_s=WATCH_S)
-    v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=RUN_START_S)
-    if not (isinstance(v["manifest"], dict) and v["manifest"].get("ready") is True):
-        runner.settle()
-    for pname, plist in sc.phases.items():
-        status = v["phases"][pname]
-        try:
-            for i, step in enumerate(plist):
-                try:
-                    runner.run(step, pname, i + 1)
-                except steps.StepFailed as e:
-                    raise steps.StepFailed("phase %s step %d (%s): %s" % (pname, i + 1, step["kind"], e)) from None
-            status["status"] = "ok"
-        except steps.Inconclusive as e:
-            status.update(status="inconclusive", why=str(e), evidence=e.evidence)
-            inconclusive = True
-            if attempt == 1:
-                break                          # the variant runs once more from a fresh launch
-        except steps.StepFailed as e:
-            status.update(status="error", why=str(e))
-            raise
-    return inconclusive
-
-
-def _launch_when_free(paths, sc, variant):
+def _launch_when_free(paths, sc, variant, allow):
     """launcher.launch, asked again while the only thing in the way is a full-screen app in front. The check
     itself is the launcher's and isn't relaxed: the scenario just waits for him to be done."""
     started = time.monotonic()
@@ -273,7 +228,7 @@ def _launch_when_free(paths, sc, variant):
         try:
             return launcher.launch(paths, sc.profile["name"], label=variant,
                                    reason="scenario %s variant %s" % (sc.name, variant),
-                                   scenario={"consoleAllow": list(sc.console_allow), "l1": sc.run.get("level") == "L1"})
+                                   scenario={"consoleAllow": list(allow), "l1": sc.run.get("level") == "L1"})
         except launcher.LaunchError as e:
             if launcher.BUSY_PROBLEM not in str(e):
                 raise
@@ -283,91 +238,8 @@ def _launch_when_free(paths, sc, variant):
             time.sleep(BUSY_POLL_S)
 
 
-def _run_variant(paths, sc, variant, attempt):
-    """(VariantResult, inconclusive, held) for one launch of one variant."""
-    v = _blank(variant, attempt, sc.phases)
-    try:
-        v["toggles"] = _ensure_profile(paths, sc, variant)
-        v["toggled_plugins"] = _toggled_plugins(paths, sc.profile["name"], v["toggles"])
-        handle = _launch_when_free(paths, sc, variant)
-    except (launcher.LaunchError, profiles.ProfileError, lab.LabError, baseline.BaselineError,
-            client.RunPilotError, procs.ProcError, config.ConfigError, config.UnsafePathError) as e:
-        v["error"] = "the launch failed: %s" % e
-        return v, False, None
-    v["run_id"] = handle.run_id
-    runner = steps.Runner(handle)
-    inconclusive, died = False, False
-    try:
-        try:
-            v["hello"] = handle.client._get("/v1/hello")["result"]
-        except client.RunPilotError:
-            pass
-        inconclusive = _play(sc, runner, v, attempt)
-        runner.pull()
-    except steps.StepFailed as e:
-        v["error"] = str(e)
-        try:
-            runner.pull()
-        except (steps.StepFailed, steps.Died):
-            pass
-    except steps.Died as e:
-        died = True
-        v["error"] = "%s during the run" % e
-    v["logs"] = [r for r in runner.logs if not r.get("startup")]
-    v["startup_logs"] = [r for r in runner.logs if r.get("startup")]
-    v["samples"], v["frames"], v["markers"] = runner.samples, runner.frames, runner.markers
-    v["results"] = runner.results
-
-    held = None
-    if died or handle.proc.wait(0):
-        handle.close(release=False)
-        result = launcher.collect(paths, handle.run_id)
-        v["error"] = v["error"] or "the game ended during the run"
-    else:
-        result = launcher.stop(paths, handle)
-    v["stop"] = result
-    if result.get("held"):
-        held = {"variant": variant, "run_id": handle.run_id, "steam_changed": result.get("steam_changed"),
-                "paused": bool(result.get("paused"))}
-    else:
-        v["exit"], v["registry"], v["steam"] = result.get("exit"), result.get("registry"), result.get("steam")
-        v["focus"] = result.get("focus") or []
-    v["events"] = sorted(runner.events + _watch_events(handle.run_dir), key=_wall)   # stable: seq order in a tie
-    return v, inconclusive, held
-
-
 def run(paths, sc, variants=None):
     """Plays the scenario's variants (all, or those named) and returns the result set, also written to
-    lab/results/<setId>/results.json. A held run ends the set there. Each finished run goes into the issue
-    watch's ledger; when that fails the set says so in watch_error."""
-    names = sc.variant_names if not variants else list(variants)
-    unknown = [n for n in names if n not in sc.variant_names]
-    if unknown:
-        raise ScenarioError("no variant named %s; the scenario has %s"
-                            % (", ".join(unknown), ", ".join(sc.variant_names)))
-    now = datetime.now().astimezone()
-    rs = {"set_id": "%s-%s" % (now.strftime("%Y%m%d-%H%M%S"), sc.name), "scenario": sc.name, "issue": sc.issue,
-          "regression": sc.regression, "created": now.isoformat(timespec="seconds"), "variants": [], "rows": {},
-          "comparable": None, "diffs": [], "held": None, "profile_kind": sc.profile.get("kind"),
-          "sideload_md5": [s["md5"] for s in sc.profile.get("sideload") or []]}
-    for name in names:
-        v, inconclusive, held = _run_variant(paths, sc, name, 1)
-        if inconclusive and held is None and v["error"] is None:
-            v, _, held = _run_variant(paths, sc, name, 2)
-        rs["variants"].append(v)
-        if held is not None:
-            rs["held"] = held
-            break
-    checks.grade(sc, rs)
-    out = paths.lab_root / "results" / rs["set_id"] / "results.json"
-    config.assert_writable(paths, out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    jsonio.write_atomic(out, rs)
-    try:                                   # every round is evidence for the issues that show only now and then
-        for v in rs["variants"]:
-            if v["run_id"]:
-                issuewatch.record(paths, v["run_id"])
-    except Exception as e:                 # whatever it is, the set is on disk and stands; rp issues reads the
-        rs["watch_error"] = "the issue watch couldn't record this set: %s" % e     # run folders again
-        jsonio.write_atomic(out, rs)
-    return rs
+    lab/results/<setId>/results.json. rounds.play plays several sets."""
+    from . import rounds
+    return rounds.play(paths, [rounds.Job(sc, variants)])[0][0]

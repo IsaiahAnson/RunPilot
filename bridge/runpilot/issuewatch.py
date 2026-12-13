@@ -188,9 +188,20 @@ def rounds(paths):
     return [by_run[k] for k in sorted(by_run)]
 
 
+def _runs(events, logs):
+    """A game's records cut at each run.start, as (events, logs) per run it played. The run clock begins again with
+    each run, so one row over several would make no sense. What came before the first run belongs to it."""
+    cuts = [i for i, e in enumerate(events) if e.get("kind") == "run.start"][1:]
+    number = lambda rec: rec["t"] if isinstance(rec.get("t"), (int, float)) else 0
+    for n, (a, b) in enumerate(zip([0] + cuts, cuts + [len(events)])):
+        lo = number(events[a]) if n else float("-inf")
+        hi = number(events[b]) if b < len(events) else float("inf")
+        yield events[a:b], [l for l in logs if lo <= number(l) < hi]
+
+
 def record(paths, run_id, known=None):
-    """Adds a finished run's row to the ledger and returns it; None when it is on file already, still live
-    (no stop.json) or left no events."""
+    """Adds a finished game's rows to the ledger, one per run it played (<run id>, then <run id>#02 and so on), and
+    returns the first; None when it is on file already, still live (no stop.json) or left no events."""
     known = {r["run"] for r in rounds(paths)} if known is None else known
     run_dir = paths.lab_root / "runs" / run_id
     if run_id in known or not (run_dir / "stop.json").is_file():
@@ -198,13 +209,16 @@ def record(paths, run_id, known=None):
     events = _lines(run_dir / "events.jsonl")
     if not events:
         return None
-    row = facts(run_id, events, _lines(run_dir / "logs.jsonl"))
-    jsonio.append_jsonl(config.assert_writable(paths, ledger(paths)), row)
-    return row
+    rows = [facts(run_id if n == 1 else "%s#%02d" % (run_id, n), mine, logs)
+            for n, (mine, logs) in enumerate(_runs(events, _lines(run_dir / "logs.jsonl")), 1)]
+    target = config.assert_writable(paths, ledger(paths))
+    for row in rows:
+        jsonio.append_jsonl(target, row)
+    return rows[0]
 
 
 def backfill(paths):
-    """Records every finished run folder that isn't on file yet; returns how many."""
+    """Records every finished game's folder that isn't on file yet; returns how many."""
     runs = paths.lab_root / "runs"
     if not runs.is_dir():
         return 0

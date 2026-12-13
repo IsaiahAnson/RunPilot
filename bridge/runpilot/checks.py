@@ -16,6 +16,7 @@ ERROR_LEVELS = ("error", "fatal")
 DROP = 0.99                                   # "dropped" and "unchanged" turn on a 1% fall below the baseline
 EVIDENCE_MAX = 6
 IGNORED_MANIFEST_KEYS = ("runId", "plugins", "profile", "ready", "notReady")      # the last two are about timing
+HAPPENS = ("present", "present_on_all", "dropped_on_all", "decreasing", "increasing")     # these want something to happen
 SERIES_EXPECT = ("never", "present_on_all", "dropped_on_all", "unchanged", "decreasing", "increasing", "constant",
                  "present", "absent")
 OPS = {"eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b,
@@ -142,7 +143,8 @@ def _log(args, vr):
     evidence += [_log_line(r) for r in hits[:EVIDENCE_MAX]]
     if len(hits) > EVIDENCE_MAX:
         evidence.append("and %d more" % (len(hits) - EVIDENCE_MAX))
-    return Row(name, "PASS" if _count_ok(count, lo, hi) else "FAIL", expect, evidence, {"count": count})
+    return Row(name, "PASS" if _count_ok(count, lo, hi) else "FAIL", expect, evidence,
+               {"count": count, "short": lo is not None and count < lo})
 
 
 # ---- event -----------------------------------------------------------------------------------------------
@@ -173,7 +175,8 @@ def _event(args, vr):
             if all(k in (e.get("data") or {}) and matches(e["data"][k], v) for k, v in match.items())]
     evidence = ["%d such event%s" % (len(hits), "" if len(hits) == 1 else "s")]
     evidence += ["t=%s %s %s" % (e.get("t"), e.get("kind"), e.get("data") or {}) for e in hits[:EVIDENCE_MAX]]
-    return Row(name, "PASS" if _count_ok(len(hits), lo, hi) else "FAIL", expect, evidence, {"count": len(hits)})
+    return Row(name, "PASS" if _count_ok(len(hits), lo, hi) else "FAIL", expect, evidence,
+               {"count": len(hits), "short": lo is not None and len(hits) < lo})
 
 
 # ---- series ----------------------------------------------------------------------------------------------
@@ -242,7 +245,8 @@ def _series(args, vr):
                    summary[m]["samples"]) for m in shown[:EVIDENCE_MAX]]
     if len(shown) > EVIDENCE_MAX:
         evidence.append("and %d more" % (len(shown) - EVIDENCE_MAX))
-    return Row(name, "FAIL" if bad else "PASS", expect, evidence, {"members": summary, "failed": bad})
+    return Row(name, "FAIL" if bad else "PASS", expect, evidence,
+               {"members": summary, "failed": bad, "short": bool(bad) and want in HAPPENS})
 
 
 # ---- state and screen ------------------------------------------------------------------------------------
@@ -432,6 +436,48 @@ def compare(a, b, toggled):
 
 
 SAVES_CHECK = {"kind": "saves_unchanged", "args": {}}
+AT_STOP = ("saves_unchanged", "single_player", "pc_untouched")       # only the game's stop can answer these
+PARTIAL = "every phase was played"                                   # the row of a run that played only some
+
+
+def _graded(check, vr, cut=None):
+    """The check's row, as a set holds it. While the game still runs (pending), what its stop answers is INCONCLUSIVE.
+    cut says why part of the run wasn't played. What a check misses may lie in that part then, so no data is SKIP and
+    too little of something is INCONCLUSIVE; one that found something wrong still fails."""
+    row = evaluate(check, vr)
+    if check["kind"] in AT_STOP:
+        if vr.get("pending"):
+            row.status, row.evidence = "INCONCLUSIVE", ["the game is still running; its stop answers this"]
+    elif cut and row.status == "FAIL":
+        none = bool(row.evidence) and str(row.evidence[0]).startswith("no data")
+        if none or row.data.get("short"):
+            row.status, row.evidence = "SKIP" if none else "INCONCLUSIVE", [cut] + row.evidence
+    return dict(asdict(row), kind=check["kind"])
+
+
+def _rows(sc, vr, partial):
+    """Every row of a variant that was launched or should have been."""
+    out, cut = [], None
+    if vr.get("error"):
+        out.append(Row("the variant ran", "FAIL", "the run plays every phase", [str(vr["error"])]))
+        cut = "the run broke off first"
+    if partial:
+        out.append(Row(PARTIAL, "INCONCLUSIVE", "a whole run of the scenario", ["played %s; left out %s" % (
+            ", ".join(partial), ", ".join(p for p in sc.phases if p not in partial))]))
+        cut = cut or "some phases were left out"
+    out += [Row("INCONCLUSIVE %s: %s" % (pname, p.get("why")), "INCONCLUSIVE",
+                "the setup reaches the condition under test",
+                ["attempt %s" % vr.get("attempt")], {"evidence": p.get("evidence")})
+            for pname, p in (vr.get("phases") or {}).items() if p.get("status") == "inconclusive"]
+    if vr.get("error") and not isinstance(vr.get("manifest"), dict):
+        return [asdict(r) for r in out]          # no run began, so there is nothing to check
+    wanted = list(sc.checks.get("all", [])) + list(sc.checks.get(vr["variant"], []))
+    rows = [asdict(r) for r in out] + [_graded(c, vr, cut) for c in wanted]
+    if not any(c["kind"] == "saves_unchanged" for c in wanted):
+        row = _graded(SAVES_CHECK, vr)           # a dirty save check fails the variant whatever the scenario asks
+        if row["status"] != "PASS":
+            rows.append(row)
+    return rows
 
 
 def _verdict(rows):
@@ -446,26 +492,16 @@ def _verdict(rows):
 def grade(sc, rs):
     """Fills rs.rows, rs.verdicts, rs.comparable and rs.diffs from the scenario's checks. Returns rs."""
     ran = {v["variant"]: v for v in rs.get("variants") or []}
-    rows = {}
+    partial, rows = rs.get("phases"), {}
+    why = ": %s" % rs["ended_early"] if rs.get("ended_early") else ""
     for name in sc.variant_names:
-        wanted = list(sc.checks.get("all", [])) + list(sc.checks.get(name, []))
         vr = ran.get(name)
         if vr is None:
+            wanted = list(sc.checks.get("all", [])) + list(sc.checks.get(name, []))
             rows[name] = [asdict(Row("%s: %s" % (c["kind"], c["args"]) if c["args"] else c["kind"], "SKIP",
-                                     "", ["variant %s didn't run" % name])) for c in wanted]
-        elif vr.get("error"):
-            rows[name] = [asdict(Row("the variant ran", "FAIL", "the run plays every phase", [str(vr["error"])]))]
+                                     "", ["variant %s didn't run%s" % (name, why)])) for c in wanted]
         else:
-            out = [Row("INCONCLUSIVE %s: %s" % (pname, p.get("why")), "INCONCLUSIVE",
-                       "the setup reaches the condition under test",
-                       ["attempt %s" % vr.get("attempt")], {"evidence": p.get("evidence")})
-                   for pname, p in (vr.get("phases") or {}).items() if p.get("status") == "inconclusive"]
-            rows[name] = [asdict(r) for r in out] + [dict(asdict(evaluate(c, vr)), kind=c["kind"]) for c in wanted]
-            if not any(c["kind"] == "saves_unchanged" for c in wanted):
-                saves = SAVES_CHECK                  # a dirty save check fails the variant whatever the scenario asks
-                row = evaluate(saves, vr)
-                if row.status != "PASS":
-                    rows[name].append(dict(asdict(row), kind=saves["kind"]))
+            rows[name] = _rows(sc, vr, partial)
     rs["rows"] = rows
     rs["verdicts"] = {name: _verdict(r) for name, r in rows.items()}
 

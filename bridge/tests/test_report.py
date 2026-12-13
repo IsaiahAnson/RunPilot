@@ -7,7 +7,7 @@ import re
 import unittest
 from unittest import mock
 
-from runpilot import cli, redact, report, scenario
+from runpilot import cli, redact, report, rounds, scenario
 from tests import fixtures, test_redact, test_scenario
 
 RUNS = {"mod-off": "20261209-234200-demo", "mod-on": "20261209-234300-demo"}
@@ -27,7 +27,7 @@ def make_rs(paths, home, held=False):
         fixtures.put(run / "crash" / "crash.dmp", b"MDMP secret memory")
         fixtures.put(run / "frames" / "inside.dmp", b"MDMP secret memory")
         fixtures.put(run / "crash" / "outside.jpg", b"OUTSIDE-THE-FRAMES-FOLDER")
-        v = scenario._blank(name, 1, ["main"])
+        v = rounds.blank(name, 1, ["main"])
         v.update(
             run_id=run_id,
             manifest={"runId": run_id, "level": "L1", "seed": 4242, "survivor": "TreebotBody",
@@ -179,6 +179,19 @@ class ReportTests(unittest.TestCase):
         text = page.read_text(encoding="utf-8")
         self.assertIn("Changed: locallow/Prefs.xml", text)
         self.assertIn("No stop record: the save check didn&#x27;t run", text)
+
+    def test_a_game_still_closing_is_not_an_unchecked_one(self):
+        self.assertIn("not known yet", report.safety({"stop": {"closing": True, "diff": None}}))
+
+    def test_a_run_that_shared_its_game_says_so(self):
+        """It can pass or fail because of the run before it, so it isn't the last word."""
+        rs, md, page = self.build()
+        self.assertNotIn("its game", md + page)
+        rs["variants"][1]["game"] = {"nth": 2}
+        said = "Run 2 in its game: mod-on. A run in a game of its own (--fresh) is the final proof."
+        self.assertEqual(report.shared(rs), said)
+        for path in report.write(self.P, rs, redact.Context.load(self.P, self.env)):
+            self.assertIn(said, path.read_text(encoding="utf-8"))
 
     def test_held_set_verdict(self):
         rs, md, page = self.build(held=True)

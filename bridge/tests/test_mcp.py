@@ -331,6 +331,10 @@ class JobTests(McpTestCase):
         walks = [{"move_to": {"target": "teleporter"}, "timeout_s": 400}, {"interact": {"target": "teleporter"}}]
         self.assertEqual(self.act_deadline_ms(walks), (mcp_server.ACT_S + 400 + steps.WALK_TIMEOUT_S) * 1000)
 
+    def test_act_adds_its_waits_to_the_deadline(self):
+        waits = [{"wait": {"s": 300}}, {"wait_for": {"buff": "X", "timeout_s": 20}}, {"hold": "primary", "for_s": 10}]
+        self.assertEqual(self.act_deadline_ms(waits), (mcp_server.ACT_S + 3 * 310 + 20) * 1000)
+
     def test_act_with_many_walks_keeps_to_the_games_longest_deadline(self):
         # 26 walks at the 120 s default add up to more than the hour the game accepts.
         walks = [{"move_to": {"target": "teleporter"}}] * 26
@@ -372,6 +376,14 @@ class JobTests(McpTestCase):
         self.assertIn("didn't change", text)
         self.assertIsNone(self.server.handle)
 
+    def test_quit_says_the_save_check_is_still_to_come(self):
+        self.call("status")
+        with mock.patch.object(launcher, "stop", return_value={"closing": True, "diff": None, "exit": {"reason": "quit-requested"}}):
+            is_error, text, _ = self.call("quit")
+        self.assertFalse(is_error, text)
+        self.assertIn("not known yet", text)
+        self.assertNotIn("STOP", text)
+
     def test_quit_on_a_steam_change_holds_and_says_whose_call_it_is(self):
         self.call("status")
         with mock.patch.object(launcher, "stop", return_value={"held": True, "paused": True, "steam_changed": ["a.xml"]}):
@@ -383,6 +395,58 @@ class JobTests(McpTestCase):
             again = self.call("quit")
         self.assertTrue(again[0])
         stopper.assert_not_called()
+
+
+class ScenarioRunTests(McpTestCase):
+    def setUp(self):
+        super().setUp()
+        self.attach_error = "no live run"
+        self.file = self.tmp / "demo.yaml"
+        self.file.write_text("name: demo\nprofile: {name: demo, kind: minimal, source: Default, packages: [A-B]}\n"
+                             "variants: {mod-off: {toggle: {a: off}}, mod-on: {toggle: {a: on}}}\nrun: {seed: 1}\n"
+                             "phases:\n  grab:\n    - tap: jump\n  throw:\n    - tap: jump\n", encoding="utf-8")
+        self.argv, self.go, self.said = None, threading.Event(), threading.Event()
+        self.addCleanup(self.go.set)
+
+        def main(argv, out=None, progress=None, **kw):
+            self.argv = argv
+            progress("starting a game for demo mod-on")
+            progress("phase main (1 steps)")
+            self.said.set()
+            self.go.wait(20)
+            out.write("1:02:03 AM result set X\n")
+            return 0
+        patcher = mock.patch.object(mcp_server.cli, "main", main)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_rounds_options_reach_the_command(self):
+        self.go.set()
+        _, text, _ = self.call("scenario_run", {"file": [str(self.file)] * 2, "variants": ["mod-on"], "phases": ["throw"],
+                                                "times": 3, "fresh": True, "wait_s": 10})
+        self.assertEqual(self.argv, ["scenario", "run", str(self.file), str(self.file), "--times", "3", "--variant", "mod-on",
+                                     "--phase", "throw", "--fresh"])
+        self.assertIn("result set X", text)
+        self.assertNotIn("phase main", text, "the result has room for the outcome only")
+
+    def test_one_file_is_enough(self):
+        self.go.set()
+        self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertEqual(self.argv, ["scenario", "run", str(self.file)])
+
+    def test_a_wrong_name_fails_before_anything_starts(self):
+        for args in ({"variants": ["mod-in"]}, {"phases": ["trow"]}):
+            is_error, text, _ = self.call("scenario_run", dict(args, file=str(self.file)))
+            self.assertTrue(is_error, text)
+            self.assertIn("the scenario has", text)
+        self.assertIsNone(self.argv)
+
+    def test_status_says_where_a_running_scenario_is(self):
+        _, first, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 0})
+        self.assertTrue(self.said.wait(10))
+        _, text, _ = self.call("status", {"job": "j1"})
+        self.assertRegex(text, r"\d+ s: starting a game for demo mod-on\n\d+ s: phase main \(1 steps\)")
+        self.go.set()
 
 
 class ReviewFixTests(McpTestCase):

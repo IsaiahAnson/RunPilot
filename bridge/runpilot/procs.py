@@ -207,6 +207,18 @@ class _LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
 
 
+class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [(name, ctypes.c_size_t) for name in (
+        "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+        "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD)] + [(name, ctypes.c_uint64) for name in (
+        "ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile", "ullTotalVirtual", "ullAvailVirtual",
+        "ullAvailExtendedVirtual")]
+
+
 def _proto(dll, name, restype, argtypes):
     fn = getattr(dll, name)
     fn.restype = restype
@@ -225,6 +237,9 @@ _proto(_k32, "CreateToolhelp32Snapshot", wintypes.HANDLE, [wintypes.DWORD, winty
 _proto(_k32, "Process32FirstW", wintypes.BOOL, [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)])
 _proto(_k32, "Process32NextW", wintypes.BOOL, [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)])
 _proto(_k32, "GetTickCount", wintypes.DWORD, [])
+_proto(_k32, "K32GetProcessMemoryInfo", wintypes.BOOL,
+       [wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS_EX), wintypes.DWORD])
+_proto(_k32, "GlobalMemoryStatusEx", wintypes.BOOL, [ctypes.POINTER(_MEMORYSTATUSEX)])
 _proto(_k32, "GetCurrentProcess", wintypes.HANDLE, [])
 _proto(_k32, "LocalFree", ctypes.c_void_p, [ctypes.c_void_p])
 _proto(_adv, "OpenProcessToken", wintypes.BOOL, [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)])
@@ -377,6 +392,14 @@ class ProcHandle:
         if not out:
             raise ProcError("can't read the command line of process %d" % self.pid)
         return out
+
+    def private_mb(self):
+        """The memory the process holds for itself, in MB."""
+        info = _PROCESS_MEMORY_COUNTERS_EX()
+        info.cb = ctypes.sizeof(info)
+        if not _k32.K32GetProcessMemoryInfo(self._live(), ctypes.byref(info), info.cb):
+            raise _win_error("can't read the memory of process %d" % self.pid)
+        return int(info.PrivateUsage >> 20)
 
     def wait(self, ms):
         """True once the process has exited, False if it still runs after ms milliseconds."""
@@ -680,6 +703,15 @@ def idle_ms():
     if not _u32.GetLastInputInfo(ctypes.byref(info)):
         raise _win_error("can't read the last input time")
     return (_k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
+
+
+def free_mb():
+    """The memory this PC has free, in MB."""
+    info = _MEMORYSTATUSEX()
+    info.dwLength = ctypes.sizeof(info)
+    if not _k32.GlobalMemoryStatusEx(ctypes.byref(info)):
+        raise _win_error("can't read how much memory is free")
+    return int(info.ullAvailPhys >> 20)
 
 
 def current_user_sid():

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from runpilot import checks, scenario
+from runpilot import checks, rounds, scenario
 
 MANIFEST = {"runId": "r1", "level": "L1", "seed": 4242, "runSeedRead": 4242,
             "game": {"version": "1.5.1", "buildId": "1"}, "profile": {"name": "demo", "pluginsHash": "aa"},
@@ -44,7 +44,7 @@ def S(target, members, field="hp"):
 
 
 def V(variant="patch-on", **kw):
-    v = scenario._blank(variant, 1, ["main"])
+    v = rounds.blank(variant, 1, ["main"])
     v["phases"]["main"]["status"] = "ok"
     v.update(run_id="r1", manifest=copy.deepcopy(MANIFEST), stop=copy.deepcopy(STOP), exit=dict(STOP["exit"]),
              markers=[dict(MARK)])
@@ -450,6 +450,49 @@ class GradeTests(unittest.TestCase):
         self.assertIn("Steam isn't running", rows[0]["evidence"][0])
         self.assertEqual(rs["verdicts"]["patch-off"], "FAIL")
         self.assertIsNone(rs["comparable"], "one usable variant: nothing to compare")
+
+    def test_a_run_that_broke_off_keeps_what_it_showed(self):
+        """The mod did something wrong before the setup failed: that row stands beside the error. A check that only
+        misses something says so, because what it looks for may have come later."""
+        self.on["error"] = "phase throw step 3 (wait_for): no projectile"
+        self.on["logs"], self.on["frames"] = [L("boom", level="error", stack="at Mod.Hook ()")], []
+        self.sc.checks["patch-on"] += [{"kind": "log", "args": {"text": "never said"}}]
+        self.assertEqual([r["status"] for r in checks.grade(self.sc, self.rs(self.on))["rows"]["patch-on"]],
+                         ["FAIL", "PASS", "FAIL", "SKIP", "INCONCLUSIVE"])
+        rows = checks.grade(self.sc, self.rs(self.on))["rows"]["patch-on"]
+        self.assertEqual(rows[0]["name"], "the variant ran")
+        self.assertEqual([r["evidence"][0] for r in rows[3:]], ["the run broke off first"] * 2)
+
+    def test_a_run_that_broke_off_is_not_excused_its_save_check(self):
+        self.on["error"], self.on["stop"] = "the game ended during the run", {"exit": None}
+        rows = {r["name"]: r for r in checks.grade(self.sc, self.rs(self.on))["rows"]["patch-on"]}
+        self.assertEqual(rows["saves unchanged"]["status"], "FAIL")
+
+    def test_what_should_have_happened_may_lie_in_a_phase_left_out(self):
+        """With --phase: too few of something isn't a finding yet, and too many of something is one."""
+        self.on["samples"] = [{"result": {"series": {"group-a": {"Lemurian#4": {"hp": [[1.0, 80.0], [2.0, 80.0]]}}}}}]
+        self.sc.phases["later"] = []
+        self.sc.checks["patch-on"] = [{"kind": "series", "args": {"of": "group-a.hp", "expect": e}}
+                                      for e in ("dropped_on_all", "unchanged", "never")]
+        rs = checks.grade(self.sc, dict(self.rs(self.on), phases=["main"]))
+        rows = rs["rows"]["patch-on"]
+        self.assertEqual((rows[0]["name"], rows[0]["status"]), (checks.PARTIAL, "INCONCLUSIVE"))
+        self.assertIn("left out later", rows[0]["evidence"][0])
+        self.assertEqual([r["status"] for r in rows[2:]], ["INCONCLUSIVE", "PASS", "FAIL"])
+        self.assertEqual(checks.grade(self.sc, self.rs(self.on))["rows"]["patch-on"][1]["status"], "FAIL",
+                         "a whole run is held to it")
+
+    def test_what_the_stop_answers_waits_for_it(self):
+        self.on["pending"], self.on["stop"] = True, None
+        rs = checks.grade(self.sc, self.rs(self.off, self.on))
+        rows = {r["name"]: r for r in rs["rows"]["patch-on"]}
+        self.assertEqual(rows["saves unchanged"]["status"], "INCONCLUSIVE")
+        self.assertEqual(rs["verdicts"]["patch-on"], "INCONCLUSIVE", "never a pass before the save check")
+
+    def test_an_ended_set_says_why_a_variant_did_not_run(self):
+        rs = dict(self.rs(self.on), ended_early="the save check of run 1 isn't clean")
+        row = checks.grade(self.sc, rs)["rows"]["patch-off"][0]
+        self.assertIn("the save check of run 1", row["evidence"][0])
 
     def test_inconclusive_variant_rows(self):
         self.on["attempt"] = 2

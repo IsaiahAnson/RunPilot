@@ -75,6 +75,13 @@ class DraftTests(unittest.TestCase):
         self.assertIn("held before", drafts.testing_round(held))
         self.assertIn("held before it finished", drafts.issue_comment(held, 3))
 
+    def test_a_shared_game_is_said(self):
+        for text in (drafts.testing_round(self.RS), drafts.issue_comment(self.RS, 3)):
+            self.assertNotIn("its game", text)
+        self.RS["variants"][1]["game"] = {"nth": 3}
+        for text in (drafts.testing_round(self.RS), drafts.issue_comment(self.RS, 3)):
+            self.assertIn("Run 3 in its game: mod-on.", text)
+
     def test_drafts_go_through_redaction(self):
         self.RS["variants"][0]["manifest"]["survivor"] = "Fake Player"
         self.assertIn("Fake Player", drafts.testing_round(self.RS))

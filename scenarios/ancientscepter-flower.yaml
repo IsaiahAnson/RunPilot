@@ -1,6 +1,7 @@
 name: ancientscepter-flower
 issue: IsaiahAnson/AncientScepterUnofficialPatch#3
 regression: [IsaiahAnson/AncientScepterUnofficialPatch#1]
+fresh: true        # the patch writes some of the lines it checks once per game
 profile:
   name: ancientscepter
   kind: minimal

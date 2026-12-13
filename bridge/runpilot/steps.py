@@ -178,6 +178,21 @@ def walk_seconds(act_steps):
     return total
 
 
+def act_seconds(act_steps):
+    """The longest an act list may take. A wait or a hold counts game seconds, which pass slower than real ones on a
+    busy PC, so it gets three times its length; a condition's limit and a walk's are real seconds in the game."""
+    total, real = 0, 0
+    for s in act_steps:
+        if not isinstance(s, dict):
+            continue
+        wait, wait_for = ([s[k] if isinstance(s.get(k), dict) else {} for k in ("wait", "wait_for")])
+        if wait_for and "event" not in wait_for:
+            real += wait_for["timeout_s"] if _num(wait_for.get("timeout_s")) else UNTIL_TIMEOUT_S
+            wait_for = {}
+        total += sum(value for value in (s.get("for_s"), wait.get("s"), wait_for.get("timeout_s")) if _num(value))
+    return 3 * total + real + walk_seconds(act_steps)
+
+
 def _restarting(e):
     """True for the empty 200 a rebuilding listener gives (client._request)."""
     return e.status == 200 and e.kind == "unavailable" and e.retryable
@@ -186,17 +201,21 @@ def _restarting(e):
 class Runner:
     """Runs steps against one attached run. handle is the launcher's RunHandle (lease held)."""
 
-    def __init__(self, handle):
-        self.handle, self.api = handle, handle.client
+    def __init__(self, handle, after=None, borrowed=()):
+        """after is the runner of the run before this one in the same game: this one reads on where that one stopped.
+        borrowed are the console commands that game allows for other scenarios only."""
+        self.handle, self.api, self.borrowed = handle, handle.client, borrowed
         self._dedupe = None
         self.lease = handle.keeper.lease_id if handle.keeper is not None else None
         self.events, self.logs = [], []
-        self.event_cursor = self.log_cursor = 0
+        self.event_cursor = after.event_cursor if after is not None else 0
+        self.log_cursor = after.log_cursor if after is not None else 0
         self.markers, self.samples, self.frames = [], [], []
         self.groups = {}                       # spawn `as` -> the bodies that call returned
-        self.results = {}                      # a call step's id -> what its command answered
-        self._prev_cursor = 0                  # the event cursor when the step before this one began
-        self._prev_log = 0                     # and the log cursor
+        self.results = {}                      # the id of a call, act, console or autopilot step -> its answer
+        self.steps = []                        # one record a step: where it was and how long it took
+        self._prev_cursor = self.event_cursor  # the event cursor when the step before this one began
+        self._prev_log = self.log_cursor       # and the log cursor
 
     # --- talking to the game ---
 
@@ -321,7 +340,13 @@ class Runner:
         self.markers.append({"id": step["id"], "phase": phase, "step": index, "kind": step["kind"],
                              "eventCursor": self.event_cursor, "logCursor": self.log_cursor,
                              "t": round(_clock().time(), 3)})
-        getattr(self, "_" + step["kind"])(step["arg"], step, phase, before)
+        started, ok = time.monotonic(), False
+        try:
+            getattr(self, "_" + step["kind"])(step["arg"], step, phase, before)
+            ok = True
+        finally:
+            self.steps.append({"phase": phase, "step": index, "id": step["id"], "kind": step["kind"], "ok": ok,
+                               "s": round(time.monotonic() - started, 2)})
 
     def _teleport(self, a, *_):
         args = {"to": a["pos"]} if "pos" in a else {"target": a["target"]}
@@ -337,19 +362,10 @@ class Runner:
     def _look(self, a, *_):
         self.call("look.at", {"target": a["at"]} if isinstance(a["at"], str) else {"point": a["at"]})
 
-    def _act(self, a, *_):
-        total, real = 0, 0
-        for s in a:
-            wait_for = s.get("wait_for") if isinstance(s.get("wait_for"), dict) else {}
-            if wait_for and "event" not in wait_for:         # a condition's limit is real seconds in the game
-                real += wait_for["timeout_s"] if _num(wait_for.get("timeout_s")) else UNTIL_TIMEOUT_S
-                wait_for = {}
-            for value in (s.get("for_s"), (s.get("wait") or {}).get("s") if isinstance(s.get("wait"), dict) else None,
-                          wait_for.get("timeout_s")):
-                if _num(value):
-                    total += value
-        # A walk step's own timeout_s (move_to, interact) is real seconds too, so neither is tripled.
-        self.call("act", {"steps": a}, timeout_s=3 * total + real + walk_seconds(a) + CALL_S)
+    def _act(self, a, step=None, *_):
+        r = self.call("act", {"steps": a}, timeout_s=act_seconds(a) + CALL_S)
+        if step is not None:
+            self.results[step["id"]] = r
 
     def _tap(self, a, *_):
         self._act([{"tap": a}])
@@ -460,8 +476,11 @@ class Runner:
         r = self.call("capture.save", {k: a[k] for k in ("name", "size", "hud") if k in a})
         self.frames.append(dict(r if isinstance(r, dict) else {}, name=a["name"], phase=phase))
 
-    def _console(self, a, *_):
-        self.call("console.run", {"line": a})
+    def _console(self, a, step, *_):
+        command = a.split()[0] if a.split() else ""
+        if command in self.borrowed:
+            raise StepFailed("%s isn't in this scenario's console_allow" % command)
+        self.results[step["id"]] = self.call("console.run", {"line": a})
 
     def _give(self, a, *_):
         self.call("items.give", {k: a[k] for k in ("item", "count") if k in a})

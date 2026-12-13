@@ -17,7 +17,7 @@ LEVELS = ("debug", "info", "message", "warning", "error", "fatal")
 ENDINGS = {"failed": ("internal", 500, "the command threw"), "cancelled": ("cancelled", 200, "the job was cancelled"),
            "timeout": ("timeout", 504, "the job passed its deadline")}
 DEFAULT_MUTATING = frozenset({
-    "run.start", "console.run", "input.set", "input.release", "look.at", "act", "items.give", "items.remove",
+    "run.start", "run.end", "console.run", "input.set", "input.release", "look.at", "act", "items.give", "items.remove",
     "equipment.give", "money.set", "level.set", "spawn", "enemies.kill_all", "director.set", "player.god",
     "player.respawn", "player.teleport", "stage.set", "time.scale", "config.set", "autopilot.start",
     "autopilot.stop", "debug.hang", "debug.app_quit"})

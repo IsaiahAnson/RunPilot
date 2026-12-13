@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import client, jsonio, launcher, profiles, scenario, steps
+from runpilot import baseline, client, jsonio, launcher, profiles, scenario, steps
 from tests import fake_game, fixtures
 
 TOKEN = "t" * 43
@@ -47,7 +47,10 @@ checks:
 
 class FakeProc:
     def __init__(self):
-        self.dead = False
+        self.dead, self.mb = False, 2100
+
+    def private_mb(self):
+        return self.mb
 
     def wait(self, ms):
         return self.dead
@@ -82,6 +85,11 @@ class ScenarioTestCase(unittest.TestCase):
         self.late_state_s = 0               # state.entered comes this long after the tap answers
         self.setup_game = lambda game, variant: None
         self.projectile_at = [0.0, 0.0, 0.0]
+        self.steam_changed = []             # what the Steam check between two runs of a game finds
+        self.after_settle = self.CLEAN      # what the watcher's check finds some minutes after a crash (None: it never ran)
+        patcher = mock.patch.object(baseline, "steam_check", lambda paths, run_dir: list(self.steam_changed))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         for target, fn in ((scenario.launcher, "launch"), (scenario.launcher, "stop"), (scenario.launcher, "collect")):
             patcher = mock.patch.object(target, fn, getattr(self, "fake_" + fn))
             patcher.start()
@@ -144,6 +152,8 @@ class ScenarioTestCase(unittest.TestCase):
 
         game.on_call.update({
             "run.start": lambda a: {"applied": [], "runSeedRead": a.get("seed"), "manifest": {"seed": a.get("seed")}},
+            "run.end": lambda a: {"left": "run", "stage": "title", "seconds": 2.5, "settingsRestored": [],
+                                  "settingsStuck": [], "unlocks": 485},
             "events.watch": lambda a: {}, "player.teleport": lambda a: {}, "spawn": spawn,
             "look.at": lambda a: {"errorDeg": 0.1}, "act": tap, "harness.mark": mark, "player.respawn": lambda a: {},
             "state.sample": lambda a: {"series": {}, "points": 0},
@@ -161,17 +171,22 @@ class ScenarioTestCase(unittest.TestCase):
         self.handles.append(handle)
         return handle
 
-    def fake_stop(self, paths, handle, yes=False):
+    CLEAN = {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
+             "registry": {"added": [], "changed": [], "removed": [], "deviceId": "unchanged"}}
+
+    def fake_stop(self, paths, handle, yes=False, say=None):
         self.stops.append(handle.run_id)
         return self.stop_answers.get(handle.run_id) or {
-            "runId": handle.run_id, "exit": {"reason": "quit-requested", "code": 0},
-            "diff": {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
-                     "registry": {"added": [], "changed": [], "removed": [], "deviceId": "unchanged"}},
+            "runId": handle.run_id, "exit": {"reason": "quit-requested", "code": 0}, "diff": dict(self.CLEAN),
             "registry": None, "steam": None, "focus": []}
 
     def fake_collect(self, paths, run_id, terminated=False, failure=None):
         self.collected = run_id
-        return {"runId": run_id, "exit": "gone", "diff": {"changed": []}, "registry": None, "steam": None, "focus": []}
+        stop = {"runId": run_id, "diff": dict(self.CLEAN)}
+        if self.after_settle is not None:
+            stop["diffAfterSettle"] = dict(self.after_settle)
+        jsonio.write_atomic(self.P.lab_root / "runs" / run_id / "stop.json", stop)
+        return {"runId": run_id, "exit": "gone", "diff": dict(self.CLEAN), "registry": None, "steam": None, "focus": []}
 
     # --- helpers ---
 

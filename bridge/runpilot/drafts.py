@@ -129,7 +129,8 @@ def testing_round(rs, ctx=None):
             "it ran on a minimal lab profile, so nothing outside the mod, its dependencies and the patch took part"
             if kind.startswith("minimal") else "no: it ran on a mirror of the full profile"),
         "- **Not proven**: a bot drove this, on a lab profile, single player. Nobody has watched it in a normal "
-        "game on the full mod list, so the issue's label is unchanged.",
+        "game on the full mod list, so the issue's label is unchanged.%s" % (
+            " " + report.shared(rs) if report.shared(rs) else ""),
     ]
     return _clean("\n".join(lines) + "\n", ctx)
 
@@ -156,6 +157,7 @@ def issue_comment(rs, issue, ctx=None):
         "Setup: %s, seed %s. Result: %s (%s). %s." % (
             _subject(rs), _manifest(rs).get("seed"), result, _seen(rs), _narrowed(rs).capitalize()),
         "",
-        "A bot drove this on a lab profile, so it doesn't replace a person seeing it in a normal game.",
+        "A bot drove this on a lab profile, so it doesn't replace a person seeing it in a normal game.%s" % (
+            " " + report.shared(rs) if report.shared(rs) else ""),
     ]
     return _clean("\n".join(lines) + "\n", ctx)

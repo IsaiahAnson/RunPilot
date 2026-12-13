@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from runpilot import baseline, config, jsonio, redact
+from runpilot import baseline, config, jsonio, launcher, redact
 
 SET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 
@@ -128,6 +128,15 @@ def overall(rs):
     return "PASS", "PASS: %s" % parts
 
 
+def shared(rs):
+    """A sentence naming the runs that weren't the first in their game, or ""."""
+    later = [(v["game"]["nth"], v["variant"]) for v in rs.get("variants") or [] if (v.get("game") or {}).get("nth", 1) > 1]
+    if not later:
+        return ""
+    return "%s. A run in a game of its own (--fresh) is the final proof." % "; ".join(
+        "%s %d in its game: %s" % ("run" if i else "Run", nth, name) for i, (nth, name) in enumerate(later))
+
+
 def frame_file(paths, run_id, record):
     """The frame's file when it is a JPEG inside this run's frames folder and small enough to embed."""
     frames = (paths.lab_root / "runs" / str(run_id) / "frames").resolve()
@@ -148,6 +157,8 @@ def safety(v):
         return "No stop record: the save check didn't run for this variant."
     if stop.get("held"):
         return "Held: the stop found Steam changes and left the decision to you."
+    if stop.get("closing"):
+        return launcher.STILL_CLOSING + "."
     try:
         return baseline.describe(stop["diff"], v.get("run_id"))
     except (KeyError, TypeError):
@@ -240,7 +251,8 @@ def _markdown(rs, ctx):
     variants = [v["variant"] for v in rs.get("variants") or []]
     word, sentence = overall(rs)
     out = ["# RunPilot: %s" % r(rs.get("scenario")), "", r(sentence), "",
-           "%s. Evidence level: %s. Ran %s." % (ROUND, evidence_level(rs), day(rs.get("created"))), ""]
+           "%s. Evidence level: %s. Ran %s.%s" % (ROUND, evidence_level(rs), day(rs.get("created")),
+                                                  " " + r(shared(rs)) if shared(rs) else ""), ""]
     names = _row_names(rs, variants)
     if names:
         out += ["| Check | Expectation | " + " | ".join(r(v) for v in variants) + " |",
@@ -302,7 +314,8 @@ def _page(paths, rs, ctx):
          '<section class="verdict" aria-label="Verdict">',
          '<p><strong><span class="chip %s">%s</span></strong> %s</p>' % (
              word, "Held for your decision" if word == "HELD" else word, e(sentence)),
-         "<p>%s. Evidence level: %s</p>" % (e(ROUND), e(evidence_level(rs))), "</section>"]
+         "<p>%s. Evidence level: %s%s</p>" % (e(ROUND), e(evidence_level(rs)),
+                                              ". " + e(shared(rs)) if shared(rs) else ""), "</section>"]
 
     b.append('<h2 id="checks">Checks</h2>')
     rows = _row_names(rs, names)
