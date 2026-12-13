@@ -58,7 +58,7 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 Before its first launch, `rp scenario run` makes the lab ready for the file:
 
 - It builds the profile when there is none, and builds it again when its kind, source, packages or sideloads differ from what the file asks for. An empty `packages` list isn't compared. A rebuild copies the mods as the source profile has them now, so it also takes in what was updated there since, and names it.
-- It turns on what is off in the profile, such as a patch that an earlier run left off, unless one of the file's variants toggles it. To play without a mod, toggle it in a variant. Mods that may write outside the profile stay off.
+- It turns on what is off in the profile, such as a patch that an earlier run left off, unless one of the file's variants toggles it. To play without a mod, toggle it in a variant. Mods that may write outside the profile stay off, so a sideload that may is refused.
 - It puts this checkout's RunPilot build in.
 - It runs the member check when that isn't on record for this game build.
 

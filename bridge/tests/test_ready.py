@@ -266,6 +266,14 @@ class MakeTests(ReadyTestCase):
             self.make(pinned(TWO))
         self.assertEqual((self.held(), self.did), (ONE, ["create"]), "a create that fails leaves the old profile")
 
+    def test_a_build_that_would_have_to_stay_off_is_refused(self):
+        """The rebuild used to say it had put the new patch in, and the set passed without it."""
+        self.make()
+        fixtures.make_plugin_dll(self.source(b""), None, persist=True)
+        with self.assertRaisesRegex(profiles.ProfileError, "Mentalize-Patch may write outside the profile"):
+            self.run_set(PLAIN)
+        self.assertEqual((self.held(), self.did, self.said), (ONE, ["create"], []), "the old profile is still there")
+
     def test_a_build_named_at_another_place_replaces_a_source_that_is_gone(self):
         """The same build can be named from a copy once its first place has been built over. The launch would refuse
         the profile for a source the scenario no longer names."""

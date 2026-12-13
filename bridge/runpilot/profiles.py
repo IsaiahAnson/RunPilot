@@ -471,9 +471,13 @@ def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, exclu
     for writer in writers:
         if not _stays_off(writer):
             continue
+        refused = "%s may write outside the profile (%s) and would have to stay off, so " % (writer["package"],
+                                                                                             writer["why"])
         if writer["package"].casefold() in wanted:
-            raise ProfileError("%s may write outside the profile (%s) and would have to stay off, so it can't be "
-                               "one of the packages asked for" % (writer["package"], writer["why"]))
+            raise ProfileError(refused + "it can't be one of the packages asked for")
+        for load in loads:
+            if load.parts[1].casefold() == writer["package"].casefold() and load.name.casefold().endswith(".dll"):
+                raise ProfileError(refused + "%s can't be side-loaded into it" % load.name)
         for root in PACKAGE_ROOTS + ("core",):
             folder = bx / root / writer["package"]
             if plain_dir(folder):

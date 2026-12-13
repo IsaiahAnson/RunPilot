@@ -562,6 +562,23 @@ class OutsideWriterTests(ProfilesTestCase):
             self.create(packages=["aaa-Saver"])
         self.assert_no_profiles()
 
+    def test_a_side_loaded_outside_writer_is_refused(self):
+        """Like a package that is asked for by name: off, it would be missing from every game without a word."""
+        self.add_dll_package("aaa-Saver", "plugins", "aaa.saver", persist=True)
+        patch, plain = self.patch_file("Projects", "Patch.dll"), self.patch_file("Projects", "Plain.dll")
+        fixtures.make_plugin_dll(patch, None, persist=True)
+        notes = self.patch_file("Projects", "notes.txt")
+        for src, dest in ((patch, DEST), (patch, "plugins/" + DEST.split("/")[1]), (plain, "patchers/aaa-Saver")):
+            with self.subTest(dest=dest):
+                with self.assertRaisesRegex(profiles.ProfileError, "%s may write outside the profile .*%s can't be "
+                                                                   "side-loaded" % (dest.split("/")[1], src.name)):
+                    self.mirror(sideloads=[profiles.Sideload(src, dest, None)])
+        self.assert_no_profiles()
+        self.mirror(sideloads=[profiles.Sideload(notes, "plugins/aaa-Saver", None)])        # no DLL, so nothing is off
+        fixtures.make_plugin_dll(patch, "zzz.patch", persist=True)
+        marker = self.create(sideloads=[profiles.Sideload(patch, "plugins/Owner-Patch", None)])
+        self.assertEqual(marker["toggles"], {}, "this one loads after RunPilot, which redirects its writes")
+
     def test_minimal_turns_off_an_outside_writer_it_depends_on(self):
         self.add_dll_package("aaa-Saver", "plugins", "aaa.saver", persist=True)
         self.add_dll_package("zzz-Saver", "plugins", "zzz.saver", persist=True)
