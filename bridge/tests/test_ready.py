@@ -42,6 +42,40 @@ checks:
 """.replace("SIDELOAD", SIDELOAD)
 
 
+# A plugin's settings as BepInEx writes them at every boot. Forgotten is one this build no longer has.
+CFG = """## Settings file was created by plugin Patch v1.2.0
+## Plugin GUID: com.Mentalize.Patch
+
+[Horn]
+
+## How the horn is played.
+# Setting type: HornMode
+# Default value: Hold
+# Acceptable values: Hold, Free
+Mode = Free
+
+## Seconds. An older build had
+## # Default value: 9
+# Setting type: Single
+# Default value: 1.5
+# Acceptable value range: From 0 to 10
+Length = 2
+
+# Setting type: Boolean
+# Default value: true
+Loud = true
+
+[Other]
+
+# Setting type: String
+# Default value: 
+Names = a | b
+
+Forgotten = 60
+
+""".replace("\n", "\r\n")
+
+
 def md5(data):
     return hashlib.md5(data).hexdigest()
 
@@ -451,6 +485,52 @@ class TestedTests(ReadyTestCase):
         v = rs["variants"][0]
         self.assertEqual((v["error"], v["phases"]["main"]["status"], self.stops), (None, "ok", [v["run_id"]]))
         self.assertEqual((v["build"], rs["sideload_md5"]), (None, []), "not what the file asks for")
+        self.assertEqual((v["settings"], v["settings_unread"]), ([], ["every sideload"]))
+
+
+    def test_a_set_has_the_settings_its_sideloaded_plugin_started_with(self):
+        """Read right after the boot. Until then the file can hold the defaults of another build, and a run can change
+        what is saved. Off, the plugin has none, and the other plugins of the profile aren't what is tested."""
+        fixtures.make_plugin_dll(self.source(b""), "com.Mentalize.Patch")
+
+        def boot():
+            self.cfg("com.Mentalize.Patch", CFG)
+            self.cfg("iHarbHD.DebugToolkit", CFG)
+
+        def a_run_that_saves_a_setting(game, variant):
+            tap = game.on_call["act"]
+
+            def act(args):
+                self.cfg("com.Mentalize.Patch", CFG.replace("= Free", "= Hold"))
+                return tap(args)
+            game.on_call["act"] = act
+        self.setup_game = a_run_that_saves_a_setting
+        with self.after_each("launch", boot):
+            rs = self.run_set(SCENARIO.replace("patchers/", "plugins/"))
+        off, on = rs["variants"]
+        self.assertEqual((off["settings"], off["settings_unread"], on["settings_unread"]), ([], [], []))
+        self.assertEqual(on["settings"], [
+            {"file": "com.Mentalize.Patch.cfg", "key": "[Horn] Mode", "default": "Hold", "saved": "Free"},
+            {"file": "com.Mentalize.Patch.cfg", "key": "[Horn] Length", "default": "1.5", "saved": "2"},
+            {"file": "com.Mentalize.Patch.cfg", "key": "[Other] Names", "default": "", "saved": "a | b"}])
+        self.assertEqual(rs["comparable"], True)
+        self.assertIn("3 settings differ from this build's defaults: [Horn] Mode = Free (default Hold)",
+                      drafts.testing_round(rs))
+
+    def test_settings_nobody_can_find_are_named(self):
+        """A patcher has no plugin GUID, which is what names a plugin's file."""
+        there = PLACE + "/Patch.dll"
+        self.assertEqual([(v["settings"], v["settings_unread"]) for v in self.run_set()["variants"]],
+                         [([], []), ([], [there])])
+        fixtures.make_plugin_dll(self.source(b""), "com.Mentalize.Patch")
+        v = self.run_set(variants=["patch-on"])["variants"][0]
+        self.assertEqual((v["settings"], v["settings_unread"]), ([], []), "a plugin without a file has no settings")
+        (self.prof() / "BepInEx" / "config" / "com.Mentalize.Patch.cfg").mkdir()
+        v = self.run_set(variants=["patch-on"])["variants"][0]
+        self.assertEqual((v["settings"], v["settings_unread"], v["build"]["sideloads"][0]["to"]), ([], [there], there))
+
+    def cfg(self, guid, text):
+        fixtures.put(self.prof() / "BepInEx" / "config" / (guid + ".cfg"), text.encode("utf-8"))
 
 
 class CliTests(ReadyTestCase):

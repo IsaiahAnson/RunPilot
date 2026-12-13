@@ -38,13 +38,19 @@ def make(paths, sc, say=None, prepare=True):
 
 
 def tested(paths, sc):
-    """What a game that has just come up runs, for its variant's record: {build}, from the profile's marker. The
-    pre-flight has held every file against that, and nobody can change a DLL the game has in use. None when it can't
-    be read."""
+    """What a game that has just come up runs, for its variant's record: {build, settings, settings_unread}.
+
+    build is what the profile's marker names, or None when it can't be read. The pre-flight has held every file
+    against that, and nobody can change a DLL the game has in use. The other two are profiles.sideload_settings:
+    the plugins have just written their files, and no step has run that could save something else. Nothing here
+    changes a setting."""
+    found = {"build": None, "settings": [], "settings_unread": ["every sideload"]}
     try:
-        return {"build": _build(paths, sc)}
+        found["build"] = _build(paths, sc)
+        found["settings"], found["settings_unread"] = profiles.sideload_settings(paths, sc.profile["name"])
     except Exception:                  # whatever it is: the game is up, and has to be played and stopped
-        return {"build": None}
+        pass
+    return found
 
 
 def md5s(variants):

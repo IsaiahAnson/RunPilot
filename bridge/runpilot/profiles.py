@@ -66,6 +66,7 @@ MD5_RE = re.compile(r"[0-9A-Fa-f]{32}")
 _BAD_PART_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 _SECTION_RE = re.compile(r"\s*\[([^\]]*)\]\s*")
 _KEY_RE = re.compile(r"(\s*)([^=#\[\s][^=]*?)\s*=\s*(.*?)\s*")
+_DEFAULT_RE = re.compile(r"# Default value:(.*)")
 _BOM = b"\xef\xbb\xbf"
 
 Mod = namedtuple("Mod", "name version enabled deps")
@@ -1308,6 +1309,56 @@ def _lab_config_drift(prof):
             if f == file_name and values.get((section, key)) != value.casefold():
                 drift.append("%s [%s] %s" % (file_name, section, key))
     return drift
+
+
+# ---- the tested mod's settings ---------------------------------------------------------------------------
+
+def sideload_settings(paths, name):
+    r"""(changed, unread) for the sideloaded DLLs of lab profile name that are on. changed has {file, key, default,
+    saved} for every plugin setting among them whose saved value isn't its default. A plugin that loads writes both
+    into config\<GUID>.cfg, so ask once the game is up: before that the file can be from another build. unread names
+    the DLLs whose settings can't be found: a patcher has no GUID, and a file may not be readable."""
+    prof = _profile_dir(paths, name)
+    marker = _read_marker(prof, name)
+    toggles = [(k.casefold(), state) for k, state in marker.get("toggles", {}).items()]
+    changed, unread = [], []
+    for record in marker.get("sideloads", []):
+        path = _current(prof, "BepInEx/" + record["dest"], toggles)
+        if path.suffix.casefold() != ".dll":                 # it is off, or no DLL
+            continue
+        try:
+            guids = sorted(scan_dll(path).plugins)
+            for guid in guids:
+                changed += _changed_settings(prof.joinpath("BepInEx", *_rel_parts("config/%s.cfg" % guid)))
+        except (ProfileError, OSError):
+            guids = []
+        if not guids:
+            unread.append(record["dest"])
+    return changed, unread
+
+
+def _changed_settings(path):
+    """The keys of a plugin's config file whose value isn't the one in the "# Default value:" line above it. A key
+    without that line is left over from a build that had it."""
+    try:
+        lines = path.read_bytes().decode("utf-8", "replace").lstrip("\ufeff").splitlines()
+    except FileNotFoundError:                                # a plugin without settings has no file
+        return []
+    changed = []
+    for i, (section, key, saved, _) in _keys(lines):
+        default = _default_above(lines, i)
+        if default is not None and default != saved:
+            changed.append({"file": path.name, "key": "[%s] %s" % (section, key), "default": default, "saved": saved})
+    return changed
+
+
+def _default_above(lines, i):
+    while i > 0 and lines[i - 1].startswith("#"):
+        i -= 1
+        m = _DEFAULT_RE.fullmatch(lines[i])
+        if m:
+            return m.group(1).strip()
+    return None
 
 
 # ---- the marker, files and listing -----------------------------------------------------------------------

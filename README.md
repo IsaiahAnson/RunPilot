@@ -65,6 +65,8 @@ Each thing it does is one line on screen and one entry in the set's `prepared`. 
 
 Each variant's `build` in `results.json` says which files ran: the hashes of RunPilot's own files and of every sideload, read from the profile's marker once the game was up. The md5 in the drafts comes from there, not from the scenario file. Two variants with different builds are not comparable.
 
+A variant's `settings` lists the settings of the sideloaded plugins whose saved value isn't the build's default, as that boot wrote them; the report and the drafts name them. A lab profile gets its config files from the source profile, so a scenario plays the settings saved there, not what a new player gets. `settings_unread` names the DLLs this can't cover, such as a patcher, which has no plugin GUID.
+
 A sideload in a scenario file has `from` (the DLL), `to` (a folder under the profile's `BepInEx`) and `md5`, which pins the build. Leave `md5` out, or write `auto`, to test the file as it is when the run starts.
 
 `rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
