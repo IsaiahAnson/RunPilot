@@ -10,6 +10,7 @@ from unittest import mock
 
 from runpilot import cli, drafts, jsonio, lab, launcher, procs, profiles, ready, scenario
 from tests import fake_host, fixtures
+from tests.test_profiles import edit_mods
 from tests.test_scenario import ONE_PHASE, ScenarioTestCase
 
 # ScenarioTestCase puts fakes in these places.
@@ -183,6 +184,13 @@ class ReadyTestCase(ScenarioTestCase):
     def marker(self):
         return jsonio.read(self.prof() / profiles.MARKER)
 
+    def update(self, name, version):
+        """Has the mod manager put another version of a mod into the source profile."""
+        def change(mods):
+            entry = next(m for m in mods if m["name"] == name)
+            entry["versionNumber"] = fixtures.mods_entry(name, version)["versionNumber"]
+        edit_mods(self.src, change)
+
     def held(self):
         """The patch the profile holds, on or off."""
         for name in ("Patch.dll", "Patch.dll.old"):
@@ -300,9 +308,61 @@ class MakeTests(ReadyTestCase):
         self.make()
         fixtures.put(self.checkout / "plugin" / "out" / "RunPilot.dll", b"MZ a new plugin")
         self.source(TWO)
-        self.make()
+        old, new = sha(fixtures.BUILD_FILES["RunPilot.dll"])[:8], sha(b"MZ a new plugin")[:8]
+        self.assertEqual(self.make()[1:], ["the profile held RunPilot.dll %s; refreshed it with %s from this "
+                                           "checkout's build" % (old, new)])
         self.assertEqual(self.did, ["create"])
         self.assertEqual(self.marker()["runpilot"]["dll"], sha(b"MZ a new plugin"))
+
+    def test_a_rebuild_names_what_it_took_in_from_the_source_profile(self):
+        """It copies the mods as the mod manager has them now. Otherwise a set would credit the patch with what an
+        update of another mod did."""
+        self.make()
+        self.update(TOOLKIT, "3.16.0")
+        fixtures.put(self.src / "BepInEx" / "plugins" / TOOLKIT / "DebugToolkit.dll", b"MZ the new toolkit")
+        self.assertEqual(self.make(), [], "an update alone is for the launch to refuse")
+        self.assertIn("source profile changed: %s 3.15.0 \u2192 3.16.0" % TOOLKIT, profiles.verify(self.P, "demo")[1])
+        self.source(TWO)
+        rebuilt = "the profile held Patch.dll %s; rebuilt it with %s as the scenario asks"
+        took = "the rebuild also took in what has changed in Default: "
+        lines = [rebuilt % (md5(ONE)[:8], md5(TWO)[:8]), took + TOOLKIT + " 3.15.0 \u2192 3.16.0"]
+        self.assertEqual(self.make(), lines)
+        self.assertEqual(self.said, lines)
+        self.assertEqual(self.marker()["packages"], {TOOLKIT: "3.16.0"})
+
+        fixtures.put(self.src / "BepInEx" / "plugins" / TOOLKIT / "DebugToolkit.dll", b"MZ patched in place")
+        fixtures.put(self.src / "winhttp.dll", b"MZ another doorstop")
+        self.source(ONE)
+        self.assertEqual(self.make(), [rebuilt % (md5(TWO)[:8], md5(ONE)[:8]),
+                                       took + "BepInEx's own files, %s (the same version, other files)" % TOOLKIT])
+
+    def test_a_rebuilt_mirror_names_the_mods_that_came_and_went(self):
+        text = SCENARIO.replace("kind: minimal", "kind: mirror").replace(TOOLKIT, "")
+        self.make(text)
+        edit_mods(self.src, lambda mods: mods.remove(next(m for m in mods if m["name"] == "Fake-StartInBazaar")))
+        __import__("shutil").rmtree(self.src / "BepInEx" / "plugins" / "Fake-StartInBazaar")
+        fixtures.add_package(self.src, "Owner-New", "1.0.0")
+        fixtures.put(self.src / "BepInEx" / "plugins" / "Owner-New" / "New.dll", b"MZ new")
+        fixtures.put(self.src / "BepInEx" / "plugins" / "Mentalize-Mine" / "Mine.dll", b"MZ mine")
+        fixtures.put(self.src / "BepInEx" / "patchers" / "Mentalize-SomePatch" / "SomePatch.dll", b"MZ another build")
+        self.source(TWO)
+        self.assertEqual(self.make(text)[1:], [
+            "the rebuild also took in what has changed in Default: Fake-StartInBazaar 1.0.0 \u2192 (none), "
+            "Owner-New (none) \u2192 1.0.0, Mentalize-Mine (none) \u2192 (local build), "
+            "Mentalize-SomePatch (other files)"])
+
+    def test_a_rebuild_leaves_out_what_the_scenario_asked_for_itself(self):
+        """A mod that its list names now, what that one needs, and a side-loaded file in a mod's own folder."""
+        self.make()
+        self.update(TOOLKIT, "3.16.0")
+        both = SCENARIO.replace(TOOLKIT, TOOLKIT + ", " + SCEPTER)
+        self.assertEqual(self.make(both), [
+            "the profile held no %s; rebuilt it with %s as the scenario asks" % (SCEPTER, SCEPTER),
+            "the rebuild also took in what has changed in Default: %s 3.15.0 \u2192 3.16.0" % TOOLKIT])
+        self.source(TWO, "Scepter").rename(self.tmp / "home" / "Projects" / "Scepter" / "AncientScepter.dll")
+        own = '{from: "%%USERPROFILE%%/Projects/Scepter/AncientScepter.dll", to: plugins/%s}' % SCEPTER
+        for text in (both.replace(SIDELOAD, SIDELOAD + ", " + own), both):
+            self.assertEqual(len(self.make(text)), 1, text)
 
     def test_the_member_check_runs_when_it_is_due(self):
         self.make()
@@ -449,12 +509,13 @@ class TestedTests(ReadyTestCase):
         """As the profile's marker has them: the file a sideload came from can hold another build by then."""
         with self.after_each("launch", lambda: self.source(TWO)):
             rs = self.run_set()
-        ran = {"runpilot": RUNPILOT, "sideloads": [{"to": PLACE + "/Patch.dll", "md5": md5(ONE), "sha256": sha(ONE)}]}
-        self.assertEqual([v["build"] for v in rs["variants"]], [ran, ran])
+        off, on = ({"runpilot": RUNPILOT, "sideloads": [
+            {"to": PLACE + "/Patch.dll", "on": state, "md5": md5(ONE), "sha256": sha(ONE)}]} for state in (False, True))
+        self.assertEqual([v["build"] for v in rs["variants"]], [off, on])
         self.assertEqual(rs["sideload_md5"], [md5(ONE)])
         self.assertEqual((rs["comparable"], rs["diffs"]), (True, []))
         kept = jsonio.read(self.P.lab_root / "results" / rs["set_id"] / "results.json")
-        self.assertEqual((kept["variants"][1]["build"], kept["sideload_md5"]), (ran, [md5(ONE)]))
+        self.assertEqual((kept["variants"][1]["build"], kept["sideload_md5"]), (on, [md5(ONE)]))
         text = drafts.testing_round(rs)
         self.assertIn("for build %s\n" % md5(ONE)[:8], text)
         self.assertIn("patch DLL md5 `%s`" % md5(ONE), text)
@@ -466,6 +527,19 @@ class TestedTests(ReadyTestCase):
         self.run_set(SCENARIO.replace(SIDELOAD, looks + ", " + SIDELOAD))
         rs = self.run_set(SCENARIO.replace(SIDELOAD, SIDELOAD + ", " + looks))
         self.assertEqual((rs["prepared"], rs["sideload_md5"]), ([], [md5(ONE), md5(TWO)]))
+
+    def test_a_sideload_that_never_loaded_is_not_the_tested_build(self):
+        """It is in the profile, but with .old on its name."""
+        rs = self.run_set(variants=["patch-off"])
+        self.assertEqual(rs["verdicts"]["patch-off"], "PASS")
+        for text in (drafts.testing_round(rs), drafts.issue_comment(rs, 3)):
+            self.assertNotIn(md5(ONE)[:8], text)
+        self.assertEqual((rs["sideload_md5"], rs["variants"][0]["build"]["sideloads"][0]["on"]), ([], False))
+        self.source(TWO, "Looks")
+        looks = SIDELOAD.replace("Projects/Patch", "Projects/Looks").replace(PLACE, "plugins/Looks")
+        text = SCENARIO.replace(SIDELOAD, SIDELOAD + ", " + looks)
+        self.assertEqual(self.run_set(text, variants=["patch-off"])["sideload_md5"], [md5(TWO)], "the drafts' first")
+        self.assertEqual(self.run_set(text)["sideload_md5"], [md5(ONE), md5(TWO)], "both were on in patch-on")
 
     def test_two_builds_in_one_set_are_not_comparable(self):
         def refresh_by_hand():

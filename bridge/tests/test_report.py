@@ -311,6 +311,25 @@ class ReportTests(unittest.TestCase):
         self.assertIn("(default %USERPROFILE%\\a\\|b)", line)
         self.assertNotIn("Night", line)
 
+    def test_what_was_done_to_the_lab_first_is_named(self):
+        """A rebuild can take in other versions of the mods, which nothing else in the report would show."""
+        rs = make_rs(self.P, self.home)
+        plain = report._markdown(rs, self.ctx)
+        self.assertNotIn("Before the first launch", plain)
+        rs["prepared"] = []
+        self.assertEqual(report._markdown(rs, self.ctx), plain)
+        rs["prepared"] = ["the profile held P.dll 1a2b3c4d; rebuilt it with 5f731dee as the scenario asks",
+                          "the rebuild also took in what has changed in Default: Some-Mod 1.0.0 \u2192 1.1.0",
+                          "a|b in %s " % self.home + "x" * 900]
+        lines = report._markdown(rs, self.ctx).splitlines()
+        at = lines.index("Before the first launch:")
+        self.assertEqual(lines[at - 1:at + 3], ["", "Before the first launch:", "", "- " + rs["prepared"][0]])
+        self.assertEqual(lines[at + 3], "- " + rs["prepared"][1])
+        self.assertTrue(lines[at + 4].startswith("- a\\|b in %USERPROFILE% xxx"), lines[at + 4][:80])
+        self.assertLess(len(lines[at + 4]), 500)
+        self.assertEqual(lines[at + 5], "")
+        self.assertIn("| Check |", lines[at + 6])
+
     def test_load_refuses_names_outside_results(self):
         for bad in ("..", "../runs/x", "a/b", ""):
             with self.assertRaises(ValueError, msg=bad):

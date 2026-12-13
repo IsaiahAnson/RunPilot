@@ -622,8 +622,12 @@ class ToggleTests(ProfilesTestCase):
 
     def test_nested_toggles_follow_the_most_specific(self):
         folder = "plugins/RiskofThunder-R2API_Core"
+        self.assertTrue(profiles.is_on(self.marker(), folder + "/Top.dll"))
         profiles.toggle(self.P, "scepter", folder, False)
         profiles.toggle(self.P, "scepter", folder + "/Top.dll", True)
+        self.assertEqual([profiles.is_on(self.marker(), folder + name) for name in
+                          ("/TOP.dll", "/R2API.Core/R2API.Core.dll", "/R2API.Core/deep/Deep.DLL", "/readme.md")],
+                         [True, False, False, True], "only a DLL can be off")
         self.assertTrue((self.r2 / "Top.dll").exists())
         self.assertTrue((self.r2 / "R2API.Core" / "R2API.Core.dll.old").exists())
         self.assertEqual(self.marker()["toggles"], {folder: "off", folder + "/Top.dll": "on"})
