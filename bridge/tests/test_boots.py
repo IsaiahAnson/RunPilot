@@ -598,6 +598,23 @@ class NamesTests(unittest.TestCase):
         self.assertRegex(code, r"while \(steps\.MoveNext\(\)\) [^;]+;\s+%s = true;" % flag)
         self.assertEqual(code.count(flag + " = true"), 1, "nor where a step that threw gets to as well")
 
+    def test_the_assets_are_told_only_when_they_are_in(self):
+        """The title waits 2 s for them at most and goes on; the mark may not."""
+        [shown] = re.findall(r"\bassets = \(\) => Shortcuts\.(\w+)", plugin_code("Boot/BootMarks.cs"))
+        [rule] = re.findall(r"bool %s \{ get \{ return ([^;]+); \} \}" % shown, plugin_code("Boot/Shortcuts.cs"))
+        self.assertIn("title.AssetsLoaded", rule)
+        self.assertNotIn("title.AssetsIn", rule)
+
+    def test_a_splash_left_to_its_own_clock_does_not_load_the_title(self):
+        """RunPilot loads the title; a splash that does it too loads it twice."""
+        code = plugin_code("Boot/Shortcuts.cs")
+        self.assertRegex(code, r"if \(parts\.Has\(StartParts\.Title\) && !parts\.Has\(StartParts\.Splash\)\)\s+"
+                               r"Quietly\(\(\) => harmony\.Patch\(Bind\.Method\(PluginRows\.SplashFinish\), "
+                               r"prefix: First\(nameof\(SplashLeaves\)\)\)\);")
+        [intro] = re.findall(r"Part\(StartParts\.Intro, \(\) =>\s+\{(.+?)\}\);", code, re.S)
+        self.assertRegex(intro, r"(?s)PluginRows\.SplashStart.*PluginRows\.SplashFinish.*harmony\.Patch",
+                         "a splash that can't be held leaves the intro alone too")
+
     def test_the_player_is_told_only_when_ready(self):
         """run.start waits 20 s for a player that can act, and answers without one too."""
         self.assertRegex(plugin_code("Cmd/RunStart.cs"),
