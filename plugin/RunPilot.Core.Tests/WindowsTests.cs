@@ -41,6 +41,20 @@ namespace RunPilot.Core.Tests
             Check("windows_own_names", new[] { Windows.GameStart, Windows.RunStart, Windows.RunEnd }.All(n => Throws<ApiException>(() => NameRule.Check("name", n))));
             Limits();
             Broken();
+            Pauses();
+        }
+
+        static void Pauses()
+        {
+            // A counter that was off opens its next window when it's on again: the time between is in no window.
+            var windows = New(0);
+            windows.Cut("calls.off", 5);
+            windows.Start("calls.watch", 9);
+            Equal("windows_start_again", "{\"window\":\"calls.watch\",\"fromT\":9,\"toT\":12,\"rows\":[]}", windows.Cut("fight", 12).ToString());
+            var w = new JsonWriter();
+            windows.Write(w, 13, false);
+            var read = (JsonObject)Json.Parse(w.ToString());
+            Check("windows_none_open_while_off", read.Keys.Contains("open") && read["open"].Kind == JsonKind.Null && read.Arr("closed").Count == 2, read["open"].ToString());
         }
 
         static void Limits()

@@ -38,12 +38,15 @@ namespace RunPilot
             if (Problem != null) return;
             try { CombatLog.Cut(name, t); }
             catch (Exception e) { EventHooks.Warn("damage.window", e); }
+            try { CallWatch.Cut(name, t); }
+            catch (Exception e) { EventHooks.Warn("calls.window", e); }
         }
 
         static void OnFixedUpdate()
         {
             try { CombatLog.NoteGods(); }
             catch (Exception e) { EventHooks.Warn("damage.window god mode", e); }
+            CallWatch.Tick();
         }
     }
 }

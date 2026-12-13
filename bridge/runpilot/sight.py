@@ -6,6 +6,8 @@ import math
 from . import client, steps
 
 END_MARK = "variant-end"       # closes a variant's last window; it isn't one of the scenario's own marks
+SOUNDS = "sounds"              # the preset of calls.watch that counts the sounds the game asks for
+MAX_METHODS = 16
 SKILLS = ("primary", "secondary", "utility", "special", "equipment", "dot", "hazard", "none")
 DAMAGE_NAMES = ("attacker", "victim", "inflictor", "dot")
 DAMAGE_RANGES = ("hits", "each", "total", "proc")
@@ -31,16 +33,40 @@ def finish(runner, failed=False):
     runner.pull()
 
 
+def start_watch(runner, watch, timeout_s):
+    """Sends a scenario's watch to the game: what makes an event, and the calls to count."""
+    events = {k: v for k, v in watch.items() if k != "calls"}
+    if events:
+        runner.call("events.watch", events, timeout_s=timeout_s)
+    if watch.get("calls"):
+        runner.call("calls.watch", {"methods": [c for c in watch["calls"] if c != SOUNDS],
+                                    "presets": [c for c in watch["calls"] if c == SOUNDS]}, timeout_s=timeout_s)
+
+
 # ---- the arguments, when a scenario loads ----------------------------------------------------------------
 
-def wrong_args(kind, args, phases):
+def wrong_watch(watch):
+    """What is wrong with the methods in a scenario's watch as written, or None. Whether they exist, only the game can
+    say."""
+    try:
+        if "calls" in watch:
+            _watch_args(watch["calls"])
+    except _Wrong as e:
+        return "watch.calls: %s" % e
+    return None
+
+
+def wrong_args(kind, args, phases, watch):
     """What is wrong with a check's arguments as written, or None. phases is the scenario's parsed steps: a check may
-    only name marks and samples that a step makes. The checks without numbers aren't looked at."""
+    only name marks and samples that a step makes, and calls that the watch counts. The checks without numbers aren't
+    looked at."""
     try:
         if kind == "damage":
             _damage_args(args, phases)
         elif kind == "series":
             _series_args(args, phases)
+        elif kind == "calls":
+            _calls_args(args, phases, watch)
     except _Wrong as e:
         return str(e)
     return None
@@ -84,6 +110,58 @@ def _series_args(a, phases):
         _range({"min and max": every}, "min and max")
     for key in SERIES_RANGES:
         _range(a, key)
+
+
+def _calls_args(a, phases, watch):
+    _known(a, ("of", "after", "before", "min", "max"))
+    _edges(a, phases)
+    of, names = a.get("of"), _counted(phases, watch)
+    sound = isinstance(of, str) and of.startswith(SOUNDS + ".") and of != SOUNDS + "."
+    _need((SOUNDS + ".<name>" if sound else of) in names, "of is a name that watch.calls counts: %s"
+          % (", ".join(names) or "there is none"))
+    limits = {k: a[k] for k in ("min", "max") if k in a}
+    if limits:
+        _range({"min and max": limits}, "min and max", whole=True)
+
+
+def _counted(phases, watch):
+    """What a calls check can ask for: what the scenario's watch counts, or a calls.watch step does."""
+    items = list(watch.get("calls") or [])
+    for s in _steps(phases, "call"):
+        given = s["arg"].get("args") or {}
+        if s["arg"]["command"] == "calls.watch":
+            items += [i for key in ("methods", "presets") if isinstance(given.get(key), list) for i in given[key]]
+    names = [i["as"] for i in items if isinstance(i, dict) and isinstance(i.get("as"), str)]
+    return names + ([SOUNDS + ".<name>"] if SOUNDS in items else [])
+
+
+def _watch_args(calls):
+    what = "{as, type, method, params?} or the word %s" % SOUNDS
+    _need(isinstance(calls, list) and calls, "it's a list, each %s" % what)
+    _need(sum(c != SOUNDS for c in calls) <= MAX_METHODS, "at most %d methods" % MAX_METHODS)
+    seen = set()
+    for i, c in enumerate(calls):
+        where = "%d: " % (i + 1)
+        _need(c == SOUNDS or isinstance(c, dict), where + "it's %s" % what)
+        if isinstance(c, dict):
+            _watched_method(c, where)
+        name = c if c == SOUNDS else c["as"]
+        _need(name not in seen, where + "%s is there twice" % name)
+        seen.add(name)
+
+
+def _watched_method(c, where):
+    unknown = [str(k) for k in c if k not in ("as", "type", "method", "params")]
+    _need(not unknown, where + "it doesn't know %s; it takes as, type, method, params" % ", ".join(unknown))
+    name = c.get("as")
+    _need(isinstance(name, str) and steps.NAME_RE.fullmatch(name) and name != SOUNDS,
+          where + "as must be %s, and not %s" % (steps.NAME_WANT, SOUNDS))
+    for key in ("type", "method"):
+        _need(isinstance(c.get(key), str) and c[key].strip(), where + "%s is the %s" % (
+            key, "type's full name, such as EntityStates.Mage.Weapon.PrepWall" if key == "type" else "method's own name"))
+    _need("," not in c["type"], where + "type is a full name without its assembly")
+    _need(isinstance(c.get("params", []), list) and all(isinstance(p, str) and p for p in c.get("params", [])),
+          where + "params is a list of type names, such as [System.Int32]")
 
 
 def _known(a, keys):

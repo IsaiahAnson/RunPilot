@@ -37,6 +37,33 @@ def fought(*rows, **more):
     return V(markers=[MARKS[0], MARKS[2]], events=[W("fight", 100.0, 120.0, *rows, **more), closed(120.0)])
 
 
+def C(window, start, end, *methods, **more):
+    """A calls.window event as the game sends it."""
+    data = {"window": window, "fromT": start, "toT": end, "methods": list(methods), "failed": [], "sounds": None,
+            "truncated": False}
+    return E("calls.window", t=end, **dict(data, **more))
+
+
+def tally(count, first=None, last=None, **more):
+    """A count as the game writes it, here outside a run."""
+    return dict(more, count=count, firstT=first, lastT=last, firstGt=None, lastGt=None)
+
+
+def M(name, count, first=None, last=None, short=False):
+    """A watched method in a window."""
+    return tally(count, first, last, **{"as": name, "short": short})
+
+
+def heard(name, count, first=None, last=None, ident=0):
+    """A sound in a window."""
+    return tally(count, first, last, name=name, id=ident)
+
+
+def called(*methods, **more):
+    """A variant with one calls window, fight to end."""
+    return V(markers=[MARKS[0], MARKS[2]], events=[C("fight", 100.0, 120.0, *methods, **more), closed(120.0)])
+
+
 class ClosingMarkTests(ScenarioTestCase):
     """The game sends a window's numbers when a mark closes it, so the bridge marks the end of every variant."""
 
@@ -262,6 +289,125 @@ class DamageTests(unittest.TestCase):
         self.assertEqual((row.name, row.expect), ("damage: no body on anyone, no crits, in the whole run", "at most 1 hit"))
 
 
+class CallsTests(unittest.TestCase):
+    """The calls check: how often a watched method ran, or a sound was asked for, between two marks."""
+
+    def no_data(self, row, *words):
+        self.assertEqual(row.status, "FAIL", row)
+        self.assertTrue(row.evidence[0].startswith("no data: "), row.evidence)
+        for word in words:
+            self.assertIn(word, row.evidence[0])
+
+    def test_it_adds_up_the_windows_between_two_marks(self):
+        vr = V(markers=MARKS, events=[
+            C("calls.watch", 1.0, 90.0, M("shot", 1, 2.0, 2.0)), C("run.start", 90.0, 100.0, M("shot", 3, 91.0, 99.0)),
+            C("fight", 100.0, 110.0, M("other", 70), M("shot", 4, 101.0, 109.0)),
+            C("later", 110.0, 120.0, M("shot", 5, 111.0, 119.0), M("other", 0)),
+            C("end", 120.0, 130.0, M("shot", 7, 121.0, 129.0)), closed(130.0)])
+        for args, count in (({"after": "fight", "before": "end"}, 9), ({"after": "fight", "before": "later"}, 4),
+                            ({"after": "later"}, 12), ({"before": "fight"}, 3), ({}, 19)):
+            row = ev("calls", vr, of="shot", min=count, max=count, **args)
+            self.assertEqual((row.status, row.data["count"]), ("PASS", count), args)
+            self.assertEqual(ev("calls", vr, of="shot", max=count - 1, **args).status, "FAIL", args)
+            self.assertEqual(ev("calls", vr, of="shot", min=count + 1, **args).status, "FAIL", args)
+        row = ev("calls", vr, of="shot", after="fight", before="end")
+        self.assertEqual((row.name, row.expect), ("calls: shot, after fight, before end", "at least 1 call"))
+        self.assertEqual(row.evidence, ["shot: 9 calls, the first at t=101, the last at t=119"])
+
+    def test_no_calls_pass_only_while_the_watch_was_in_place(self):
+        none = dict(of="shot", after="fight", max=0)
+        row = ev("calls", called(M("shot", 0)), **none)
+        self.assertEqual((row.status, row.expect, row.evidence), ("PASS", "no calls", ["shot: 0 calls"]))
+        self.assertEqual(ev("calls", called(M("shot", 2, 101.0, 102.0)), **none).status, "FAIL")
+        self.assertEqual(ev("calls", called(M("shot", 0)), of="shot", after="fight").status, "FAIL", "it wants one call")
+        failed = called(failed=[{"as": "shot", "why": "no type Some.Mod in the loaded assemblies"}])
+        self.no_data(ev("calls", failed, **none), "the watch couldn't count shot", "no type Some.Mod")
+        self.no_data(ev("calls", called(M("other", 0)), **none), "the watch didn't count shot")
+        self.no_data(ev("calls", V(markers=MARKS, events=[closed(120.0)]), **none), "calls window")
+        # Watched in the first window only: what happened in the other isn't known.
+        half = V(markers=MARKS, events=[C("fight", 100.0, 110.0, M("shot", 0)), C("later", 110.0, 120.0), closed(120.0)])
+        self.no_data(ev("calls", half, **none), "didn't count shot in the window later")
+        for broken in (called(M("shot", None)), called(methods=None), called(failed=None)):
+            self.no_data(ev("calls", broken, **none), "can't be read")
+        self.no_data(ev("calls", called(M("shot", 0)), of="shot", after="nope", max=0), "no marker named nope")
+
+    def test_a_short_method_may_have_run_unseen(self):
+        """A caller compiled before the watch can hold its own copy, so the count is only a lower limit."""
+        def row(count, **args):
+            return ev("calls", called(M("small", count, short=True)), of="small", after="fight", **args)
+        self.no_data(row(0, max=0), "so short")
+        self.no_data(row(0), "so short")
+        self.no_data(row(2, max=3), "so short")
+        self.assertEqual(row(2).status, "PASS")
+        bad = row(2, max=1)
+        self.assertEqual(bad.status, "FAIL")
+        self.assertNotIn("no data", bad.evidence[0])
+
+    def test_sounds(self):
+        # FNV-1, 32 bits, over the lowercase name: the id that the engine itself has for it.
+        vr = called(sounds=[heard("Play_shot", 3, 101.0, 105.0, 11), heard("Play_shot_big", 1, 103.0, 103.0, 12),
+                            heard("Stop_hum", 2, 104.0, 106.0, 13)])
+        for of, count in (("sounds.Play_shot", 3), ("sounds.play_SHOT", 3), ("sounds.Play_*", 4), ("sounds.*", 6),
+                          ("sounds.*hum*", 2), ("sounds.Play", 0)):
+            self.assertEqual(ev("calls", vr, of=of, after="fight", min=0, max=9).data["count"], count, of)
+        row = ev("calls", vr, of="sounds.Play_*", after="fight")
+        self.assertEqual(row.evidence, ["sounds.Play_*: 4 calls, the first at t=101, the last at t=105",
+                                        "Play_shot: 3 calls", "Play_shot_big: 1 call"])
+        none = ev("calls", vr, of="sounds.Play_nothing", after="fight")
+        self.assertEqual(none.status, "FAIL")
+        self.assertIn("not counted: Play_shot: 3 calls", none.evidence)                # a name written wrong shows here
+        self.no_data(ev("calls", called(M("shot", 1)), of="sounds.Play_shot", after="fight", max=0), "didn't count sounds")
+        failed = called(failed=[{"as": "sounds", "why": "the sound engine's calls can't be counted"}])
+        self.no_data(ev("calls", failed, of="sounds.*", after="fight", max=0), "couldn't count sounds")
+
+    def test_a_sound_the_game_names_only_by_number(self):
+        init = 1355168291                                                             # the engine's id of "Init"
+        vr = called(sounds=[heard(None, 2, 101.0, 102.0, init), heard("Play_a", 1, 103.0, 103.0, 5)])
+        for of in ("sounds.Init", "sounds.init"):
+            self.assertEqual(ev("calls", vr, of=of, after="fight", min=2, max=2).status, "PASS", of)
+        self.assertEqual(ev("calls", vr, of="sounds.Play_b", after="fight", max=0).status, "PASS", "a name has one number")
+        # A pattern can't be held against a number, so such a sound may be one that it means.
+        self.no_data(ev("calls", vr, of="sounds.Play_*", after="fight", max=1), "2 sounds came without a name")
+        self.no_data(ev("calls", vr, of="sounds.Play_*", after="fight", min=2), "2 sounds came without a name")
+        self.assertEqual(ev("calls", vr, of="sounds.Play_*", after="fight").status, "PASS")
+        self.assertEqual(ev("calls", vr, of="sounds.Play_*", after="fight", max=0).status, "FAIL")
+        self.assertEqual(ev("calls", vr, of="sounds.*", after="fight", min=3, max=3).status, "PASS", "all of them")
+
+    def test_more_sounds_than_the_game_keeps_apart(self):
+        vr = called(sounds=[heard("Play_a", 1, 101.0, 101.0, 5), tally(40, 102.0, 119.0, other=True)], truncated=True)
+        self.no_data(ev("calls", vr, of="sounds.Play_b", after="fight", max=0), "300", "40 sounds")
+        self.no_data(ev("calls", vr, of="sounds.Play_b", after="fight"), "40 sounds")
+        self.assertEqual(ev("calls", vr, of="sounds.Play_a", after="fight").status, "PASS")
+        self.assertEqual(ev("calls", vr, of="sounds.*", after="fight", min=41, max=41).status, "PASS")
+
+
+class WatchTests(ScenarioTestCase):
+    """watch.calls goes to the game before the run starts, so that no caller is compiled without the counters."""
+    STEPS = "steps:\n  - mark: fight\n"
+
+    def played(self, watch):
+        text = BASE.replace("watch: {projectiles: [Flower], states: [EntityStates.X.Y.Z]}", "watch: " + watch)
+        self.setup_game = lambda game, variant: game.on_call.update({"calls.watch": lambda a: {"methods": [], "failed": []}})
+        v = scenario.run(self.P, self.load(text + self.STEPS), variants=["mod-on"])["variants"][0]
+        self.assertIsNone(v["error"])
+        return self.games[-1]
+
+    def test_methods_and_sounds(self):
+        shot = {"as": "shot", "type": "Some.Mod+State", "method": "OnEnter"}
+        hit = {"as": "hit", "type": "Some.Mod", "method": "Hit", "params": ["System.Int32"]}
+        game = self.played("{calls: [{as: shot, type: Some.Mod+State, method: OnEnter}, sounds, "
+                           "{as: hit, type: Some.Mod, method: Hit, params: [System.Int32]}]}")
+        self.assertEqual(self.commands(game)[:3], ["calls.watch", "run.start", "harness.mark"])
+        self.assertEqual(self.bodies(game, "calls.watch"), [{"methods": [shot, hit], "presets": ["sounds"]}])
+
+    def test_the_other_watches_stay_as_they_were(self):
+        game = self.played("{projectiles: [Flower], calls: [sounds]}")
+        self.assertEqual(self.commands(game)[:3], ["events.watch", "calls.watch", "run.start"])
+        self.assertEqual(self.bodies(game, "events.watch"), [{"projectiles": ["Flower"]}])
+        self.assertEqual(self.bodies(game, "calls.watch"), [{"methods": [], "presets": ["sounds"]}])
+        self.assertEqual(self.commands(self.played("{projectiles: [Flower]}"))[:2], ["events.watch", "run.start"])
+
+
 class SeriesNumberTests(unittest.TestCase):
     """Numbers in the series check, next to the words it knows."""
     HP = {"GolemBody#7": [[99.0, 500], [100.5, 480], [105.0, 430.5], [119.0, 380.2], [121.0, 10]]}
@@ -339,6 +485,56 @@ checks:
         except scenario.ScenarioError as e:
             return str(e)
         return None
+
+    WATCH = "watch: {calls: [{as: shot, type: Some.Mod, method: Hit}, sounds]}"
+
+    def calls(self, args, watch=WATCH):
+        """The same for a calls check in a scenario with this watch."""
+        try:
+            self.load(BASE.replace("watch: {projectiles: [Flower], states: [EntityStates.X.Y.Z]}", watch)
+                      + self.STEPS % ("calls", args))
+        except scenario.ScenarioError as e:
+            return str(e)
+        return None
+
+    def test_good_calls_load(self):
+        for args in ("{of: shot}", "{of: shot, after: fight, before: end, min: 0, max: 3}", "{of: sounds.Play_x, max: 0}",
+                     "{of: 'sounds.*', min: 1}"):
+            self.assertIsNone(self.calls(args), args)
+        self.assertIsNone(self.calls("{of: shot}", "watch: {states: [X], calls: [{as: shot, type: A/B, method: .ctor, "
+                                                   "params: [System.Int32]}]}"))
+
+    def test_bad_calls_say_why(self):
+        for args, why in (("{}", "of"), ("{of: shoot}", "shot, sounds.<name>"), ("{of: sounds}", "shot, sounds.<name>"),
+                          ("{of: sounds.}", "sounds.<name>"), ("{of: 3}", "of"), ("{of: shot, more: 1}", "doesn't know more"),
+                          ("{of: shot, after: nope}", "no step marks nope"), ("{of: shot, min: 1.5}", "whole"),
+                          ("{of: shot, max: -1}", "whole"), ("{of: shot, min: 3, max: 2}", "more than max"),
+                          ("{of: shot, max: {max: 1}}", "numbers")):
+            said = self.calls(args) or "(it loaded)"
+            self.assertIn("checks.all 1 (calls): ", said, args)
+            self.assertIn(why, said, args)
+        self.assertIn("watch.calls", self.calls("{of: shot}", "watch: {states: [X]}"))
+        self.assertIn("shot", self.calls("{of: sounds.Play_x}", "watch: {calls: [{as: shot, type: A, method: B}]}"))
+
+    def test_a_watch_from_a_step_counts_too(self):
+        text = BASE + self.STEPS % ("calls", "{of: shot}")
+        step = "  - call: {command: calls.watch, args: {methods: [{as: shot, type: Some.Mod, method: Hit}]}}\n  - mark: fight"
+        self.load(text.replace("  - mark: fight", step))
+
+    def test_bad_watches_say_why(self):
+        for calls, why in (("{as: shot}", "list"), ("[]", "list"), ("[3]", "sounds"), ("[voices]", "sounds"),
+                           ("[sounds, sounds]", "twice"), ("[{as: shot, type: A}]", "method"),
+                           ("[{as: shot, method: B}]", "type"), ("[{type: A, method: B}]", "as"),
+                           ("[{as: Shot, type: A, method: B}]", "lowercase"), ("[{as: sounds, type: A, method: B}]", "sounds"),
+                           ("[{as: shot, type: A, method: B, args: []}]", "doesn't know args"),
+                           ("[{as: shot, type: 'A, B', method: B}]", "type"), ("[{as: shot, type: A, method: ''}]", "method"),
+                           ("[{as: shot, type: A, method: B, params: int}]", "params"),
+                           ("[{as: shot, type: A, method: B, params: [1]}]", "params"),
+                           ("[{as: shot, type: A, method: B}, {as: shot, type: A, method: C}]", "twice"),
+                           ("[%s]" % ", ".join("{as: a%d, type: A, method: B}" % i for i in range(17)), "16")):
+            said = self.calls("{of: shot}", "watch: {calls: %s}" % calls) or "(it loaded)"
+            self.assertIn("watch.calls", said, calls)
+            self.assertIn(why, said, calls)
 
     def test_good_series_load(self):
         for args in ("{of: beast.hp, expect: never}", "{of: player.hp, min: 0, max: 3.5}",

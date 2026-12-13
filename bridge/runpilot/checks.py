@@ -8,7 +8,7 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from . import launcher
-from .sight import DAMAGE_RANGES, END_MARK, SERIES_EXPECT, SERIES_RANGES
+from .sight import DAMAGE_RANGES, END_MARK, SERIES_EXPECT, SERIES_RANGES, SOUNDS
 from .steps import _num, matches
 
 BLOCKING_GUARD = "OutputBadFileResults"       # the lab's own profile files were bad
@@ -332,6 +332,17 @@ def _plural(count, word):
     return "%d %s%s" % (count, word, "" if count == 1 else "s")
 
 
+def _count_text(r, word):
+    """`no hits`, `at least 1 hit`, `2 to 3 hits`."""
+    return "no %ss" % word if r.get("max") == 0 else \
+        "%s %s%s" % (_range_text(r), word, "" if r.get("max", r.get("min")) == 1 else "s")
+
+
+def _like(name, want):
+    """True when the name is the one written in want, where * stands for anything. Capitals don't count."""
+    return re.fullmatch(".*".join(map(re.escape, want.split("*"))), name, re.IGNORECASE | re.DOTALL) is not None
+
+
 # ---- damage ----------------------------------------------------------------------------------------------
 
 def _fits(name, want):
@@ -340,7 +351,7 @@ def _fits(name, want):
         return True
     if name is None or want == "none":
         return name is None and want == "none"
-    return re.fullmatch(".*".join(map(re.escape, want.split("*"))), name, re.IGNORECASE | re.DOTALL) is not None
+    return _like(name, want)
 
 
 def _skill_fits(tag, want):
@@ -427,9 +438,7 @@ def _damage_texts(args, wants):
     parts += ["%s %s" % (k, args[k]) for k in ("skill", "inflictor", "dot") if args.get(k) not in (None, "any")]
     if args.get("crit") is not None:
         parts.append("crits only" if args["crit"] else "no crits")
-    count = wants["hits"]
-    expect = ["no hits" if count.get("max") == 0 else "%s hit%s" % (
-        _range_text(count), "" if count.get("max", count.get("min")) == 1 else "s")]
+    expect = [_count_text(wants["hits"], "hit")]
     expect += ["%s %s" % (k, _range_text(r)) for k, r in wants.items() if k != "hits"]
     if args.get("health_lost_by"):
         expect.append("the health %s lost in the samples" % args["health_lost_by"])
@@ -481,6 +490,99 @@ def _damage(args, vr):
         return row
     data = {"hits": sum(r["hits"] for r in hits), "windows": [w.get("window") for w in windows]}
     return Row(name, "FAIL" if short or broken else "PASS", expect, evidence, data)
+
+
+# ---- calls -----------------------------------------------------------------------------------------------
+
+def _method_rows(of, windows):
+    """(the method's row in each window, why calls may be missing from them)."""
+    rows = []
+    for w in windows:
+        row = next((r for r in w["methods"] if r.get("as") == of), None)
+        if row is None:
+            raise _NoData("the watch didn't count %s in the window %s" % (of, w.get("window")))
+        rows.append(row)
+    copied = "%s is so short that the runtime may have copied it into a caller before the watch, and such a call isn't " \
+             "counted" % of
+    return rows, [copied] if any(r.get("short") for r in rows) else []
+
+
+def _sound_id(name):
+    """The sound engine's own number for a name: the 32-bit FNV-1 hash of its lowercase letters."""
+    number = 2166136261
+    for byte in name.lower().encode("ascii", "replace"):
+        number = (number * 16777619 & 0xFFFFFFFF) ^ byte
+    return number
+
+
+def _sound_rows(want, windows):
+    """(the rows of the sounds that fit, the other ones, why sounds may be missing from the first). The game asks for
+    some sounds by number only: a whole name fits its number, a pattern can't be held against one."""
+    hits, rest, unnamed, mixed = [], [], 0, 0
+    for w in windows:
+        if not isinstance(w.get("sounds"), list):
+            raise _NoData("the watch didn't count %s in the window %s" % (SOUNDS, w.get("window")))
+        for r in w["sounds"]:
+            name, exact = r.get("name"), "*" not in want
+            if want == "*" or (name and _like(name, want)) or (exact and r.get("id") == _sound_id(want)):
+                hits.append(r)
+                continue
+            rest.append(r)
+            if r.get("other"):
+                mixed += r.get("count") or 0
+            elif not name and not exact:
+                unnamed += r.get("count") or 0
+    why = ["%s came without a name, only a number" % _plural(unnamed, "sound")] if unnamed else []
+    if mixed:
+        why.append("more than 300 different sounds came in a window, so %s can't be told apart; put the marks closer "
+                   "together" % _plural(mixed, "sound"))
+    return hits, rest, why
+
+
+def _sound_lines(rows):
+    """`Play_shot: 3 calls` for each sound, added up over the windows."""
+    counts = {}
+    for r in rows:
+        label = "all the rest" if r.get("other") else r.get("name") or "number %s" % r.get("id")
+        counts[label] = counts.get(label, 0) + r["count"]
+    lines = ["%s: %s" % (label, _plural(count, "call")) for label, count in counts.items()]
+    return lines[:EVIDENCE_MAX] + (["and %s more" % _plural(len(lines) - EVIDENCE_MAX, "sound")]
+                                   if len(lines) > EVIDENCE_MAX else [])
+
+
+def _calls(args, vr):
+    of = str(args.get("of"))
+    wants = {k: args[k] for k in ("min", "max") if args.get(k) is not None} or {"min": 1}
+    name, expect, evidence = "calls: %s, %s" % (of, _edges_text(args)), _count_text(wants, "call"), []
+    try:
+        windows, sound = _windows(vr, "calls.window", args), of.startswith(SOUNDS + ".")
+        for w in windows:
+            failed = w.get("failed")
+            rows = (w.get("methods") or []) + (w.get("sounds") or []) if isinstance(w.get("methods"), list) else None
+            if rows is None or not isinstance(failed, list) or not all(_num(r.get("count")) for r in rows):
+                raise _NoData("the calls window %s can't be read" % w.get("window"))
+            for f in failed:
+                if f.get("as") == (SOUNDS if sound else of):
+                    raise _NoData("the watch couldn't count %s: %s" % (f["as"], f.get("why")))
+        if sound:
+            rows, rest, unseen = _sound_rows(of[len(SOUNDS) + 1:], windows)
+        else:
+            (rows, unseen), rest = _method_rows(of, windows), []
+        count = sum(r["count"] for r in rows)
+        times = [r[k] for r in rows for k in ("firstT", "lastT") if r["count"] and _num(r.get(k))]
+        evidence = ["%s: %s%s" % (of, _plural(count, "call"), ", the first at t=%s, the last at t=%s" % (
+            _text(min(times)), _text(max(times))) if times else "")]
+        if sound:                               # with no sound that fits, the others show a name written wrong
+            evidence += _sound_lines(rows) or ["not counted: " + line for line in _sound_lines(rest)]
+        short, broken = count < wants.get("min", 0), count > wants.get("max", count)
+        if unseen and not broken and (short or "max" in wants):      # a call that wasn't seen can only add to the count
+            raise _NoData("; ".join(unseen))
+    except _NoData as e:
+        row = _no_data(name, expect, str(e))
+        row.evidence += evidence
+        return row
+    return Row(name, "FAIL" if short or broken else "PASS", expect, evidence,
+               {"count": count, "windows": [w.get("window") for w in windows]})
 
 
 # ---- state and screen ------------------------------------------------------------------------------------
@@ -631,7 +733,8 @@ def _plugin_loaded(args, vr):
 
 EVALUATORS = {"log": _log, "event": _event, "series": _series, "state": _state, "screen": _screen,
               "saves_unchanged": _saves_unchanged, "single_player": _single_player, "pc_untouched": _pc_untouched,
-              "no_new_errors": _no_new_errors, "plugin_loaded": _plugin_loaded, "damage": _damage}
+              "no_new_errors": _no_new_errors, "plugin_loaded": _plugin_loaded, "damage": _damage,
+              "calls": _calls}
 
 
 def evaluate(check, vr):

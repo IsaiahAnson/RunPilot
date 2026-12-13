@@ -54,12 +54,19 @@ namespace RunPilot.Core
             }
         }
 
-        /// <summary>{open, closed, dropped}: the open window as it stands at now, the closed ones still in memory, oldest
-        /// first, and how many older ones aren't.</summary>
-        public void Write(JsonWriter w, double now)
+        /// <summary>Opens a window under this name at t and drops the one that was open: for a counter that was off.</summary>
+        public void Start(string opened, double t)
+        {
+            name = opened;
+            fromT = t;
+        }
+
+        /// <summary>{open, closed, dropped}: the open window as it stands at now, or null when nothing is counted, the
+        /// closed ones still in memory, oldest first, and how many older ones aren't.</summary>
+        public void Write(JsonWriter w, double now, bool counting = true)
         {
             w.BeginObject();
-            w.Name("open"); w.Value(Open(now, out _));
+            w.Name("open"); w.Value(counting ? Open(now, out _) : null);
             w.Name("closed");
             w.BeginArray();
             foreach (var window in closed) w.Value(window);

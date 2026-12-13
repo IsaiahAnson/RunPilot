@@ -13,7 +13,7 @@ import yaml
 from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, sight, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
-               "no_new_errors", "plugin_loaded", "damage")
+               "no_new_errors", "plugin_loaded", "damage", "calls")
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
@@ -98,8 +98,9 @@ class Scenario:
         run = raw.get("run")
         _need(isinstance(run, dict), "a scenario needs run: the run.start args")
         watch = raw.get("watch") or {}
-        _need(isinstance(watch, dict) and set(watch) <= {"projectiles", "states"},
-              "watch takes projectiles and states")
+        _need(isinstance(watch, dict) and set(watch) <= {"projectiles", "states", "calls"},
+              "watch takes projectiles, states and calls")
+        _need(sight.wrong_watch(watch) is None, sight.wrong_watch(watch))
         console_allow = raw.get("console_allow") or []
         _need(isinstance(console_allow, list) and all(isinstance(c, str) for c in console_allow),
               "console_allow is a list of commands")
@@ -116,7 +117,7 @@ class Scenario:
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
-                        list(console_allow), phases, _checks(raw.get("checks") or {}, variants, phases), str(path))
+                        list(console_allow), phases, _checks(raw.get("checks") or {}, variants, phases, watch), str(path))
 
 
 def _profile(profile):
@@ -138,7 +139,7 @@ def _profile(profile):
             "packages": list(packages), "sideload": sideload}
 
 
-def _checks(raw_checks, variants, phases):
+def _checks(raw_checks, variants, phases, watch):
     _need(isinstance(raw_checks, dict), "checks is a mapping of all or a variant's name to a list of checks")
     checks = {}
     for group, rows in raw_checks.items():
@@ -154,7 +155,7 @@ def _checks(raw_checks, variants, phases):
             _need(kind in CHECK_KINDS,
                   "%s: unknown check %r; a check is one of %s" % (where, kind, ", ".join(CHECK_KINDS)))
             _need(args is None or isinstance(args, dict), "%s: a %s check's value is a mapping" % (where, kind))
-            wrong = sight.wrong_args(kind, args or {}, phases)
+            wrong = sight.wrong_args(kind, args or {}, phases, watch)
             _need(wrong is None, "%s (%s): %s" % (where, kind, wrong))
             parsed.append({"kind": kind, "args": args or {}})
         checks[group] = parsed
@@ -243,7 +244,7 @@ def _play(sc, runner, v, attempt):
     """Starts the run and plays the phases into v. True when a phase was inconclusive."""
     inconclusive = False
     if sc.watch:                               # at the title: it needs no run, and its scan would stall the first steps
-        runner.call("events.watch", dict(sc.watch), timeout_s=WATCH_S)
+        sight.start_watch(runner, sc.watch, WATCH_S)
     v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=RUN_START_S)
     if not (isinstance(v["manifest"], dict) and v["manifest"].get("ready") is True):
         runner.settle()

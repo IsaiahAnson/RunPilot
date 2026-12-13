@@ -61,9 +61,13 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 
 ## See what a mod did
 
-A log line says that a mod's hook ran, not what it did. The game side also counts every hit: who dealt it, to whom, with what and for how much. Each `mark` step closes a window of that count, and a check adds up the windows between two marks:
+A log line says that a mod's hook ran, not what it did. The game side also counts every hit: who dealt it, to whom, with what and for how much. On request it counts the calls of a method and the sounds too. Each `mark` step closes a window of those counts, and a check adds up the windows between two marks:
 
 ```yaml
+watch:
+  calls:
+    - {as: barrage, type: EntityStates.Commando.CommandoWeapon.FireBarrage, method: OnEnter}
+    - sounds
 steps:
   - mark: fight
   - tap: special
@@ -73,6 +77,8 @@ checks:
   mod-on:
     - damage: {after: fight, before: end, attacker: player, victim: GolemBody, skill: special, hits: {min: 1, max: 3}, each: {min: 50, max: 60}}
     - series: {of: beast.hp, after: fight, before: end, change: {min: -180, max: -50}}
+    - calls: {of: barrage, after: fight, before: end, min: 1, max: 1}
+    - calls: {of: 'sounds.Play_commando_*', after: fight, before: end}
 ```
 
 `damage` grades the hits that fit all of these, each of them optional:
@@ -90,6 +96,8 @@ In a name `*` stands for anything, and upper and lower case are the same. What i
 - `health_lost_by: <target>`: these hits took the health that the samples of that target lose between the marks (within 1, or 1%).
 
 `series` grades a number that a `sample` step read, here the health of the spawn group `beast`, for every body in it. It takes a word (`never`, `present`, `present_on_all`, `dropped_on_all`, `unchanged`, `constant`, `decreasing`, `increasing`, `absent`), numbers, or both: `min` and `max` hold for every sample, and `first`, `last` and `change` (the last less the first) take `{min, max}`. `before` is an edge like `after`.
+
+`calls` grades how often something in `watch: {calls: [...]}` ran: `of` is a method's `as`, or `sounds.<name>` for a sound the game asked for (`*` stands for anything). It takes the same two edges, and `min` and `max`; at least one call unless it says otherwise. A method is named by its type's full name, its own name, and `params`, the types of its parameters, when it has several overloads. It can be the game's or a mod's. One that can't be counted fails its checks with the reason, and no calls pass only while the counter was in place. `docs/PROTOCOL.md` section 4.2 says what a count can't see.
 
 A window that isn't on record is a FAIL, `no data`. So is a check on hits the game doesn't report: it raises none for a body in god mode, so use `god: buddha` to see hits on the player. `rp scenario check` reads every argument. `docs/PROTOCOL.md` section 5 has the windows as the game sends them.
 

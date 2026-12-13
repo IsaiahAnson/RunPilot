@@ -1,0 +1,58 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace RunPilot.Core.Tests
+{
+    /// <summary>What calls.watch and state.peek take for granted about today's game: which types are off limits, and that
+    /// each sound is asked for in one place.</summary>
+    [Suite("members")]
+    public static class SightMembersTests
+    {
+        // The layers that keep the lab safe, by how their rows' Why starts.
+        static readonly string[] Safety = { "guard", "cloud_redirect", "prefs_block", "bad_file_report", "persist_redirect", "lobby_block", "console_filter", "cursor", "arming" };
+
+        public static void Run()
+        {
+            var guarded = GameMembers.All.Where(m => Safety.Contains(m.Why.Split(':')[0])).ToList();
+            T.Check("offlimits_safety_rows_found", guarded.Count > 100 && Safety.All(s => guarded.Any(m => m.Why.StartsWith(s + ":"))), guarded.Count + " rows");
+            var open = guarded.Where(m => OffLimits.Why(Path.GetFileNameWithoutExtension(m.Assembly), m.Type) == null)
+                .Select(m => m.Type).Distinct().ToList();
+            T.Check("offlimits_covers_every_safety_layer", open.Count == 0, "a patch could go into " + string.Join(", ", open));
+
+            var types = All(Load("RoR2.dll").MainModule.Types).Select(t => t.FullName).ToList();
+            var states = types.Where(t => t.StartsWith("EntityStates.", StringComparison.Ordinal)).ToList();
+            var refused = states.Where(t => OffLimits.Why("RoR2", t) != null).ToList();
+            T.Check("offlimits_leaves_the_states", states.Count > 1000 && refused.Count == 0, states.Count + " states; refused: " + string.Join(", ", refused.Take(10)));
+
+            var row = PluginRows.SoundPostEvent;
+            T.Check("sounds_row", GameMembers.All.Contains(row) && OffLimits.Why(Path.GetFileNameWithoutExtension(row.Assembly), row.Type) == null);
+            var posts = Load(row.Assembly).MainModule.GetType(row.Type).Methods.Where(m => m.Name == row.Name).ToList();
+            T.Check("sounds_sixteen_ways_to_ask", posts.Count == 16 && posts.All(m => m.IsStatic && m.HasBody)
+                && posts.Count(m => m.Parameters[0].ParameterType.FullName == "System.String") == 8
+                && posts.Count(m => m.Parameters[0].ParameterType.FullName == "System.UInt32") == 8, posts.Count + " overloads");
+            // Each goes to the engine itself, so one sound is never counted twice.
+            var twice = posts.Where(m => Calls(m, row.Name).Any() || Calls(m, "CSharp_PostEvent__SWIG_").Count() != 1).ToList();
+            T.Check("sounds_asked_for_once", twice.Count == 0, string.Join("; ", twice.Select(m => m.FullName)));
+        }
+
+        static IEnumerable<string> Calls(MethodDefinition m, string name)
+        {
+            return m.Body.Instructions.Where(i => i.OpCode.Code == Code.Call || i.OpCode.Code == Code.Callvirt)
+                .Select(i => ((MethodReference)i.Operand).Name).Where(n => n.StartsWith(name, StringComparison.Ordinal));
+        }
+
+        static IEnumerable<TypeDefinition> All(IEnumerable<TypeDefinition> types)
+        {
+            return types.SelectMany(t => new[] { t }.Concat(All(t.NestedTypes)));
+        }
+
+        static AssemblyDefinition Load(string file)
+        {
+            return AssemblyDefinition.ReadAssembly(Path.Combine(MembersTests.Meta("Managed"), file));
+        }
+    }
+}
