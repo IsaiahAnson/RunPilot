@@ -513,8 +513,21 @@ def _swap(paths, temp, final, name, old):
                 os.rename(aside, final)
         raise ProfileError("couldn't put profile %s in place" % name) from None
     if aside is not None:
+        _keep_hooks(paths, aside, final)
         with contextlib.suppress(OSError, ProfileError):
             _remove_tree(paths, aside, name)
+
+
+def _keep_hooks(paths, old, new):
+    """Moves the generated MMHOOK file from the old profile into the new one; making it again takes the next boot 5 to
+    21 s. It stays out of the marker, since no package brought it. One made for another RoR2.dll does no harm:
+    HookGenPatcher sees that and replaces it. Without it a boot only takes longer, so a failure is ignored."""
+    src, dst = (folder.joinpath(*MMHOOK_FILE.split("/")) for folder in (old, new))
+    with contextlib.suppress(Exception):
+        if plain_file(src) and not os.path.lexists(dst):
+            config.assert_writable(paths, dst)
+            dst.parent.mkdir(exist_ok=True)
+            retrying(os.rename, src, dst)
 
 
 def _remove_tree(paths, target, name):

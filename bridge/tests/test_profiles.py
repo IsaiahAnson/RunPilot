@@ -327,6 +327,47 @@ class ReplaceTests(ProfilesTestCase):
         self.assertEqual(self.marker(), marker)
         self.assertEqual(sorted(os.listdir(self.lab_profiles)), ["scepter"])      # nothing left beside it
 
+    def generated_hooks(self):
+        """The file HookGenPatcher writes into a profile on its first boot."""
+        hooks = self.prof() / profiles.MMHOOK_FILE
+        fixtures.put(hooks, b"MZ hooks generated in the lab")
+        return hooks
+
+    def test_replace_keeps_the_generated_hooks(self):
+        """A rebuilt profile without them spends 5 to 21 s of its next boot on making them again."""
+        self.create()
+        hooks = self.generated_hooks()
+        before = os.stat(hooks)
+        marker = self.create(replace=True)
+        self.assertEqual(hooks.read_bytes(), b"MZ hooks generated in the lab")
+        self.assertEqual(os.stat(hooks).st_ino, before.st_ino, "moved, not written again")
+        self.assertEqual([rel for rel in marker["files"] if "MMHOOK" in rel.upper()], [])
+        self.assertEqual(self.verify(), (True, []))
+        self.assertEqual(sorted(os.listdir(self.lab_profiles)), ["scepter"])
+
+    def test_a_rebuild_goes_on_without_the_hooks(self):
+        self.create()
+        hooks = self.generated_hooks()
+        real = os.rename
+
+        def rename(src, dst):
+            if Path(src).name == hooks.name:
+                raise PermissionError(13, "Access is denied")
+            real(src, dst)
+        with mock.patch.object(os, "rename", rename):
+            marker = self.create(replace=True)
+        self.assertEqual(self.marker(), marker)
+        self.assertFalse(hooks.exists())
+        self.assertEqual(sorted(os.listdir(self.lab_profiles)), ["scepter"])
+
+    def test_hooks_that_came_with_a_sideload_are_left_alone(self):
+        own = self.patch_file("Projects", "Hooks", "MMHOOK_RoR2.dll")
+        self.create()
+        hooks = self.generated_hooks()
+        self.create(replace=True, sideloads=[profiles.Sideload(own, "plugins/MMHOOK", None)])
+        self.assertEqual(hooks.read_bytes(), PATCH)
+        self.assertEqual(self.verify(), (True, []))
+
     def test_failed_replace_keeps_the_old_profile(self):
         self.create()
         (self.build / "RunPilot.dll").unlink()
