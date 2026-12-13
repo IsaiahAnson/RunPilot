@@ -251,6 +251,22 @@ class RunTests(LabTestCase):
             self.assertTrue(aces and all(a[5] == me for a in aces),
                             "something in the run folder is open to someone else")
 
+    def test_owner_only_drops_preexisting_explicit_aces(self):
+        # An elevated creator under a parent with CREATOR OWNER gets an explicit Administrators ACE on mkdir;
+        # _owner_only must replace the whole DACL rather than keeping explicit ACEs for other principals.
+        folder = self.root / "with-explicit"
+        folder.mkdir()
+        icacls = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "icacls.exe"
+        subprocess.run([str(icacls), str(folder), "/grant", "*S-1-1-0:(OI)(CI)R"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        _, before = fixtures.dacl(folder)
+        self.assertTrue(any(a[5] == "WD" for a in before), "precondition: Everyone ACE wasn't added")
+        lab._owner_only(folder)
+        me = fixtures.sddl_trustee(fixtures.user_sid())
+        flags, aces = fixtures.dacl(folder)
+        self.assertIn("P", flags)
+        self.assertTrue(aces and all(a[0] == "A" and a[2] == "FA" and a[5] == me for a in aces))
+
 
 class LockTests(LabTestCase):
     def setUp(self):

@@ -285,6 +285,9 @@ _TCP_TABLE_OWNER_PID_LISTENER = 3
 _ERROR_INSUFFICIENT_BUFFER = 122
 _TOKEN_QUERY = 0x0008
 _TOKEN_USER = 1
+_SE_FILE_OBJECT = 1
+_DACL_SECURITY_INFORMATION = 0x00000004
+_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 
 
 class _FILETIME(ctypes.Structure):
@@ -352,6 +355,12 @@ _proto(_adv, "OpenProcessToken", wintypes.BOOL, [wintypes.HANDLE, wintypes.DWORD
 _proto(_adv, "GetTokenInformation", wintypes.BOOL,
        [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)])
 _proto(_adv, "ConvertSidToStringSidW", wintypes.BOOL, [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)])
+_proto(_adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW", wintypes.BOOL,
+       [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p])
+_proto(_adv, "GetSecurityDescriptorDacl", wintypes.BOOL,
+       [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)])
+_proto(_adv, "SetNamedSecurityInfoW", wintypes.DWORD,
+       [wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p])
 _proto(_ntdll, "NtQueryInformationProcess", ctypes.c_long,
        [wintypes.HANDLE, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)])
 _proto(_iphlp, "GetExtendedTcpTable", wintypes.DWORD,
@@ -855,3 +864,23 @@ def current_user_sid():
             _k32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
     finally:
         _k32.CloseHandle(token)
+
+
+def set_owner_only_acl(path):
+    """Replaces path's DACL with a protected one granting full control to this user alone (by SID), dropping both
+    inherited entries and any explicit entries for other principals."""
+    sddl = "D:P(A;OICI;FA;;;%s)" % current_user_sid()
+    psd = ctypes.c_void_p()
+    if not _adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(psd), None):
+        raise _win_error("can't build owner-only security descriptor")
+    try:
+        present, defaulted, pacl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
+        if not _adv.GetSecurityDescriptorDacl(psd, ctypes.byref(present), ctypes.byref(pacl), ctypes.byref(defaulted)):
+            raise _win_error("can't read owner-only DACL")
+        rc = _adv.SetNamedSecurityInfoW(
+            str(path), _SE_FILE_OBJECT, _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
+            None, None, pacl, None)
+        if rc:
+            raise ProcError("can't set owner-only ACL (Windows error %d)" % rc)
+    finally:
+        _k32.LocalFree(psd)
