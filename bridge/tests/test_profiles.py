@@ -11,8 +11,8 @@ from pathlib import Path
 
 import yaml
 
-from runpilot import config, jsonio, profiles
-from tests import fixtures
+from runpilot import config, fsutil, jsonio, profiles
+from tests import fake_host, fixtures
 
 MODS = [profiles.Mod(n, v, e, [*d]) for n, v, d, e in fixtures.FAKE_MODS]
 WANTED = ["amogus_lovers-StandaloneAncientScepter", "IHarbHD-DebugToolkit"]
@@ -342,6 +342,7 @@ class ReplaceTests(ProfilesTestCase):
 
     def test_replace_refuses_a_profile_in_use(self):
         self.create()
+        fake_host.fake_time(self, fsutil)
         with open(self.prof() / TOOLKIT, "rb"):                    # the game holds its DLLs open
             with self.assertRaisesRegex(profiles.ProfileError, "in use"):
                 self.create(replace=True)
@@ -596,6 +597,7 @@ class ToggleTests(ProfilesTestCase):
 
     def test_toggle_rolls_back_when_a_rename_fails(self):
         before = fixtures.tree_state(self.prof())
+        fake_host.fake_time(self, fsutil)
         with open(self.r2 / "Top.dll", "rb"):                            # renamed last, and held open
             with self.assertRaisesRegex(profiles.ProfileError, "Top.dll"):
                 profiles.toggle(self.P, "scepter", "plugins/RiskofThunder-R2API_Core", False)

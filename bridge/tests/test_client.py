@@ -2,6 +2,7 @@
 
 import json
 import re
+import select
 import socket
 import threading
 import time
@@ -25,15 +26,6 @@ class ClientTestCase(unittest.TestCase):
         fake = fake_game.FakeGame(TOKEN, **kw)
         self.addCleanup(fake.stop)
         return fake
-
-    def on_a_fake_clock(self):
-        """Time for the client and the fake game: it stands still until one of them sleeps, however busy the PC is."""
-        clock = fake_host.FakeClock()
-        for module in (client, fake_game):
-            patcher = mock.patch.object(module, "time", clock)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        return clock
 
     def lease(self):
         return self.c.lease("acquire")["lease"]["id"]
@@ -198,7 +190,7 @@ class StreamTests(ClientTestCase):
     def test_capture_times_out_unavailable(self):
         self.fake.capture_delay_s = 60
         t0 = time.monotonic()
-        e = self.raises(lambda: self.c.capture(timeout_s=1.5), "unavailable", 503)
+        e = self.raises(lambda: self.c.capture(timeout_s=0.5), "unavailable", 503)
         self.assertLess(time.monotonic() - t0, 30)
         self.assertTrue(e.retryable)
 
@@ -298,8 +290,8 @@ class LeaseTests(ClientTestCase):
         self.raises(lambda: self.c.lease("acquire"), "conflict", 409)  # the held lease is still live
 
     def test_lapsed_lease_can_be_taken_over(self):
-        clock = self.on_a_fake_clock()
-        fake = self.make_fake(lease_ttl_ms=300)
+        clock = fake_host.fake_time(self, client)                # 300 ms pass only where somebody waits for them
+        fake = self.make_fake(lease_ttl_ms=300, clock=clock)
         c = client.Client(fake.port, TOKEN)
         a = client.LeaseKeeper(c, "rp", period_s=60)
         a.start()
@@ -325,6 +317,49 @@ class LeaseTests(ClientTestCase):
         d.stop()
 
 
+class FakeTimeTests(ClientTestCase):
+    """A fake game on a fake clock: a wait costs no real time, and what is due meanwhile happens."""
+
+    def setUp(self):
+        self.clock = fake_host.FakeClock()
+        self.fake = self.make_fake(clock=self.clock)
+        self.c = client.Client(self.fake.port, TOKEN)
+        self.t0, self.real = self.clock.monotonic(), time.monotonic()
+
+    def passed(self):
+        return self.clock.monotonic() - self.t0
+
+    def test_a_long_poll_moves_the_time_on_instead_of_waiting(self):
+        self.assertEqual(self.c.events(wait_ms=20000)[0], [])
+        self.assertAlmostEqual(self.passed(), 20, delta=0.1)
+        self.assertLess(time.monotonic() - self.real, 15)
+
+    def test_a_long_poll_ends_when_an_event_comes_due(self):
+        self.clock.after(0.4, lambda: self.fake.push_event("item.pickup"))
+        self.assertEqual([e["kind"] for e in self.c.events(wait_ms=20000)[0]], ["item.pickup"])
+        self.assertAlmostEqual(self.passed(), 0.5, delta=0.1)          # the clock steps in quarters of a second
+        self.clock.sleep(1)
+        self.assertEqual(len(self.c.events()[0]), 1, "it comes due once")
+
+    def test_what_comes_due_may_ask_the_game_itself(self):
+        self.clock.after(0.4, lambda: self.fake.push_event("frame", self.c.health()))
+        self.assertEqual(self.c.events(wait_ms=20000)[0][0]["data"]["frame"], 100)
+
+    def test_every_request_takes_a_moment(self):
+        """Or a bridge that asks for the last half millisecond of its wait, as 0 ms, would ask for ever."""
+        self.c.events(wait_ms=0)
+        self.assertGreater(self.passed(), 0)
+
+    def test_a_running_job_and_a_slow_capture_take_the_clocks_time(self):
+        self.fake.on_call["act"] = lambda args: ("job", ["running", "done"], {"steps": 1})
+        self.fake.job_poll_ms, self.fake.capture_delay_s = 4000, 30
+        self.assertEqual(self.c.call("act", lease_id=self.lease()), {"steps": 1})
+        self.assertAlmostEqual(self.passed(), 4, delta=0.1)
+        self.c.capture()
+        self.assertAlmostEqual(self.passed(), 34, delta=0.1)
+        self.assertLess(time.monotonic() - self.real, 15)
+
+
 class FakeGameTests(unittest.TestCase):
     """The fake reads a request's body before it answers, as the game's listener does. http.client sends the
     headers and the body separately; a fake that answered and closed on the headers alone reset the connection
@@ -341,7 +376,7 @@ class FakeGameTests(unittest.TestCase):
                 "Content-Length: %d\r\n\r\n" % (game.port, headers, len(body))).encode("ascii")
         with socket.create_connection(("127.0.0.1", game.port), timeout=60) as sock:
             sock.sendall(head)
-            time.sleep(0.5)                       # an answer to the headers alone would be sent by now
+            self.assertEqual(select.select([sock], [], [], 0.2)[0], [], "it answered the headers alone")
             sock.sendall(body)
             got = b""
             while True:

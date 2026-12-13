@@ -68,9 +68,11 @@ class FakeGame:
     and each GET /v1/jobs/{id} takes the next state (the last one stays). fn may raise GameError. calls records
     every request, answered or not, as {method, path, query, headers, body, status}."""
 
-    def __init__(self, token, lease_ttl_ms=60000, mutating=DEFAULT_MUTATING):
+    def __init__(self, token, lease_ttl_ms=60000, mutating=DEFAULT_MUTATING, clock=time):
         """A lease of the game lapses after 5 s. Here it lasts longer: on a busy PC a test's renewing thread can come
-        that late, and a test about a lapsed lease says how long its leases last."""
+        that late, and a test about a lapsed lease says how long its leases last. clock is the game's time. Given a
+        fake_host.FakeClock, the fake moves that on where it would wait."""
+        self.clock = clock
         self.token = token
         self.lease_ttl_ms = lease_ttl_ms
         self.mutating = set(mutating)
@@ -99,12 +101,13 @@ class FakeGame:
         self._requests = {}
         self._lease = None
         self._lease_seq = 0
-        self._started = time.monotonic()
+        self._started = clock.monotonic()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), type("Handler", (_Handler,), {"game": self}))
         self._server.daemon_threads = True
         self._server.block_on_close = False
         self.port = self._server.server_address[1]
-        self._thread = threading.Thread(target=self._server.serve_forever, name="fake-game", daemon=True)
+        # Its default is to look every 0.5 s whether it should stop, and each test that stops a game waits for that.
+        self._thread = threading.Thread(target=self._server.serve_forever, args=(0.01,), name="fake-game", daemon=True)
         self._thread.start()
 
     def stop(self):
@@ -114,7 +117,7 @@ class FakeGame:
     def push_event(self, kind, data=None):
         with self._lock:
             self._event_seq += 1
-            self._events.append({"seq": self._event_seq, "t": round(time.monotonic() - self._started, 3),
+            self._events.append({"seq": self._event_seq, "t": round(self.clock.monotonic() - self._started, 3),
                                  "wall": "2026-12-09T10:15:00.000-05:00", "frame": 100 + self._event_seq,
                                  "gt": None, "kind": kind, "data": data or {}})
             del self._events[:max(0, len(self._events) - self.event_ring)]
@@ -125,13 +128,31 @@ class FakeGame:
             raise ValueError("not a log level: %r" % (rec.get("level"),))
         with self._lock:
             self._log_seq += 1
-            entry = {"t": round(time.monotonic() - self._started, 3), "frame": 100 + self._log_seq, "level": "info",
-                     "source": "Fake", "plugin": None, "sig": "00000000", "text": "", "stack": None, "repeat": 1}
+            entry = {"t": round(self.clock.monotonic() - self._started, 3), "frame": 100 + self._log_seq,
+                     "level": "info", "source": "Fake", "plugin": None, "sig": "00000000", "text": "", "stack": None,
+                     "repeat": 1}
             entry.update(rec)
             entry["seq"] = self._log_seq
             self._logs.append(entry)
             del self._logs[:max(0, len(self._logs) - self.log_ring)]
             self._lock.notify_all()
+
+    def take_a_moment(self):
+        """On a fake clock no time passes by itself, so each request takes a millisecond of it. Without that, a bridge
+        that asks for the last half millisecond of its wait, as 0 ms, would ask for ever."""
+        if self.clock is not time:
+            self.clock.tick(0.001)
+
+    def _wait(self, seconds):
+        """Waits for something new, at most so long. The caller holds the lock."""
+        if self.clock is time:
+            self._lock.wait(seconds)
+            return
+        self._lock.release()                  # what comes due now may ask this game something
+        try:
+            self.clock.sleep(min(seconds, 0.25))
+        finally:
+            self._lock.acquire()
 
     # --- answers; each returns (status, payload, content type, extra headers) ---
 
@@ -157,7 +178,7 @@ class FakeGame:
         return self._quit(body)
 
     def _live_lease(self):
-        if self._lease is not None and time.monotonic() >= self._lease["expires"]:
+        if self._lease is not None and self.clock.monotonic() >= self._lease["expires"]:
             self._lease = None
         return self._lease
 
@@ -209,7 +230,7 @@ class FakeGame:
         if state in ENDINGS:
             kind, status, message = ENDINGS[state]
             return status, dict(_error(kind, message), job=info), JSON, {}
-        time.sleep(min(wait_ms, self.job_poll_ms) / 1000)
+        self.clock.sleep(min(wait_ms, self.job_poll_ms) / 1000)
         return 202, {"ok": True, "job": dict(info, progress=None)}, JSON, {}
 
     def _cancel(self, job_id, body):
@@ -236,15 +257,15 @@ class FakeGame:
         after, limit = _int(query, "after", 0), _int(query, "limit", 500)
         wait_ms = min(_int(query, "waitMs", 0), MAX_WAIT_MS)
         kinds = {k for k in query.get("kinds", "").split(",") if k} or None
-        deadline = time.monotonic() + wait_ms / 1000
+        deadline = self.clock.monotonic() + wait_ms / 1000
         with self._lock:
             while True:
                 newer, dropped = self._since(self._events, self._event_seq, after)
                 matching = [e for e in newer if kinds is None or e["kind"] in kinds]
-                left = deadline - time.monotonic()
+                left = deadline - self.clock.monotonic()
                 if matching or left <= 0:
                     break
-                self._lock.wait(left)
+                self._wait(left)
             out, nxt = self._page(matching, after, self._event_seq, limit)
         return _ok({"events": out, "next": nxt, "dropped": dropped})
 
@@ -284,7 +305,7 @@ class FakeGame:
             if op == "release":
                 self._lease = None
                 return _ok({"lease": {"id": lease["id"], "owner": lease["owner"], "expiresInMs": 0}})
-            lease["expires"] = time.monotonic() + self.lease_ttl_ms / 1000
+            lease["expires"] = self.clock.monotonic() + self.lease_ttl_ms / 1000
             return _ok({"lease": {"id": lease["id"], "owner": lease["owner"], "expiresInMs": self.lease_ttl_ms}})
 
     def _capture(self, query):
@@ -292,7 +313,7 @@ class FakeGame:
         if size not in ("s", "m", "l") or not 1 <= q <= 100 or hud not in ("0", "1"):
             raise GameError("invalid_request", 400, "size is s, m or l; q is 1..100; hud is 0 or 1")
         if self.capture_delay_s:
-            time.sleep(self.capture_delay_s)
+            self.clock.sleep(self.capture_delay_s)
         headers = {"X-Frame": "100", "X-Game-Time": "41.3", "X-Capture-Path": "async"}
         return 200, self.capture_bytes, "image/jpeg", headers if self.capture_headers is None else self.capture_headers
 
@@ -347,6 +368,7 @@ class _Handler(BaseHTTPRequestHandler):
         length = self.headers.get("Content-Length")
         self._raw = self.rfile.read(min(int(length), 4 * MAX_BODY)) if length and length.isdigit() else b""
         record["bodyRead"] = True
+        self.game.take_a_moment()
         with self.game._lock:
             empty = url.path.startswith(self.game.empty_200_route) and self.game.empty_200 > 0
             if empty:
