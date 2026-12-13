@@ -33,6 +33,7 @@ namespace RunPilot.Core.Tests
                 T.Note(RowName(m), Resolve(m));
             T.Check("members_faster_rows_stop_nothing", PluginRows.Faster.Length > 0 && !PluginRows.Faster.Any(m => GameMembers.All.Contains(m)),
                 string.Join(", ", PluginRows.Faster.Where(m => GameMembers.All.Contains(m)).Select(m => m.Name)));
+            T.Note("members_load_handlers_are_the_helpers", LoadHandlersWrong());
 
             // Task 14's readiness, lobby watchdog, pump and console.run read these; each must be one of the rows above.
             var task14 = new[]
@@ -148,6 +149,19 @@ namespace RunPilot.Core.Tests
             T.Equal("members_rig_lerp_time_type", "System.Single", MemberType(PluginRows.CameraRigLerpTime));
             T.Check("members_early_update_private", PluginRows.CameraRigEarlyUpdate.Params.Length == 0 && PluginRows.CameraRigEarlyUpdate.Name == "EarlyUpdate"
                 && PluginRows.PlayerGetButton.Assembly == "Rewired_Core.dll");
+        }
+
+        /// <summary>Null when every handler the game's load helper installs sits in a closure of the helper itself. That is
+        /// how the loads part tells one of those, left behind, from one a mod set.</summary>
+        static string LoadHandlersWrong()
+        {
+            string helper = PluginRows.LoadSteps.Type;
+            var type = Load(PluginRows.LoadSteps.Assembly)?.MainModule.GetType(helper);
+            if (type == null) return "no type " + helper;
+            var homes = AllTypes(new[] { type }).SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                .Where(i => i.OpCode.Code == Code.Ldftn && i.Next?.Next?.Operand is MethodReference next && next.Name == "set_ExceptionHandler")
+                .Select(i => ((MethodReference)i.Operand).DeclaringType.GetElementType().DeclaringType?.FullName ?? "no type").ToList();
+            return homes.Count > 0 && homes.All(h => h == helper) ? null : homes.Count + " handlers, in " + string.Join(", ", homes);
         }
 
         /// <summary>The opcode name of each call to the callee in type::method, in order.</summary>

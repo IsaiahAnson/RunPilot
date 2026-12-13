@@ -20,11 +20,16 @@ namespace RunPilot
         static Func<bool> logbookBuilt;
         static Func<int> assetLoads;
         static OneSurvivor<RoR2.SurvivorDef> survivors;
+        static FieldInfo loadsUnderWay;
+        static PutBack<Delegate> loadErrors;
         static int lateSteps;
         static bool lateStepsWatched, lateStepsDone;
 
         /// <summary>The intro cutscene's scene, as RoR2Application asks for it.</summary>
         const string IntroScene = "330d792ae1727574e969e68ce8e966d2";
+
+        /// <summary>How many kinds of asset a content pack may have under way. The game knows 33, so this is as good as all.</summary>
+        const int AllLoads = 32;
 
         /// <summary>Applies the parts this start uses, as far as this game build has them.</summary>
         public static void Apply(Harmony harmony, StartParts start)
@@ -51,6 +56,16 @@ namespace RunPilot
                 var load = Bind.Call<Func<RoR2.SurvivorDef, bool, object>>(PluginRows.PreloadSurvivor);
                 harmony.Patch(Bind.Method(PluginRows.PreloadSurvivors), prefix: First(nameof(OnlyTheRunsSurvivor)));
                 survivors = new OneSurvivor<RoR2.SurvivorDef>((def, now) => load(def, now));
+            });
+            Part(StartParts.Loads, () =>
+            {
+                Assembly.Load("Unity.ResourceManager");
+                var helper = Bind.TypeOf(PluginRows.LoadSteps);
+                var handler = Bind.Property(PluginRows.LoadErrors);
+                loadsUnderWay = Bind.Field(PluginRows.LoadsUnderWay);
+                loadErrors = new PutBack<Delegate>(() => (Delegate)handler.GetValue(null), h => handler.SetValue(null, h),
+                    h => h?.Method.DeclaringType?.DeclaringType == helper);
+                harmony.Patch(Bind.Method(PluginRows.LoadSteps), postfix: new HarmonyMethod(typeof(Shortcuts), nameof(LoadAllAtOnce)));
             });
 
             // What was left out is still looked at, for the marks and so that the wait for the steps ends when they do.
@@ -126,6 +141,16 @@ namespace RunPilot
             {
                 lateStepsDone = true;
             }
+        }
+
+        /// <summary>A helper has two kinds of asset under way, and asks for the next only when one is in. Asked for at once,
+        /// they load while the game does other work, and a load it blocks on takes them all along. They swap the handler
+        /// for failed loads as they go, so that is put back when the last helper is through.</summary>
+        static void LoadAllAtOnce(object __instance, ref IEnumerator __result)
+        {
+            if (GameReads.LoadFinished()) return;
+            loadsUnderWay.SetValue(__instance, AllLoads);
+            __result = loadErrors.Around(__result);
         }
 
         /// <summary>The game loads every survivor with all its skins ahead of the lobby. Nothing needs that: whatever shows a

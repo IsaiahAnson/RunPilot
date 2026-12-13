@@ -58,7 +58,7 @@ namespace RunPilot.Core.Tests
 
             var w = new JsonWriter();
             Applied("{\"start\": {\"without\": [\"logbook\"]}}", StartParts.Assets).Write(w);
-            T.Equal("start_hello", "{\"mode\":\"lab\",\"on\":[\"title\",\"intro\",\"splash\",\"late-steps\",\"survivors\"],"
+            T.Equal("start_hello", "{\"mode\":\"lab\",\"on\":[\"title\",\"intro\",\"splash\",\"late-steps\",\"survivors\",\"loads\"],"
                 + "\"leftOut\":[\"logbook\"],\"missing\":[{\"name\":\"assets\",\"why\":\"no property X\"}]}", w.ToString());
             w = new JsonWriter();
             Applied("{\"start\": \"game\"}").Write(w);

@@ -47,7 +47,7 @@ FROM_FILES = ("process", "claim", "guard", "hello", "ready")
 MARKS = tuple(name for name in NAMES if name not in FROM_FILES)      # the plugin tells these (boot.mark)
 PLAIN = (("process", "to the process"), ("hello", "to patch"), ("loaded", "to load"), ("ready", "to the title"))
 
-SHORTCUTS = ("title", "intro", "splash", "late-steps", "logbook", "assets", "survivors")  # StartParts.Names, in its order
+SHORTCUTS = ("title", "intro", "splash", "late-steps", "logbook", "assets", "survivors", "loads")  # StartParts.Names, in its order
 ANY = object()                 # every kind of start
 
 

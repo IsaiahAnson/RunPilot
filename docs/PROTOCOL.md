@@ -55,6 +55,7 @@ The bridge's watcher ends a game whose `guard.json` doesn't name its PID and sho
 - `logbook`: the title and `ready` wait until the logbook is built.
 - `assets`: `ready` waits until the assets the last steps asked for are in.
 - `survivors`: the game loads every survivor's look, with all its skins, before anything shows it: at the end of loading, on the title and in the lobby. With this it loads none of them, and `run.start` asks for its own survivor before it leaves the title.
+- `loads`: while the game starts, each content pack asks for all its assets at once, not for two kinds at a time. The handler for failed loads, which each of those loads swaps and puts back, ends as it began. A mod's own pack that counts on the game's order can come up short here; `--without loads` tells.
 
 `intro` needs `title`, and `splash` needs both: a splash held with nobody to end it, or over an intro the game has loaded but not shown, would stop the start for good. So leaving `title` out leaves all three out.
 
@@ -142,7 +143,7 @@ The hello result:
   "layers": [ { "name": "cloud_redirect", "state": "ok|failed", "detail": "..." } ],
   "pins": { "user_profile_main": "<testguid>", "volume_master": "0", "audio_focused_only": "1",
             "window_mode": "Window", "resolution": "1280x720x60", "fps_max": "60" },
-  "start": { "mode": "lab|game", "on": [ "title", "intro", "splash", "late-steps", "logbook", "assets", "survivors" ], "leftOut": [], "missing": [ { "name": "...", "why": "..." } ] },
+  "start": { "mode": "lab|game", "on": [ "title", "intro", "splash", "late-steps", "logbook", "assets", "survivors", "loads" ], "leftOut": [], "missing": [ { "name": "...", "why": "..." } ] },
   "window": { "cursorWritersPatched": 2, "wasForeground": false, "demoted": true, "monitor": 1 },
   "selftests": [ { "name": "input_shim", "ok": true, "detail": "PollInputToButtonBuffers 10/2, Update 4" } ],
   "plugins": [ { "guid": "...", "name": "...", "version": "...", "file": "plugins\\...\\x.dll" } ],

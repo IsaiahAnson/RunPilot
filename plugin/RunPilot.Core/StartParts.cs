@@ -10,10 +10,10 @@ namespace RunPilot.Core
     public sealed class StartParts
     {
         public const string Title = "title", Intro = "intro", Splash = "splash", LateSteps = "late-steps", Logbook = "logbook",
-            Assets = "assets", Survivors = "survivors";
+            Assets = "assets", Survivors = "survivors", Loads = "loads";
 
         /// <summary>All of them, in the order to apply them: what another one needs comes before it.</summary>
-        public static readonly string[] Names = { Title, Intro, Splash, LateSteps, Logbook, Assets, Survivors };
+        public static readonly string[] Names = { Title, Intro, Splash, LateSteps, Logbook, Assets, Survivors, Loads };
 
         /// <summary>The splash is held until RunPilot loads the title; without that it would stay for good. Nor may it be
         /// held over an intro the game has loaded: Unity loads nothing more until that scene is shown.</summary>
