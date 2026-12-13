@@ -124,7 +124,7 @@ def judge(args, frames):
         _comparable(frame)
     against = other.get("path")
     pictures = load(path), load(against)
-    if "differs_from" in args and pictures[0].size != pictures[1].size:      # scaling alone changes fine detail
+    if pictures[0].size != pictures[1].size:      # scaling alone changes fine detail, and can hide it too
         raise NoPicture("the two pictures have different sizes, %dx%d and %dx%d, and differ for that alone"
                         % (pictures[0].size + pictures[1].size), path)
     share = changed(*pictures, args.get("region"))

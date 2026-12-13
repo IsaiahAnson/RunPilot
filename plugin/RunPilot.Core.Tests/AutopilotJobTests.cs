@@ -178,7 +178,12 @@ namespace RunPilot.Core.Tests
 
             public double Scale { get { return scale; } set { scale = (float)value; Sets++; } }
 
-            public double AfterPause { get { return kept; } set { kept = (float)value; } }
+            /// <summary>The real one throws too when it is written after its control has gone with the run.</summary>
+            public double AfterPause
+            {
+                get { return kept; }
+                set { if (float.IsNaN(kept)) throw new System.InvalidOperationException("no pause control"); kept = (float)value; }
+            }
 
             public void Pause() { kept = scale; scale = 0; }
 

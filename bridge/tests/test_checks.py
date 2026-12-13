@@ -433,6 +433,14 @@ class ScreenGradeTests(unittest.TestCase):
             self.no_data(self.grade(after, matches=dim["path"]), "the game didn't say how much of its fade")
             self.assertEqual(ev("screen", V(frames=[after]), frame="after").status, "LOOK", "a person can still judge it")
 
+    def test_a_reference_of_another_size_is_no_data(self):
+        """Scaling can hide the missing thing as well as show one that isn't there."""
+        after = self.shot("after")
+        with Image.open(after["path"]) as image:
+            small = self.tmp / "small.png"
+            image.resize((image.width // 2, image.height // 2)).save(small)
+        self.no_data(self.grade(after, matches=str(small)), "the two pictures have different sizes")
+
     def test_two_sizes_of_one_picture_are_no_data(self):
         """Scaling changes fine detail, so a picture saved at another size differs from itself."""
         large, small = self.shot("before"), self.shot("after")
