@@ -61,5 +61,8 @@ namespace RunPilot.Core
             assetsS = assetsS ?? nowS;
             AssetsIn = running <= 0 || nowS - fellS >= AssetsStuckS || nowS - assetsS.Value >= LateLimitS;
         }
+
+        /// <summary>True only when they really are in: not one was still loading when the wait ended.</summary>
+        public bool AssetsLoaded { get { return AssetsIn && fewest <= 0; } }
     }
 }

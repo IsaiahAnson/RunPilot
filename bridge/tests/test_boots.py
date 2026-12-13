@@ -541,6 +541,11 @@ class ChoiceTests(unittest.TestCase):
             self.assertFalse(boots.taken({"without": ["splash"]}, old))
 
 
+def plugin_code(name):
+    """A source file of the plugin without its comments."""
+    return re.sub(r"//[^\n]*", "", (REPO / "plugin" / "RunPilot" / name).read_text(encoding="utf-8"))
+
+
 class NamesTests(unittest.TestCase):
     def test_the_shortcuts_are_the_plugins_own(self):
         text = (REPO / "plugin" / "RunPilot.Core" / "StartParts.cs").read_text(encoding="utf-8")
@@ -559,6 +564,19 @@ class NamesTests(unittest.TestCase):
         told = set(re.findall(r'= "([a-z-]+)"', text))
         self.assertEqual(told, {name for name, _ in START_MARKS + RUN_MARKS})
         self.assertEqual(told, set(boots.MARKS))
+
+    def test_the_last_start_up_steps_are_told_only_when_every_one_ran(self):
+        """The game goes on when one of them throws, without the ones after it."""
+        [shown] = re.findall(r"lateSteps = \(\) => Shortcuts\.(\w+)", plugin_code("Boot/BootMarks.cs"))
+        code = plugin_code("Boot/Shortcuts.cs")
+        [flag] = re.findall(r"bool %s \{ get \{ return (\w+); \} \}" % shown, code)
+        self.assertRegex(code, r"while \(steps\.MoveNext\(\)\) [^;]+;\s+%s = true;" % flag)
+        self.assertEqual(code.count(flag + " = true"), 1, "nor where a step that threw gets to as well")
+
+    def test_the_player_is_told_only_when_ready(self):
+        """run.start waits 20 s for a player that can act, and answers without one too."""
+        self.assertRegex(plugin_code("Cmd/RunStart.cs"),
+                         r'if \(manifest\["ready"\] == JsonBool\.True\) BootMarks\.Now\(BootMoments\.Player\);')
 
 
 if __name__ == "__main__":

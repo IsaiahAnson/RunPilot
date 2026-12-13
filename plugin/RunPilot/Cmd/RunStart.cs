@@ -204,7 +204,7 @@ namespace RunPilot
             // 10. The body plays its teleport-in for about 1.5 s and reads no input until it's over.
             var ready = Conditions.PlayerReady(manifest, ReadyWaitS);
             while (ready.MoveNext()) yield return ready.Current;
-            BootMarks.Now(BootMoments.Player);
+            if (manifest["ready"] == JsonBool.True) BootMarks.Now(BootMoments.Player);
             yield return manifest;
         }
 

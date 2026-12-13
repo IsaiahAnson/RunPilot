@@ -10,7 +10,7 @@ namespace RunPilot
         static readonly BootMoments moments = new BootMoments(name => Events.Emit("boot.mark", w => { w.Name("name"); w.Value(name); }));
 
         // Kept as fields, so the pump's every frame allocates nothing.
-        static readonly Func<bool> loaded = () => GameReads.LoadFinished(), lateSteps = () => Shortcuts.LateStepsDone,
+        static readonly Func<bool> loaded = () => GameReads.LoadFinished(), lateSteps = () => Shortcuts.LateStepsRan,
             logbook = () => Shortcuts.LogbookBuilt, title = () => Readiness.Stage() == "title", assets = () => Shortcuts.AssetsCounted;
 
         /// <summary>Called every frame by the pump, after the start's own work for that frame.</summary>

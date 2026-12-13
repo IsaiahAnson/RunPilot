@@ -66,6 +66,12 @@ namespace RunPilot.Core.Tests
             T.Check("assets_wait_to_the_limit", !many.AssetsIn);
             many.Assets(TitleOnce.LateLimitS, 900);
             T.Check("assets_limit", many.AssetsIn);
+
+            // The start's mark says that they are in, not that nobody waits for them any more.
+            T.Check("assets_loaded", assets.AssetsLoaded);
+            T.Check("assets_stuck_are_not_loaded", !bad.AssetsLoaded);
+            T.Check("assets_over_the_limit_are_not_loaded", !many.AssetsLoaded);
+            T.Check("assets_not_loaded_before_the_wait", !new TitleOnce().AssetsLoaded);
         }
     }
 }

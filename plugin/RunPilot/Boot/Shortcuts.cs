@@ -26,7 +26,7 @@ namespace RunPilot
         static FieldInfo loadsUnderWay;
         static PutBack<Delegate> loadErrors;
         static int lateSteps;
-        static bool lateStepsWatched, lateStepsDone;
+        static bool lateStepsWatched, lateStepsDone, lateStepsRan;      // done: they have ended; ran: every one of them ran
 
         /// <summary>The intro cutscene's scene, as RoR2Application asks for it.</summary>
         const string IntroScene = "330d792ae1727574e969e68ce8e966d2";
@@ -159,6 +159,7 @@ namespace RunPilot
             try
             {
                 while (steps.MoveNext()) yield return steps.Current;
+                lateStepsRan = true;                          // one that throws ends them all, and the game goes on without the rest
             }
             finally
             {
@@ -225,9 +226,9 @@ namespace RunPilot
         internal static bool AssetsIn { get { return title.AssetsIn; } }
 
         // What really happened, for the start's marks: no time limit, and false while nothing can tell.
-        internal static bool LateStepsDone { get { return lateStepsDone; } }
+        internal static bool LateStepsRan { get { return lateStepsRan; } }
         internal static bool LogbookBuilt { get { return logbookBuilt != null && GameReads.LoadFinished() && logbookBuilt(); } }
-        internal static bool AssetsCounted { get { return assetLoads != null && WaitsFor(StartParts.Assets) && title.AssetsIn; } }
+        internal static bool AssetsCounted { get { return assetLoads != null && WaitsFor(StartParts.Assets) && title.AssetsLoaded; } }
 
         /// <summary>Called every frame by the pump: says when the start is over, and goes to the title then, as the end of
         /// the intro would. An intro that is up is ended instead. The game's own start gets there by itself.</summary>
