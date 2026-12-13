@@ -137,13 +137,14 @@ class _Player:
             return
         sharing = [r for r in self.todo if self._shares(first, r)]      # without the jobs that were refused
         allowed, others = sorted({c for r in sharing for c in r.job.sc.console_allow}), len(sharing) - 1
+        collect = list(dict.fromkeys(p for r in sharing for p in r.job.sc.collect))
         self.say("starting a game for %s%s" % (first, " and up to %d more runs" % min(others, RUNS_PER_GAME - 1)
                                                if others else ""))
         started, before = time.monotonic(), lab.lock_info(self.paths)
         try:
             toggles = scenario._ensure_profile(self.paths, first.job.sc, first.variant)
             toggled = scenario._toggled_plugins(self.paths, first.job.sc.profile["name"], toggles)
-            handle = scenario._launch_when_free(self.paths, first.job.sc, first.variant, allowed)
+            handle = scenario._launch_when_free(self.paths, first.job.sc, first.variant, allowed, collect)
         except LAUNCH_ERRORS as e:
             self._no_game(first, e, before)
             return
@@ -442,6 +443,12 @@ class _Player:
                 v["exit"] = ended if run is last or reason in watch.CLEAN_EXITS else {"reason": "run.end"}
                 v["registry"], v["steam"] = result.get("registry"), result.get("steam")
                 v["focus"] = v["stop"].get("focus") or []
+                if run.job.sc.collect:
+                    v["collected_files"] = [f for f in (result.get("collectedFiles") or [])
+                                            if isinstance(f, dict) and isinstance(f.get("source"), str)
+                                            and launcher.matches_collect(f["source"], run.job.sc.collect)]
+                    missing = set(result.get("collectMissing") or [])
+                    v["collect_missing"] = [p for p in run.job.sc.collect if p in missing]
             v["events"] = sorted(v["events"] + [e for e in watched if mine(e)], key=_wall)   # stable: seq order in a tie
             del v["pending"]
         self._write_all(game)
@@ -583,7 +590,8 @@ def blank(variant, attempt, phases):
             "markers": [], "results": {}, "steps": [],
             "times": {}, "game": None, "start": None, "toggles": {}, "toggled_plugins": [],
             "phases": {p: {"status": "not_run", "why": None} for p in phases},
-            "exit": None, "registry": None, "steam": None, "focus": [], "stop": None, "error": None}
+            "exit": None, "registry": None, "steam": None, "focus": [], "collected_files": [],
+            "collect_missing": [], "stop": None, "error": None}
 
 
 def _settings_set(run):
