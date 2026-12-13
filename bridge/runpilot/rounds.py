@@ -84,7 +84,7 @@ class _Game:
         self.toggles, self.toggled_plugins = toggles, toggled_plugins
         self.played, self.starts, self.runner, self.died = [], [], None, False
         self.boot = None                  # (logs, events) from before its first run.start, marked boot: every run's
-        self.tested = {}                  # the build and the saved settings it runs with, from ready.tested
+        self.tested = {}                  # what ready.tested found: build, saved settings, and error if it's another game
         try:
             self.hello = handle.client._get("/v1/hello")["result"]
         except client.RunPilotError:
@@ -145,7 +145,7 @@ class _Player:
             return
         self.failed.pop(first.kind, None)
         game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started)
-        game.tested = ready.tested(self.paths, first.job.sc)
+        game.tested = ready.tested(self.paths, first.job.sc, toggles)
         self.say("at the title after %d s" % game.launch_s)
         try:
             self._runs(game, first)
@@ -307,10 +307,13 @@ class _Player:
         borrowed = {c.casefold() for c in game.allowed} - own
         runner = game.runner = run.runner = steps.Runner(handle, after=game.runner, borrowed=borrowed)
         try:
-            self._steps(game, run, runner)
-            sight.finish(runner)
+            if v["error"] is None:
+                self._steps(game, run, runner)
+                sight.finish(runner)
+            else:                          # the profile isn't what was asked for, so a run in it would prove nothing
+                self._boot(game, runner)
         except steps.StepFailed as e:
-            v["error"] = str(e)
+            v["error"] = v["error"] or str(e)
             try:
                 sight.finish(runner, failed=True)
             except (steps.StepFailed, steps.Died):
@@ -331,12 +334,7 @@ class _Player:
         who = runner.api.who = "%s/%s" % (sc.name, run.variant)         # in the run's log of calls
         if sc.watch:                       # at the title: it needs no run, and its scan would stall the first steps
             sight.start_watch(runner, sc.watch, scenario.WATCH_S)
-        if game.boot is None:
-            runner.pull()
-            for rec in runner.logs + runner.events:
-                if not rec.get("startup"):
-                    rec["boot"] = True
-            game.boot = [r for r in runner.logs if r.get("boot")], list(runner.events)
+        self._boot(game, runner)
         v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=scenario.RUN_START_S)
         if not (isinstance(v["manifest"], dict) and v["manifest"].get("ready") is True):
             runner.settle()
@@ -365,6 +363,15 @@ class _Player:
         finally:
             runner.api.who = who
             v["times"]["steps"] = round(time.monotonic() - playing, 2)
+
+    def _boot(self, game, runner):
+        """Reads what the game and the mods wrote before its first run, once for each game, and marks it boot."""
+        if game.boot is None:
+            runner.pull()
+            for rec in runner.logs + runner.events:
+                if not rec.get("startup"):
+                    rec["boot"] = True
+            game.boot = [r for r in runner.logs if r.get("boot")], list(runner.events)
 
     # --- the end of a game ---
 

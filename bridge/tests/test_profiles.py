@@ -589,6 +589,10 @@ class OutsideWriterTests(ProfilesTestCase):
         marker = self.create(packages=["Owner-Needy"])
         self.assertEqual(marker["closure"], ["aaa-Saver", "Owner-Needy"])
         self.assertEqual(marker["toggles"], {"plugins/aaa-Saver": "off"})
+        for on in (False, True):                                                # off from the start, on by hand
+            if on:
+                profiles.toggle(self.P, "scepter", "plugins/aaa-Saver", True)
+            self.assertEqual(profiles.not_as_toggled(self.marker(), {}), {})
         marker = self.create(name="late", packages=["zzz-Saver"])               # loads after RunPilot: stays on
         self.assertEqual(marker["toggles"], {})
         self.assertEqual([w["before"] for w in marker["outsideWriters"]], [False])
@@ -652,6 +656,26 @@ class ToggleTests(ProfilesTestCase):
         profiles.toggle(self.P, "scepter", folder, True)
         self.assertEqual(self.marker()["toggles"], {folder: "on"})
         self.assertEqual(self.verify(), (True, []))
+
+    def test_dlls_that_are_not_as_a_variant_toggles_them(self):
+        folder = "plugins/RiskofThunder-R2API_Core"
+        top, core = folder + "/Top.dll", folder + "/R2API.Core/R2API.Core.dll"
+        deep = folder + "/R2API.Core/deep/Deep.DLL"
+
+        def wrong(wanted):
+            found = profiles.not_as_toggled(self.marker(), wanted)
+            self.assertEqual(list(found), sorted(found, key=str.casefold))
+            return found
+        self.assertEqual(wrong({}), {})
+        self.assertEqual(wrong({folder: True}), {})
+        self.assertEqual(wrong({folder: False}), {top: True, core: True, deep: True})
+        profiles.toggle(self.P, "scepter", folder, False)
+        self.assertEqual(wrong({}), {top: False, core: False, deep: False})
+        self.assertEqual(wrong({folder.replace("/", "\\").upper() + "\\": False}), {})
+        profiles.toggle(self.P, "scepter", top, True)
+        self.assertEqual(wrong({folder: False}), {top: True}, "on inside a folder that is off")
+        self.assertEqual(wrong({folder: False, top: True}), {})
+        self.assertEqual(wrong({folder: True, core: False}), {deep: False}, "either of two that cover a DLL will do")
 
     def test_toggle_refuses_a_name_collision(self):
         fixtures.put(self.r2 / "Top.dll.old", b"MZ an older copy")

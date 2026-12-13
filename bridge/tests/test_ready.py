@@ -543,6 +543,45 @@ class SetTests(ReadyTestCase):
         self.run_set()
         self.assertEqual(self.did, ["create", "members", "launch patch-off", "launch patch-on"])
 
+    def test_a_profile_that_changed_while_the_launch_waited_fails_the_variant(self):
+        """That wait is for a free screen, for up to 15 minutes, and nothing holds the lab meanwhile. A second scenario
+        run on the same profile can build it again with another patch, which also resets the toggles."""
+        def another_run():
+            self.source(TWO)
+            ready.make(self.P, self.load(PLAIN))
+        changed = "the profile was changed before this launch: "
+        other = "it holds Patch.dll %s and the scenario asks for %s" % (md5(TWO)[:8], md5(ONE)[:8])
+        is_on = "%s/Patch.dll is on" % PLACE
+        for text, off, on in ((SCENARIO, changed + is_on, None),
+                              (pinned(ONE), changed + other + "; " + is_on, changed + other)):
+            with self.subTest(off=off):
+                self.source(ONE)
+                waits = [another_run]
+
+                def launch(*args, **kw):
+                    if waits:
+                        waits.pop()()
+                        raise launcher.LaunchError("can't launch: %s" % launcher.BUSY_PROBLEM)
+                    return self.fake_launch(*args, **kw)
+                with mock.patch.object(launcher, "launch", launch), mock.patch.object(scenario, "BUSY_POLL_S", 0.01):
+                    rs = self.run_set(text)
+                self.assertEqual([v["error"] for v in rs["variants"]], [off, on])
+                self.assertEqual((rs["verdicts"]["patch-off"], rs["comparable"]), ("FAIL", None))
+                self.assertEqual(rs["variants"][0]["phases"]["main"]["status"], "not_run", "there is no point in it")
+                self.assertEqual(self.stops[-2:], [v["run_id"] for v in rs["variants"]], "both games were stopped")
+
+    def test_a_mod_that_somebody_turned_off_before_the_launch_is_named(self):
+        folder = "plugins/" + TOOLKIT
+        for i in range(5):
+            fixtures.put(self.src / "BepInEx" / "plugins" / TOOLKIT / ("Part%d.dll" % i), b"MZ part")
+        self.make(PLAIN)
+        self.assertNotIn("error", ready.tested(self.P, self.load(PLAIN), {}))
+        profiles.toggle(self.P, "demo", folder, False)
+        self.assertEqual(ready.tested(self.P, self.load(PLAIN), {})["error"],
+                         "the profile was changed before this launch: %s/DebugToolkit.dll is off; %s/Part0.dll is off; "
+                         "%s/Part1.dll is off; 3 more DLLs aren't as the variant has them" % (folder, folder, folder))
+        self.assertNotIn("error", ready.tested(self.P, self.load(PLAIN), {folder: False}))
+
     def test_as_is_launches_nothing(self):
         self.make()
         self.source(TWO)

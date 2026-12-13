@@ -11,6 +11,7 @@ from . import lab, launcher, procs, profiles
 
 MEMBERS_S = 1800               # the member check builds the C# tests first
 SHOWN = 8                      # characters of a hash in a line
+SHOWN_DLLS = 3                 # how many DLLs an error names
 LOCAL = "(local build)"        # the version of a mod folder that the mod manager doesn't list
 
 
@@ -41,16 +42,24 @@ def make(paths, sc, say=None, prepare=True):
     return done
 
 
-def tested(paths, sc):
-    """What a game that has just come up runs, for its variant's record: {build, settings, settings_unread}.
+def tested(paths, sc, toggles):
+    """What a game that has just come up runs, for its variant's record: {build, settings, settings_unread}, and error
+    when that isn't what the scenario file and toggles, the variant's {path: on}, ask for.
 
     build is what the profile's marker names, or None when it can't be read. The pre-flight has held every file
-    against that, and nobody can change a DLL the game has in use. The other two are profiles.sideload_settings:
+    against that, and nobody can change a DLL the game has in use. The next two are profiles.sideload_settings:
     the plugins have just written their files, and no step has run that could save something else. Nothing here
-    changes a setting."""
+    changes a setting.
+
+    The error is there because nothing holds the lab between make and a launch, and a launch can wait minutes for the
+    screen. Another run on the same profile may have built it again meanwhile, or toggled it."""
     found = {"build": None, "settings": [], "settings_unread": ["every sideload"]}
     try:
-        found["build"] = _build(paths, sc)
+        marker = profiles.marker_of(paths, sc.profile["name"])
+        found["build"] = _build(sc, marker)
+        changed = _changed(sc, marker, toggles)
+        if changed:
+            found["error"] = "the profile was changed before this launch: %s" % changed
         found["settings"], found["settings_unread"] = profiles.sideload_settings(paths, sc.profile["name"])
     except Exception:                  # whatever it is: the game is up, and has to be played and stopped
         pass
@@ -108,7 +117,7 @@ def _profile_job(paths, p):
 
     old, new = _in_words(_other_build(marker, profiles.build_shas(paths)))
     refreshed = ["the profile held %s; refreshed it with %s from this checkout's build" % (old, new)] if old else []
-    held, asked = _in_words(_differences(paths, p, loads, marker))
+    held, asked = _in_words(_differences(p, loads, marker) + _moved(paths, loads, marker))
     if held:
         def rebuild():
             changed = _source_changes(marker, create())
@@ -186,10 +195,9 @@ def _sideloads(p):
     return [profiles.Sideload(Path(s["from"]), s["to"], s["md5"]) for s in p["sideload"]]
 
 
-def _build(paths, sc):
+def _build(sc, marker):
     """{runpilot: {file name: sha256}, sideloads: [{to, on, md5, sha256}]}, the sideloads in the scenario file's order.
     on is False for a DLL that is there but turned off."""
-    marker = profiles.marker_of(paths, sc.profile["name"])
     place = {profiles.sideload_dest(item).casefold(): i for i, item in enumerate(_sideloads(sc.profile))}
     held = sorted(marker["sideloads"], key=lambda record: place.get(record["dest"].casefold(), len(place)))
     return {"runpilot": {file_name: marker["runpilot"][key] for key, _, file_name in profiles.BUILD_FILES},
@@ -197,9 +205,26 @@ def _build(paths, sc):
                            "sha256": record["sha256"]} for record in held]}
 
 
+def _changed(sc, marker, toggles):
+    """What make and the variant's toggles would have left otherwise, in words, or "". A sideload without a pinned md5
+    can't be held against its file: that may have been built again since."""
+    held = {record["dest"].casefold(): record["md5"] for record in marker["sideloads"]}
+    loads = []
+    for item in _sideloads(sc.profile):
+        dest = profiles.sideload_dest(item)
+        loads.append((dest, item._replace(md5=(item.md5 or held.get(dest.casefold(), "auto")).lower())))
+    has, asked = _in_words(_differences(sc.profile, loads, marker))
+    said = ["it holds %s and the scenario asks for %s" % (has, asked)] if has else []
+    wrong = profiles.not_as_toggled(marker, toggles)
+    wrong = ["%s is %s" % (dest, "on" if on else "off") for dest, on in wrong.items()]
+    if len(wrong) > SHOWN_DLLS:
+        wrong[SHOWN_DLLS:] = ["%d more DLLs aren't as the variant has them" % (len(wrong) - SHOWN_DLLS)]
+    return "; ".join(said + wrong)
+
+
 # ---- comparing -------------------------------------------------------------------------------------------
 
-def _differences(paths, p, loads, marker):
+def _differences(p, loads, marker):
     """[(what the profile holds, what the scenario asks for)], empty when they agree. Names and places count as the
     same whatever their case."""
     pairs = []
@@ -216,13 +241,24 @@ def _differences(paths, p, loads, marker):
         if record is None:
             pairs.append(("no " + dest, _with_hash(dest, load.md5)))
             continue
-        holds = _with_hash(dest.rsplit("/", 1)[-1], record["md5"])
         if record["md5"] != load.md5:
-            pairs.append((holds, load.md5[:SHOWN]))
-        elif _other_file(profiles.source_of(paths, record), load.src) and not profiles.source_holds(paths, record):
-            # The launch would refuse the profile over a source that the scenario no longer names.
-            pairs.append((holds + " from a file that has changed since", "the same from its new place"))
+            pairs.append((_with_hash(dest.rsplit("/", 1)[-1], record["md5"]), load.md5[:SHOWN]))
     pairs += [(_with_hash(record["dest"], record["md5"]), "no " + record["dest"]) for record in have.values()]
+    return pairs
+
+
+def _moved(paths, loads, marker):
+    """The same pairs for each sideload that the scenario names at another place now, while the file the profile has it
+    from holds another build. The launch would refuse the profile over a source that the scenario no longer names."""
+    have = {record["dest"].casefold(): record for record in marker.get("sideloads") or []}
+    pairs = []
+    for dest, load in loads:
+        record = have.get(dest.casefold())
+        if record is None or record["md5"] != load.md5 or not _other_file(profiles.source_of(paths, record), load.src):
+            continue
+        if not profiles.source_holds(paths, record):
+            pairs.append((_with_hash(dest.rsplit("/", 1)[-1], record["md5"]) + " from a file that has changed since",
+                          "the same from its new place"))
     return pairs
 
 

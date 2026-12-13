@@ -131,7 +131,7 @@ class ScenarioTestCase(unittest.TestCase):
             self.fake_create(paths, p["name"], p["kind"], p["source"], p["packages"], p["sideload"])
         return []
 
-    def fake_tested(self, paths, sc):
+    def fake_tested(self, paths, sc, toggles):
         return {}
 
     def fake_verify(self, paths, name, build_dir=None):
