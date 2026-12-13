@@ -274,6 +274,10 @@ class LoadTests(ScenarioTestCase):
                     self.assertIn("checks.all 2", str(cm.exception))
                     self.assertIn(key, str(cm.exception))
 
+    def test_a_check_can_go_without_arguments(self):
+        rows = self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  all:\n    - saves_unchanged:\n    - mod_applied:\n").checks
+        self.assertEqual([(c["kind"], c["args"]) for c in rows["all"]], [("saves_unchanged", {}), ("mod_applied", {})])
+
     def test_load_rejects_a_check_group_for_no_variant(self):
         with self.assertRaises(scenario.ScenarioError) as cm:
             self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  mod-sideways:\n    - saves_unchanged: {}\n")

@@ -420,6 +420,8 @@ class GradeTests(unittest.TestCase):
         self.assertEqual(rs["verdicts"], {"patch-off": "FAIL", "patch-on": "FAIL"})
         for name in ("patch-off", "patch-on"):
             self.assertEqual(rs["rows"][name][-1]["name"], "saves unchanged")
+        rows = checks.grade(self.sc, self.rs(self.off, self.on))["rows"]["patch-on"]
+        self.assertEqual([r["kind"] for r in rows], ["saves_unchanged", "log", "screen"], "one row when it is asked for")
 
     def test_no_rows_is_not_a_pass(self):
         self.assertEqual(checks._verdict([]), "SKIP")
@@ -557,7 +559,8 @@ PLUGIN = {"from": "C:/Projects/y/bin/SomeMod.dll", "to": "plugins/Me-SomeMod", "
 def started(*logs, **kw):
     """A variant whose game said these lines, all before its first run began at t=180, and one line at t=200."""
     return V(**dict(dict(startup_logs=[L("Loading [Some Mod 1.1.38]", source="BepInEx", startup=True)], hello=HELLO,
-                         events=[E("run.start", t=180.0)], logs=list(logs) + [L("fine", t=200.0)]), **kw))
+                         events=[E("log.new_error", t=9.0), E("run.start", t=180.0)],
+                         logs=list(logs) + [L("fine", t=200.0)]), **kw))
 
 
 def threw(stack=THREW, **kw):
@@ -576,13 +579,17 @@ class StartupTests(unittest.TestCase):
     def test_a_mod_that_threw_while_starting_is_named(self):
         row = ev("startup_threw", started(threw()))
         self.assertEqual(row.status, "FAIL")
-        for want in ("Some Mod 1.1.38", "Some.Mod.SomePlugin.Start", NULL):
+        for want in ("Some Mod 1.1.38 had an error in Some.Mod.SomePlugin.Start", NULL):
             self.assertIn(want, row.evidence[0])
-        self.assertEqual(ev("startup_threw", started()).status, "PASS")
+        self.assertIn(" threw in ", ev("startup_threw", started(dict(threw(), exception=True))).evidence[0])
+        row = ev("startup_threw", started(L("fine")))
+        self.assertEqual((row.status, row.evidence), ("PASS", ["no such error in the 2 records of the start"]))
 
     def test_one_error_over_and_over_is_one_line(self):
-        row = ev("startup_threw", started(*[dict(threw(), sig="aa", t=70.0 + i) for i in range(9)]))
-        self.assertEqual((len(row.evidence), row.data["count"]), (1, 9))
+        row = ev("startup_threw", started(*[dict(threw(repeat=2), sig="aa", t=70.0 + i) for i in range(9)]))
+        self.assertEqual((len(row.evidence), row.data["count"]), (1, 18))
+        row = ev("startup_threw", started(*[dict(threw(), sig="a%d" % i) for i in range(8)]))
+        self.assertEqual((len(row.evidence), row.evidence[-1]), (7, "and 2 more"), "they have the same text, and aren't the same")
 
     def test_a_mod_without_a_name_is_named_by_its_guid(self):
         self.assertIn("com.Some.Mod", ev("startup_threw", started(threw(), hello=None)).evidence[0])
@@ -598,7 +605,7 @@ class StartupTests(unittest.TestCase):
         for what, logs in (
                 ("right after", [loading(), gone]),
                 ("not the one before", [loading("Other 2.0.0"), loading(), gone]),
-                ("with lines between", [loading(), L("a config was read", source="Other"), gone]),
+                ("with lines between", [loading(), L("Loading [The Axe 9.9.9]", source="Other"), gone]),
                 ("a hooked loader", [loading(), dict(gone, stack="DMD<BepInEx.Bootstrap.Chainloader::Start>()")]),
                 ("its constructor called a library", [loading(), in_library])):
             for when, vr in (("before RunPilot", started(startup_logs=[dict(r, startup=True, t=0) for r in logs])),
@@ -609,7 +616,9 @@ class StartupTests(unittest.TestCase):
                     self.assertIn("Some Mod 1.1.38 couldn't start: ", row.evidence[0])
                     self.assertIn(GONE, row.evidence[0])
         unknown = started(gone, startup_logs=[L("x", startup=True)])
-        self.assertEqual(ev("startup_threw", unknown).status, "FAIL", "whoever it was")
+        self.assertIn("a mod couldn't start", ev("startup_threw", unknown).evidence[0])
+        owned = started(dict(gone, plugin="com.Some.Mod"), startup_logs=[L("x", startup=True)])
+        self.assertIn("Some Mod 1.1.38 couldn't start", ev("startup_threw", owned).evidence[0])
         games = started(loading(), dict(gone, stack="RoR2.Console:.cctor()"))
         self.assertEqual(ev("startup_threw", games).status, "PASS", "an error of the game's")
         for hello, name in ((HELLO, "com.some.mod"), (HELLO, "some mod"), (None, "some mod"), (None, "Some Mod 1.1.38")):
@@ -682,6 +691,8 @@ class StartupTests(unittest.TestCase):
             row = ev(kind, started(startup_logs=[]), **args)
             self.assertEqual(row.status, "FAIL", kind)
             self.assertIn("no data", row.evidence[0])
+        row = ev("mod_applied", started(L("the axe: applied", source="SomePatch"), startup_logs=[]), sideload=[PATCH])
+        self.assertIn("no data", row.evidence[0], "it was heard, and not what it said at the start")
         self.assertIn(NULL, ev("startup_threw", started(threw(), startup_logs=[])).evidence[0],
                       "an error that was read is worth more than a part that wasn't")
 
@@ -715,6 +726,7 @@ class StartupTests(unittest.TestCase):
         for what, load, rec in (
                 ("by its file", PATCH, L(skipped, level="warning", source="SomePatch")),
                 ("by its folder", PATCH, L(skipped, level="warning", source="Some Unofficial Patch")),
+                ("by one without an author", dict(PATCH, to="patchers/Axes"), L(skipped, level="warning", source="Axes")),
                 ("a plugin's own log", PLUGIN, L("The axe: NOT APPLIED, the hook is missing", source="Some Mod")),
                 ("a plugin's error", PLUGIN, L("the axe: not applied", level="error", plugin="com.Some.Mod", stack="A.B ()")),
                 ("during the run", PLUGIN, L("the axe: not applied", t=190.0, source="Some Mod"))):
@@ -821,11 +833,20 @@ class LeadTests(unittest.TestCase):
         vr = started(threw(), variant="patch-on", manifest=None, events=[], error="run.start failed: internal (500)")
         self.assertEqual([r["name"] for r in self.rows(vr)["patch-on"]][1:], ["the variant ran"])
         self.assertEqual(self.rows(vr)["patch-on"][0]["kind"], "startup_threw")
-        vr = V("patch-on", manifest=None, error="the launch failed: Steam isn't running", run_id=None)
+        vr = V("patch-on", manifest=None, error="the launch failed: Steam isn't running", run_id=None, stop=None, exit=None)
         self.assertEqual([r["name"] for r in self.rows(vr)["patch-on"]], ["the variant ran"], "there was no start to read")
         rows = self.rows(V("patch-on", manifest=None, error="the game ended during the run"))["patch-on"]
         self.assertEqual([r.get("kind") for r in rows], [None, "startup_threw"], "there was one, and nobody read it")
         self.assertIn("no data", rows[1]["evidence"][0])
+
+    def test_a_start_nobody_read_fails_a_run_that_broke_off_too(self):     # rule 7
+        """What a check misses may lie in the part that wasn't played, and then it is skipped. The start was before that."""
+        asked = SCENARIO.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n    - startup_threw: {}\n")
+        for text in (SCENARIO, asked):
+            rows = self.rows(V("patch-on", error="phase main step 1: no body"), text=text)["patch-on"]
+            row, = [r for r in rows if r.get("kind") == "startup_threw"]
+            self.assertEqual(row["status"], "FAIL")
+            self.assertIn("no data", row["evidence"][0])
 
     def test_a_scenario_that_asks_for_them_gets_one_row_each(self):
         text = self.SIDELOAD.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n    - startup_threw: {}\n"

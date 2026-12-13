@@ -51,6 +51,8 @@ class DraftTests(unittest.TestCase):
         c = drafts.issue_comment(rs, 3)
         self.assertIn("can't be read as a pass", c)
         self.assertNotIn("didn't reach the condition", c)
+        rs["verdicts"]["mod-on"] = rs["rows"]["mod-on"][0]["status"] = "INCONCLUSIVE"
+        self.assertIn("didn't reach the condition", drafts.issue_comment(rs, 3), "that one can be read")
 
     def test_a_pass_that_never_looked_at_the_mod_says_so(self):
         said = "no behaviour check: this shows the mod loads, not that it works"
@@ -61,6 +63,9 @@ class DraftTests(unittest.TestCase):
             rows[:] = [dict(rows[0], kind="saves_unchanged")]
         for text in (drafts.testing_round(rs), drafts.issue_comment(rs, 3)):
             self.assertIn(said, text)
+        rs["verdicts"]["mod-on"] = rs["rows"]["mod-on"][0]["status"] = "FAIL"
+        for text in (drafts.testing_round(rs), drafts.issue_comment(rs, 3)):
+            self.assertNotIn(said, text, "it doesn't even show that")
 
     def test_round_layout(self):
         d = drafts.testing_round(self.RS).splitlines()
