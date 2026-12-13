@@ -200,6 +200,11 @@ class FactsTests(unittest.TestCase):
                                     ev("teleporter.state", 90.0, state="charging"), ev("run.end", None)])
         self.assertEqual(f["pace"], paced((90.0, None, None, 0, 89.0)))
 
+    def test_the_time_after_a_handover_belongs_to_no_goal(self):
+        events = [ev("stage.start", 0.0), ev("autopilot.goal", 10.0, goal="Loot"), ev("input.owner", 30.0, owner="Claude"),
+                  ev("run.end", 100.0)]
+        self.assertEqual(issuewatch.facts("r1", events)["pace"], paced((None, None, None, 0, 20.0)))
+
     def test_a_start_on_stage_two_played_only_that_one(self):
         events = [e for e in two_stages(extra=[begin(gt=201.0, stage=2)]) if e["kind"] != "autopilot.goal"]
         f = issuewatch.facts("r1", events)
@@ -312,6 +317,14 @@ class ReportTests(unittest.TestCase):
                          "median of the last 10 plain rounds stage 1 180/18/72/60/34, stage 2 266/35/60/0/118; "
                          "last round t1 (loot near, speed 2, charge after_boss) "
                          "stage 1 91/17/0/0/12, stage 2 120/30/-/0/20")
+
+    def test_a_round_with_any_shortcut_is_no_plain_round(self):
+        plain = row("r1", pace=paced((100, 10, 70, 0, 50), (200, 20, 60, 0, 90)))
+        for how in ({"loot": "near"}, {"speed": 2}, {"charge": "after_boss"}, {"from": 2}):
+            with self.subTest(how=how):
+                quick = row("r2", pace=paced((900, 90, 90, 90, 90), (900, 90, 90, 90, 90)), **how)
+                self.assertIn(": median of the last 1 plain round stage 1 100/10/70/0/50, stage 2 200/20/60/0/90; last round r2 (",
+                              issuewatch.report([plain, quick])[-1])
 
     def test_the_pace_line_without_a_plain_round(self):
         direct = row("r1", loot="full", speed=1, charge="full", **{"from": 2})
