@@ -423,6 +423,36 @@ class LeaseTests(ClientTestCase):
         self.assertTrue(d.start(wait_s=1))
         d.stop()
 
+    def until(self, what, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not what():
+            self.assertLess(time.monotonic(), deadline, "it never came to that")
+            time.sleep(0.01)
+
+    def test_a_keeper_takes_its_lapsed_lease_again_once_it_is_free(self):
+        keeper = client.LeaseKeeper(self.c, "mcp", period_s=0.05)
+        first = keeper.start()
+        self.assertTrue(keeper.live())
+        other = self.fake.lapse(to="rp")                             # the PC was busy, and somebody else was faster
+        self.until(lambda: not keeper.live())
+        time.sleep(0.2)
+        self.assertEqual(self.fake._live_lease()["id"], other, "a lease somebody has is left alone")
+        self.c.lease("release", "rp", other)
+        self.until(keeper.live)
+        self.assertNotIn(keeper.lease_id, (first, other))
+        self.assertEqual((self.fake._live_lease()["id"], keeper.error), (keeper.lease_id, None))
+        keeper.stop()
+        self.assertEqual((self.fake._live_lease(), keeper.live()), (None, False))
+
+    def test_a_keeper_takes_nothing_again_where_it_may_not(self):
+        keeper = client.LeaseKeeper(self.c, "rp", period_s=0.05, may_take=lambda: False)
+        keeper.start()
+        self.fake.lapse()
+        self.until(lambda: not keeper.live())
+        time.sleep(0.2)
+        self.assertIsNone(self.fake._live_lease())
+        keeper.stop()
+
 
 class FakeGameTests(unittest.TestCase):
     """The fake reads a request's body before it answers, as the game's listener does. http.client sends the

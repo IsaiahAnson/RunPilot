@@ -462,7 +462,7 @@ class RunHandle:
         """Takes the session lease, for a handle that was attached without it, and returns its id. A held run is
         refused: nothing changes its game until it is answered."""
         refuse_held(self.run_id, self.run_dir)
-        keeper = client.LeaseKeeper(self.client, OWNER)
+        keeper = client.LeaseKeeper(self.client, OWNER, may_take=lambda: not is_held(self.run_dir))
         try:
             keeper.start(wait_s=LEASE_WAIT_S)
         except client.RunPilotError as e:
@@ -475,8 +475,13 @@ class RunHandle:
             self.keeper.stop(release=release)
 
 
+def is_held(run_dir):
+    """True while the run waits for his decision: only its watcher keeps a lease on it then."""
+    return os.path.lexists(run_dir / "held.json")
+
+
 def refuse_held(run_id, run_dir):
-    if os.path.lexists(run_dir / "held.json"):
+    if is_held(run_dir):
         raise LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
 
 

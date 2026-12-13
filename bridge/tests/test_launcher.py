@@ -4,6 +4,7 @@ with the fake game's API on a real 127.0.0.1 port."""
 import json
 import os
 import socket
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -615,6 +616,20 @@ class AttachStopTests(HostTestCase):
         result = launcher.stop(self.P, again, yes=True)             # now it answers the hold
         self.assertEqual(result["exit"]["reason"], "quit-requested")
         self.assertIsNone(lab.lock_info(self.P))
+
+    def test_a_lapsed_lease_is_taken_again_but_never_on_a_held_run(self):
+        handle = self.launch()
+        handle.keeper.period_s, first = 0.05, handle.keeper.lease_id
+        self.api.lapse()
+        deadline = time.monotonic() + 6
+        while handle.keeper.lease_id == first and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertNotEqual(handle.keeper.lease_id, first, "a driver that lives on has no lease: the game ends itself")
+        self.assertEqual(self.api._live_lease()["id"], handle.keeper.lease_id)
+        jsonio.write_atomic(handle.run_dir / "held.json", {"leaseId": None, "owner": None})
+        self.api.lapse()
+        time.sleep(0.5)
+        self.assertIsNone(self.api._live_lease(), "a held run was taken from its watcher")
 
     def test_yes_quits_with_the_lease_the_watcher_took_for_the_hold(self):
         handle = self.launch()

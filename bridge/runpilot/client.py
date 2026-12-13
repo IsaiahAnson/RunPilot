@@ -335,14 +335,27 @@ class LeaseKeeper:
     """Holds the session lease for owner, renewing it every period_s on a daemon thread.
 
     A holder that stops cleanly releases its lease; one that dies lets it lapse, after which another keeper's
-    start(wait_s) can take it. stop(release=False) stops renewing but keeps the lease for a watcher to renew."""
+    start(wait_s) can take it. A lease that lapsed while its holder lives (a busy PC, a restart of the game's listener)
+    is taken again once it is free, under a new id, unless may_take says no: without a lease the orphan exit ends a game
+    that is in use. What was called under the old id has ended with it. stop(release=False) stops renewing but keeps the
+    lease for a watcher to renew."""
 
-    def __init__(self, client, owner, period_s=2.0):
-        self.client, self.owner, self.period_s = client, owner, period_s
+    def __init__(self, client, owner, period_s=2.0, may_take=lambda: True):
+        self.client, self.owner, self.period_s, self.may_take = client, owner, period_s, may_take
         self.lease_id = None
         self.error = None
+        self._until = 0.0                                # when the lease lapses, by the game's last answer
         self._stop = threading.Event()
         self._thread = None
+
+    def live(self):
+        """Whether this keeper has a live lease, by the game's last answer."""
+        return time.monotonic() < self._until
+
+    def _ask(self, op, lease_id=None):
+        asked = time.monotonic()
+        lease = self.client.lease(op, self.owner, lease_id)["lease"]
+        self.lease_id, self.error, self._until = lease["id"], None, asked + lease.get("expiresInMs", 0) / 1000
 
     def start(self, wait_s=0):
         """Acquires the lease, retrying a 409 every 0.5 s for up to wait_s, and starts renewing it."""
@@ -351,14 +364,13 @@ class LeaseKeeper:
         deadline = time.monotonic() + wait_s
         while True:
             try:
-                lease = self.client.lease("acquire", self.owner)["lease"]
+                self._ask("acquire")
                 break
             except RunPilotError as e:
                 now = time.monotonic()
                 if e.kind != "conflict" or now >= deadline:
                     raise
                 time.sleep(min(LEASE_RETRY_S, deadline - now))
-        self.lease_id, self.error = lease["id"], None
         self._stop.clear()
         self._thread = threading.Thread(target=self._renew, name="lease-%s" % self.owner, daemon=True)
         self._thread.start()
@@ -367,23 +379,33 @@ class LeaseKeeper:
     def _renew(self):
         while not self._stop.wait(self.period_s):
             try:
-                self.client.lease("renew", self.owner, self.lease_id)
-                self.error = None
+                self._renew_or_take()
             except RunPilotError as e:
                 self.error = e
-                if not e.retryable:                      # the lease is gone: renewing it again can't help
+                if e.kind == "conflict":                 # it is gone, and somebody else has it for now
+                    self._until = 0.0
+                elif not e.retryable:                    # asking again can't help
                     return
             except Exception as e:                       # anything else: keep it where callers look, and stop
                 self.error = RunPilotError("internal", None, "renewing the lease failed: %s: %s"
                                            % (type(e).__name__, e), False)
                 return
 
+    def _renew_or_take(self):
+        try:
+            self._ask("renew", self.lease_id)
+        except RunPilotError as e:
+            if e.kind != "conflict" or not self.may_take():
+                raise
+            self._ask("acquire")
+
     def stop(self, release=True):
         """Stops renewing; releases the lease unless release is False. A failed release is kept in error."""
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join()
-            self._thread = None
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join()
+        self._until = 0.0
         if release and self.lease_id is not None:
             try:
                 self.client.lease("release", self.owner, self.lease_id)

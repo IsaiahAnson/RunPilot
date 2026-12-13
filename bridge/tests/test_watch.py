@@ -592,8 +592,7 @@ class ReviewFixTests(HostTestCase):
 
     def test_a_hold_waits_for_a_lease_that_somebody_else_has(self):
         handle = self.hold()
-        self.api.lapse()
-        other = self.api._lease_answer({"op": "acquire", "owner": "somebody"})[1]["result"]["lease"]["id"]
+        other = self.api.lapse(to="somebody")
         self.clock.advance(20)
         self.assertEqual(self.api._live_lease()["id"], other)
         said = [r["data"] for r in self.watch_log(handle.run_dir) if r["kind"] == "renew_failed"]

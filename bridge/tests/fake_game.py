@@ -110,10 +110,13 @@ class FakeGame:
         self._server.shutdown()
         self._server.server_close()
 
-    def lapse(self):
-        """Ends the live lease as its TTL would: the holder was kept away for longer than that."""
+    def lapse(self, to=None):
+        """Ends the live lease as its TTL would: the holder was kept away for longer than that. With to, that owner has
+        a new one before anybody else can ask; gives its id."""
         with self._lock:
             self._lease = None
+            if to is not None:
+                return self._lease_answer({"op": "acquire", "owner": to})[1]["result"]["lease"]["id"]
 
     def push_event(self, kind, data=None):
         with self._lock:
