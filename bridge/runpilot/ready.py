@@ -17,9 +17,9 @@ LOCAL = "(local build)"        # the version of a mod folder that the mod manage
 def make(paths, sc, say=None, prepare=True):
     """Puts right what keeps scenario sc from testing what its file asks for, and returns one plain line for each
     thing it did; say hears them too. The profile is built when there is none, built again when its marker differs
-    from the file, and refreshed when only RunPilot's build is another one. The member check runs when it isn't on
-    record for this game build. With prepare=False nothing changes, and a ProfileError names each difference and the
-    command that puts it right.
+    from the file, and refreshed when only RunPilot's build is another one. What is off in it without a variant that
+    toggles it is turned on. The member check runs when it isn't on record for this game build. With prepare=False
+    nothing changes, and a ProfileError names each difference and the command that puts it right.
 
     A rebuild copies the mods as the source profile has them now. What has changed there since gets a line too: the
     set would otherwise credit the build it tests with what an update of another mod did.
@@ -27,7 +27,7 @@ def make(paths, sc, say=None, prepare=True):
     Call it once, before a set's first launch: all variants of a set test one build. The lab lock is held while
     something changes, so a live run refuses it."""
     say = say or (lambda line: None)
-    todo = [job for job in (_profile_job(paths, sc.profile), _members_job(paths, say)) if job]
+    todo = [job for job in (_profile_job(paths, sc.profile), _toggles_job(paths, sc), _members_job(paths, say)) if job]
     if not todo:
         return []
     if not prepare:
@@ -122,6 +122,30 @@ def _profile_job(paths, p):
         return ("the profile holds %s and this checkout's build has %s" % (old, new),
                 "run rp profile refresh %s" % name, refresh)
     return None
+
+
+def _toggles_job(paths, sc):
+    """A toggle outlives its run. What an earlier one left off, or somebody by hand, would be missing from a game whose
+    scenario file doesn't say so."""
+    name, named = sc.profile["name"], [rel for v in sc.variants.values() for rel in v["toggle"]]
+
+    def left_off():
+        marker = profiles.marker_of(paths, name)
+        return profiles.left_off(marker, named) if marker is not None else {}
+
+    def turn_on():
+        off = left = left_off()                               # nothing, when the profile has just been rebuilt
+        while left:                                           # one can be inside another, which turns on both
+            profiles.toggle(paths, name, next(iter(left.values())), True)
+            left = left_off()
+        return ["the profile had %s turned off, which no variant asks for; turned %s on" % (_listed(off), _it(off))
+                ] if off else []
+
+    off = left_off()
+    if not off:
+        return None
+    return ("the profile has %s turned off, which no variant asks for" % _listed(off),
+            "rp scenario run without --as-is turns %s on" % _it(off), turn_on)
 
 
 def _members_job(paths, say):
@@ -257,7 +281,14 @@ def _other_files(old, new, left_out):
 
 def _in_words(pairs):
     """(what is there, what is asked for) as two lists in words, each with what is missing at its end."""
-    def words(items):
-        items = sorted(items, key=lambda item: item.startswith("no "))
-        return " and ".join(filter(None, [", ".join(items[:-1]), items[-1]]))
-    return tuple(words(side) for side in zip(*pairs)) if pairs else ("", "")
+    return tuple(_listed(sorted(side, key=lambda item: item.startswith("no "))) for side in zip(*pairs)) \
+        if pairs else ("", "")
+
+
+def _listed(items):
+    items = list(items)
+    return " and ".join(filter(None, [", ".join(items[:-1]), items[-1]]))
+
+
+def _it(items):
+    return "it" if len(items) == 1 else "them"

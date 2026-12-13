@@ -469,8 +469,8 @@ def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, exclu
     wanted = {n.casefold() for n in requested}
     toggles = {}
     for writer in writers:
-        if writer["why"] == "persist" and not writer["before"]:
-            continue                       # RunPilot loads first and redirects its writes
+        if not _stays_off(writer):
+            continue
         if writer["package"].casefold() in wanted:
             raise ProfileError("%s may write outside the profile (%s) and would have to stay off, so it can't be "
                                "one of the packages asked for" % (writer["package"], writer["why"]))
@@ -632,6 +632,11 @@ def _outside_writers(bx):
         writers.append({"package": package["name"], "guids": sorted(package["guids"], key=str.casefold),
                         "why": why, "before": before})
     return writers
+
+
+def _stays_off(writer):
+    """Whether a lab profile has this outside writer off. RunPilot redirects the writes of one that loads after it."""
+    return writer["why"] != "persist" or writer["before"]
 
 
 def load_order(plugins):
@@ -1126,26 +1131,44 @@ def verify(paths, name, build_dir=None):
 
 def is_on(marker, dest):
     """False for a DLL that a toggle has off, so that it doesn't load. dest is its place under BepInEx."""
-    return not _is_off("BepInEx/" + dest, _toggles(marker))
+    return _off_by("BepInEx/" + dest, _toggles(marker)) is None
+
+
+def left_off(marker, named):
+    """{toggle: path to turn on} for what is off in a profile although nothing says it should be. Two things may say
+    so: the paths named, which a scenario's variants set before each launch, and create, which has outside writers
+    off. For a toggle inside a named path that whole path is turned on: the variants look at no toggle but their own."""
+    toggles = _toggles(marker)
+    named = {"/".join(_rel_parts(rel)).casefold(): rel for rel in named}
+    known = set(named) | {"%s/%s" % (root, writer["package"].casefold()) for root in PACKAGE_ROOTS + ("core",)
+                          for writer in marker.get("outsideWriters") or [] if _stays_off(writer)}
+    found = {}
+    for rel in [*marker.get("files", {}), *("BepInEx/" + record["dest"] for record in marker.get("sideloads", []))]:
+        toggle = _off_by(rel, toggles)
+        if toggle is not None and toggle.casefold() not in known:
+            found[toggle] = next((named[path] for path in named if toggle.casefold().startswith(path + "/")), toggle)
+    return found
 
 
 def _toggles(marker):
-    return [(key.casefold(), state) for key, state in marker.get("toggles", {}).items()]
+    """[(casefolded path, state, path as the marker has it)]"""
+    return [(key.casefold(), state, key) for key, state in marker.get("toggles", {}).items()]
 
 
-def _is_off(rel, toggles):
-    """Whether the file the marker calls rel is a DLL whose most specific toggle (casefolded key, state) is off."""
+def _off_by(rel, toggles):
+    """The toggle that has the file the marker calls rel off, or None. Only a DLL can be off, and its most specific
+    toggle decides."""
     if not rel.casefold().endswith(".dll") or not rel.startswith("BepInEx/"):
-        return False
+        return None
     inner = rel[len("BepInEx/"):].casefold()
-    hits = [(len(key), state) for key, state in toggles if inner == key or inner.startswith(key + "/")]
-    return bool(hits) and max(hits)[1] == "off"
+    hits = [(len(path), state, key) for path, state, key in toggles if inner == path or inner.startswith(path + "/")]
+    return max(hits)[2] if hits and max(hits)[1] == "off" else None
 
 
 def _current(prof, rel, toggles):
     """Where the file the marker calls rel is now: one that is off has .old on its name."""
     path = prof.joinpath(*rel.split("/"))
-    return path.with_name(path.name + ".old") if _is_off(rel, toggles) else path
+    return path.with_name(path.name + ".old") if _off_by(rel, toggles) is not None else path
 
 
 def source_of(paths, record):
