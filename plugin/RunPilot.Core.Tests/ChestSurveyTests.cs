@@ -15,9 +15,10 @@ namespace RunPilot.Core.Tests
 
         /// <summary>A survey with a teleporter hereToTp metres of path away and these chests, four values each:
         /// id, straight line, path from here, path from the chest to the teleporter.</summary>
-        static ChestSurvey Make(double hereToTp, params object[] chests)
+        static ChestSurvey Make(double hereToTp, params object[] chests) { return Fill(new ChestSurvey(), hereToTp, chests); }
+
+        static ChestSurvey Fill(ChestSurvey s, double hereToTp, params object[] chests)
         {
-            var s = new ChestSurvey();
             s.Begin(true);
             for (int i = 0; i < chests.Length; i += 4) s.Offer((string)chests[i], System.Convert.ToDouble(chests[i + 1]));
             s.Put(Tp(), hereToTp, Careful, 0);
@@ -354,6 +355,13 @@ namespace RunPilot.Core.Tests
             // No way on from a chest: it counts as far from the teleporter as the autopilot stands itself.
             T.Check("pick_a_near_chest_without_a_way_on", Make(500, "a", 300, 322, 219, "b", 80, 100, Inf).Pick(true, early).id == "b");
             T.Check("pick_not_a_far_chest_without_a_way_on", Make(500, "a", 300, 322, 219, "b", 280, 300, Inf).Pick(true, early).id == "a");
+            // That is the last way there that was one: a reading taken in the air has none, and the last stage's doesn't count.
+            var air = Make(500, "a", 300, 322, 219, "b", 80, 100, Inf);
+            air.Put(Tp(), Inf, Careful, 0);
+            T.Check("pick_a_near_chest_without_a_way_on_after_a_reading_in_the_air", air.Pick(true, early).id == "b");
+            var next = Make(900, "old", 20, 25, 900);
+            next.Reset();
+            T.Check("survey_reset_forgets_how_far_the_teleporter_was", Fill(next, Inf, "a", 300, 322, 219, "b", 80, 100, Inf).Pick(true, early).id == "b");
 
             // A detour past LongDetourM is a last resort: not while another chest counts, however near it is, and
             // once FewChests were bought on the stage not at all.

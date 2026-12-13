@@ -20,9 +20,9 @@ namespace RunPilot.Core.Tests
 
         public static void Run()
         {
-            var none = new Standstill(50);
-            T.Check("standstill_gives_it_time", none.Why(50 + Standstill.StillS - 0.1, 0, false) == null);
-            string why = none.Why(50 + Standstill.StillS, 0, false);
+            var none = new Standstill(5000);        // a round can begin late in a game: both clocks start with it
+            T.Check("standstill_gives_it_time", none.Why(5000 + Standstill.StillS - 0.1, 0, false) == null);
+            string why = none.Why(5000 + Standstill.StillS, 0, false);
             T.Check("standstill_says_why", why != null && why.Contains("300") && why.Contains("forward"), why);
 
             foreach (var e in new[]
@@ -60,7 +60,8 @@ namespace RunPilot.Core.Tests
                 s.Note("autopilot.where", D(Where(g2, p2)), 200);
                 return s.Why(Standstill.StillS + 100, 0, false) == null;
             };
-            T.Check("standstill_a_shorter_way_to_the_teleporter_counts", second("GoToTeleporter", 900, "GoToTeleporter", 850) && second("Leave", 900, "Leave", 850));
+            T.Check("standstill_a_shorter_way_to_the_teleporter_counts", second("GoToTeleporter", 900, "GoToTeleporter", 850)
+                && second("StartTeleporter", 90, "StartTeleporter", 70) && second("Leave", 900, "Leave", 850));
             T.Check("standstill_the_same_way_doesnt", !second("Leave", 236, "Leave", 236) && !second("GoToTeleporter", 300, "GoToTeleporter", 295));
             T.Check("standstill_a_longer_way_doesnt", !second("GoToTeleporter", 300, "GoToTeleporter", 900));
             // It went after chests for 20 minutes, and every new one began with a long way that got shorter.
@@ -90,6 +91,11 @@ namespace RunPilot.Core.Tests
             stopped.Note("autopilot.where", D("{\"goal\":\"HoldZone\",\"charge\":0.2}"), 100);
             stopped.Note("autopilot.where", D("{\"goal\":\"HoldZone\",\"charge\":0.2}"), 200);
             T.Check("standstill_a_charge_that_stands_still_doesnt", stopped.Why(Standstill.StillS + 100, 0, false) != null);
+            var next = new Standstill(0);
+            next.Note("autopilot.where", D("{\"goal\":\"HoldZone\",\"charge\":0.9}"), 100);
+            next.Note("stage.start", null, 110);
+            next.Note("autopilot.where", D("{\"goal\":\"HoldZone\",\"charge\":0.2}"), 200);
+            T.Check("standstill_a_new_stage_has_its_own_charge", next.Why(Standstill.StillS + 110, 0, false) == null);
         }
 
         /// <summary>Busy isn't the same as getting somewhere: a stage whose teleporter isn't started after StageS is
@@ -113,6 +119,12 @@ namespace RunPilot.Core.Tests
             T.Check("standstill_not_with_the_teleporter_started", buying(800).Why(Standstill.StageS, 0, false) == null);
             busy.Note("stage.start", null, Standstill.StageS);
             T.Check("standstill_a_new_stage_starts_over", busy.Why(Standstill.StageS + 1, 0, false) == null);
+            // The teleporter that was started on the last stage says nothing of this one's.
+            var second = buying(800);
+            second.Note("stage.start", null, Standstill.StageS);
+            second.Note("purchase", D("{\"object\":\"Chest1\",\"player\":true}"), 2 * Standstill.StageS - 1);
+            why = second.Why(2 * Standstill.StageS, 0, false);
+            T.Check("standstill_a_new_stage_needs_its_own_teleporter", why != null && why.Contains("teleporter isn't started"), why);
             // Started in the middle of a charge, it never sees the teleporter start.
             var late = buying(-1);
             late.Note("autopilot.where", D("{\"goal\":\"HoldZone\",\"charge\":0.5}"), Standstill.StageS - 1);
