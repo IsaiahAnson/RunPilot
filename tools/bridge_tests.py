@@ -11,7 +11,8 @@ so: ALONE = "why". Such files run one at a time, in a queue next to the others.
 
 Each file gets a line when it ends: its name, tests and seconds. Its output is shown only when it fails, and then
 all of it. A file fails when a test does, but also when it can't be imported, runs no test, ends without unittest's
-summary or is still running after LIMIT_S. Exit 0 when every file passed, else 1.
+summary or is still running after LIMIT_S. Exit 0 when every file passed, else 1. Ctrl+C ends the files that still
+run and shows what they have said so far.
 """
 
 import argparse
@@ -190,10 +191,11 @@ def play(names, jobs):
     except KeyboardInterrupt:
         results = None
     finally:
-        for file in running:
-            file.end()
+        said = [(file.name, file.end()) for file in running]
     if results is None:
-        print("Stopped. Ended: %s." % ", ".join(file.name for file in running))
+        for name, output in said:
+            show_output(name, output)
+        print("Stopped. Ended: %s." % ", ".join(name for name, _ in said))
     return results
 
 
@@ -202,7 +204,11 @@ def show(r, width):
                                            "  %d skipped" % r.skipped if r.skipped else "",
                                            "  FAILED: %s" % r.why if r.why else ""))
     if r.why:
-        print("---- the output of %s ----\n%s\n---- end of %s ----" % (r.name, r.output.rstrip("\n"), r.name))
+        show_output(r.name, r.output)
+
+
+def show_output(name, output):
+    print("---- the output of %s ----\n%s\n---- end of %s ----" % (name, output.rstrip("\n"), name))
 
 
 def pick(asked):

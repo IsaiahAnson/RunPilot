@@ -279,9 +279,10 @@ class EndTests(ToolTestCase):
         self.assertIn("test_0 (tests.test_hangs.T.test_0) ... waiting for a program", out)
         self.assertEqual(out.splitlines()[-1], "Failed files: test_hangs (ended after 600 s)")
 
-    def test_ctrl_c_ends_the_files(self):
+    def test_ctrl_c_ends_the_files_and_shows_what_they_said(self):
         code, out = self.run_with(Clock(self.begun, raises=KeyboardInterrupt()))
         self.assertEqual(code, 1, out)
+        self.assertIn("test_0 (tests.test_hangs.T.test_0) ... waiting for a program", out)
         self.assertEqual(out.splitlines()[-1], "Stopped. Ended: test_hangs.")
 
     def test_a_runner_that_is_ended_itself_leaves_nothing_behind(self):
