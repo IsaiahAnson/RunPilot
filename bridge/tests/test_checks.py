@@ -723,13 +723,28 @@ class LeadTests(unittest.TestCase):
         self.assertEqual([r["kind"] for r in rows], ["mod_applied", "saves_unchanged", "startup_threw", "log"])
         self.assertEqual(len(rows[0]["evidence"]), 1, rows[0])
 
+    def start(self, text, off=(), on=()):
+        """What startup_threw says of each variant when these errors came: its statuses, patch-off's and patch-on's."""
+        rows = self.rows(started(*off, variant="patch-off"), started(*on, variant="patch-on"), text=text)
+        return [[r["status"] for r in rows[v] if r["kind"] == "startup_threw"] for v in ("patch-off", "patch-on")]
+
     def test_an_expected_error_is_a_row_that_passes(self):
         """A scenario that shows a broken version says so; the reader still sees that it broke."""
-        text = SCENARIO.replace("run: {", "expect_startup_errors: com.Some.Mod\nrun: {")
-        rows = self.rows(started(threw(), variant="patch-off"), text=text)["patch-off"]
-        self.assertEqual([(r["kind"], r["status"]) for r in rows if r["kind"] == "startup_threw"], [("startup_threw", "PASS")])
-        rows = self.rows(started(variant="patch-off"), text=text)["patch-off"]
-        self.assertEqual([r for r in rows if r["kind"] == "startup_threw"], [], "a fixed version doesn't have to throw")
+        text = SCENARIO.replace("run: {", "expect_startup_errors: {patch-off: com.Some.Mod}\nrun: {")
+        self.assertEqual(self.start(text, off=[threw()]), [["PASS"], ["PASS"]])
+        self.assertEqual(self.start(text), [[], []], "a fixed version doesn't have to throw")
+
+    def test_the_patch_under_test_has_to_stop_the_error(self):
+        text = SCENARIO.replace("run: {", "expect_startup_errors: {%s: com.Some.Mod}\nrun: {")
+        self.assertEqual(self.start(text % "patch-off", off=[threw()], on=[threw()]), [["PASS"], ["FAIL"]])
+        self.assertEqual(self.start(text % "all", off=[threw()], on=[threw()]), [["PASS"], ["PASS"]])
+
+    def test_a_variants_own_check_says_what_it_expects(self):
+        text = SCENARIO.replace("run: {", "expect_startup_errors: {all: com.Some.Mod}\nrun: {").replace(
+            "    - screen: {frame: start-path}\n", "    - startup_threw: {expected: %s}\n")
+        self.assertEqual(self.start(text % "[]", off=[threw()], on=[threw()]), [["PASS"], ["FAIL"]])
+        self.assertEqual(self.start(text % "Other", off=[threw()], on=[threw()]), [["PASS"], ["FAIL"]])
+        self.assertEqual(self.start(text % "Some Mod", off=[threw()], on=[threw()]), [["PASS"], ["PASS"]])
 
     def test_the_other_variant_shows_that_it_started_well(self):
         rows = self.rows(started(threw(), variant="patch-off"), started(variant="patch-on"))

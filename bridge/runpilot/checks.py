@@ -609,9 +609,10 @@ def _graded(check, vr, cut=None):
     return dict(asdict(row), kind=check["kind"])
 
 
-def _told(sc, check):
-    """The check with what it has to know about the scenario."""
-    more = {"startup_threw": {"expected": sc.expect_startup_errors},
+def _told(sc, check, variant):
+    """The check with what it has to know about the scenario. What the check says itself counts instead."""
+    broken = sc.expect_startup_errors
+    more = {"startup_threw": {"expected": broken.get("all", []) + broken.get(variant, [])},
             "mod_applied": {"sideload": sc.profile.get("sideload") or []}}.get(check["kind"], {})
     return dict(check, args=dict(more, **check["args"]))
 
@@ -623,7 +624,7 @@ def _start_row(sc, kind, vr):
         return None
     if not isinstance(vr.get("manifest"), dict) and not (vr.get("startup_logs") or vr.get("logs")):
         return None
-    return _graded(_told(sc, {"kind": kind, "args": {}}), vr)
+    return _graded(_told(sc, {"kind": kind, "args": {}}, vr["variant"]), vr)
 
 
 def _rows(sc, vr, partial):
@@ -641,7 +642,8 @@ def _rows(sc, vr, partial):
                 ["attempt %s" % vr.get("attempt")], {"evidence": p.get("evidence")})
             for pname, p in (vr.get("phases") or {}).items() if p.get("status") == "inconclusive"]
     began = not vr.get("error") or isinstance(vr.get("manifest"), dict)
-    wanted = [_told(sc, c) for c in list(sc.checks.get("all", [])) + list(sc.checks.get(vr["variant"], []))]
+    own = list(sc.checks.get("all", [])) + list(sc.checks.get(vr["variant"], []))
+    wanted = [_told(sc, c, vr["variant"]) for c in own]
     if not began:
         wanted = []                              # no run began, so there is nothing to check but the start itself
     asked = {c["kind"] for c in wanted}

@@ -115,7 +115,7 @@ Three checks need no line in the file. They add a row only when they have someth
 - `startup_threw`: no mod had an error in its own `Awake`, `Start` or `OnEnable` before the first run. The row names the mod and quotes the error.
 - `mod_applied`: no log line of a mod the scenario side-loads says `not applied` or `was skipped`. The row quotes the line. `- mod_applied: {except: ["<text>"]}` under `checks` lets a line through that is fine.
 
-A failed `startup_threw` or `mod_applied` comes first in the report, in the drafts and in what `rp scenario run` prints: nothing after a broken start means much. A scenario that shows a broken version says which plugin breaks, by GUID or name: `expect_startup_errors: <plugin>`, or a list. Its row then passes and still shows the error.
+A failed `startup_threw` or `mod_applied` comes first in the report, in the drafts and in what `rp scenario run` prints: nothing after a broken start means much. A scenario that shows a broken version says which variant breaks and which plugin breaks it, by GUID or name: `expect_startup_errors: {patch-off: <plugin>}`, or a list of plugins. That variant's row passes and still shows the error; in any other variant the same error fails, so a patch has to stop it. `all` stands for every variant, and with one variant `expect_startup_errors: <plugin>` is enough. A `startup_threw: {expected: [<plugin>]}` among a variant's own checks counts instead of it.
 
 ### What was played
 

@@ -67,7 +67,7 @@ class Scenario:
         self.fresh = fresh                     # every run needs its own launch
         self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
-        self.expect_startup_errors = list(expect_startup_errors)      # plugins that break at the start, as the test wants
+        self.expect_startup_errors = dict(expect_startup_errors)      # variant or all -> the plugins that break at its start
         self.text = text                       # the file as it was loaded, to the byte
 
     @property
@@ -125,10 +125,7 @@ class Scenario:
         # that allows any gets its own launches unless it says it leaves the game as it found it.
         fresh = raw.get("fresh", bool(console_allow))
         _need(isinstance(fresh, bool), "fresh is true or false")
-        broken = raw.get("expect_startup_errors", [])
-        broken = [broken] if isinstance(broken, str) else broken
-        _need(isinstance(broken, list) and all(isinstance(p, str) and p for p in broken),
-              "expect_startup_errors names a plugin, or a list of them, by GUID or name")
+        broken = _broken(raw.get("expect_startup_errors", {}), variants)
 
         _need(("phases" in raw) != ("steps" in raw), "a scenario has either phases or top-level steps")
         raw_phases = raw["phases"] if "phases" in raw else {"main": raw["steps"]}
@@ -168,6 +165,19 @@ def _profile(profile):
                          "md5": item["md5"]})
     return {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
             "packages": list(packages), "sideload": sideload}
+
+
+def _broken(raw, variants):
+    """expect_startup_errors as {a variant or all: the plugins, by GUID or name}. With several variants the file has to
+    say which: the error that shows the broken version in one is what the patch has to stop in the other."""
+    if not isinstance(raw, dict):
+        _need(len(variants) < 2, "expect_startup_errors says which variant breaks: {%s: <plugin>}, or {all: <plugin>} for "
+              "every one" % next(iter(variants), ""))
+        raw = {"all": raw}
+    for group in raw:
+        _need(group == "all" or group in variants, "expect_startup_errors.%s names no variant; the scenario has all, %s"
+              % (group, ", ".join(variants) or "(no variants)"))
+    return {group: _texts(names, "expect_startup_errors.%s" % group) for group, names in raw.items()}
 
 
 def _checks(raw_checks, variants):

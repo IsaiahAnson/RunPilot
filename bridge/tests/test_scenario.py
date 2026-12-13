@@ -328,13 +328,28 @@ class LoadTests(ScenarioTestCase):
 
     def test_a_scenario_can_expect_a_broken_start(self):
         play = "steps:\n  - tap: jump\n"
-        self.assertEqual(self.load(BASE + play).expect_startup_errors, [])
+        one = BASE.replace("  mod-on:  {toggle: {plugins/Some-Mod: on}}\n", "")
+
+        def expects(value, base=BASE):
+            return self.load(base + "expect_startup_errors: %s\n" % value + play).expect_startup_errors
+        self.assertEqual(self.load(BASE + play).expect_startup_errors, {})
+        for text, want in (("{mod-off: com.Some.Mod}", {"mod-off": ["com.Some.Mod"]}),
+                           ("{all: [com.Some.Mod, Other]}", {"all": ["com.Some.Mod", "Other"]})):
+            self.assertEqual(expects(text), want)
         for text, want in (("com.Some.Mod", ["com.Some.Mod"]), ("[com.Some.Mod, Other]", ["com.Some.Mod", "Other"])):
-            self.assertEqual(self.load(BASE + "expect_startup_errors: %s\n" % text + play).expect_startup_errors, want)
-        for bad in ("true", "3", "''", "[3]", "{mod: x}"):
-            with self.subTest(bad=bad), self.assertRaises(scenario.ScenarioError) as cm:
-                self.load(BASE + "expect_startup_errors: %s\n" % bad + play)
-            self.assertIn("expect_startup_errors", str(cm.exception))
+            self.assertEqual(expects(text, one), {"all": want}, "there is one variant, so nothing to tell apart")
+        for bad in ("true", "3", "''", "[3]", "{mod-off: 3}", "{mod-off: ''}", "{mod-sideways: x}"):
+            for base in (BASE, one):
+                with self.subTest(bad=bad), self.assertRaises(scenario.ScenarioError) as cm:
+                    expects(bad, base)
+                self.assertIn("expect_startup_errors", str(cm.exception))
+
+    def test_with_several_variants_it_says_which_one_breaks(self):
+        """The error is what the variant without the patch has to show, and what the patch has to stop in the other."""
+        for text in ("com.Some.Mod", "[com.Some.Mod]"):
+            with self.assertRaises(scenario.ScenarioError) as cm:
+                self.load(BASE + "expect_startup_errors: %s\nsteps:\n  - tap: jump\n" % text)
+            self.assertIn("{mod-off: <plugin>}", str(cm.exception))
 
     def test_phases_keep_file_order_and_exclude_top_level_steps(self):
         sc = self.load(BASE + "phases:\n  zeta:\n    - tap: jump\n  alpha:\n    - tap: primary\n")
