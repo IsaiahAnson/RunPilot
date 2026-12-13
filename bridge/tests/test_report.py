@@ -250,6 +250,18 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("setting", report._markdown(make_rs(self.P, self.home), self.ctx).split("## Save safety")[0],
                          "a set from before they were on record")
 
+    def test_a_setting_that_only_one_variant_had_is_named_with_it(self):
+        """A command of one run can save a setting, and the next variant then starts with that."""
+        one = ("[Horn] Mode", "Hold", "Free")
+        differs = "1 setting differs from this build's default: [Horn] Mode = Free (default Hold)"
+        self.assertEqual(self.played_with([one], []), "mod-off: %s; mod-on: no setting differs." % differs)
+        self.assertEqual(self.played_with([], [one]), "mod-off: no setting differs; mod-on: %s." % differs)
+        changed = dict(key="K", default="1", saved="2")
+        rs = {"variants": [dict(variant="a", build=None, settings=[changed], settings_unread=[]),
+                           dict(variant="b", build=None, settings=[], settings_unread=["every sideload"])]}
+        self.assertEqual(report.settings(rs, str),
+                         "a: 1 setting differs from this build's default: K = 2 (default 1); b: settings not on record")
+
     def test_settings_that_nobody_read_are_not_said_to_be_the_defaults(self):
         for found, unread in (((None, []), ["patchers/P/P.dll"]), ((None,), ()), ((None, None), ())):
             self.assertEqual(self.played_with(*found, unread=unread), "Settings not on record: P.dll.", found)

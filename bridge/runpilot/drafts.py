@@ -106,7 +106,8 @@ def _narrowed(rs):
     if rs.get("held"):
         return "the set was held before every variant ran, so the variants aren't compared"
     if rs.get("comparable") is True:
-        return "the variants ran from the same seed, build and mod list and differ only in the toggle"
+        return "the variants ran from the same seed, build and mod list and differ only in the toggle%s" % (
+            " and in the settings named above" if len(report.settings_groups(rs)) > 1 else "")
     if rs.get("comparable") is False:
         return "not comparable: the variants differ in more than the toggle, so this round narrows nothing"
     return "one variant only, so nothing is compared"

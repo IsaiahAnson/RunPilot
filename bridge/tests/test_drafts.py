@@ -85,6 +85,20 @@ class DraftTests(unittest.TestCase):
         for d in drafted():
             self.assertNotIn("this build's default", d)
 
+    def test_variants_with_other_settings_differ_in_more_than_the_toggle(self):
+        def drafted(*per_variant):
+            for v, saved in zip(self.RS["variants"], per_variant):
+                v.update(build={"sideloads": [{"to": "plugins/P/P.dll", "on": True}]}, settings_unread=[],
+                         settings=[dict(key="[Horn] Mode", default="Hold", saved=s) for s in saved])
+            return drafts.testing_round(self.RS, self.ctx), drafts.issue_comment(self.RS, 3, self.ctx)
+        for d in drafted(["Free"], []):
+            self.assertIn(" mod-off: 1 setting differs from this build's default: [Horn] Mode = Free (default Hold); "
+                          "mod-on: no setting differs.", d)
+            self.assertIn("differ only in the toggle and in the settings named above", d)
+        for per_variant in ((["Free"], ["Free"]), ([], [])):
+            for d in drafted(*per_variant):
+                self.assertRegex(d, r"differ only in the toggle\.")
+
     def test_not_comparable_and_held_are_said(self):
         self.RS["comparable"] = False
         self.assertIn("not comparable", drafts.testing_round(self.RS))

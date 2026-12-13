@@ -134,15 +134,26 @@ def settings(rs, clean, room=SETTINGS_CHARS):
     """"2 settings differ from this build's defaults: [Horn] Mode = Free (default Hold), ..." for what was
     side-loaded, or "" when none does. Variants that had different ones are told apart. clean redacts, and what it
     returns is cut, never the other way round."""
-    groups = {}
-    for v in rs.get("variants") or []:
-        if v.get("settings"):
-            groups.setdefault(json.dumps(v["settings"]), []).append(v["variant"])
+    groups = settings_groups(rs)
     said = []
-    for found, names in groups.items():
-        text = _differing(json.loads(found), clean, room // len(groups))
+    for found, read, names in groups:
+        text = _differing(found, clean, room // len(groups)) if found \
+            else "no setting differs" if read else "settings not on record"
         said.append(text if len(groups) == 1 else "%s: %s" % (clean(", ".join(names)), text))
     return "; ".join(said)
+
+
+def settings_groups(rs):
+    """[(the settings that differ from their defaults, whether any could be read, variants)], the variants with the same
+    ones together, or [] when nothing differs in any. A variant with nothing side-loaded on isn't in it: it has none
+    to compare."""
+    groups = {}
+    for v in rs.get("variants") or []:
+        found, read = v.get("settings") or [], bool(v.get("settings") or _read(v))
+        if read or v.get("settings_unread"):
+            groups.setdefault(json.dumps([found, read]), []).append(v["variant"])
+    groups = [(*json.loads(key), names) for key, names in groups.items()]
+    return groups if any(found for found, _, _ in groups) else []
 
 
 def _differing(found, clean, room):
