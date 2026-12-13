@@ -22,7 +22,7 @@ namespace RunPilot
                 var options = AutopilotOptions.Parse(args);
                 if (AutopilotRun.Current != null)
                     throw new ApiException(ErrorKind.Conflict, "the autopilot is already running; stop it first (autopilot.stop)");
-                return options.Speed == 1 ? Autopilot.Start(options) : AtSpeed(options.Speed, Autopilot.Start(options));
+                return options.Speed is double speed ? AtSpeed(speed, Autopilot.Start(options)) : Autopilot.Start(options);
             }, drivesInput: true);
 
             CommandRegistry.Register(new CommandDescriptor

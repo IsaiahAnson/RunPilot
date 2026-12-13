@@ -23,8 +23,8 @@ namespace RunPilot.Core
 
         public LootMode Loot;
 
-        /// <summary>The time scale the round is played at; 1 leaves it as it is.</summary>
-        public double Speed = 1;
+        /// <summary>The time scale the round is played at, or null: it plays at the one the game has.</summary>
+        public double? Speed;
 
         public string LootName { get { return LootModes[(int)Loot]; } }
 
@@ -44,7 +44,7 @@ namespace RunPilot.Core
             var o = new AutopilotOptions { asked = args.Obj("until") };
             o.Until = ParseUntil(o.asked);
             o.Loot = (LootMode)Array.IndexOf(LootModes, args.Enum("loot", LootModes, LootModes[0]));
-            o.Speed = args.Num("speed", def: 1, min: 1, max: RoundSpeed.Max);
+            if (args.Raw("speed") != null) o.Speed = args.Num("speed", min: 1, max: RoundSpeed.Max);
             args.Done();
             return o;
         }

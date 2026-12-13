@@ -129,7 +129,7 @@ namespace RunPilot.Core.Tests
             Func<double, Action<Game>, Game> after = (speed, play) =>
             {
                 var game = new Game();
-                if (speed != 1) game.Scale = speed;
+                game.Scale = speed;
                 play(game);
                 RoundSpeed.Over(speed, game);
                 return game;
@@ -138,7 +138,8 @@ namespace RunPilot.Core.Tests
 
             T.Equal("speed_goes_back_to_one", "1, next run 1", now(after(2, g => { })));
             T.Equal("speed_goes_back_though_the_game_keeps_floats", "1, next run 1", now(after(1.1, g => { })));
-            T.Equal("speed_of_a_plain_round_is_left_alone", "3, next run 1", now(after(1, g => g.Scale = 3)));
+            T.Equal("speed_somebody_chose_in_a_round_at_one_stays", "3, next run 1", now(after(1, g => g.Scale = 3)));
+            T.Equal("speed_a_round_at_one_has_nothing_to_put_back", 1, after(1, g => { }).Sets);
             T.Equal("speed_somebody_chose_meanwhile_stays", "3, next run 1", now(after(2, g => g.Scale = 3)));
             T.Equal("speed_a_held_game_stays_held", "0, next run 1", now(after(2, g => g.Scale = 0)));
 
@@ -172,7 +173,10 @@ namespace RunPilot.Core.Tests
         {
             float scale = 1, kept = 1;
 
-            public double Scale { get { return scale; } set { scale = (float)value; } }
+            /// <summary>How often the clock was set: each time is an event for whoever reads them.</summary>
+            public int Sets;
+
+            public double Scale { get { return scale; } set { scale = (float)value; Sets++; } }
 
             public double AfterPause { get { return kept; } set { kept = (float)value; } }
 
@@ -212,7 +216,8 @@ namespace RunPilot.Core.Tests
                     && e.Message.Contains("near") && e.Message.Contains("none")));
             T.Check("options_unknown_names_say_what_it_takes", T.Throws<ApiException>(() => Parse("{\"policy\":\"greedy\"}"), e => e.Kind == ErrorKind.InvalidRequest
                 && e.Message.Contains("until, loot, speed") && !e.Message.Contains("goals")));
-            T.Check("options_speed", plain.Speed == 1 && Parse("{\"speed\":1}").Speed == 1 && Parse("{\"speed\":2.5}").Speed == 2.5 && Parse("{\"speed\":3}").Speed == 3);
+            T.Check("options_speed", Parse("{\"speed\":1}").Speed == 1 && Parse("{\"speed\":2.5}").Speed == 2.5 && Parse("{\"speed\":3}").Speed == 3);
+            T.Check("options_a_speed_of_one_is_a_speed", plain.Speed != Parse("{\"speed\":1}").Speed && plain.Speed == Parse("{\"speed\":null}").Speed);
             foreach (string bad in new[] { "0", "0.5", "3.1", "\"2\"", "true" })
                 T.Check("options_speed_" + bad + "_is_refused", T.Throws<ApiException>(() => Parse("{\"speed\":" + bad + "}"), e => e.Kind == ErrorKind.InvalidRequest
                     && e.Message.Contains("speed") && e.Message.Contains("1") && e.Message.Contains("3")));
