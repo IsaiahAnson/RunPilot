@@ -21,6 +21,11 @@ namespace RunPilot.Core.Tests
             T.Check("title_without_the_late_steps_after_the_limit", stuck.Frame(100 + TitleOnce.LateLimitS, true, false, false) && stuck.Settled && stuck.GaveUp);
             T.Check("title_stays_given_up", !stuck.Frame(120, true, true, false) && stuck.GaveUp);
 
+            // Steps that end inside one long frame, past the limit, are done all the same.
+            var late = new TitleOnce();
+            late.Frame(0, true, false, false);
+            T.Check("title_steps_done_past_the_limit_are_done", late.Frame(TitleOnce.LateLimitS + 1, true, true, false) && late.Settled && !late.GaveUp);
+
             // The game goes to the title by itself when it fails to start, to show why.
             var there = new TitleOnce();
             T.Check("title_already_up", !there.Frame(1, true, true, true) && there.Settled && !there.Frame(2, true, true, false));
@@ -30,32 +35,49 @@ namespace RunPilot.Core.Tests
             assets.Assets(1, 0);
             T.Check("assets_not_before_the_late_steps", !assets.AssetsIn);
             assets.Frame(2, true, true, false);
-            assets.Assets(2, 40);
-            assets.Assets(3, 12);
-            assets.Assets(4.9, 3);
+            Feed(assets, 2, 8, t => 40 - (int)(t * 4));
             T.Check("assets_wait_while_they_come_in", !assets.AssetsIn);
-            assets.Assets(5, 0);
+            assets.Assets(8.0625, 0);
             T.Check("assets_in", assets.AssetsIn);
-            assets.Assets(6, 9);
+            assets.Assets(9, 9);
             T.Check("assets_stay_in", assets.AssetsIn);
 
             // A load with a bad key never leaves the count, so one that stops falling is not waited for.
             var bad = new TitleOnce();
             bad.Frame(0, true, true, false);
-            bad.Assets(0, 30);
-            bad.Assets(1, 2);
-            bad.Assets(1 + TitleOnce.AssetsStuckS - 0.1, 2);
+            Feed(bad, 0, 1 + TitleOnce.AssetsStuckS - 0.0625, t => t < 1 ? 30 : 2);
             T.Check("assets_stuck_not_at_once", !bad.AssetsIn);
             bad.Assets(1 + TitleOnce.AssetsStuckS, 2);
             T.Check("assets_stuck_not_waited_for", bad.AssetsIn);
 
+            // Only a new low is progress, so a count that swings is stuck too.
+            var swing = new TitleOnce();
+            swing.Frame(0, true, true, false);
+            int n = 0;
+            Feed(swing, 0, TitleOnce.AssetsStuckS, t => 30 + n++ % 2);
+            T.Check("assets_a_swinging_count_is_stuck", swing.AssetsIn);
+
+            // The count can only fall in a frame, so a long frame says nothing about the loads.
+            var slow = new TitleOnce();
+            slow.Frame(0, true, true, false);
+            slow.Assets(0, 40);
+            slow.Assets(2.5, 40);
+            slow.Assets(30, 40);
+            T.Check("assets_a_long_frame_is_not_a_stuck_count", !slow.AssetsIn);
+
             // New loads that keep coming don't hold a run back for ever.
             var many = new TitleOnce();
             many.Frame(0, true, true, false);
-            for (double t = 0; t < TitleOnce.LateLimitS; t += 0.5) many.Assets(t, 1000 - (int)(t * 2));
+            Feed(many, 0, TitleOnce.LateLimitS - 0.0625, t => 1000 - (int)(t * 2));
             T.Check("assets_wait_to_the_limit", !many.AssetsIn);
             many.Assets(TitleOnce.LateLimitS, 900);
             T.Check("assets_limit", many.AssetsIn);
+        }
+
+        /// <summary>A frame every sixteenth of a second from one time to another, with the count of loads at each.</summary>
+        static void Feed(TitleOnce title, double from, double to, System.Func<double, int> running)
+        {
+            for (double t = from; t <= to; t += 0.0625) title.Assets(t, running(t));
         }
     }
 }

@@ -50,6 +50,8 @@ namespace RunPilot.Core.Tests
             Check("until_near_a_point", near.Name == null && near.Point.SequenceEqual(new[] { 1, 2.5, -3 }));
             var hp = Spec("{\"hp_below\":0.5}").Terms.Single();
             Check("until_hp", hp.Kind == "hp_below" && hp.Number == 0.5);
+            var above = Spec("{\"hp_above\":0.9}").Terms.Single();
+            Check("until_hp_above", above.Kind == "hp_above" && above.Number == 0.9);
             Check("until_optional", !s.Optional && Spec("{\"still\":true,\"optional\":true}").Optional && Rejects("{\"still\":true,\"optional\":1}", "optional"));
             Check("until_count", Spec("{\"who\":\"enemies\",\"count\":0}").Terms.Single().Number == 0);
 

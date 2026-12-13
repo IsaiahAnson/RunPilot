@@ -19,7 +19,7 @@ namespace RunPilot
         static Func<bool> logbookBuilt;
         static Func<int> assetLoads;
         static int lateSteps;
-        static bool lateStepsDone;
+        static bool lateStepsDone, lateStepsRan;         // they have ended; every one of them ran
 
         /// <summary>The intro cutscene's scene, as RoR2Application asks for it.</summary>
         const string IntroScene = "330d792ae1727574e969e68ce8e966d2";
@@ -89,6 +89,7 @@ namespace RunPilot
             try
             {
                 while (steps.MoveNext()) yield return steps.Current;
+                lateStepsRan = true;                          // one that throws ends them all, and the game goes on without the rest
             }
             finally
             {
@@ -108,22 +109,26 @@ namespace RunPilot
         {
             if (title.Settled)
             {
-                if (!title.AssetsIn) title.Assets(Clock.Ms / 1000.0, assetLoads == null ? 0 : assetLoads());
+                if (!title.AssetsIn && GameReads.MainMenuInitialized()) title.Assets(Clock.Ms / 1000.0, assetLoads == null ? 0 : assetLoads());
                 return;
             }
             bool loaded = GameReads.LoadFinished();
             bool logbook = loaded && (logbookBuilt == null || logbookBuilt());
             bool go = title.Frame(Clock.Ms / 1000.0, loaded, lateStepsDone && logbook, GameReads.MainMenuInitialized());
-            if (title.GaveUp)
-                Events.Emit("harness.startup_unfinished", w =>
-                {
-                    w.Name("steps"); w.Value(lateStepsDone);
-                    w.Name("logbook"); w.Value(logbook);
-                    w.Name("waitedS"); w.Value(TitleOnce.LateLimitS);
-                });
+            if (title.GaveUp || (title.Settled && !lateStepsRan)) Unfinished(logbook);
             if (!go) return;
             if (introFinish != null && Readiness.Alive(intro)) introFinish.Invoke(intro, null);
             else ToTitle();
+        }
+
+        static void Unfinished(bool logbook)
+        {
+            Events.Emit("harness.startup_unfinished", w =>
+            {
+                w.Name("steps"); w.Value(lateStepsRan);
+                w.Name("logbook"); w.Value(logbook);
+                w.Name("gaveUp"); w.Value(title.GaveUp);
+            });
         }
 
         static void ToTitle() { RoR2.Console.instance.SubmitCmd(null, "set_scene title"); }

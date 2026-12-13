@@ -27,6 +27,7 @@ namespace RunPilot
             public UntilSpec.Term Term;
             public BuffIndex Buff;
             public Func<Vector3?> Point;
+            public readonly Dictionary<CharacterBody, MeasuredSpeed> Riders = new Dictionary<CharacterBody, MeasuredSpeed>();
         }
 
         /// <summary>Why the game reads no input for a body yet, or null. It says nothing about a vehicle: a seat can
@@ -109,8 +110,33 @@ namespace RunPilot
         {
             var check = new Check { Term = term };
             if (term.Kind == "buff") check.Buff = Sampler.Buff("buff", term.Name);
-            else if (term.Kind == "near") check.Point = new LookSpec { Target = term.Name, Point = term.Point }.Resolve().Point;
             return check;
+        }
+
+        /// <summary>Where the target of near is now, or null and why. One that isn't there yet, or is gone, is looked up again
+        /// each frame, and the nearest enemy can be another one every time.</summary>
+        static Vector3? Place(Check c, out string why)
+        {
+            why = null;
+            var at = c.Point == null || c.Term.Name == "enemy" ? null : c.Point();
+            if (at != null) return at;
+            try
+            {
+                c.Point = new LookSpec { Target = c.Term.Name, Point = c.Term.Point }.Resolve().Point;
+                at = c.Point();
+                if (at == null) why = "its target is gone";
+            }
+            catch (ApiException e) when (e.Kind == ErrorKind.PreconditionFailed) { why = e.Message; }
+            return at;
+        }
+
+        /// <summary>How fast a body moves, or null while a rider's speed isn't measured yet.</summary>
+        static double? Speed(CharacterBody body, Check c)
+        {
+            if (body.currentVehicle == null) return Sampler.Velocity(body).magnitude;
+            if (!c.Riders.TryGetValue(body, out var ride)) c.Riders[body] = ride = new MeasuredSpeed();
+            var at = body.transform.position;
+            return ride.At(Time.time, at.x, at.y, at.z);
         }
 
         /// <summary>What keeps one condition from being true of a living body, or null.</summary>
@@ -128,8 +154,9 @@ namespace RunPilot
                 case "grounded": return Flag(t, body.characterMotor != null && body.characterMotor.isGrounded, "on the ground", "in the air");
                 case "still":
                 {
-                    float speed = Sampler.Velocity(body).magnitude;
-                    return Flag(t, speed < StillMps, "at rest", "moving at " + Num(speed) + " m/s");
+                    double? speed = Speed(body, c);
+                    if (speed == null) return "in a vehicle whose speed isn't measured yet";
+                    return Flag(t, speed < StillMps, "at rest", "moving at " + Num(speed.Value) + " m/s");
                 }
                 case "vulnerable":
                 {
@@ -148,8 +175,8 @@ namespace RunPilot
                 }
                 case "near":
                 {
-                    Vector3? at = c.Point();
-                    if (at == null) return "its target is gone";
+                    var at = Place(c, out string why);
+                    if (at == null) return why;
                     float m = Vector3.Distance(body.corePosition, at.Value);
                     return m <= t.Number ? null : Num(m) + " m away";
                 }
@@ -167,7 +194,9 @@ namespace RunPilot
         {
             if (body.healthComponent.godMode) return "god mode is on";
             if (body.HasBuff(RoR2Content.Buffs.HiddenInvincibility)) return "can't be hurt yet after a spawn";
-            return body.HasBuff(RoR2Content.Buffs.Immune) ? "immune" : null;
+            if (body.HasBuff(RoR2Content.Buffs.Immune)) return "immune";
+            if (body.HasBuff(DLC2Content.Buffs.SojournVehicle)) return "in Sojourn, which takes no hits";
+            return body.CheckInvincible() ? "invincible for now" : null;
         }
 
         /// <summary>Why a press of the slot's button wouldn't start its skill now, or null. The skill's own rule
@@ -178,8 +207,20 @@ namespace RunPilot
             if (!Readiness.Alive(skill)) throw new ApiException(ErrorKind.PreconditionFailed, "the body has no " + slot + " skill");
             string spawning = Spawning(body);
             if (spawning != null) return spawning;
-            if (skill.CanExecute()) return null;
+            if (skill.CanExecute()) return ReadsSkillButtons(body) ? null : slot + " can't start now: no state of the body reads its button";
             return skill.stock < 1 ? slot + " ready in " + Num(skill.cooldownRemaining) + " s" : slot + " can't start now";
+        }
+
+        /// <summary>The game starts a skill from its button only in some states of a body. In a roll, a seat or a stun a press
+        /// goes nowhere, although the skill itself could start.</summary>
+        static bool ReadsSkillButtons(CharacterBody body)
+        {
+            foreach (var machine in body.GetComponents<EntityStateMachine>())
+            {
+                if (machine.state is GenericSkillInputs) return true;
+                if (machine.customName == "Body" && (machine.IsInMainState() || machine.state is GenericCharacterMain)) return true;
+            }
+            return false;
         }
 
         static string Num(double v) { return v.ToString("0.##", CultureInfo.InvariantCulture); }

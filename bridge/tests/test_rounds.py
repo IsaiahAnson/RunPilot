@@ -156,6 +156,14 @@ class SharedGameTests(RoundsTestCase):
         self.assertIn("demo_god isn't in this scenario's console_allow", sets[3]["variants"][0]["error"],
                       "the game allows it for another scenario; alone, this one would fail")
 
+    def test_a_scenario_that_sends_console_commands_gets_its_own_launches(self):
+        """DebugToolkit keeps its toggles to itself: the same `no_enemies` in the next run would switch enemies back on."""
+        for step in ("console: no_enemies", "call: {command: console.run, args: {line: god}}"):
+            text = SHORT.replace("  - tap: special\n", "  - %s\n  - tap: special\n" % step, 1)
+            self.assertTrue(self.load(text).fresh, step)
+            self.assertFalse(self.load(text.replace("watch:", "fresh: false\nwatch:")).fresh, step)
+        self.assertFalse(self.load(SHORT).fresh)
+
     def test_fresh_gives_every_run_its_own_launch(self):
         self.play(self.job(), self.job(), fresh=True)
         self.assertEqual(len(self.launches), 2)

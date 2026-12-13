@@ -95,6 +95,7 @@ namespace RunPilot
             LogCapture.ForgetErrors();
             var stuck = new List<ConfigEntryBase>();
             var restored = settings != null ? settings.PutBack(out stuck) : new List<ConfigEntryBase>();
+            settings = null;                // a setting changed at the title after this belongs to the next run
 
             var steady = new SteadyFrames(SteadyRow, SteadyFrameS);
             long steadyBy = Clock.Ms + (long)(SteadyWaitS * 1000);

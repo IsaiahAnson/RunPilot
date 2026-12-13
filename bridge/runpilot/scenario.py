@@ -115,11 +115,6 @@ class Scenario:
         console_allow = raw.get("console_allow") or []
         _need(isinstance(console_allow, list) and all(isinstance(c, str) for c in console_allow),
               "console_allow is a list of commands")
-        # A mod's own commands can leave something switched on that nothing here knows how to put back, so a scenario
-        # that allows any gets its own launches unless it says it leaves the game as it found it.
-        fresh = raw.get("fresh", bool(console_allow))
-        _need(isinstance(fresh, bool), "fresh is true or false")
-
         _need(("phases" in raw) != ("steps" in raw), "a scenario has either phases or top-level steps")
         raw_phases = raw["phases"] if "phases" in raw else {"main": raw["steps"]}
         _need(isinstance(raw_phases, dict) and raw_phases, "phases is a mapping of name to steps")
@@ -136,6 +131,13 @@ class Scenario:
                 phases[pname] = [steps.parse(s, "phase %s step %d" % (pname, i + 1)) for i, s in enumerate(plist)]
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
+        # A console command can leave something switched on that nothing here knows how to put back (DebugToolkit keeps its
+        # toggles to itself), so a scenario that sends or allows any gets its own launches unless it says it leaves the
+        # game as it found it.
+        sends = any(s["kind"] == "console" or (s["kind"] == "call" and s["arg"]["command"] == "console.run")
+                    for plist in phases.values() for s in plist)
+        fresh = raw.get("fresh", bool(console_allow) or sends)
+        _need(isinstance(fresh, bool), "fresh is true or false")
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
                         list(console_allow), fresh, phases, needs,
                         _checks(raw.get("checks") or {}, variants, phases, Path(path).parent, watch), str(path))

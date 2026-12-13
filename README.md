@@ -90,8 +90,8 @@ A sideload in a scenario file has `from` (the DLL), `to` (a folder under the pro
 
 A launch takes the better part of a minute and the next run in the same game a few seconds. So `rp scenario run` plays runs that need the same profile, files and level in one game, one after another: the repeats of `--times`, and variants of several files that have the same toggles. `run.end` leaves the run for the title and puts back what it was given.
 
-- The next run gets a fresh game after 4 runs in one, an error, an inconclusive phase, a death, an unlock, a plugin setting that won't go back, a change in Steam's cloud copy, or when the PC is low on memory.
-- A scenario that checks something a mod does once per game says `fresh: true`. One with `console_allow` gets its own launches unless it says `fresh: false`, because a mod's own commands can leave something switched on that nothing puts back.
+- The next run gets a fresh game after 4 runs in one, an error, an inconclusive phase, a death, an unlock, a plugin setting that won't go back, a change in Steam's cloud copy, or when the game has grown while the PC is low on memory.
+- A scenario that checks something a mod does once per game says `fresh: true`. One that sends or allows console commands (`console`, `console.run`, `console_allow`) gets its own launches unless it says `fresh: false`, because a command can leave something switched on that nothing puts back.
 - `--fresh` gives every run its own game. The report says when a run wasn't the first in its game, and a run in a fresh game is the final proof.
 
 `--phase <name>` plays that phase and the ones it stands on: a phase called `setup` always, and those its `needs` names, as in `throw: {needs: [grab], steps: [...]}`. A set with phases left out says so and is never a pass for the scenario.

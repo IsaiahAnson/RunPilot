@@ -1,3 +1,5 @@
+using System;
+
 namespace RunPilot.Core
 {
     /// <summary>When the game's title screen is loaded: once, on the first frame that has loading finished and the
@@ -12,8 +14,12 @@ namespace RunPilot.Core
         /// never ends.</summary>
         public const double AssetsStuckS = 2;
 
-        double? loadedS, assetsS;
-        double fellS;
+        /// <summary>The most that one frame counts towards the wait for assets. Their number only falls in a frame, so a long
+        /// one says nothing about the loads.</summary>
+        public const double LongestFrameS = 0.1;
+
+        double? loadedS, lastS;
+        double waitedS, sameS;
         int fewest;
         bool asked;
 
@@ -38,17 +44,17 @@ namespace RunPilot.Core
         /// its loads; the fields they fill are null until then.</summary>
         public bool AssetsIn { get; private set; }
 
-        /// <summary>Call once a frame after Settled, with how many asset loads still run.</summary>
+        /// <summary>Call once a frame after Settled while the title is up, with how many asset loads still run.</summary>
         public void Assets(double nowS, int running)
         {
             if (AssetsIn || !Settled) return;
-            if (assetsS == null || running < fewest)
-            {
-                fewest = running;
-                fellS = nowS;
-            }
-            assetsS = assetsS ?? nowS;
-            AssetsIn = running <= 0 || nowS - fellS >= AssetsStuckS || nowS - assetsS.Value >= LateLimitS;
+            double frame = lastS == null ? 0 : Math.Min(nowS - lastS.Value, LongestFrameS);
+            bool fell = lastS == null || running < fewest;
+            lastS = nowS;
+            waitedS += frame;
+            sameS = fell ? 0 : sameS + frame;
+            if (fell) fewest = running;
+            AssetsIn = running <= 0 || sameS >= AssetsStuckS || waitedS >= LateLimitS;
         }
     }
 }
