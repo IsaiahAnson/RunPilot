@@ -67,7 +67,7 @@ Loud = true
 [Other]
 
 # Setting type: String
-# Default value: 
+# Default value:\x20
 Names = a | b
 
 Forgotten = 60
@@ -485,7 +485,6 @@ class TestedTests(ReadyTestCase):
         self.assertEqual((v["error"], v["phases"]["main"]["status"], self.stops), (None, "ok", [v["run_id"]]))
         self.assertEqual((v["build"], rs["sideload_md5"]), (None, []), "not what the file asks for")
         self.assertEqual((v["settings"], v["settings_unread"]), ([], ["every sideload"]))
-
 
     def test_a_set_has_the_settings_its_sideloaded_plugin_started_with(self):
         """Read right after the boot. Until then the file can hold the defaults of another build, and a run can change
