@@ -177,6 +177,9 @@ namespace RunPilot.Core.Tests
             Equal("frames_mono_tails", "X2.Run (System.Object[] args)\nX2.Load[T] (System.String path) in <aa>:\nX2+<Go>d__5.MoveNext () in <aa>: | Line=7 : Member=Go",
                 LogSignature.TopFrames("  at X2.Run (System.Object[] args) [0x00012] in <aa>:0 \n  at X2.Load[T] (System.String path) [0x00000] in <aa>:IL_0000 \n"
                     + "  at X2+<Go>d__5.MoveNext () [0x00031] in <aa>:IL_0031 | Line=7 : Member=Go\n  at X2.Four ()"));
+            // A mod built with its symbols names the file and the line, and code without an offset has an address.
+            Equal("frames_file_and_address", "X3.Run () in D:\\src\\X3.cs:12\nX3.Go (System.Int32 n) <0x0001f + 0x00010>",
+                LogSignature.TopFrames("  at X3.Run () [0x00000] in D:\\src\\X3.cs:12 \n  at X3.Go (System.Int32 n) <0x0001f + 0x00010> in <aa>:0 "));
         }
 
         /// <summary>The values of an earlier build: the lab compares a signature with the runs before it, so a one-line
