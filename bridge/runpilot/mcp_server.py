@@ -200,10 +200,11 @@ class Server:
         ctx = dataclasses.replace(self._ctx, tokens=tuple(dict.fromkeys(self._ctx.tokens + tuple(self._tokens))))
         return redact.text(text, ctx)
 
-    def reply(self, lines, nxt=None, image=None):
+    def reply(self, lines, nxt=None, image=None, not_over=None):
+        """not_over is a run that isn't attached while its game may still be there: nothing else can start yet."""
         if nxt is None:
-            nxt = NEXT_NONE if self.handle is None else NEXT_HELD if self.held else NEXT_RUN
-        head = self.clean(self.state_line())
+            nxt = ("status",) if not_over else NEXT_NONE if self.handle is None else NEXT_HELD if self.held else NEXT_RUN
+        head = self.clean("run %s isn't over yet, and it isn't attached" % not_over if not_over else self.state_line())
         tail = "next: " + ", ".join(nxt)
         body = self.clean("\n".join(str(line) for line in lines))
         room = MAX_CHARS - len(head) - len(tail) - 2
@@ -296,7 +297,7 @@ class Server:
             if job not in self.jobs:
                 raise ToolFail("invalid_request", "no job %s; this server has %s" % (job, ", ".join(self.jobs) or "none"))
             return self.follow(self.jobs[job], wait_s)
-        lines = []
+        lines, not_over = [], None
         info = lab.lock_info(self.paths)
         lines.append("the lab is unlocked" if info is None else "the lab is locked by run %s (%s)"
                      % (info.get("runId"), "watcher running" if info.get("alive") else "its holder is gone"))
@@ -304,8 +305,13 @@ class Server:
             try:
                 handle = self.run()
             except launcher.LaunchError as e:
-                ended = launcher.ended_report(self.paths, None)
+                # The run that holds the lab, if there is one: an older run's clean save check says nothing about it.
+                run_id = launcher.live_run(self.paths)
+                if run_id is not None and launcher.orphaned_run(self.paths, run_id):
+                    run_id = None
+                ended = launcher.ended_report(self.paths, run_id)
                 lines.append(ended[0] if ended is not None else str(e))
+                not_over = run_id if ended is None else None
             else:
                 try:
                     health = handle.client.health()
@@ -317,7 +323,7 @@ class Server:
         for j in self.jobs.values():
             if j.thread.is_alive():
                 lines.append("job %s (%s) is running, %d s so far" % (j.id, j.kind, time.monotonic() - j.started))
-        return self.reply(lines)
+        return self.reply(lines, not_over=not_over)
 
     def launch(self, profile, reason="", label="", wait_s=60):
         if not isinstance(reason, str) or not reason.strip():
@@ -353,14 +359,15 @@ class Server:
                     lines.append("its watcher is gone, so nothing keeps the hold: the game ends itself once its lease "
                                  "lapses, and Steam uploads then. Decide now")
                 return self.reply(lines)
-            ended = result.get("exit")
-            lines = ["the game ended: %s" % (ended.get("reason") if isinstance(ended, dict) else ended),
+            lines = [launcher.exit_text(result),
                      launcher.failure_text(result.get("failure") or "run %s is collected" % handle.run_id, result,
                                            handle.run_id)]
-            if not result.get("closing") and not launcher.unchanged(result.get("diff")):
+            if result.get("running"):
+                lines.append("STOP and tell Mentalize: the game couldn't be stopped")
+            elif not result.get("closing") and not launcher.unchanged(result.get("diff")):
                 lines.append("STOP and tell Mentalize: the save check did not come back clean")
-            self.drop(release=False)                              # the run is over; its lease went with the game
-            return self.reply(lines)
+            self.drop(release=False)                              # the stop has given the lease back
+            return self.reply(lines, not_over=handle.run_id if result.get("running") or result.get("closing") else None)
         return self.start("quit", work, wait_s)
 
     def run_start(self, survivor, seed=None, stage=None, options=None, wait_s=60):

@@ -14,8 +14,8 @@ from unittest import mock
 from runpilot import baseline, jsonio, lab, launcher, procs, profiles, watch
 from tests import fixtures
 from tests.fake_game import GameError
-from tests.fake_host import (BUILD_ID, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline, mark_members_ok,
-                             profile_dir, set_launch_options, set_manifest)
+from tests.fake_host import (BUILD_ID, FakeHandle, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline,
+                             mark_members_ok, profile_dir, set_launch_options, set_manifest)
 
 
 def expected_cmdline(P, run_dir, runpilot=True):
@@ -572,15 +572,19 @@ class AttachStopTests(HostTestCase):
 
     def test_a_game_that_closes_slowly_is_waited_for(self):
         """Issue 73: on a busy PC the process lived two minutes past its exit record. Only the watcher, which waits
-        for the process, can make the whole save check; the stop made its own half of one and called it a change."""
+        for the process, can make the whole save check; the stop made its own half of one and called it a change.
+        The watcher also waits for the crash handler, so its check comes some seconds after the game is gone."""
         handle = self.launch()
+        exe = self.P.game_dir / "UnityCrashHandler64.exe"
+        crash = self.fake.spawn(exe.name, exe, '"%s" --attach %d 0x1234' % (exe, handle.pid), ppid=handle.pid)
         self.script.close_s = 150
         said = []
         result = launcher.stop(self.P, handle, say=said.append)
+        self.clock.advance(launcher.CHILD_GRACE_S + 5)             # time for a second check, if there were one
+        self.assertEqual(self.fake.terminated, [crash.pid], "the game goes by itself; its crash handler stayed too long")
         self.assertEqual(result["exit"], {"reason": "quit-requested", "code": 0})
         self.assertNotIn("closing", result)
         self.assertEqual(self.verify.call_count, 1, "only the watcher made the save check")
-        self.assertEqual(self.fake.terminated, [])
         self.assertFalse((handle.run_dir / "terminated.json").exists())
         self.assertIsNone(lab.lock_info(self.P))
         self.assertEqual(said[:2], ["the game is still closing (15 s)", "the game is still closing (30 s)"])
@@ -595,10 +599,72 @@ class AttachStopTests(HostTestCase):
         self.assertFalse(launcher.unchanged(result.get("diff")))
         text = launcher.failure_text("run %s is collected" % handle.run_id, result, handle.run_id)
         self.assertIn("not known yet", text)
+        self.assertNotIn("is collected", text)
         self.assertNotIn("Your saves and settings", text)
         self.clock.advance(90)
         self.assertEqual(jsonio.read(handle.run_dir / "stop.json")["exit"]["reason"], "quit-requested")
         self.assertIsNone(lab.lock_info(self.P))
+
+    def test_attach_says_that_a_closing_game_is_closing(self):
+        """Its listener is gone by then, and nobody else holds the port."""
+        handle = self.launch()
+        self.script.close_s = launcher.CLOSE_WAIT_S + 60
+        launcher.stop(self.P, handle)
+        self.fake.listener.clear()
+        with self.assertRaises(launcher.LaunchError) as cm:
+            launcher.attach(self.P)
+        self.assertIn("still closing", str(cm.exception))
+        self.assertNotIn("another program", str(cm.exception))
+
+    def test_attach_says_when_nobody_listens(self):
+        handle = self.launch()
+        self.fake.listener.clear()
+        with self.assertRaises(launcher.LaunchError) as cm:
+            launcher.attach(self.P, handle.run_id)
+        self.assertIn("doesn't listen on its API port", str(cm.exception))
+
+    def test_a_slow_game_without_a_watcher_is_collected_by_the_stop(self):
+        """Only a live watcher can make the save check later, so without one nothing may promise it. The check made
+        here names the process that was still there."""
+        handle = self.launch()
+        self.clock.remove(self.watchers[0].step)
+        self.watchers[0].lock.release()
+        self.script.close_s = launcher.CLOSE_WAIT_S + 60
+        result = launcher.stop(self.P, handle)
+        self.assertNotIn("closing", result)
+        self.assertEqual(self.verify.call_count, 1)
+        self.assertTrue((handle.run_dir / "stop.json").exists())
+        self.assertIn("the game's process was still there", result["failure"])
+
+    def test_a_game_that_cant_be_ended_is_still_running(self):
+        """No exit record and no ended process: nothing shows that the run is over."""
+        handle = self.launch()
+        self.script.quit_exit_s = 10_000
+        self.fake.table[handle.pid].closing = True                 # Windows refuses to end it
+        result = launcher.stop(self.P, handle)
+        self.assertIs(result.get("running"), True)
+        self.assertNotIn("closing", result)
+        self.assertFalse(launcher.unchanged(result.get("diff")))
+        text = "\n".join((launcher.exit_text(result),
+                          launcher.failure_text("run %s is collected" % handle.run_id, result, handle.run_id)))
+        self.assertIn("still running", text)
+        for word in ("is collected", "the game ended", "has ended", "didn't change"):
+            self.assertNotIn(word, text)
+        self.assertFalse((handle.run_dir / "stop.json").exists())
+
+    def test_a_closing_game_gets_a_minute_before_it_is_ended(self):
+        handle = self.launch()
+        self.script.close_s = 30
+        real = self.script.exit
+
+        def slow(*args, **kw):
+            real(*args, **kw)
+            self.script.proc.closing = False                       # it could be ended, and needs no help
+
+        self.script.exit = slow
+        result = launcher.stop(self.P, handle)
+        self.assertEqual(self.fake.terminated, [])
+        self.assertEqual(result["exit"], {"reason": "quit-requested", "code": 0})
 
     def test_a_game_that_hangs_after_its_exit_record_is_ended(self):
         handle = self.launch()
@@ -744,6 +810,31 @@ class CollectTests(HostTestCase):
         run.update(pid=4242, pidCreated=filetime(self.clock.time() - 60))
         jsonio.write_atomic(run_dir / "run.json", run)
         return run_dir
+
+    def test_collect_waits_for_a_slow_registry_check(self):
+        """On a full PC regwatch needs up to 40 s after the game is gone; without it the registry part is missing."""
+        run_dir = self.dead_run()
+        checker = self.fake.spawn("python.exe", self.P.python_exe)
+        run = jsonio.read(run_dir / "run.json")
+        run["regwatch"] = {"pid": checker.pid, "created": checker.created}
+        jsonio.write_atomic(run_dir / "run.json", run)
+        due = self.clock.monotonic() + 40
+
+        def finish():
+            if self.clock.monotonic() >= due:
+                checker.alive = False
+        self.clock.add(finish)
+
+        def wait(handle, ms):
+            end = self.clock.monotonic() + ms / 1000
+            while handle.proc.alive and self.clock.monotonic() < end:
+                self.clock.advance(0.25)
+            return not handle.proc.alive
+        self._patch(FakeHandle, "wait", wait)
+        there = []
+        self.verify.side_effect = lambda *a, **kw: there.append(checker.alive) or mock.DEFAULT
+        launcher.collect(self.P, run_dir.name)
+        self.assertEqual(there, [False], "the save check came before the registry check was done")
 
     def test_stop_when_process_died(self):                  # Review Focus 2
         run_dir = self.dead_run()

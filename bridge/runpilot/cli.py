@@ -324,8 +324,7 @@ def cmd_stop(ns, out, stdin):
             out.say("its watcher is gone, so nothing keeps the hold: the game ends itself once its lease lapses, "
                     "and Steam uploads then. Decide now")
         return 3
-    ended = result.get("exit")
-    out.say("the game ended: %s" % (ended.get("reason") if isinstance(ended, dict) else ended))
+    out.say(launcher.exit_text(result))
     out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % handle.run_id, result,
                                   handle.run_id))
     return 0 if launcher.unchanged(result.get("diff")) else 1
