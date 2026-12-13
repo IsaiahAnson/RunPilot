@@ -51,9 +51,10 @@ def _span(a, b):
 
 
 def _options(events):
-    """How the autopilot was asked to play, and from: the stage it began on. Several starts in one run give the
-    shortcuts of all of them. None is what the round doesn't say."""
-    begun, speeds, filled, stage, first, playing = [], [], False, 0, None, False
+    """How the autopilot was asked to play, from: the stage it began on, and speed: the fastest the game ran in the
+    run, whoever set it and whoever played. Several starts in one run give the shortcuts of all of them. None is what
+    the round doesn't say."""
+    begun, speeds, filled, stage, first = [], [], False, 0, None
     for e in events:
         kind, d = e["kind"], _data(e)
         if kind == "stage.start":
@@ -63,16 +64,13 @@ def _options(events):
         if kind == "autopilot.begin":
             begun.append(d)
             speeds.append(d.get("speed"))
-            playing = True
-        elif kind == "input.owner" and d.get("owner") != "Autopilot":
-            playing = False
-        elif kind == "time.scale" and playing:
+        elif kind == "time.scale":
             speeds.append(d.get("value"))
         elif kind == "teleporter.filled":          # director.set can come after the autopilot's start
             filled = True
     charges = [d["charge"] for d in begun if isinstance(d.get("charge"), str)] + ["after_boss"] * filled
     return {"loot": min((d["loot"] for d in begun if d.get("loot") in LOOT), key=LOOT.index, default=None),
-            "speed": max((v for v in speeds if _num(v) is not None), default=None),
+            "speed": max((v for v in speeds if _num(v)), default=None),         # 0 is a pause, not a speed
             "charge": min(charges, default=None),           # after_boss sorts before full
             "from": first or None}
 
