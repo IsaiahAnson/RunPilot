@@ -66,6 +66,12 @@ def called(*methods, **more):
     return V(markers=[MARKS[0], MARKS[2]], events=[C("fight", 100.0, 120.0, *methods, **more), closed(120.0)])
 
 
+def step(members, after=None, cut=False, **others):
+    """A sample step that read beast: {member: {field: points}}, and other targets with it."""
+    result = {"series": dict(others, beast=members), "points": 1}
+    return {"targets": ["beast"], "afterT": after, "result": dict(result, truncated=True) if cut else result}
+
+
 class ClosingMarkTests(ScenarioTestCase):
     """The game sends a window's numbers when a mark closes it, so the bridge marks the end of every variant."""
 
@@ -299,12 +305,42 @@ class DamageTests(unittest.TestCase):
         self.assertEqual(row(R(hits=10)).status, "PASS")
         self.assertEqual(row(R(hits=10, dealt=130.0)).status, "PASS", "what a shield took isn't health")
         self.assertIn("100 of health", row(R(hits=10)).evidence[0])
-        bad = row(R(hits=9))
-        self.assertEqual(bad.status, "FAIL")
-        self.assertIn("beast lost 100 in the samples, these hits took 90", " ".join(bad.evidence))
+        for took, status in ((90, "FAIL"), (98.9, "FAIL"), (99, "PASS"), (101, "PASS"), (101.1, "FAIL"), (110, "FAIL")):
+            hit = row(R(each=took))
+            self.assertEqual(hit.status, status, took)
+            self.assertIn("beast lost 100 in the samples, these hits took %s" % took, hit.evidence[1])
         self.no_data(row(R(hits=10), samples={}), "no samples of beast.hp")
         self.no_data(row(R(hits=10), samples={"GolemBody#7": [[90.0, 480], [119.0, 380]]}), "two samples")
         self.no_data(row(R(hits=10, kills=1)), "kill")
+
+    def test_hits_the_game_side_couldnt_tell_leave_the_health_open(self):
+        samples = [S("beast", {"GolemBody#7": [[100.5, 480], [119.0, 380]]})]
+        for more, why in (({"lost": 3}, "3 hits couldn't be read"), ({"god": [{"body": "GolemBody", "player": False}]}, "god"),
+                          ({"rows": [R(each=100), {"other": True, "hits": 2}]}, "500 rows")):
+            vr = dict(fought(R(each=100)), samples=samples)
+            vr["events"][0]["data"].update(more)
+            self.no_data(ev("damage", vr, after="fight", victim="GolemBody", health_lost_by="beast"), why)
+            vr["events"][0]["data"]["rows"][0]["toHealth"] = 120          # more hits can't take that back
+            row = ev("damage", vr, after="fight", victim="GolemBody", health_lost_by="beast")
+            self.assertEqual((row.status, row.evidence[0][:7]), ("FAIL", "1 hit, "), why)
+
+    def test_a_body_that_died_lost_more_than_its_samples_show(self):
+        """Whichever hit killed it: the samples stop before it."""
+        hp = [[100.5, 480], [104.0, 408]]
+        special, kill = R(hits=6, each=12.0, skill="Special"), R(each=500.0, kills=1)
+
+        def row(*steps, rows=(special,)):
+            return ev("damage", dict(fought(*rows), samples=list(steps)), after="fight", before="end", skill="special",
+                      health_lost_by="beast")
+        alive = step({"GolemBody#7": {"hp": hp}})
+        self.assertEqual(row(alive).status, "PASS")
+        self.no_data(row(step({"GolemBody#7": {"hp": hp, "alive": [[104.5, False]]}})), "GolemBody#7 died or vanished at t=104.5")
+        self.no_data(row(alive, step({}, after=105.0)), "GolemBody#7 was gone by the next sample")
+        self.no_data(row(alive, rows=(special, kill)), "a GolemBody was killed")
+        self.no_data(row(step({"GolemBody#7": {"hp": hp}}, cut=True)), "t=104.0")
+        self.assertEqual(row(step({"GolemBody#7": {"hp": hp, "alive": [[120.5, False]]}})).status, "PASS", "after the mark")
+        self.assertEqual(row(alive, step({}, after=120.0)).status, "PASS", "after the mark")
+        self.assertEqual(row(alive, rows=(special, dict(kill, victim="BeetleBody"))).status, "PASS", "another body's kill")
 
     def test_a_missing_mark_keeps_the_rows_name_and_expectation(self):
         args = dict(after="fight", before="end", attacker="player", victim="GolemBody", skill="special", crit=True,
@@ -533,11 +569,6 @@ class EndTests(unittest.TestCase):
             {"expect": "constant"})
     SHOWN = ({"max": 480}, {"first": {"min": 480, "max": 480}}, {"expect": "present"}, {"expect": "present_on_all"})
 
-    def step(self, members, after=None, cut=False, **others):
-        """A sample step that read beast: {member: {field: points}}, and other targets with it."""
-        result = {"series": dict(others, beast=members), "points": 1}
-        return {"targets": ["beast"], "afterT": after, "result": dict(result, truncated=True) if cut else result}
-
     def row(self, *steps, **args):
         """A check from fight (t=100) to end (t=120) on these steps."""
         return ev("series", V(markers=MARKS, samples=list(steps)), **dict({"of": "beast.hp", "after": "fight", "before": "end"}, **args))
@@ -548,7 +579,7 @@ class EndTests(unittest.TestCase):
             self.assertIn(word, row.evidence[0])
 
     def test_a_body_that_died_has_no_last_sample(self):
-        golem = self.step({"GolemBody#7": {"hp": self.LIVED, "alive": [[101.5, False]]}})
+        golem = step({"GolemBody#7": {"hp": self.LIVED, "alive": [[101.5, False]]}})
         for args in self.OPEN:
             self.no_data(self.row(golem, **args), "GolemBody#7 died or vanished at t=101.5")
         for args in self.SHOWN:
@@ -557,7 +588,7 @@ class EndTests(unittest.TestCase):
         self.assertEqual(row.status, "FAIL")
         self.assertNotIn("no data", row.evidence[0])
         self.assertIn("died or vanished at t=101.5", row.evidence[0])
-        late = self.step({"GolemBody#7": {"hp": self.LIVED, "alive": [[121.0, False]]}})
+        late = step({"GolemBody#7": {"hp": self.LIVED, "alive": [[121.0, False]]}})
         for args in self.OPEN + self.SHOWN:
             self.assertEqual(self.row(late, **args).status, "PASS", args)
         self.assertEqual(self.row(golem, min=240, for_s=1).status, "PASS", "it lived through that second")
@@ -565,26 +596,26 @@ class EndTests(unittest.TestCase):
 
     def test_a_body_that_is_gone_by_the_next_sample_step(self):
         """The README's own layout: samples before and after a hit that kills."""
-        golem, other = self.step({"GolemBody#7": {"hp": self.LIVED}}), {"GolemBody#8": {"hp": [[105.0, 480], [106.0, 480]]}}
-        for after in (self.step({}, after=104.0), self.step({}), self.step(other, after=104.0)):
+        golem, other = step({"GolemBody#7": {"hp": self.LIVED}}), {"GolemBody#8": {"hp": [[105.0, 480], [106.0, 480]]}}
+        for after in (step({}, after=104.0), step({}), step(other, after=104.0)):
             for args in self.OPEN:
                 self.no_data(self.row(golem, after, **args), "GolemBody#7 was gone by the next sample")
             for args in self.SHOWN:
                 self.assertEqual(self.row(golem, after, **args).status, "PASS", args)
         # A step after the window says nothing about it, and neither does one before the body was there.
         player = {"CommandoBody#1": {"hp": [[125.0, 110]]}}
-        for after in (self.step({}, after=120.0), self.step({}, after=119.9995), self.step({}, after=104.0, player=player)):
+        for after in (step({}, after=120.0), step({}, after=119.9995), step({}, after=104.0, player=player)):
             self.assertEqual(self.row(golem, after, min=240).status, "PASS", after)
-        self.assertEqual(self.row(self.step({}, after=90.0), golem, min=240).status, "PASS")
-        back = self.step({"GolemBody#7": {"hp": [[110.0, 480]]}})
-        self.assertEqual(self.row(golem, self.step({}, after=104.0), back, min=240).status, "PASS", "it came back")
+        self.assertEqual(self.row(step({}, after=90.0), golem, min=240).status, "PASS")
+        back = step({"GolemBody#7": {"hp": [[110.0, 480]]}})
+        self.assertEqual(self.row(golem, step({}, after=104.0), back, min=240).status, "PASS", "it came back")
         # With no event between two steps the second still began after the first one's last point, here at t=101.
-        gone = self.step({}, after=100.0)
+        gone = step({}, after=100.0)
         self.assertEqual(self.row(golem, gone, min=240, for_s=0.9).status, "PASS", "it lived past those 0.9 s")
         self.no_data(self.row(golem, gone, min=240, for_s=2), "gone by the next sample")
 
     def test_one_sample_shows_no_change(self):
-        one = self.step({"GolemBody#7": {"hp": [[100.5, 480]]}})
+        one = step({"GolemBody#7": {"hp": [[100.5, 480]]}})
         for args in ({"change": {"max": 0}}, {"expect": "unchanged"}, {"expect": "constant"}):
             self.no_data(self.row(one, **args), "GolemBody#7 has one sample")
         for args in ({"min": 240}, {"first": {"min": 480}}, {"last": {"min": 480}}, {"expect": "present"}):
@@ -593,27 +624,27 @@ class EndTests(unittest.TestCase):
     def test_a_sample_the_game_cut_shows_only_what_is_in_it(self):
         golem = {"GolemBody#7": {"hp": [[100.5, 480], [101.0, 300], [101.5, 290]]}}
         for args in ({"min": 240}, {"max": 480}, {"last": {"min": 200}}, {"change": {"max": -72}}, {"expect": "decreasing"}):
-            self.no_data(self.row(self.step(golem, cut=True), **args), "t=101.5")
-            self.assertEqual(self.row(self.step(golem), **args).status, "PASS", args)
+            self.no_data(self.row(step(golem, cut=True), **args), "t=101.5")
+            self.assertEqual(self.row(step(golem), **args).status, "PASS", args)
         for args in ({"first": {"min": 480}}, {"expect": "present"}, {"expect": "dropped_on_all"}):
-            self.assertEqual(self.row(self.step(golem, cut=True), **args).status, "PASS", args)
+            self.assertEqual(self.row(step(golem, cut=True), **args).status, "PASS", args)
         none = {"GolemBody#7": {"hp": [[100.5, 0], [101.5, 0]]}}
         for want in ("never", "absent", "unchanged", "constant"):
-            self.no_data(self.row(self.step(none, cut=True), expect=want), "t=101.5")
-            self.assertEqual(self.row(self.step(none), expect=want).status, "PASS", want)
+            self.no_data(self.row(step(none, cut=True), expect=want), "t=101.5")
+            self.assertEqual(self.row(step(none), expect=want).status, "PASS", want)
         early, long = {"GolemBody#7": {"hp": [[99.0, 480]]}}, {"GolemBody#7": {"hp": [[100.5, 480], [119.0, 480], [121.0, 480]]}}
-        self.assertEqual(self.row(self.step(early, cut=True), self.step(long, cut=True), min=240).status, "PASS",
+        self.assertEqual(self.row(step(early, cut=True), step(long, cut=True), min=240).status, "PASS",
                          "both were cut outside the window")
 
     def test_a_body_that_grew_and_died(self):
         hp = [[100.5, 400], [101.0, 480]]
-        self.assertEqual(self.row(self.step({"GolemBody#7": {"hp": hp}}), expect="increasing").status, "PASS")
-        self.no_data(self.row(self.step({"GolemBody#7": {"hp": hp, "alive": [[101.5, False]]}}), expect="increasing"), "died")
-        self.no_data(self.row(self.step({"GolemBody#7": {"hp": hp}}, cut=True), expect="increasing"), "t=101.0")
+        self.assertEqual(self.row(step({"GolemBody#7": {"hp": hp}}), expect="increasing").status, "PASS")
+        self.no_data(self.row(step({"GolemBody#7": {"hp": hp, "alive": [[101.5, False]]}}), expect="increasing"), "died")
+        self.no_data(self.row(step({"GolemBody#7": {"hp": hp}}, cut=True), expect="increasing"), "t=101.0")
 
     def test_alive_is_a_number_that_a_death_ends(self):
-        died = self.step({"GolemBody#7": {"alive": [[100.5, True], [101.0, True], [101.5, False]]}})
-        lived, gone = self.step({"GolemBody#7": {"alive": [[100.5, True], [101.0, True]]}}), self.step({}, after=104.0)
+        died = step({"GolemBody#7": {"alive": [[100.5, True], [101.0, True], [101.5, False]]}})
+        lived, gone = step({"GolemBody#7": {"alive": [[100.5, True], [101.0, True]]}}), step({}, after=104.0)
         self.assertEqual(self.row(died, of="beast.alive", last={"max": 0}).status, "PASS")
         self.assertEqual(self.row(died, gone, of="beast.alive", last={"max": 0}).status, "PASS")
         self.assertEqual(self.row(lived, of="beast.alive", last={"min": 1}).status, "PASS")

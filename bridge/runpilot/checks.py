@@ -223,6 +223,16 @@ def _ended(steps, ends):
     return ended
 
 
+def _end_text(t):
+    return "was gone by the next sample" if t is None else "died or vanished at t=%s" % t
+
+
+def _cut_text(steps, start, end):
+    """Where a sample taken in that time stops short, as a list of one text, or of none."""
+    return ["the game kept no samples after t=%s, because there were too many" % last
+            for _, last, _, short in steps if short and start <= last <= end][:1]
+
+
 def _series_ranges(args):
     """The numbers a series check gives, as ranges by what they hold for."""
     every = {k: args[k] for k in ("min", "max") if args.get(k) is not None}
@@ -264,12 +274,10 @@ TAKES_TWO = {"change", "unchanged", "constant"}
 
 
 def _unseen(args, members, ended, cut):
-    """What a check asks that the samples can't show, though none of them speaks against it. cut is the time of the last
-    point before the game stopped keeping them, or None."""
+    """What a check asks that the samples can't show, though none of them speaks against it."""
     asked = {args.get("expect")} | {k for k in ("min", "max") + SERIES_RANGES if args.get(k) is not None}
     why = ["%s %s" % end for end in sorted(ended.items())] if asked & END_BREAKS else []
-    if cut is not None and asked & GAP_BREAKS:
-        why.append("the game kept no samples after t=%s, because there were too many" % cut)
+    why += cut if asked & GAP_BREAKS else []
     if asked & TAKES_TWO:
         why += ["%s has one sample, and a change takes two" % m for m, pts in sorted(members.items()) if len(pts) == 1]
     return why
@@ -322,12 +330,10 @@ def _series(args, vr):
         bad = [] if len(bad) < len(members) else bad           # one member is enough
     bad = sorted(m for m in members if m in bad or outside[m])
     steps = _sample_steps(vr, target)
-    ended = {m: "was gone by the next sample" if t is None else "died or vanished at t=%s" % t
-             for m, t in _ended(steps, ends).items() if t is None or fld != "alive"}         # alive tells its own end
-    cut = next((last for _, last, _, short in steps if short and (start or 0) <= last <= max(ends.values())), None)
+    ended = {m: _end_text(t) for m, t in _ended(steps, ends).items() if t is None or fld != "alive"}   # alive shows its own
     shown = bad if bad else sorted(members)
     evidence = [_series_line(m, summary[m], bool(ranges), outside[m], ended.get(m)) for m in shown[:EVIDENCE_MAX]]
-    unseen = [] if bad else _unseen(args, members, ended, cut)
+    unseen = [] if bad else _unseen(args, members, ended, _cut_text(steps, start or 0, max(ends.values())))
     if unseen:
         row = _no_data(name, expect, "; ".join(unseen[:EVIDENCE_MAX]))
         row.evidence += evidence
@@ -485,16 +491,25 @@ def _hit_line(row):
 
 
 def _health_lost(vr, target, windows):
-    """What the samples of a target lost in that time: each body's first health less its last."""
-    members = _points(vr, target, "hp")
+    """What the samples of a target lost in that time: each body's first health less its last. A body that died in it
+    lost more than they show."""
+    members, steps = _points(vr, target, "hp"), _sample_steps(vr, target)
+    start, end = windows[0]["fromT"], windows[-1]["toT"]
     if not members:
         raise _NoData("no samples of %s.hp" % target)
     lost = 0
     for member, points in sorted(members.items()):
-        inside = [v for t, v in points if windows[0]["fromT"] - SAME_S <= t <= windows[-1]["toT"] + SAME_S]
+        inside = [v for t, v in points if start - SAME_S <= t <= end + SAME_S]
         if len(inside) < 2:
             raise _NoData("fewer than two samples of %s.hp for %s in that time" % (target, member))
         lost += inside[0] - inside[-1]
+    unseen = ["%s %s" % (m, _end_text(t)) for m, t in sorted(_ended(steps, dict.fromkeys(members, end)).items())]
+    killed = {r.get("victim") for w in windows for r in w["rows"] if r.get("kills")}
+    unseen += ["a %s was killed, and the samples don't show what that took" % body
+               for body in sorted(killed & {m.rpartition("#")[0] for m in members})]
+    unseen += _cut_text(steps, start, end)
+    if unseen:
+        raise _NoData("; ".join(unseen[:EVIDENCE_MAX]))
     return round(lost, 3)
 
 
@@ -550,6 +565,7 @@ def _damage(args, vr):
             near = max(1, abs(lost) / 100)
             short |= took < lost - near
             broken |= took > lost + near
+            limited = True
         hidden = _hidden_hits(args, windows)
         if hidden and not broken and (short or limited):
             raise _NoData("; ".join(hidden))
