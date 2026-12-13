@@ -839,6 +839,21 @@ class LeadTests(unittest.TestCase):
         self.assertEqual([r.get("kind") for r in rows], [None, "startup_threw"], "there was one, and nobody read it")
         self.assertIn("no data", rows[1]["evidence"][0])
 
+    def test_a_run_that_never_began_keeps_what_the_scenario_says_about_the_start(self):
+        """The error it expects, and the line it knows about, aren't why the game ended."""
+        asked = self.SIDELOAD.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n"
+                                      "    - startup_threw: {expected: [Some Mod]}\n    - mod_applied: {except: [the old axe]}\n")
+        said = L("the old axe was skipped", source="SomePatch", startup=True)
+        broke = dict(variant="patch-on", manifest=None, events=[], error="run.start failed: the game ended")
+        rows = self.rows(started(threw(), startup_logs=[said], **broke), text=asked)["patch-on"]
+        self.assertEqual([(r.get("kind"), r["status"]) for r in rows],
+                         [(None, "FAIL"), ("startup_threw", "PASS"), ("mod_applied", "PASS")])
+        other = threw(plugin="com.Other.Mod")
+        rows = self.rows(started(other, startup_logs=[said], **broke), text=asked)["patch-on"]
+        self.assertEqual((rows[0]["kind"], rows[0]["status"]), ("startup_threw", "FAIL"), "one it doesn't expect still leads")
+        failed = V("patch-on", manifest=None, error="the launch failed: Steam isn't running", run_id=None, stop=None, exit=None)
+        self.assertEqual([r["name"] for r in self.rows(failed, text=asked)["patch-on"]], ["the variant ran"])
+
     def test_a_start_nobody_read_fails_a_run_that_broke_off_too(self):     # rule 7
         """What a check misses may lie in the part that wasn't played, and then it is skipped. The start was before that."""
         asked = SCENARIO.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n    - startup_threw: {}\n")

@@ -676,9 +676,9 @@ def _rows(sc, vr, partial):
     own = list(sc.checks.get("all", [])) + list(sc.checks.get(vr["variant"], []))
     if sc.mods() and not sc.mods(vr["variant"]):           # its side-loaded mods are all off, so none could apply
         own = [c for c in own if c["kind"] != "mod_applied"]
+    if not began:                                # no run began, so there is nothing to check but the start, if there was one
+        own = [c for c in own if c["kind"] in CAUSES and vr.get("run_id") is not None]
     wanted = [_told(sc, c, vr["variant"]) for c in own]
-    if not began:
-        wanted = []                              # no run began, so there is nothing to check but the start itself
     asked = {c["kind"] for c in wanted}
     rows = [asdict(r) for r in out] + [_graded(c, vr, cut) for c in wanted]
     for row in (_start_row(sc, kind, vr) for kind in CAUSES if kind not in asked):
