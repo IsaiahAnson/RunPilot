@@ -110,6 +110,11 @@ class FakeGame:
         self._server.shutdown()
         self._server.server_close()
 
+    def lapse(self):
+        """Ends the live lease as its TTL would: the holder was kept away for longer than that."""
+        with self._lock:
+            self._lease = None
+
     def push_event(self, kind, data=None):
         with self._lock:
             self._event_seq += 1

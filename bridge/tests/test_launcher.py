@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, jsonio, lab, launcher, procs, redact, watch
+from runpilot import baseline, client, jsonio, lab, launcher, procs, redact, watch
 from tests import fixtures
 from tests.fake_game import GameError
 from tests.fake_host import (BUILD_ID, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline, mark_members_ok,
@@ -607,12 +607,30 @@ class AttachStopTests(HostTestCase):
         self.assertFalse(self.api.quit_requested)
         self.assertEqual(self.fake.terminated, [])
         self.assertIsNone(jsonio.read(handle.run_dir / "held.json")["leaseId"])
-        self.clock.advance(5)                                       # the watcher has no lease to renew, and says nothing
+        self.clock.advance(5)                                       # the watcher takes one: the orphan exit counts too
         self.assertNotIn("renew_failed", self.kinds(handle.run_dir))
+        self.assertIsNotNone(self.api._live_lease(), "nobody has the lease: the game ends itself without his answer")
+        self.assertEqual(self.api._live_lease()["id"], jsonio.read(handle.run_dir / "held.json")["leaseId"])
         again = launcher.attach(self.P, handle.run_id, lease=False)
         result = launcher.stop(self.P, again, yes=True)             # now it answers the hold
         self.assertEqual(result["exit"]["reason"], "quit-requested")
         self.assertIsNone(lab.lock_info(self.P))
+
+    def test_yes_quits_with_the_lease_the_watcher_took_for_the_hold(self):
+        handle = self.launch()
+        handle.close()
+        self.change_remote()
+        launcher.stop(self.P, launcher.attach(self.P, handle.run_id, lease=False), yes=True)     # held, without a lease
+        again, start = launcher.attach(self.P, handle.run_id, lease=False), client.LeaseKeeper.start
+
+        def second(keeper, wait_s=0):
+            self.clock.advance(2)                                   # the watcher was faster
+            return start(keeper)
+
+        with mock.patch.object(client.LeaseKeeper, "start", second):
+            result = launcher.stop(self.P, again, yes=True)
+        self.assertEqual(self.fake.terminated, [], "ended by force: rp stop had no lease to quit with")
+        self.assertEqual(result["exit"]["reason"], "quit-requested")
 
     def test_a_hold_says_when_no_watcher_will_keep_it(self):         # M2 review: protocol-seams-2
         handle = self.launch()

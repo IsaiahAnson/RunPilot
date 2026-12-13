@@ -519,6 +519,7 @@ class Run:
         self.quiet_mono = None
         self._next_renew = 0.0
         self._renew_client = None
+        self._renew_trouble = None        # what watch.jsonl already says about the held lease
         self.t0 = self.clock.monotonic()
         self.mmhook_was_empty = None      # at attach: an empty MMHOOK means HookGenerator builds it this boot
         self.hookgen_seen = False         # LogOutput.log of this boot shows HookGenerator starting
@@ -765,27 +766,49 @@ class Run:
             return
         held = self._read("held.json")
         now = self.clock.monotonic()
-        # a hold made without a lease (rp stop --yes on a run nobody held) has nothing to renew
-        if isinstance(held, dict) and held.get("leaseId") is not None and now >= self._next_renew:
+        if isinstance(held, dict) and now >= self._next_renew:
             self._next_renew = now + RENEW_EVERY_S
-            self._renew(held)
+            trouble = self._keep_lease(held)
+            if trouble != self._renew_trouble and trouble is not None:      # once, however long it goes on
+                self.log(*trouble)
+            self._renew_trouble = trouble
 
-    def _renew(self, held):
+    def _keep_lease(self, held):
+        """Keeps a live lease on the held run, and gives the line for watch.jsonl when that didn't work. Without one the
+        orphan exit ends the game, and Steam uploads the changed file without his answer. A lease that lapsed (the
+        game's listener was restarting) can't be renewed, and a hold can be made without any (rp stop --yes on a run
+        nobody held): then a new one is taken, and held.json names it, because rp stop --yes quits with that."""
         w = self.watcher
         try:
             listener = procs.listener_pid(w.port) if w.port is not None else None
         except procs.ProcError as e:
-            self.log("renew_skipped", {"why": str(e)})
-            return
+            return "renew_skipped", {"why": str(e)}
         if listener is None or listener != w.game.pid:
-            self.log("renew_skipped", {"why": "the API listener isn't the game's"})
-            return
+            return "renew_skipped", {"why": "the API listener isn't the game's"}
+        owner, old = held.get("owner") or launcher.OWNER, held.get("leaseId")
         try:
             if self._renew_client is None:
                 self._renew_client = client.Client(w.port, self.record.get("token"), timeout_s=2)
-            self._renew_client.lease("renew", held.get("owner", launcher.OWNER), held.get("leaseId"))
+            if old is not None and self._renewed(owner, old):
+                return None
+            new = self._renew_client.lease("acquire", owner)["lease"]["id"]
         except client.RunPilotError as e:
-            self.log("renew_failed", {"kind": e.kind})
+            return "renew_failed", {"kind": e.kind}
+        path = self.run_dir / "held.json"
+        config.assert_writable(self.paths, path)
+        jsonio.write_atomic(path, dict(held, leaseId=new, owner=owner))
+        self.log("lease_taken", {"leaseId": new, "was": old})
+        return None
+
+    def _renewed(self, owner, lease_id):
+        """True when the lease lives on, False when the game says it is gone."""
+        try:
+            self._renew_client.lease("renew", owner, lease_id)
+            return True
+        except client.RunPilotError as e:
+            if e.kind != "conflict":
+                raise
+            return False
 
     def _ending(self):
         w = self.watcher

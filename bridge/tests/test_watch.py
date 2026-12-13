@@ -576,6 +576,32 @@ class ReviewFixTests(HostTestCase):
         self.assertGreater(len([c for c in self.api.calls if c["path"] == "/v1/lease"
                                 and c["body"].get("op") == "renew"]), renews, "the hold keeps renewing")
 
+    def test_a_held_run_gets_a_new_lease_when_its_own_lapsed(self):
+        """Nobody can renew a lapsed lease, and the orphan exit counts from there: the game would end itself, and Steam
+        would upload the changed file without his answer."""
+        handle = self.hold()
+        before = jsonio.read(handle.run_dir / "held.json")
+        self.api.lapse()
+        self.clock.advance(5)
+        live, held = self.api._live_lease(), jsonio.read(handle.run_dir / "held.json")
+        self.assertIsNotNone(live, "nobody has the lease: the game ends itself without his answer")
+        self.assertNotEqual(live["id"], before["leaseId"])
+        self.assertEqual(held, dict(before, leaseId=live["id"]), "rp stop --yes quits with the lease in held.json")
+        result = launcher.stop(self.P, launcher.attach(self.P, handle.run_id, lease=False), yes=True)
+        self.assertEqual((result["exit"]["reason"], self.fake.terminated), ("quit-requested", []))
+
+    def test_a_hold_waits_for_a_lease_that_somebody_else_has(self):
+        handle = self.hold()
+        self.api.lapse()
+        other = self.api._lease_answer({"op": "acquire", "owner": "somebody"})[1]["result"]["lease"]["id"]
+        self.clock.advance(20)
+        self.assertEqual(self.api._live_lease()["id"], other)
+        said = [r["data"] for r in self.watch_log(handle.run_dir) if r["kind"] == "renew_failed"]
+        self.assertEqual(said, [{"kind": "conflict"}], "one line for as long as it goes on")
+        self.api.lapse()
+        self.clock.advance(5)
+        self.assertEqual(self.api._live_lease()["id"], jsonio.read(handle.run_dir / "held.json")["leaseId"])
+
     def test_watch_without_the_lock_ends_nothing(self):           # review #4
         run_dir = self.new_run()
         self.add_game(4322, self.ours_args(run_dir))
