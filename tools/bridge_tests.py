@@ -11,7 +11,8 @@ so: ALONE = "why". Such files run one at a time, in a queue next to the others.
 
 Each file gets a line when it ends: its name, tests and seconds. Its output is shown only when it fails, and then
 all of it. A file fails when a test does, but also when it can't be imported, runs no test, ends without unittest's
-summary or is still running after LIMIT_S. Exit 0 when every file passed, else 1.
+summary or is still running after LIMIT_S. Exit 0 when every file passed, else 1. Ctrl+C ends the files that still
+run and shows what they have said so far.
 """
 
 import argparse
@@ -38,6 +39,8 @@ LOOK_S = 0.05          # how often the running files are looked at
 
 # unittest's last lines. The last match counts: a test may print the summary of a run of its own.
 _SUMMARY = re.compile(r"^Ran (\d+) tests? in [\d.]+s\n\n(OK|FAILED|NO TESTS RAN)(?: \((.*)\))?$", re.M)
+# What unittest -v writes once a test has run: that it passed, or, two spaces in, that one of its subtests was skipped.
+_RAN = re.compile(r"^(?:.* \.\.\. )?(?:ok|expected failure)$|^  \w+ \(.* \.\.\. skipped ", re.M)
 _ALONE = re.compile(r"^ALONE\s*=", re.M)
 
 _KILL_ON_JOB_CLOSE = 0x2000
@@ -65,23 +68,27 @@ Result = collections.namedtuple("Result", "name tests skipped seconds why output
 
 
 class TestFile:
-    """A test file's process, in a Windows job of its own. Closing the job ends whatever is in it: the file, and
-    every program it started. Windows closes it too when this runner goes away, however that happens."""
+    """A test file's process, in a Windows job of its own. Closing the job ends whatever is in it: the file, the
+    programs it started, and theirs. Windows closes it too when this runner goes away, however that happens.
 
-    def __init__(self, name, folder):
-        self.name, self.log, self.began = name, folder / (name + ".txt"), time.monotonic()
+    A program started through WMI is not in it, because Windows starts that one itself. A test that needs one gives
+    it an end of its own."""
+
+    def __init__(self, name):
+        self.name, self.began = name, time.monotonic()
         self._job = _k32.CreateJobObjectW(None, None)
         limits = _JobLimits(flags=_KILL_ON_JOB_CLOSE)
         if not self._job or not _k32.SetInformationJobObject(self._job, _EXTENDED_LIMITS, ctypes.byref(limits),
                                                              ctypes.sizeof(limits)):
             raise ctypes.WinError(ctypes.get_last_error())
-        # -u, so that what a test printed is in the log, and in its place, even when the file has to be ended. A log
-        # file rather than a pipe, because a program that a test left behind would keep a pipe open.
-        with open(self.log, "wb") as out:
-            self._process = subprocess.Popen(
-                [sys.executable, "-B", "-I", "-u", "-m", "unittest", "discover", "-s", "bridge/tests", "-t", "bridge",
-                 "-p", name + ".py"], cwd=ROOT, env=dict(os.environ, NO_COLOR="1"), stdin=subprocess.DEVNULL,
-                stdout=out, stderr=subprocess.STDOUT)
+        # -u, so that what a test printed is in the log, and in its place, even when the file has to be ended, and -v,
+        # so that the log names the test it was in. A log file rather than a pipe, because a program that a test left
+        # behind would keep a pipe open. Windows deletes it with its last handle, so it can't stay behind either.
+        self._log = tempfile.TemporaryFile("w+", prefix="rp-tests-", encoding=locale.getencoding(), errors="replace")
+        self._process = subprocess.Popen(
+            [sys.executable, "-B", "-I", "-u", "-m", "unittest", "discover", "-v", "-s", "bridge/tests", "-t", "bridge",
+             "-p", name + ".py"], cwd=ROOT, env=dict(os.environ, NO_COLOR="1"), stdin=subprocess.DEVNULL,
+            stdout=self._log, stderr=subprocess.STDOUT)
         if not _k32.AssignProcessToJobObject(self._job, int(self._process._handle)):
             error = ctypes.WinError(ctypes.get_last_error())
             self._process.kill()
@@ -92,15 +99,18 @@ class TestFile:
         code, seconds = self._process.poll(), time.monotonic() - self.began
         if code is None and seconds < LIMIT_S:
             return None
-        self.end()
-        output = self.log.read_text(encoding=locale.getencoding(), errors="replace")
+        output = self.end()
         tests, skipped, why = verdict(output, code)
         return Result(self.name, tests, skipped, seconds, why, output)
 
     def end(self):
+        """Ends whatever still runs, and returns all that the file has said."""
         self._process.kill()               # nothing happens to one that has ended
         _k32.CloseHandle(self._job)
         self._process.wait()
+        with self._log as log:
+            log.seek(0)
+            return log.read()
 
 
 def verdict(output, code):
@@ -115,7 +125,7 @@ def verdict(output, code):
         why = "no summary, exit code %d" % code
     elif word == "FAILED":
         why = notes
-    elif tests <= skipped:
+    elif not tests or tests <= skipped and not _RAN.search(output):     # a class or a subtest is one more skip, no test
         why = "no test ran"
     else:
         why = "exit code %d" % code if code else None
@@ -169,26 +179,26 @@ def play(names, jobs):
     """Runs the files, at most jobs at a time. Returns their Results, or None after Ctrl+C. Whatever ends this ends
     the files that still run."""
     waiting, running, results, alone = slowest_first(names, read_times()), [], [], alone_files(names)
-    with tempfile.TemporaryDirectory(prefix="rp-tests-", ignore_cleanup_errors=True) as folder:
-        try:
-            while waiting or running:
-                while len(running) < jobs and (name := next_file(waiting, running, alone)):
-                    waiting.remove(name)
-                    running.append(TestFile(name, Path(folder)))
-                time.sleep(LOOK_S)
-                for file in list(running):
-                    result = file.result()
-                    if result is not None:
-                        running.remove(file)
-                        results.append(result)
-                        show(result, max(map(len, names)))
-        except KeyboardInterrupt:
-            results = None
-        finally:
-            for file in running:
-                file.end()
+    try:
+        while waiting or running:
+            while len(running) < jobs and (name := next_file(waiting, running, alone)):
+                waiting.remove(name)
+                running.append(TestFile(name))
+            time.sleep(LOOK_S)
+            for file in list(running):
+                result = file.result()
+                if result is not None:
+                    running.remove(file)
+                    results.append(result)
+                    show(result, max(map(len, names)))
+    except KeyboardInterrupt:
+        results = None
+    finally:
+        said = [(file.name, file.end()) for file in running]
     if results is None:
-        print("Stopped. Ended: %s." % ", ".join(file.name for file in running))
+        for name, output in said:
+            show_output(name, output)
+        print("Stopped. Ended: %s." % ", ".join(name for name, _ in said))
     return results
 
 
@@ -197,7 +207,11 @@ def show(r, width):
                                            "  %d skipped" % r.skipped if r.skipped else "",
                                            "  FAILED: %s" % r.why if r.why else ""))
     if r.why:
-        print("---- the output of %s ----\n%s\n---- end of %s ----" % (r.name, r.output.rstrip("\n"), r.name))
+        show_output(r.name, r.output)
+
+
+def show_output(name, output):
+    print("---- the output of %s ----\n%s\n---- end of %s ----" % (name, output.rstrip("\n"), name))
 
 
 def pick(asked):

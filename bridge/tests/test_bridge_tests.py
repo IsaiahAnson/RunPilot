@@ -3,6 +3,7 @@
 The copies of the two tools there take that folder for the repo, so nothing is ever planted in the repo's own tests."""
 
 import contextlib
+import ctypes
 import importlib.util
 import io
 import json
@@ -17,16 +18,26 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import procs
+from runpilot import fsutil, procs
 
 REPO = Path(__file__).resolve().parents[2]
-# A test that starts a program of its own, writes its pid to pid.txt and waits for it: it never ends by itself.
+# A test that starts a program of its own, writes both their pids to pids.txt and waits for it: it never ends by itself.
 HANGS = """
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
 print("waiting for a program")
-(ROOT / "pid.tmp").write_text(str(child.pid))
-(ROOT / "pid.tmp").rename(ROOT / "pid.txt")
+(ROOT / "pids.tmp").write_text("%d %d" % (os.getpid(), child.pid))
+(ROOT / "pids.tmp").rename(ROOT / "pids.txt")
 child.wait()
+"""
+# A class that skips itself. unittest counts that as one skip and no test.
+NO_PAD = """
+class Rest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise unittest.SkipTest("no pad")
+
+    def test_rest(self):
+        pass
 """
 # Two tests with this body pass only while both files run: each waits for the other one's mark.
 MEETS = """
@@ -39,9 +50,10 @@ while not (ROOT / "{other}").exists():
 
 
 # Stands in for dotnet: built once, each suite run once. A suite waits until all the SUITES run, and then for the ones
-# that are shown after it, so they end in the opposite order.
+# that are shown after it, so they end in the opposite order. The one named in LONG has 6 MB to say before that. The one
+# named in STUCK begins one more line, and ends only when the cmd.exe it runs in is ended.
 DOTNET = """
-import os, sys, time
+import _winapi, os, sys, time
 from pathlib import Path
 HERE = Path(__file__).parent
 WHAT = "build" if sys.argv[1] == "build" else sys.argv[sys.argv.index("--only") + 1]
@@ -56,14 +68,33 @@ def wait_for(names):
         time.sleep(0.02)
 
 
-(HERE / WHAT).touch(exist_ok=False)
+with open(HERE / WHAT, "x") as mark:
+    mark.write(str(os.getpid()))
 if WHAT != "build":
     wait_for(SUITES)
-    wait_for([name + ".ended" for name in SUITES[SUITES.index(WHAT) + 1:]])
-    sys.stdout.buffer.write(b"PASS \\x81\\xff\\r\\nRESULT " + WHAT.encode() + b"\\r\\n")
+    wait_for([name + ".said" for name in SUITES[SUITES.index(WHAT) + 1:]])
+    stuck, long = WHAT == os.environ["STUCK"], WHAT == os.environ["LONG"]
+    sys.stdout.buffer.write(b"a line\\r\\n" * (800000 * long))
+    sys.stdout.buffer.write(b"PASS \\x81\\xff\\r\\nRESULT " + WHAT.encode() + b"\\r\\n" + b"half a line" * stuck)
+    sys.stdout.flush()
     sys.stderr.write("an error line of " + WHAT + "\\n")
-    (HERE / (WHAT + ".ended")).touch()
+    (HERE / (WHAT + ".said")).touch()
+    if stuck:
+        _winapi.WaitForSingleObject(_winapi.OpenProcess(0x100000, False, os.getppid()), 300000)
 sys.exit(WHAT == os.environ["BROKEN"])
+"""
+# Runs a command in this process's own console, and presses Ctrl+C there once the file named first exists.
+CTRL_C = """
+import ctypes, subprocess, sys, time
+from pathlib import Path
+set_handler = ctypes.windll.kernel32.SetConsoleCtrlHandler
+set_handler(None, False)                # whatever started the tests may be deaf to Ctrl+C, and that is inherited
+command = subprocess.Popen(sys.argv[2:])
+while command.poll() is None and not Path(sys.argv[1]).exists():
+    time.sleep(0.05)
+set_handler(None, True)
+ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)
+command.wait()
 """
 
 
@@ -94,9 +125,11 @@ class Clock:
 
 class ToolTestCase(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="rp-tools-", ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
+        tmp = tempfile.TemporaryDirectory(prefix="rp-tools-")
+        self.addCleanup(fsutil.retrying, tmp.cleanup)
         self.root = Path(tmp.name)
+        self.temp = self.root / "temp & more"
+        self.temp.mkdir()
         self.tests = self.root / "bridge" / "tests"
         self.tests.mkdir(parents=True)
         (self.tests / "__init__.py").touch()
@@ -104,15 +137,21 @@ class ToolTestCase(unittest.TestCase):
         for name in ("bridge_tests.py", "run_tests.ps1"):
             shutil.copyfile(REPO / "tools" / name, self.root / "tools" / name)
         self.times = self.root / "data" / "bridge-test-times.json"
+        self.watched = []
 
     def plant(self, **files):
         for name, text in files.items():
             (self.tests / (name + ".py")).write_text(text, encoding="utf-8")
 
+    def environment(self, **more):
+        """What a tool here is started with, so that whatever it leaves in the temp folder goes away with the test's."""
+        return dict(os.environ, TMP=str(self.temp), TEMP=str(self.temp), **more)
+
     def start(self, *argv):
         """The runner as its own process, the way run_tests.ps1 starts it."""
         return subprocess.Popen([sys.executable, "-B", "-I", str(self.root / "tools" / "bridge_tests.py"), *argv],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                env=self.environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
 
     def runner(self):
         """The runner's module, for a test that gives it another clock or reads one of its functions."""
@@ -120,6 +159,17 @@ class ToolTestCase(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+
+    def watch(self, pid):
+        """Keeps a handle to a process, for assert_ended()."""
+        process = procs.open_process(pid)
+        self.addCleanup(process.close)
+        self.watched.append(process)
+        return process
+
+    def assert_ended(self):
+        """No watched process is left. One that has only just been ended may still hold its files and its folder."""
+        self.assertEqual([process for process in self.watched if not process.wait(30000)], [])
 
     def line(self, out, name):
         """The one line that is about the file name."""
@@ -152,6 +202,7 @@ class RunTests(ToolTestCase):
             "test_unimportable": ("import nowhere_at_all\n", "No module named 'nowhere_at_all'", "errors=1"),
             "test_empty": ("import unittest\n", "NO TESTS RAN", "no test ran"),
             "test_skips_all": (planted("self.skipTest('no pad')"), "OK (skipped=1)", "no test ran"),
+            "test_skips_class": (planted("self.skipTest('no pad')", top=NO_PAD), "OK (skipped=2)", "no test ran"),
             "test_dies": (planted("print('half way')\nos._exit(0)"), "half way", "no summary, exit code 0"),
             "test_dies_late": (planted("pass", top="import atexit; atexit.register(os._exit, 3)"), "OK", "exit code 3"),
         }
@@ -166,6 +217,15 @@ class RunTests(ToolTestCase):
                 self.assertIn(shown, out)
                 self.assertNotIn("FAILED", self.line(out, "test_good"))
                 self.assertEqual(out.splitlines()[-1], "Failed files: %s (%s)" % (name, why))
+
+    def test_skips_that_are_no_tests_dont_hide_the_ones_that_ran(self):
+        self.plant(test_class=planted("pass", top=NO_PAD), test_print=planted("print('noise')", top=NO_PAD),
+                   test_known=planted("self.fail('planted')", top=NO_PAD + "@unittest.expectedFailure"),
+                   test_subs=planted("for i in 1, 2:\n    with self.subTest(i=i):\n        self.skipTest('no pad')"))
+        code, out = self.finish(self.start())
+        self.assertEqual(code, 0, out)
+        for name, skipped in ("test_class", 1), ("test_print", 1), ("test_known", 1), ("test_subs", 2):
+            self.assertRegex(self.line(out, name), r" 1 test +\d+\.\d s +%d skipped$" % skipped)
 
     def test_files_run_at_the_same_time(self):
         self.plant(test_a=planted(MEETS.format(me="a", other="b")), test_b=planted(MEETS.format(me="b", other="a")))
@@ -194,18 +254,17 @@ class RunTests(ToolTestCase):
 
 
 class EndTests(ToolTestCase):
-    """A file that has to be ended takes along whatever it started."""
+    """A file that has to be ended takes along the program it started."""
 
     def setUp(self):
         super().setUp()
-        self.child = None
         self.plant(test_hangs=planted(HANGS))
 
     def begun(self):
-        if self.child is None and (self.root / "pid.txt").exists():
-            self.child = procs.open_process(int((self.root / "pid.txt").read_text()))
-            self.addCleanup(self.child.close)
-        return self.child is not None
+        if not self.watched and (self.root / "pids.txt").exists():
+            for pid in (self.root / "pids.txt").read_text().split():
+                self.watch(int(pid))
+        return bool(self.watched)
 
     def run_with(self, clock):
         runner, out = self.runner(), io.StringIO()
@@ -214,18 +273,16 @@ class EndTests(ToolTestCase):
         self.assert_ended()
         return code, out.getvalue()
 
-    def assert_ended(self):
-        self.assertTrue(self.child.wait(30000), "the program the test started is still there")
-
     def test_a_file_that_hangs_is_ended_at_the_limit(self):
         code, out = self.run_with(Clock(self.begun, late_s=600))
         self.assertEqual(code, 1, out)
-        self.assertIn("waiting for a program", out)
+        self.assertIn("test_0 (tests.test_hangs.T.test_0) ... waiting for a program", out)
         self.assertEqual(out.splitlines()[-1], "Failed files: test_hangs (ended after 600 s)")
 
-    def test_ctrl_c_ends_the_files(self):
+    def test_ctrl_c_ends_the_files_and_shows_what_they_said(self):
         code, out = self.run_with(Clock(self.begun, raises=KeyboardInterrupt()))
         self.assertEqual(code, 1, out)
+        self.assertIn("test_0 (tests.test_hangs.T.test_0) ... waiting for a program", out)
         self.assertEqual(out.splitlines()[-1], "Stopped. Ended: test_hangs.")
 
     def test_a_runner_that_is_ended_itself_leaves_nothing_behind(self):
@@ -237,6 +294,7 @@ class EndTests(ToolTestCase):
         process.kill()
         process.communicate()
         self.assert_ended()
+        self.assertEqual(list(self.temp.iterdir()), [])
 
 
 class OrderTests(ToolTestCase):
@@ -257,7 +315,7 @@ class OrderTests(ToolTestCase):
         class File:
             """Ends at the fourth look at it when it has to be alone, else at the first."""
 
-            def __init__(self, name, folder):
+            def __init__(self, name):
                 self.name, self.looks = name, 4 if name in ("test_a", "test_b") else 1
                 running.append(name)
                 seen.append(set(running))
@@ -306,9 +364,12 @@ class ScriptTests(ToolTestCase):
                   {"test_good", "test_fine"}),
                  (("-Only", "bridge", "-Files", "test_bad"), 1, "FAILED: bridge", {"test_bad"}),
                  (("-Files", "test_nowhere"), 1, "FAILED: bridge", set()),
+                 (("-Files", "test_good,--help"), 1, "FAILED: bridge", set()),          # names, whatever they look like
+                 (("-Files", "--jobs=1"), 1, "FAILED: bridge", set()),
+                 (("-Files", "-h"), 1, "FAILED: bridge", set()),
                  (("-Files", ","), 1, "-Files names no bridge test file.", set()),
                  (("-Only", "core", "-Files", "test_good"), 1, refused, set()))
-        env = dict(os.environ, RUNPILOT_PYTHON=sys.executable)
+        env = self.environment(RUNPILOT_PYTHON=sys.executable)
         script = str(self.root / "tools" / "run_tests.ps1")
         started = [subprocess.Popen(["powershell", "-NoProfile", "-File", script, *args], env=env, text=True,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -322,7 +383,7 @@ class ScriptTests(ToolTestCase):
     def test_the_whole_bridge_suite_ends_with_the_same_line_as_ever(self):
         self.plant(test_good=planted("pass"))
         result = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "run_tests.ps1"),
-                                 "-Only", "bridge"], env=dict(os.environ, RUNPILOT_PYTHON=sys.executable),
+                                 "-Only", "bridge"], env=self.environment(RUNPILOT_PYTHON=sys.executable),
                                 capture_output=True, text=True, timeout=300)
         self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (0, "All suites passed: bridge"),
                          result.stdout)
@@ -334,35 +395,133 @@ class CSharpTests(ToolTestCase):
     def setUp(self):
         super().setUp()
         (self.root / "dotnet.py").write_text(DOTNET, encoding="utf-8")
-        (self.root / "dotnet.cmd").write_text('@"%s" -B -I "%%~dp0dotnet.py" %%*\n' % sys.executable)
-        self.temp = self.root / "temp & more"
-        self.temp.mkdir()
+        # the interpreter itself, because a venv's python.exe only starts it, as one more process
+        (self.root / "dotnet.cmd").write_text('@"%s" -B -I "%%~dp0dotnet.py" %%*\n' % sys._base_executable)
 
-    def run_suites(self, *suites, broken="", asked=None):
-        """(exit code, the lines on stdout, those on stderr) of run_tests.ps1 with the stand-in first in PATH."""
-        env = dict(os.environ, SUITES=",".join(suites), BROKEN=broken, PATH="%s;%s" % (self.root, os.environ["PATH"]),
-                   TMP=str(self.temp), TEMP=str(self.temp))
-        done = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "run_tests.ps1"),
-                               "-Only", asked or ",".join(suites)], env=env, stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=300)
+    def command(self, *suites):
+        script = str(self.root / "tools" / "run_tests.ps1")
+        return ["powershell", "-NoProfile", "-File", script, "-Only", ",".join(suites)]
+
+    def environment(self, suites, broken="", stuck="", long=""):
+        """One with the stand-in first in PATH."""
+        return super().environment(SUITES=",".join(suites), BROKEN=broken, STUCK=stuck, LONG=long,
+                                   PATH="%s;%s" % (self.root, os.environ["PATH"]))
+
+    def start_suites(self, *suites, command=None, flags=0, **kw):
+        """run_tests.ps1 as its own process. What it says goes to out.txt and err.txt."""
+        with open(self.root / "out.txt", "wb") as out, open(self.root / "err.txt", "wb") as err:
+            process = subprocess.Popen(command or self.command(*suites), env=self.environment(suites, **kw),
+                                       stdin=subprocess.DEVNULL, stdout=out, stderr=err, creationflags=flags)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def said(self, name="out.txt"):
+        return (self.root / name).read_bytes().splitlines()
+
+    def end_of(self, process):
+        """(exit code, the lines on stdout, those on stderr) of a run that has left nothing in its temp folder."""
+        code = process.wait(300)
         self.assertEqual(list(self.temp.iterdir()), [])
-        return done.returncode, done.stdout.splitlines(), done.stderr.splitlines()
+        return code, self.said(), self.said("err.txt")
+
+    def run_suites(self, *suites, **kw):
+        return self.end_of(self.start_suites(*suites, **kw))
+
+    def start_with_core_stuck(self, *suites, **kw):
+        """The script once it has shown core's lines, but for the one core is stuck in. Core itself is watched."""
+        process, until = self.start_suites("core", *suites, stuck="core", **kw), time.monotonic() + 120
+        while (self.said(), self.said("err.txt")) != (self.rows("core"), self.errors("core")):
+            self.assertIsNone(process.poll(), self.said())
+            self.assertLess(time.monotonic(), until, "nothing shows what core has said: %s" % self.said())
+            time.sleep(0.05)
+        core = self.watch(int((self.root / "core").read_text()))
+        self.watch(core.parent_pid())                                  # the cmd.exe it runs in
+        self.addCleanup(core.terminate, core.expect())
+        return process
 
     def rows(self, *suites):
         return [line for name in suites for line in (b"PASS \x81\xff", b"RESULT " + name.encode())]
+
+    def errors(self, *suites):
+        return [b"an error line of " + name.encode() for name in suites]
 
     def test_they_run_at_the_same_time_and_are_shown_in_order(self):
         code, out, err = self.run_suites("core", "members", "guard")
         self.assertEqual((code, out), (0, self.rows("core", "members", "guard")
                                        + [b"All suites passed: core, members, guard"]), err)
-        self.assertEqual(err, [b"an error line of core", b"an error line of members", b"an error line of guard"])
+        self.assertEqual(err, self.errors("core", "members", "guard"))
 
     def test_one_that_fails_is_named_and_hides_no_other(self):
         code, out, err = self.run_suites("core", "members", "guard", broken="members")
         self.assertEqual((code, out), (1, self.rows("core", "members", "guard") + [b"FAILED: members"]), err)
 
+    def test_one_that_hangs_is_shown_as_it_goes_and_ended_at_the_limit(self):
+        script, late = self.root / "tools" / "run_tests.ps1", self.root / "late"
+        text, watch = script.read_text(encoding="utf-8"), "[Diagnostics.Stopwatch]::StartNew()"
+        clock = """(New-Object psobject | Add-Member -PassThru ScriptProperty Elapsed {
+            New-TimeSpan -Seconds $(if (Test-Path -LiteralPath '%s') { 300 } else { 0 }) })""" % late
+        script.write_text(text.replace(watch, clock), encoding="utf-8")
+        process = self.start_with_core_stuck("members", "guard", broken="members")
+        self.assertEqual(text.count(watch), 1)
+        late.touch()
+        code, out, err = self.end_of(process)
+        ended = [b"half a line", b"core still ran after 300 s, so it was ended."]
+        self.assertEqual((code, out), (1, self.rows("core") + ended + self.rows("members", "guard")
+                                       + [b"FAILED: core, members"]), err)
+        self.assertEqual(err, self.errors("core", "members", "guard"))
+        self.assert_ended()
+
+    def in_a_console(self, *suites):
+        """Runs the script in a console of its own, in which Ctrl+C is pressed once there is a file named pressed."""
+        command = [sys.executable, "-B", "-I", "-c", CTRL_C, str(self.root / "pressed"), *self.command(*suites)]
+        return {"command": command, "flags": subprocess.CREATE_NO_WINDOW}
+
+    def test_ctrl_c_ends_the_suites_and_shows_what_they_said(self):
+        process = self.start_with_core_stuck("members", "guard", **self.in_a_console("core", "members", "guard"))
+        (self.root / "pressed").touch()
+        out = b"\n".join(self.end_of(process)[1])
+        # Not whole lines: cmd.exe can ask whether to end its batch file, right in front of the next suite's first row.
+        self.assertEqual(re.findall(b"PASS \x81\xff|RESULT \\w+", out), self.rows("core", "members", "guard"), out)
+        self.assertNotIn(b"All suites passed", out)
+        self.assert_ended()
+
+    def test_ctrl_c_loses_nothing_of_what_is_being_shown(self):
+        process = self.start_suites("core", "members", long="core", **self.in_a_console("core", "members"))
+        until = time.monotonic() + 120
+        while not (self.root / "out.txt").stat().st_size:
+            self.assertLess(time.monotonic(), until, "nothing is shown")
+            time.sleep(0.01)
+        (self.root / "pressed").touch()
+        self.assertEqual([line for line in self.end_of(process)[1] if line.startswith(b"RESULT")],
+                         [b"RESULT core", b"RESULT members"])
+
+    def test_a_script_that_is_ended_itself_leaves_no_file_behind(self):
+        process, until = self.start_with_core_stuck("members"), time.monotonic() + 120
+        process.kill()
+        while left := list(self.temp.iterdir()):           # cmd.exe may be about to delete the lines it has just shown
+            self.assertLess(time.monotonic(), until, left)
+            time.sleep(0.05)
+        core = self.watched[0]
+        core.terminate(core.expect())                                  # the script isn't there any more to do it
+        self.assert_ended()
+
+    def test_two_environment_names_that_differ_only_in_case(self):
+        """Git Bash can set http_proxy next to HTTP_PROXY. Popen would keep only one of the two."""
+        names = dict(self.environment(["core"]), http_proxy="a", HTTP_PROXY="b")
+        names = ctypes.create_unicode_buffer("".join("%s=%s\0" % pair for pair in names.items()))
+        command = "cmd /d /c %s < nul > out.txt 2> err.txt" % subprocess.list2cmdline(self.command("core"))
+        start, made = (ctypes.c_uint32 * 26)(104), (ctypes.c_void_p * 3)()         # STARTUPINFOW, PROCESS_INFORMATION
+        self.assertTrue(ctypes.windll.kernel32.CreateProcessW(
+            None, ctypes.create_unicode_buffer(command), None, None, False, 0x400,          # the names are in Unicode
+            names, str(self.root), start, made))
+        with procs.ProcHandle(made[2] & 0xFFFFFFFF, made[0]) as process, procs.ProcHandle(made[2] >> 32, made[1]):
+            self.assertTrue(process.wait(300000))
+            self.assertEqual((process.exit_code(), self.said()), (0, self.rows("core") + [b"All suites passed: core"]),
+                             self.said("err.txt"))
+
     def test_only_the_suites_asked_for_run(self):
-        code, out, err = self.run_suites("core", "guard", asked="guard,core", broken="guard")
+        code, out, err = self.run_suites("core", "guard", command=self.command("guard", "core"), broken="guard")
         self.assertEqual((code, out), (1, self.rows("core", "guard") + [b"FAILED: guard"]), err)
         self.assertFalse((self.root / "members").exists())
 
