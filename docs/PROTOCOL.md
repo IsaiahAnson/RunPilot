@@ -251,7 +251,24 @@ v0.1 kinds:
 - **Harness**: `harness.ready` (readiness turned true), `harness.startup_unfinished {steps, logbook, waitedS}` (the title was loaded before the game's last start-up steps were done; false names the one that was missing), `harness.mark`, `harness.guard_blocked {what, firstPlugin?, key?, files?}`, `harness.console_blocked`, `harness.stall` (the watchdog marked a stall), `harness.lease_expired`, `harness.cursor_released {rect}` (the plugin freed a cursor clip the game held while it may not hold one), `harness.exit` (written during LabExit's flush, with the reason).
   - `harness.guard_blocked` comes from the plugin layers' skips: a lobby or invite member, with the stack's first plugin, or `OutputBadFileResults`, with the bad files' names in `files`. Each skip of the three `PlayerPrefs` setters emits it too, as `{what, key, firstPlugin}`: `what` is `PlayerPrefs.SetInt`, `PlayerPrefs.SetFloat` or `PlayerPrefs.SetString`, `key` is the key it would have set, and `firstPlugin` is the stack's first plugin, as for a lobby skip. The guard's own Cecil stubs raise no events; they show only in hello's `guard` object.
   - Focus and cursor observations (`focus_stolen`, `cursor_clipped`, and the watcher's own `cursor_released {rect, afterExit}` and `cursor_clip_other {rect}` for a clip another app set) are the bridge watcher's. They go to `watch.jsonl`, not to this stream.
+- **Start-up marks**: `boot.mark {name}`, for the moments of a start that no file of the run has. `loaded`: the game says loading is finished. `late-steps`: the start-up steps it runs after that are done. `logbook`: its logbook is built. `title-asked`: RunPilot asks for the title scene. `title`: the title is up. `assets`: the assets the late steps asked for are in. Each comes once, on the first frame that sees it, and only if it happened. Every `run.start` tells its own: `run` (it began), `host` (it sends the host command), `lobby` (the single-player lobby stands), `pregame` (everything is set, and the run is told to start), `stage` (the stage runs and the player's body stands) and `player` (the player can act). A mark that can't be read or written is left out; it never fails a start.
 - **Logs**: `log.new_error` (the first time an error or exception signature appears), `log.error_loop` (20 or more of one signature in 5 s), `log.storm` (500 or more lines in 5 s).
+
+### 5.1 The line each launch leaves
+
+When a run is collected, the bridge adds one line to the lab's `boots.jsonl`, which outlives the run folders. `rp boots` reads it.
+
+```json
+{ "run": "20261213-020102-smoke", "profile": "smoke", "created": "2026-12-13T02:01:02.114-05:00", "build": "0.2.0+1a2b3c4d", "plugins": 3,
+  "at": { "process": 1.9, "claim": 4.3, "guard": 9.8, "hello": 16.2, "loaded": 38.1, "late-steps": 38.6, "logbook": 38.7, "title-asked": 38.7, "title": 39.9, "assets": 40.6, "ready": 41.2,
+          "run": 60.0, "host": 60.2, "lobby": 63.6, "pregame": 64.9, "stage": 66.4, "player": 68.0 },
+  "gap": { "s": 0.8, "next": "RunPilot: armed; listening on 127.0.0.1:17630" }, "cpu": 34 }
+```
+- `at` is in seconds since the Steam command (`created` in `run.json`). `process` is when Windows made the game's process. `claim` and `hello` are the creation times of `guard.json` and `hello.json`, and `guard` is the last change of `guard.json`: both files are created once and then replaced with `File.Replace`, which keeps the creation time. The others are the marks above and `harness.ready`; from `run` on they belong to the game's first `run.start` that got as far as the host command.
+- `gap` is the longest silence between two log lines before `RunPilot: armed`, with the line that ended it (redacted).
+- `cpu` is how much of the PC's processor time was in use from the Steam command to ready, in percent; for a start that never got ready, to its end.
+- `build` is the plugin's version and the first 8 characters of its DLL's SHA-256.
+- What the run's files don't tell is null, or missing from `at`: runs from before the marks, crashed ones, and ones that never got ready leave a line too.
 
 ## 6. Logs
 

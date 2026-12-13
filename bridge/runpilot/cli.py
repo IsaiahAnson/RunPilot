@@ -10,7 +10,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from . import (baseline, checks, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact,
+from . import (baseline, boots, checks, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact,
                report, ring, rounds, scenario)
 
 PROG = "rp"
@@ -96,6 +96,10 @@ def _parser(messages=None):
     s.add_argument("--reason", required=True)
     s.add_argument("--label", default="")
     s.add_argument("--orphan-minutes", type=float, default=10)
+
+    s = sub.add_parser("boots", help="boots [--profile P] [--last N]: what each stage of a start takes")
+    s.add_argument("--profile", help="the newest launch's profile when left out")
+    s.add_argument("--last", type=_count, default=boots.LAST, help="how many launches the median is taken over")
 
     s = sub.add_parser("stop", help="stop [<run>] [--yes]: quit the run and check the saves")
     s.add_argument("run", nargs="?")
@@ -296,8 +300,21 @@ def cmd_launch(ns, out, stdin):
     try:
         out.say("run %s is ready (game pid %d)" % (handle.run_id, handle.pid))
         out.say("rp call, rp stop %s and the MCP tools attach to it" % handle.run_id)
+        for line in handle.boot:
+            out.say(line)
     finally:
         handle.close()
+    return 0
+
+
+def cmd_boots(ns, out, stdin):
+    lines = boots.table(config.load(), ns.profile, ns.last)
+    if lines is None:
+        out.say("no launch %sis on file; a run is filed when it is collected" % (
+            "of profile %s " % ns.profile if ns.profile else ""))
+        return 1
+    for line in lines:
+        out.raw(line)
     return 0
 
 
@@ -635,6 +652,6 @@ def cmd_issues(ns, out, stdin):
     return 0
 
 
-COMMANDS = {"issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
+COMMANDS = {"boots": cmd_boots, "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
             "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "events": cmd_events, "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}

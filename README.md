@@ -59,6 +59,8 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 
 `rp issues` says where the open issues that show only once in a while stand. Every finished round goes into a ledger in the lab (`issue-watch.jsonl`, which outlives the run folders), whatever the round was run for. Each watched issue gets one line: the rounds it showed in, the last of them, and its clean streak against its done-when. `rp scenario run` prints the same lines after a set with an autopilot round. It posts and closes nothing. The list of watched issues is `WATCHES` in `bridge/runpilot/issuewatch.py`; take an issue's line out when it closes.
 
+`rp boots` says what each stage of a start takes: the last launch, the median of the launches on file, and how many launches that is (`--profile <name>`, `--last <n>`). Every launch leaves its line in the lab's `boots.jsonl` when its run is collected. `rp launch` ends with the short form, `ready in 41 s: 2 to the process, 14 to patch, 22 to load, 3 to the title`. It also says when a stage took much longer than that profile's median, when the log stood still for over 3 s before RunPilot was armed (with the line that came next), and when the PC was more than 85% busy.
+
 ### Several runs in one game
 
 A launch takes the better part of a minute and the next run in the same game a few seconds. So `rp scenario run` plays runs that need the same profile, files and level in one game, one after another: the repeats of `--times`, and variants of several files that have the same toggles. `run.end` leaves the run for the title and puts back what it was given.

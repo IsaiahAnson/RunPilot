@@ -249,7 +249,7 @@ class StopTests(unittest.TestCase):
 
     def test_launch_says_first_what_changed_after_the_last_run_settled(self):
         out = io.StringIO()
-        handle = mock.Mock(run_id="20261209-111500-smoke", pid=77)
+        handle = mock.Mock(run_id="20261209-111500-smoke", pid=77, boot=["ready in 41 s: 2 to the process"])
         with mock.patch.object(launcher, "settle_warning", lambda paths: "after run X ended and Steam settled: "
                                "Your saves and settings changed:\n- Changed: remote/a"), \
                 mock.patch.object(launcher, "launch", lambda paths, profile, **kw: handle):
@@ -258,6 +258,7 @@ class StopTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("after run X ended and Steam settled", lines[0])
         self.assertTrue(any("checking the PC" in line for line in lines[1:]), lines)
+        self.assertTrue(lines[-1].endswith("ready in 41 s: 2 to the process"), lines)
 
     def test_stop_without_a_run_reports_the_newest_ended_run(self):
         code, text, calls = self.stop_with(attach_error="no run is live", argv=["stop"],

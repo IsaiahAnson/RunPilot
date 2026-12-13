@@ -102,6 +102,11 @@ namespace RunPilot
         /// <summary>True once the assets the last steps asked for are in, or have had their time.</summary>
         internal static bool AssetsIn { get { return title.AssetsIn; } }
 
+        // What really happened, for the start's marks: no time limit, and false while nothing can tell.
+        internal static bool LateStepsDone { get { return lateStepsDone; } }
+        internal static bool LogbookBuilt { get { return logbookBuilt != null && GameReads.LoadFinished() && logbookBuilt(); } }
+        internal static bool AssetsCounted { get { return assetLoads != null && title.AssetsIn; } }
+
         /// <summary>Called every frame by the pump: goes to the title once the game is ready for a run, as the end of
         /// the intro would. An intro that came up after all (a game update can move its scene) is ended instead.</summary>
         internal static void LoadTitle()
@@ -122,6 +127,7 @@ namespace RunPilot
                     w.Name("waitedS"); w.Value(TitleOnce.LateLimitS);
                 });
             if (!go) return;
+            BootMarks.Now(BootMoments.TitleAsked);
             if (introFinish != null && Readiness.Alive(intro)) introFinish.Invoke(intro, null);
             else ToTitle();
         }

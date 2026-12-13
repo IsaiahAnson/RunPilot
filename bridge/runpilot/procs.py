@@ -241,6 +241,7 @@ _proto(_k32, "K32GetProcessMemoryInfo", wintypes.BOOL,
        [wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS_EX), wintypes.DWORD])
 _proto(_k32, "GlobalMemoryStatusEx", wintypes.BOOL, [ctypes.POINTER(_MEMORYSTATUSEX)])
 _proto(_k32, "GetCurrentProcess", wintypes.HANDLE, [])
+_proto(_k32, "GetSystemTimes", wintypes.BOOL, [ctypes.POINTER(_FILETIME)] * 3)
 _proto(_k32, "LocalFree", ctypes.c_void_p, [ctypes.c_void_p])
 _proto(_adv, "OpenProcessToken", wintypes.BOOL, [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)])
 _proto(_adv, "GetTokenInformation", wintypes.BOOL,
@@ -712,6 +713,15 @@ def free_mb():
     if not _k32.GlobalMemoryStatusEx(ctypes.byref(info)):
         raise _win_error("can't read how much memory is free")
     return int(info.ullAvailPhys >> 20)
+
+
+def pc_times():
+    """(idle, all) processor seconds of this PC since it started, over every core. Two readings tell how busy it was."""
+    idle, kernel, user = (_FILETIME() for _ in range(3))
+    if not _k32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        raise _win_error("can't read the PC's processor times")
+    seconds = lambda t: ((t.hi << 32) | t.lo) / 10_000_000
+    return seconds(idle), seconds(kernel) + seconds(user)          # kernel time counts the idle time too
 
 
 def current_user_sid():
