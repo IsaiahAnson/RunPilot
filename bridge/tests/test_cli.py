@@ -301,6 +301,7 @@ class OutputTests(unittest.TestCase):
         self.assertEqual((got["note"], got["dir"], got["id"]), ("line one\n<profile name> said\n hi", "%USERPROFILE%\\x", None))
         raw = json.loads(self.rp("call", "state.get", "--raw")[1])
         self.assertEqual(raw["player"]["name"], "Night Owl")
+        self.assertEqual(json.loads(self.rp("--raw", "call", "state.get")[1]), raw, "before the command too")
 
     def test_events_and_logs_are_masked(self):
         self.api.push_event("chat", {"text": "Night Owl: %s" % test_redact.TOKEN})
@@ -331,6 +332,14 @@ class OutputTests(unittest.TestCase):
         self.assertEqual((code, json.loads(answer)), (0, {"player": {"hp": 110}}))
         self.assertRegex(said, r"[AP]M no field playr\.hp; there is player, note, dir, id, enemies$")
         self.assertEqual(self.rp("call", "state.get", "--fields", ",")[0], 2)
+        said, answer = self.rp("call", "state.get", "--fields", "player.none")[1].splitlines()
+        self.assertEqual((json.loads(answer), "no field player.none" in said), ({}, True), "and no empty player")
+
+    def test_a_field_and_a_part_of_it_is_the_whole_field(self):
+        whole = json.loads(self.rp("call", "state.get", "--fields", "player")[1])
+        self.assertGreater(len(whole["player"]), 1)
+        for names in ("player,player.hp", "player.hp,player"):
+            self.assertEqual(json.loads(self.rp("call", "state.get", "--fields", names)[1]), whole)
 
     def test_tail_of_an_answer_is_the_end_of_each_list(self):
         code, text = self.rp("call", "state.get", "--tail", "1", "--fields", "player.items.item,player.pos,enemies")
