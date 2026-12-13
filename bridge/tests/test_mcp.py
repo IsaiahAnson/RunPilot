@@ -479,6 +479,16 @@ class CliBackedTests(McpTestCase):
         self.assertTrue(is_error)
         self.assertRegex(text, r"^scenario: ")
 
+    def test_check_names_a_reference_picture_that_isnt_there(self):
+        f = self.tmp / "s.yaml"
+        f.write_text("name: s\nprofile: {name: s, kind: minimal, source: Default}\nrun: {}\nsteps:\n"
+                     "  - capture: {name: after}\nchecks:\n  all:\n    - screen: {frame: after, matches: view.jpg}\n",
+                     encoding="utf-8")
+        is_error, text, _ = self.call("check", {"file": str(f)})
+        self.assertFalse(is_error, text)
+        self.assertIn("valid: 1 variants, 1 phases, 1 checks", text)
+        self.assertRegex(text, r"there is no reference picture at .*view\.jpg yet")
+
     def test_check_needs_a_file_or_a_set(self):
         is_error, text, _ = self.call("check")
         self.assertTrue(is_error)

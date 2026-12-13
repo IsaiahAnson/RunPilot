@@ -2,6 +2,7 @@
 markers, re-runs of an inconclusive variant, and what a failed launch, a dead game and a held run do to a set."""
 
 import json
+import os
 import re
 import tempfile
 import threading
@@ -337,6 +338,98 @@ class LoadTests(ScenarioTestCase):
         rs = scenario.run(self.P, sc)
         self.assertEqual([v["variant"] for v in rs["variants"]], ["default"])
         self.assertEqual(self.toggles, [])
+
+
+SHOTS = BASE + """
+steps:
+  - capture: {name: before}
+  - capture: {name: after}
+checks:
+  all:
+    - screen: %s
+"""
+
+
+class ScreenArgsTests(ScenarioTestCase):
+    """What a screen check may ask for is settled when the file loads, before any game starts."""
+
+    def args(self, text):
+        return self.load(SHOTS % text).checks["all"][0]["args"]
+
+    def refused(self, text):
+        with self.assertRaises(scenario.ScenarioError, msg=text) as cm:
+            self.load(SHOTS % text)
+        self.assertIn("checks.all 1: ", str(cm.exception))
+        return str(cm.exception)
+
+    def test_what_it_takes(self):
+        self.assertEqual(self.args("{frame: after}"), {"frame": "after"})
+        self.assertEqual(self.args("{frame: somebody-elses}"), {"frame": "somebody-elses"}, "a look row is as before")
+        wanted = {"frame": "after", "differs_from": "before", "region": [0.25, 0, 0.5, 1], "min_changed": 0.1}
+        self.assertEqual(self.args("{frame: after, differs_from: before, region: [0.25, 0, 0.5, 1], min_changed: 0.1}"),
+                         wanted)
+        self.assertEqual(self.args("{frame: after, matches: view.jpg, region: [0.7, 0.9, 0.3, 0.1], max_changed: 0}"),
+                         {"frame": "after", "matches": str((self.tmp / "view.jpg").resolve()),
+                          "region": [0.7, 0.9, 0.3, 0.1], "max_changed": 0})
+
+    def test_what_it_refuses(self):
+        for text, why in (
+                ("{}", "frame"), ("{frame: 3}", "frame"),
+                ("{frame: after, difers_from: before}", "doesn't know difers_from"),      # it would only be looked at
+                ("{frame: after, differs_from: before, matches: view.jpg}", "only one of"),
+                ("{frame: after, differs_from: later}", "no step captures a frame named later"),
+                ("{frame: later, differs_from: before}", "no step captures a frame named later"),
+                ("{frame: later, matches: view.jpg}", "no step captures a frame named later"),
+                ("{frame: after, differs_from: after}", "itself"),
+                ("{frame: after, differs_from: [before]}", "differs_from"),
+                ("{frame: after, min_changed: 0.1}", "min_changed goes with differs_from"),
+                ("{frame: after, matches: view.jpg, min_changed: 0.1}", "min_changed goes with differs_from"),
+                ("{frame: after, differs_from: before, max_changed: 0.1}", "max_changed goes with matches"),
+                ("{frame: after, region: [0, 0, 1, 1]}", "region goes with"),
+                ("{frame: after, matches: 3}", "matches is")):
+            self.assertIn(why, self.refused(text), text)
+
+    def test_a_share_is_one_the_check_can_miss(self):
+        for share in ("0", "-0.1", "1.1", "2%", "true", ".nan"):
+            self.assertIn("min_changed is", self.refused("{frame: after, differs_from: before, min_changed: %s}" % share))
+        for share in ("1", "-0.1", "8%", "false", ".nan"):
+            self.assertIn("max_changed is", self.refused("{frame: after, matches: view.jpg, max_changed: %s}" % share))
+
+    def test_a_region_lies_inside_the_picture(self):
+        for region in ("[0, 0, 1]", "[0, 0, 1, 1, 1]", "0.5", "[0, 0, 0, 1]", "[0, 0, 1, -0.5]", "[-0.1, 0, 0.5, 0.5]",
+                       "[0.6, 0, 0.5, 1]", "[0, 0.6, 1, 0.5]", "[100, 100, 200, 200]", "[0, 0, true, 1]",
+                       "[0, 0, .nan, 1]", "[0, 0, 1, .nan]", "[a, b, c, d]"):
+            self.assertIn("region is", self.refused("{frame: after, differs_from: before, region: %s}" % region), region)
+
+    def test_where_a_reference_picture_may_be(self):
+        home = self.tmp / "home"
+        with mock.patch.dict(os.environ, {"USERPROFILE": str(home)}):
+            self.assertEqual(self.args('{frame: after, matches: "%USERPROFILE%/lab/view.jpg"}')["matches"],
+                             str((home / "lab" / "view.jpg").resolve()))
+        self.assertEqual(self.args("{frame: after, matches: ../lab/view.jpg}")["matches"],
+                         str((self.tmp.parent / "lab" / "view.jpg").resolve()))
+        for full in ("C:/Users/you/view.jpg", "C:view.jpg", "/view.jpg", "//server/share/view.jpg"):
+            self.assertIn("%USERPROFILE%", self.refused("{frame: after, matches: '%s'}" % full), full)
+
+    def test_a_reference_picture_stays_out_of_git(self):
+        repo = self.tmp / "repo"
+        (repo / "scenarios").mkdir(parents=True)
+        for marker in ((repo / ".git").mkdir, lambda: (repo / ".git").write_text("gitdir: elsewhere", encoding="utf-8")):
+            marker()                                        # a clone has a .git folder, a worktree a .git file
+            path = self.write(SHOTS % "{frame: after, matches: references/view.jpg}", "repo/scenarios/demo.yaml")
+            with self.assertRaises(scenario.ScenarioError) as cm:
+                scenario.Scenario.load(path)
+            self.assertIn("references/view.jpg lies in the git tree of repo", str(cm.exception))
+            self.assertIn("a picture of the game stays out of git", str(cm.exception))
+            path = self.write(SHOTS % "{frame: after, matches: ../../lab/view.jpg}", "repo/scenarios/demo.yaml")
+            self.assertEqual(scenario.Scenario.load(path).checks["all"][0]["args"]["matches"],
+                             str((self.tmp / "lab" / "view.jpg").resolve()))
+            __import__("shutil").rmtree(repo / ".git") if (repo / ".git").is_dir() else (repo / ".git").unlink()
+
+    def test_the_shipped_scenarios_load(self):
+        folder = Path(scenario.__file__).resolve().parents[2] / "scenarios"
+        for path in sorted(folder.glob("*.yaml")):
+            scenario.Scenario.load(path)
 
 
 class StepTests(ScenarioTestCase):
@@ -693,6 +786,20 @@ class CliTests(ScenarioTestCase):
         code, text = self.run_cli("scenario", "check", str(self.write(BASE + "steps:\n  - dance: {}\n")))
         self.assertEqual(code, 1)
         self.assertIn("dance", text)
+
+    def test_scenario_check_reads_the_screen_checks(self):
+        code, text = self.run_cli("scenario", "check", str(self.write(SHOTS % "{frame: after, region: [0, 0, 1, 1]}")))
+        self.assertEqual(code, 1, text)
+        self.assertIn("checks.all 1: region goes with differs_from or matches", text)
+
+    def test_scenario_check_names_a_reference_picture_that_isnt_there(self):
+        path = self.write(SHOTS % "{frame: after, matches: view.jpg}")
+        code, text = self.run_cli("scenario", "check", str(path))
+        self.assertEqual(code, 0, "the run may be the one that makes the picture: " + text)
+        self.assertIn("there is no reference picture at %s yet" % (self.tmp / "view.jpg").resolve(), text)
+        (self.tmp / "view.jpg").write_bytes(b"x")
+        code, text = self.run_cli("scenario", "check", str(path))
+        self.assertNotIn("reference picture", text)
 
     def test_scenario_run_prints_the_set_and_the_hold(self):
         self.stop_answers["20261209-101500-demo"] = {"steam_changed": ["a"], "paused": True, "held": True}

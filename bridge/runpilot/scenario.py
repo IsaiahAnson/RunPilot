@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, steps
+from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, picture, procs, profiles, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded")
@@ -62,6 +62,15 @@ class Scenario:
     @property
     def variant_names(self):
         return list(self.variants) or [DEFAULT_VARIANT]
+
+    @property
+    def missing_pictures(self):
+        """A line for each reference picture that isn't there. It's no error: the next run may be the one that
+        takes the picture."""
+        wanted = [c["args"]["matches"] for rows in self.checks.values() for c in rows
+                  if c["kind"] == "screen" and "matches" in c["args"]]
+        return ["there is no reference picture at %s yet, so its check would fail" % p
+                for p in wanted if not os.path.isfile(p)]
 
     @staticmethod
     def load(path):
@@ -115,8 +124,10 @@ class Scenario:
                 phases[pname] = [steps.parse(s, "phase %s step %d" % (pname, i + 1)) for i, s in enumerate(plist)]
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
+        captured = {s["arg"]["name"] for plist in phases.values() for s in plist if s["kind"] == "capture"}
+        checked = _checks(raw.get("checks") or {}, variants, Path(path).parent, captured)
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
-                        list(console_allow), phases, _checks(raw.get("checks") or {}, variants), str(path))
+                        list(console_allow), phases, checked, str(path))
 
 
 def _profile(profile):
@@ -138,7 +149,7 @@ def _profile(profile):
             "packages": list(packages), "sideload": sideload}
 
 
-def _checks(raw_checks, variants):
+def _checks(raw_checks, variants, folder, captured):
     _need(isinstance(raw_checks, dict), "checks is a mapping of all or a variant's name to a list of checks")
     checks = {}
     for group, rows in raw_checks.items():
@@ -154,6 +165,11 @@ def _checks(raw_checks, variants):
             _need(kind in CHECK_KINDS,
                   "%s: unknown check %r; a check is one of %s" % (where, kind, ", ".join(CHECK_KINDS)))
             _need(args is None or isinstance(args, dict), "%s: a %s check's value is a mapping" % (where, kind))
+            if kind == "screen":
+                try:
+                    args = picture.parse(args or {}, folder, captured)
+                except ValueError as e:
+                    raise ScenarioError("%s: %s" % (where, e)) from None
             parsed.append({"kind": kind, "args": args or {}})
         checks[group] = parsed
     return checks

@@ -269,22 +269,15 @@ def _state(args, vr):
 
 
 def _screen(args, vr):
-    want = args.get("frame")
-    name, expect = "screen: %s" % want, "a reviewer looks at the frame"
-    for frame in vr.get("frames") or []:
-        if frame.get("name") == want:
-            evidence = ["frame %s" % frame.get("path")]
-            try:
-                why = picture.black(picture.brightness(frame), frame.get("fade"))
-            except picture.NoPicture as e:
-                why = str(e)
-            if why:                              # nobody can see anything on it, so it isn't one to look at
-                return Row(name, "FAIL", expect, ["no data: %s" % why] + evidence, {"frame": frame.get("path")})
-            if frame.get("gameTime") is not None:
-                evidence.append("game time %s" % frame["gameTime"])
-            return Row(name, "LOOK", expect, evidence,
-                       {"frame": frame.get("path"), "gameTime": frame.get("gameTime")})
-    return _no_data(name, expect, "no captured frame named %s" % want)
+    name, expect = picture.title(args)
+    try:
+        status, evidence, data = picture.judge(args, vr.get("frames") or [])
+    except picture.NoPicture as e:
+        row = _no_data(name, expect, str(e))
+        if e.path is not None:
+            row.evidence.append("frame %s" % e.path)
+        return row
+    return Row(name, status, expect, evidence, data)
 
 
 # ---- built-ins -------------------------------------------------------------------------------------------

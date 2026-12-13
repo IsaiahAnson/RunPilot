@@ -461,7 +461,7 @@ class Server:
         if file:
             sc = scenario.Scenario.load(file)
             return self.reply(["valid: %d variants, %d phases, %d checks" % (len(sc.variant_names), len(sc.phases),
-                                                                           sc.check_count)])
+                                                                           sc.check_count)] + sc.missing_pictures)
         if not set_id:
             raise ToolFail("invalid_request", "check takes a scenario file to validate or a result set to read")
         rs = report.load(self.paths, set_id)

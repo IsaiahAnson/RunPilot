@@ -466,6 +466,8 @@ def cmd_scenario(ns, out, stdin):
     sc = scenario.Scenario.load(ns.file)
     if ns.action == "check":
         out.say("valid: %d variants, %d phases, %d checks" % (len(sc.variant_names), len(sc.phases), sc.check_count))
+        for line in sc.missing_pictures:
+            out.say(line)
         return 0
     paths = config.load()
     out.say("running scenario %s: %s" % (sc.name, ", ".join(ns.variant or sc.variant_names)))
