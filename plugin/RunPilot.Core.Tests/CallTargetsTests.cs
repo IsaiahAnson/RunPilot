@@ -150,6 +150,16 @@ namespace RunPilot.Core.Tests
             var twins = new[] { typeof(Json).Assembly, guardAssembly };
             m = CallTargets.Find(new CallTarget { As = "x", Type = "RunPilot.Core.Json", Method = "Parse" }, twins, (name, t) => null, out why);
             Check("calls_two_types_of_one_name", m == null && why.Contains("RunPilot.Core") && why.Contains("RunPilot.Guard"), why);
+
+            // The game's own assembly is loaded twice when a preloader patched it. Only one of the two runs.
+            var runs = typeof(Json).Assembly;
+            var copy = new System.Runtime.Loader.AssemblyLoadContext("a second copy").LoadFromAssemblyPath(runs.Location);
+            foreach (var order in new[] { new[] { copy, runs }, new[] { runs, copy } })
+            {
+                var t = CallTargets.FindType("RunPilot.Core.Json", order, (name, x) => null, out why);
+                Check("calls_of_the_copy_that_runs", copy != runs && t == typeof(Json), why);
+            }
+            Check("calls_a_lone_copy_is_found", CallTargets.FindType("RunPilot.Core.Json", new[] { copy }, (name, x) => null, out why)?.Assembly == copy, why);
         }
 
         static readonly Assembly guardAssembly = Assembly.Load("RunPilot.Guard");
