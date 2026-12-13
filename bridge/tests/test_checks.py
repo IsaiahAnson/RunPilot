@@ -433,6 +433,19 @@ class ScreenGradeTests(unittest.TestCase):
             self.no_data(self.grade(after, matches=dim["path"]), "the game didn't say how much of its fade")
             self.assertEqual(ev("screen", V(frames=[after]), frame="after").status, "LOOK", "a person can still judge it")
 
+    def test_two_sizes_of_one_picture_are_no_data(self):
+        """Scaling changes fine detail, so a picture saved at another size differs from itself."""
+        large, small = self.shot("before"), self.shot("after")
+        fine = Image.new("RGB", (1280, 720), (90, 110, 130))
+        for x in range(0, 1280, 2):
+            fine.paste((190, 210, 230), (x, 0, x + 1, 720))
+        fine.save(large["path"])
+        fine.transform((960, 540), Image.Transform.EXTENT, (0, 0, 1280, 720), Image.Resampling.BILINEAR).save(small["path"])
+        for one, other in ((large, small), (small, large)):
+            row = self.grade(dict(one, name="before"), dict(other, name="after"), differs_from="before")
+            self.no_data(row, "the two pictures have different sizes")
+            self.assertEqual(row.evidence[1], "frame " + other["path"])
+
     def test_a_hud_on_one_picture_only_is_no_data(self):
         row = self.grade(self.shot("before"), self.shot("after", lines=72, hud=True), differs_from="before")
         self.no_data(row, "only one of the two pictures shows the HUD")

@@ -512,6 +512,13 @@ checks:
         self.assertEqual(self.args("{frame: after, differs_from: before, region: [0, 0, 0.1, 0.1], min_changed: 0.02}")
                          ["min_changed"], 0.02, "only its author knows how still a region is")
 
+    def test_a_region_of_everything_is_the_whole_picture(self):
+        for region in ("[0, 0, 1, 1]", "[0.0, 0, 1.0, 1]"):
+            self.assertIn("changes by itself", self.refused(
+                "{frame: after, differs_from: before, region: %s, min_changed: 0.02}" % region), region)
+            args = self.args("{frame: after, matches: view.jpg, region: %s, max_changed: 0.08}" % region)
+            self.assertNotIn("region", args, "its row says that it is the whole picture")
+
     def test_a_share_is_one_the_check_can_miss(self):
         for share in ("0", "-0.1", "1.1", "2%", "true", ".nan"):
             self.assertIn("min_changed is", self.refused("{frame: after, differs_from: before, min_changed: %s}" % share))

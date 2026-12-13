@@ -123,7 +123,11 @@ def judge(args, frames):
         other = _shows({"path": args["matches"]})
         _comparable(frame)
     against = other.get("path")
-    share = changed(load(path), load(against), args.get("region"))
+    pictures = load(path), load(against)
+    if "differs_from" in args and pictures[0].size != pictures[1].size:      # scaling alone changes fine detail
+        raise NoPicture("the two pictures have different sizes, %dx%d and %dx%d, and differ for that alone"
+                        % (pictures[0].size + pictures[1].size), path)
+    share = changed(*pictures, args.get("region"))
     ok = share >= args["min_changed"] if "differs_from" in args else share <= args["max_changed"]
     evidence = ["%.2f%% of %s changed" % (100 * share, "the region" if "region" in args else "the picture"),
                 "frame %s against %s" % (path, against)]
@@ -187,6 +191,11 @@ def parse(args, phases, folder):
         _need(key not in args or (isinstance(args[key], str) and args[key] in captured),
               "%s: no step captures a frame named %s" % (key, args.get(key)))
     _need(args["frame"] != args.get("differs_from"), "a frame can't differ from itself")
+    if "region" in args:
+        _need(_inside(args["region"]), "region is [x, y, width, height] in fractions of the picture, 0 to 1, and "
+              "lies inside it, not %r" % (args["region"],))
+        if args["region"] == [0, 0, 1, 1]:
+            del args["region"]               # the whole picture by another name
     share = "min_changed" if "differs_from" in args else "max_changed"
     _need(share in args, "%s needs %s, a share of the pixels. How much changes by itself depends on the view and the "
           "region, so there is no default" % (others[0], share))
@@ -199,9 +208,6 @@ def parse(args, phases, folder):
     else:
         most = args[share]
         _need(_number(most) and 0 <= most < 1, "max_changed is a share from 0 and below 1, not %r" % (most,))
-    if "region" in args:
-        _need(_inside(args["region"]), "region is [x, y, width, height] in fractions of the picture, 0 to 1, and "
-              "lies inside it, not %r" % (args["region"],))
     if "matches" in args:
         args["matches"] = _reference(args["matches"], folder)
     return args
