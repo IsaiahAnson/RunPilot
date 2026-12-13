@@ -39,7 +39,7 @@ NEXT_HELD = ("status", "observe", "events", "logs")
 # their own tools or none.
 SETUP = frozenset(("items.give", "items.remove", "equipment.give", "money.set", "level.set", "spawn",
                    "enemies.kill_all", "director.set", "player.god", "player.respawn", "player.teleport",
-                   "stage.set", "time.scale", "config.get", "config.set", "harness.mark", "events.watch",
+                   "stage.set", "time.scale", "stopwatch.set", "config.get", "config.set", "harness.mark", "events.watch",
                    "state.sample", "skills.ready"))
 HELD_TEXT = "held for your decision"
 OWNING_JOBS = ("launch", "scenario_run")       # jobs that start games themselves
@@ -563,7 +563,7 @@ def build(server):
     @tool
     def setup(command: str, args: Optional[dict] = None) -> CallToolResult:
         """One setup command with its arguments: items.give, spawn, player.god, director.set, money.set, stage.set,
-        time.scale, config.set, player.respawn, player.teleport and the like."""
+        stopwatch.set, time.scale, config.set, player.respawn, player.teleport and the like."""
         return server.setup(command, args)
 
     @tool

@@ -114,6 +114,11 @@ namespace RunPilot.Core.Tests
             T.Equal("members_prismatic_trials_fills_the_same_zone", 1, CallCount("RoR2.dll", "RoR2.WeeklyRun", "OnServerBossDefeated",
                 "System.Void " + PluginRows.ZoneFill.Type + "::" + PluginRows.ZoneFill.Name + "()"));
 
+            // stopwatch.set: the difficulty is worked out from the clock it sets, not from a timer of its own.
+            T.Check("members_stopwatch_set_row", PluginRows.SetRunStopwatch != null && GameMembers.All.Contains(PluginRows.SetRunStopwatch));
+            T.Equal("members_difficulty_follows_the_stopwatch", 1, CallCount("RoR2.dll", "RoR2.Run", "RecalculateDifficultyCoefficentInternal", "System.Single RoR2.Run::GetEffectiveRunStopwatch()"));
+            T.Equal("members_effective_stopwatch_is_the_stopwatch", 1, CallCount("RoR2.dll", "RoR2.Run", "GetEffectiveRunStopwatch", "System.Single RoR2.Run::GetRunStopwatch()"));
+
             ConsoleChecks();
 
             // The cursor layer's transpiler replaces exactly one Cursor.lockState write in each method.

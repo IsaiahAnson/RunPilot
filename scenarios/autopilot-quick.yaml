@@ -1,0 +1,27 @@
+name: autopilot-quick
+issue: IsaiahAnson/RunPilot#37
+profile:
+  name: smoke
+  kind: minimal
+  source: Default
+  packages: []
+run: {survivor: CommandoBody, seed: 7, stage: golemplains, pod: false, difficulty: Easy, level: L0}
+phases:
+  # Both stages in a third of the time, for a test that needs a played run but not the charge or the loot. It takes
+  # shortcuts, so it isn't a round for the issue watch: autopilot-stage2 is.
+  clear-two-stages:
+    - wait: {seconds: 2}
+    - mark: start
+    - call: {command: director.set, args: {charge: after_boss}}
+    - autopilot: {until: {stage: 3}, loot: near, speed: 2, timeout_s: 900}
+    - capture: {name: stage-3}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: stage.start, min: 3}
+    - event: {kind: stage.complete, min: 2}
+    - event: {kind: boss.defeated, min: 2}
+    - event: {kind: teleporter.filled, min: 2}
+    - event: {kind: run.gameover, max: 0}

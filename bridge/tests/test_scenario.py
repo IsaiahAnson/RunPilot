@@ -313,6 +313,31 @@ class LoadTests(ScenarioTestCase):
         self.assertIsNotNone(until, "AutopilotRun.cs has no ParseUntil")
         self.assertEqual(set(re.findall(r'u\.\w+\("(\w+)"', until.group(0))), set(steps.AUTOPILOT_UNTIL))
 
+    def test_the_autopilot_scenarios(self):
+        folder = Path(__file__).resolve().parents[2] / "scenarios"
+        on_file = {p.stem: scenario.Scenario.load(p) for p in sorted(folder.glob("autopilot-*.yaml"))}
+        self.assertEqual({name: sc.name for name, sc in on_file.items()}, {name: name for name in on_file})
+
+        def played(name):
+            (steps_of,) = on_file[name].phases.values()
+            return steps_of
+        args = lambda name, kind: [s["arg"] for s in played(name) if s["kind"] == kind]
+        calls = lambda name: [a["command"] for a in args(name, "call")]
+        both = on_file["autopilot-stage2"]
+        self.assertEqual([on_file[n].run for n in ("autopilot-stage2-direct", "autopilot-quick")], [both.run, both.run])
+        # The new stage starts with what the player has then, so all of it comes before stage.set.
+        order = [s["arg"]["command"] if s["kind"] == "call" else s["kind"] for s in played("autopilot-stage2-direct")]
+        at = order.index("stage.set")
+        self.assertEqual(order[at:at + 3], ["stage.set", "mark", "autopilot"])
+        self.assertLessEqual({"level.set", "give", "money.set", "stopwatch.set"}, set(order[:at]))
+        self.assertEqual([a["until"] for n in ("autopilot-stage2-direct", "autopilot-quick") for a in args(n, "autopilot")],
+                         [{"stage": 3}, {"stage": 3}])
+        self.assertEqual(args("autopilot-quick", "call"), [{"command": "director.set", "args": {"charge": "after_boss"}}])
+        self.assertEqual([(a["loot"], a["speed"]) for a in args("autopilot-quick", "autopilot")], [("near", 2)])
+        # The full round is the one the issue watch counts, so it takes no shortcut.
+        self.assertEqual((calls("autopilot-stage2"), [set(a) for a in args("autopilot-stage2", "autopilot")]),
+                         ([], [{"until", "timeout_s"}]))
+
     def test_phases_keep_file_order_and_exclude_top_level_steps(self):
         sc = self.load(BASE + "phases:\n  zeta:\n    - tap: jump\n  alpha:\n    - tap: primary\n")
         self.assertEqual(list(sc.phases), ["zeta", "alpha"])
