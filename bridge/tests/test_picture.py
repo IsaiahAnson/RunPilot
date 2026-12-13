@@ -52,6 +52,22 @@ class ChangedTests(unittest.TestCase):
         self.assertEqual(picture.changed(large, small), 0)
 
 
+class TitleTests(unittest.TestCase):
+    def test_two_different_checks_of_a_frame_never_share_a_name(self):
+        """A report shows one row per name, so the second of two would be missing from it."""
+        middle, left = [0.4, 0.3, 0.2, 0.4], [0, 0, 0.5, 1]
+        wanted = [{}]
+        wanted += [dict(region, differs_from=other, min_changed=share)
+                   for region in ({}, {"region": middle}, {"region": left})
+                   for other in ("before", "later") for share in (0.1, 0.25)]
+        wanted += [dict(region, matches=path, max_changed=share)
+                   for region in ({}, {"region": middle}, {"region": left})
+                   for path in ("C:\\lab\\stage1\\view.png", "C:\\lab\\stage2\\view.png") for share in (0.1, 0.25)]
+        names = [picture.title(dict(args, frame=frame))[0] for args in wanted for frame in ("after", "end")]
+        self.assertEqual(sorted(n for n in set(names) if names.count(n) > 1), [])
+        self.assertEqual(len(names), 50)
+
+
 class FadeTests(unittest.TestCase):
     def test_a_clear_picture_is_the_one_capture_save_waits_for(self):
         source = Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "CaptureArgs.cs"

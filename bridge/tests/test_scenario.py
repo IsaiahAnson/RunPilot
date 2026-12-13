@@ -171,7 +171,7 @@ class ScenarioTestCase(unittest.TestCase):
             "events.watch": lambda a: {}, "player.teleport": lambda a: {}, "spawn": spawn,
             "look.at": lambda a: {"errorDeg": 0.1}, "act": tap, "harness.mark": mark, "player.respawn": lambda a: {},
             "state.sample": lambda a: {"series": {}, "points": 0},
-            "capture.save": lambda a: {"path": "x.jpg", "frame": 9, "gameTime": 1.0, "hud": False},
+            "capture.save": lambda a: dict(fake_game.CAPTURE_SAVED),
             "skills.ready": lambda a: {"ready": True}, "items.give": lambda a: {}, "player.god": lambda a: {},
             "console.run": lambda a: {"lines": []}, "game.status": lambda a: {},
             "state.wait": lambda a: {"who": a.get("who", "player"), "met": True, "waitedS": 0}})
@@ -443,9 +443,9 @@ class ScreenArgsTests(ScenarioTestCase):
     def args(self, text):
         return self.load(SHOTS % text).checks["all"][0]["args"]
 
-    def refused(self, text):
+    def refused(self, text, shots=SHOTS):
         with self.assertRaises(scenario.ScenarioError, msg=text) as cm:
-            self.load(SHOTS % text)
+            self.load(shots % text)
         self.assertIn("checks.all 1: ", str(cm.exception))
         return str(cm.exception)
 
@@ -473,8 +473,44 @@ class ScreenArgsTests(ScenarioTestCase):
                 ("{frame: after, matches: view.jpg, min_changed: 0.1}", "min_changed goes with differs_from"),
                 ("{frame: after, differs_from: before, max_changed: 0.1}", "max_changed goes with matches"),
                 ("{frame: after, region: [0, 0, 1, 1]}", "region goes with"),
-                ("{frame: after, matches: 3}", "matches is")):
+                ("{frame: after, matches: 3, max_changed: 0.1}", "matches is")):
             self.assertIn(why, self.refused(text), text)
+
+    def test_a_frame_has_one_capture(self):
+        """A row shows one frame, so with two captures of a name the other one would go unseen."""
+        shots = BASE + """
+phases:
+  one:
+    - capture: {name: before}
+    - capture: {name: after}
+  two:
+    - capture: {name: after}
+    - capture: {name: alone}
+checks:
+  all:
+    - screen: %s
+"""
+        for text in ("{frame: after}", "{frame: after, differs_from: before, min_changed: 0.1}",
+                     "{frame: alone, differs_from: after, min_changed: 0.1}",
+                     "{frame: after, matches: view.jpg, max_changed: 0.1}"):
+            self.assertIn("more than one step captures a frame named after", self.refused(text, shots), text)
+        for text in ("{frame: alone}", "{frame: alone, differs_from: before, min_changed: 0.1}"):
+            self.assertEqual(list(self.load(shots % text).phases), ["one", "two"], text)
+
+    def test_a_check_that_grades_names_its_share(self):
+        """What changes by itself depends on the view and the region, so no default would be right."""
+        for text, share in (("{frame: after, differs_from: before}", "min_changed"),
+                            ("{frame: after, differs_from: before, region: [0.4, 0.3, 0.2, 0.4]}", "min_changed"),
+                            ("{frame: after, matches: view.jpg}", "max_changed"),
+                            ("{frame: after, matches: view.jpg, region: [0.4, 0.3, 0.2, 0.4]}", "max_changed")):
+            self.assertIn("needs " + share, self.refused(text), text)
+
+    def test_a_whole_picture_has_to_change_more_than_it_does_by_itself(self):
+        for share in ("0.02", "0.034"):
+            self.assertIn("changes by itself", self.refused("{frame: after, differs_from: before, min_changed: %s}" % share))
+        self.assertEqual(self.args("{frame: after, differs_from: before, min_changed: 0.035}")["min_changed"], 0.035)
+        self.assertEqual(self.args("{frame: after, differs_from: before, region: [0, 0, 0.1, 0.1], min_changed: 0.02}")
+                         ["min_changed"], 0.02, "only its author knows how still a region is")
 
     def test_a_share_is_one_the_check_can_miss(self):
         for share in ("0", "-0.1", "1.1", "2%", "true", ".nan"):
@@ -486,29 +522,41 @@ class ScreenArgsTests(ScenarioTestCase):
         for region in ("[0, 0, 1]", "[0, 0, 1, 1, 1]", "0.5", "[0, 0, 0, 1]", "[0, 0, 1, -0.5]", "[-0.1, 0, 0.5, 0.5]",
                        "[0.6, 0, 0.5, 1]", "[0, 0.6, 1, 0.5]", "[100, 100, 200, 200]", "[0, 0, true, 1]",
                        "[0, 0, .nan, 1]", "[0, 0, 1, .nan]", "[a, b, c, d]"):
-            self.assertIn("region is", self.refused("{frame: after, differs_from: before, region: %s}" % region), region)
+            self.assertIn("region is", self.refused("{frame: after, differs_from: before, min_changed: 0.1, region: %s}"
+                                                    % region), region)
 
     def test_where_a_reference_picture_may_be(self):
         home = self.tmp / "home"
         with mock.patch.dict(os.environ, {"USERPROFILE": str(home)}):
-            self.assertEqual(self.args('{frame: after, matches: "%USERPROFILE%/lab/view.jpg"}')["matches"],
+            self.assertEqual(self.args('{frame: after, matches: "%USERPROFILE%/lab/view.jpg", max_changed: 0.1}')["matches"],
                              str((home / "lab" / "view.jpg").resolve()))
-        self.assertEqual(self.args("{frame: after, matches: ../lab/view.jpg}")["matches"],
+        self.assertEqual(self.args("{frame: after, matches: ../lab/view.jpg, max_changed: 0.1}")["matches"],
                          str((self.tmp.parent / "lab" / "view.jpg").resolve()))
         for full in ("C:/Users/you/view.jpg", "C:view.jpg", "/view.jpg", "//server/share/view.jpg"):
-            self.assertIn("%USERPROFILE%", self.refused("{frame: after, matches: '%s'}" % full), full)
+            self.assertIn("%USERPROFILE%", self.refused("{frame: after, matches: '%s', max_changed: 0.1}" % full), full)
+
+    def test_the_readmes_comparisons_load_and_name_a_region(self):
+        """They get copied, and over the whole picture a comparison passes with or without a small thing."""
+        readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+        examples = re.findall(r"^- screen: (\{.*\})$", readme, re.M)
+        self.assertEqual([re.findall("differs_from|matches", text) for text in examples], [["differs_from"], ["matches"]])
+        with mock.patch.dict(os.environ, {"USERPROFILE": str(self.tmp)}):
+            for text in examples:
+                self.assertIn("region", self.args(text), text)
 
     def test_a_reference_picture_stays_out_of_git(self):
         repo = self.tmp / "repo"
         (repo / "scenarios").mkdir(parents=True)
         for marker in ((repo / ".git").mkdir, lambda: (repo / ".git").write_text("gitdir: elsewhere", encoding="utf-8")):
             marker()                                        # a clone has a .git folder, a worktree a .git file
-            path = self.write(SHOTS % "{frame: after, matches: references/view.jpg}", "repo/scenarios/demo.yaml")
+            path = self.write(SHOTS % "{frame: after, matches: references/view.jpg, max_changed: 0.1}",
+                              "repo/scenarios/demo.yaml")
             with self.assertRaises(scenario.ScenarioError) as cm:
                 scenario.Scenario.load(path)
             self.assertIn("references/view.jpg lies in the git tree of repo", str(cm.exception))
             self.assertIn("a picture of the game stays out of git", str(cm.exception))
-            path = self.write(SHOTS % "{frame: after, matches: ../../lab/view.jpg}", "repo/scenarios/demo.yaml")
+            path = self.write(SHOTS % "{frame: after, matches: ../../lab/view.jpg, max_changed: 0.1}",
+                              "repo/scenarios/demo.yaml")
             self.assertEqual(scenario.Scenario.load(path).checks["all"][0]["args"]["matches"],
                              str((self.tmp / "lab" / "view.jpg").resolve()))
             __import__("shutil").rmtree(repo / ".git") if (repo / ".git").is_dir() else (repo / ".git").unlink()
@@ -886,7 +934,7 @@ class CliTests(ScenarioTestCase):
         self.assertIn("checks.all 1: region goes with differs_from or matches", text)
 
     def test_scenario_check_names_a_reference_picture_that_isnt_there(self):
-        path = self.write(SHOTS % "{frame: after, matches: view.jpg}")
+        path = self.write(SHOTS % "{frame: after, matches: view.jpg, max_changed: 0.1}")
         code, text = self.run_cli("scenario", "check", str(path))
         self.assertEqual(code, 0, "the run may be the one that makes the picture: " + text)
         self.assertIn("there is no reference picture at %s yet" % (self.tmp / "view.jpg").resolve(), text)
@@ -931,6 +979,38 @@ class CliTests(ScenarioTestCase):
         self.assertEqual(lines[at + 1], "  LOOK, a person has to judge: screen: before: frame C:\\lab\\mod-on-before.jpg; "
                                         "screen: after: frame C:\\lab\\mod-on-after.jpg")
         self.assertEqual(out.count("LOOK"), 1, "mod-off has no frame to look at")
+
+    def test_scenario_run_fails_on_a_black_frame(self):
+        """What the game says about a picture reaches the check: nobody can judge a black one."""
+        black = {"before": {}, "after": {"brightness": 0.15, "fade": 0.98}}
+        self.setup_game = lambda game, variant: game.on_call.update(
+            {"capture.save": lambda a: dict(fake_game.CAPTURE_SAVED, **black[a["name"]])})
+        code, out = self.run_cli("scenario", "run", str(self.write(SHOTS % "{frame: after}")))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.count("FAIL screen: after: no data: the picture is black: brightness 0.15 of 255, fade 0.98 left"),
+                         2, out)
+        self.assertNotIn("LOOK", out)
+
+    def test_scenario_run_grades_a_change_by_itself(self):
+        """Something new shows up in mod-on's second picture only."""
+        from PIL import Image
+
+        def save(variant):
+            def answer(a):
+                path = self.tmp / ("%s-%s.png" % (variant, a["name"]))
+                new = (variant, a["name"]) == ("mod-on", "after")
+                Image.new("RGB", (64, 36), (200, 110, 130) if new else (90, 110, 130)).save(path)
+                return dict(fake_game.CAPTURE_SAVED, path=str(path))
+            return answer
+
+        self.setup_game = lambda game, variant: game.on_call.update({"capture.save": save(variant)})
+        text = SHOTS % "{frame: after, differs_from: before, min_changed: 0.5}"
+        code, out = self.run_cli("scenario", "run", str(self.write(text)))
+        self.assertEqual(code, 1, out)
+        self.assertIn("mod-on: PASS", out)
+        self.assertIn("mod-off: FAIL", out)
+        self.assertEqual(out.count("FAIL screen: "), 1, out)
+        self.assertIn("FAIL screen: after differs from before, at least 50%: 0.00% of the picture changed", out)
 
 
 if __name__ == "__main__":

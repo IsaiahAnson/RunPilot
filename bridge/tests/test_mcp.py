@@ -554,8 +554,8 @@ class CliBackedTests(McpTestCase):
     def test_check_names_a_reference_picture_that_isnt_there(self):
         f = self.tmp / "s.yaml"
         f.write_text("name: s\nprofile: {name: s, kind: minimal, source: Default}\nrun: {}\nsteps:\n"
-                     "  - capture: {name: after}\nchecks:\n  all:\n    - screen: {frame: after, matches: view.jpg}\n",
-                     encoding="utf-8")
+                     "  - capture: {name: after}\nchecks:\n  all:\n"
+                     "    - screen: {frame: after, matches: view.jpg, max_changed: 0.1}\n", encoding="utf-8")
         is_error, text, _ = self.call("check", {"file": str(f)})
         self.assertFalse(is_error, text)
         self.assertIn("valid: 1 variants, 1 phases, 1 checks", text)
