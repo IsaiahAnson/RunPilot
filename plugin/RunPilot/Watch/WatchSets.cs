@@ -97,6 +97,15 @@ namespace RunPilot
             yield return Json.Parse(w.ToString());
         }
 
+        /// <summary>Nothing watched, as at the start of the game.</summary>
+        public static void Clear()
+        {
+            anyProjectile = anyState = false;
+            projectiles = ProjectileSet.Empty;
+            states = new HashSet<Type>();
+            LastProjectile = null;
+        }
+
         static ProjectileSet ResolveProjectiles(string[] names)
         {
             if (projectileHook != null) throw new ApiException(ErrorKind.Unavailable, "projectile watching isn't available: " + projectileHook);

@@ -20,7 +20,11 @@ namespace RunPilot
         static Type lobbyType;
         static string lobbyName;
 
-        static readonly Action ReleaseInput = VirtualInput.ReleaseAll;
+        static readonly Action ReleaseInput = () =>
+        {
+            VirtualInput.ReleaseAll();
+            TimeScales.Abandoned();
+        };
         static readonly Action StopAutopilot = () => AutopilotRun.RequestStop();
         static readonly Action SetOwnerHuman = () => VirtualInput.Owner = InputOwner.Human;   // emits input.owner
         static readonly Action<Lease> EmitExpired = l => Events.Emit("harness.lease_expired", w =>

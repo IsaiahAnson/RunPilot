@@ -131,6 +131,7 @@ namespace RunPilot
             HarnessCommands.Register();
             StateCommands.Register();
             RunStart.Register();
+            RunEnd.Register();
             SetupCommands.Register();
             InputCommands.Register();
             AutopilotCommands.Register();

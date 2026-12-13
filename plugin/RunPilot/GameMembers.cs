@@ -430,6 +430,9 @@ namespace RunPilot
         public static readonly GameMember VoteSetVote = M(R, "RoR2.PreGameRuleVoteController", "SetVote", new[] { "System.Int32", "System.Int32" }, "run.start: one vote per rule");
         public static readonly GameMember ProfileCopyLoadout = M(R, "RoR2.UserProfile", "CopyLoadout", new[] { "RoR2.Loadout" }, "run.start loadout: edit a copy");
         public static readonly GameMember ProfileSetLoadout = M(R, "RoR2.UserProfile", "SetLoadout", new[] { "RoR2.Loadout" }, "run.start loadout: apply the copy");
+        public static readonly GameMember LoadoutCopy = M(R, "RoR2.Loadout", "Copy", new[] { "RoR2.Loadout" }, "run.start loadout: every run starts from the first one's");
+        public static readonly GameMember ProfileStats = Fld("RoR2.UserProfile", "statSheet", "run.start and run.end: the unlock count");
+        public static readonly GameMember StatsUnlockCount = M(R, "RoR2.Stats.StatSheet", "GetUnlockableCount", None, "run.start and run.end: the unlock count");
         public static readonly GameMember UserNetworkLoadout = Prop(R, NetUser, "networkLoadout", "run.start loadout: read back");
         public static readonly GameMember NetworkLoadoutCopy = M(R, "RoR2.Networking.NetworkLoadout", "CopyLoadout", new[] { "RoR2.Loadout" }, "run.start loadout: read back");
         public static readonly GameMember UserSetBodyPreference = M(R, NetUser, "CallCmdSetBodyPreference", new[] { "RoR2.BodyIndex" }, "run.start: the survivor");
@@ -500,7 +503,8 @@ namespace RunPilot
             MasterGodMode, MasterUpdateBodyGodMode, MasterAiComponents, MasterMoney, MasterLoadout, MasterRespawn,
             InventorySetEquipment, InventoryGivePermanent, InventoryRemovePermanent, InventoryCountEffective,
             SummonMasterPrefab, SummonPosition, SummonRotation, SummonTeam, SummonIgnoreLimit, SummonAmbientLevel, SummonPerform, FindMasterPrefab,
-            PreGameRunSeed, VoteFindForUser, VoteSetVote, ProfileCopyLoadout, ProfileSetLoadout, UserNetworkLoadout, NetworkLoadoutCopy,
+            PreGameRunSeed, VoteFindForUser, VoteSetVote, ProfileCopyLoadout, ProfileSetLoadout, LoadoutCopy, ProfileStats, StatsUnlockCount,
+            UserNetworkLoadout, NetworkLoadoutCopy,
             UserSetBodyPreference, UserBodyPreference, BodySkillSlots, SkillVariantIndex, LoadoutSetSkillVariant, LoadoutGetSkillVariant,
             DirectorCombatDisable, PrePopulateScene, InteractableCredit, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
             TeamSetLevel, TakeDamage,

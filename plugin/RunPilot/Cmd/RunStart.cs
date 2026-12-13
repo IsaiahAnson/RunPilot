@@ -68,6 +68,10 @@ namespace RunPilot
 
         static JsonValue S(string s) { return s == null ? (JsonValue)JsonNull.Instance : new JsonString(s); }
 
+        /// <summary>The profile's loadout before the first run in this game. Every run starts from it, so the skills one
+        /// run picked aren't still there in the next.</summary>
+        static Loadout firstLoadout;
+
         static IEnumerator Start(RunSpec spec)
         {
             // 1. Title (the job runner also gates on it before the first step).
@@ -85,6 +89,7 @@ namespace RunPilot
             if (!scene) throw NameMatch.Unknown("stage", spec.Stage, SceneCatalog.allSceneDefs.Where(d => d).Select(d => d.cachedName));
             var named = NamedChoices(spec);
             var picks = Picks(spec, bodyIndex);
+            RunEnd.Remember();
 
             // 2. Single player: the title menu's own string.
             var console = GameReads.ConsoleInstance();
@@ -118,19 +123,20 @@ namespace RunPilot
             ConVar(console, "run_scene_override").SetString(scene.cachedName);
 
             // 7. Loadout: edit a copy, so SetLoadout sees a change and the network loadout follows.
-            if (picks.Count > 0)
+            var profile = localUser.userProfile;
+            if (firstLoadout == null)
             {
-                var profile = localUser.userProfile;
-                var copy = new Loadout();
-                profile.CopyLoadout(copy);
-                foreach (var p in picks) copy.bodyLoadoutManager.SetSkillVariant(bodyIndex, p.SlotIndex, p.Variant);
-                profile.SetLoadout(copy);
+                firstLoadout = new Loadout();
+                profile.CopyLoadout(firstLoadout);
             }
+            var loadout = new Loadout();
+            firstLoadout.Copy(loadout);
+            foreach (var p in picks) loadout.bodyLoadoutManager.SetSkillVariant(bodyIndex, p.SlotIndex, p.Variant);
+            profile.SetLoadout(loadout);
 
             // L1's director goes off before the stage populates; L0 gives the game its director back.
+            Director.Reset();
             if (spec.Level == "L1") Director.Set(false, false);
-            else Director.Reset();
-            Director.Pin(false);
 
             // Read back until every row holds or the settle time runs out.
             List<Row> rows = null;
@@ -138,7 +144,7 @@ namespace RunPilot
             while (true)
             {
                 yield return Wait.Frames(1);
-                rows = LobbyRows(spec, bodyIndex, scene, named, picks, user, console);
+                rows = LobbyRows(spec, bodyIndex, scene, named, picks, loadout, user, console);
                 if (rows.All(r => r.Ok) || Clock.Ms >= settle) break;
             }
             Fail(rows, "before the start");
@@ -261,7 +267,7 @@ namespace RunPilot
         // --- reading back ---
 
         static List<Row> LobbyRows(RunSpec spec, BodyIndex bodyIndex, SceneDef scene, Dictionary<int, RuleChoiceDef> named,
-            List<SlotPick> picks, NetworkUser user, GameConsole console)
+            List<SlotPick> picks, Loadout loadout, NetworkUser user, GameConsole console)
         {
             var rows = new List<Row>
             {
@@ -273,16 +279,22 @@ namespace RunPilot
             rows.Add(new Row { What = "seed", Want = new JsonNumber(spec.Seed), Got = new JsonNumber((double)PreGameController.instance.runSeed) });
             rows.Add(new Row { What = "stage1_pod", Want = S(spec.Pod ? "1" : "0"), Got = S(ConVar(console, "stage1_pod").GetString()) });
             rows.Add(new Row { What = "run_scene_override", Want = S(scene.cachedName), Got = S(ConVar(console, "run_scene_override").GetString()) });
-            if (picks.Count > 0)
-            {
-                var net = new Loadout();
-                user.networkLoadout.CopyLoadout(net);
-                foreach (var p in picks)
-                    rows.Add(new Row { What = "loadout " + p.Slot, Want = S(p.Name), Got = S(VariantName(p, net.bodyLoadoutManager.GetSkillVariant(bodyIndex, p.SlotIndex))) });
-            }
+            var net = new Loadout();
+            user.networkLoadout.CopyLoadout(net);
+            foreach (var p in picks)
+                rows.Add(new Row { What = "loadout " + p.Slot, Want = S(p.Name), Got = S(VariantName(p, net.bodyLoadoutManager.GetSkillVariant(bodyIndex, p.SlotIndex))) });
+            rows.Add(new Row { What = "loadout slots", Want = S(Slots(loadout, bodyIndex)), Got = S(Slots(net, bodyIndex)) });
             rows.Add(new Row { What = "director combat", Want = S(spec.Level == "L1" ? "off" : "on"), Got = S(Director.CombatOff ? "off" : "on") });
             rows.Add(new Row { What = "director interactables", Want = S(spec.Level == "L1" ? "off" : "on"), Got = S(Director.InteractablesOff ? "off" : "on") });
             return rows;
+        }
+
+        /// <summary>The variant of every skill slot the survivor has, such as "0 0 1 0".</summary>
+        static string Slots(Loadout loadout, BodyIndex bodyIndex)
+        {
+            var slots = BodyCatalog.GetBodyPrefabSkillSlots(bodyIndex);
+            return string.Join(" ", Enumerable.Range(0, slots == null ? 0 : slots.Length)
+                .Select(i => loadout.bodyLoadoutManager.GetSkillVariant(bodyIndex, i).ToString(System.Globalization.CultureInfo.InvariantCulture)));
         }
 
         static IEnumerable<Row> RunRows(RunSpec spec, BodyIndex bodyIndex, SceneDef scene, List<SlotPick> picks)
@@ -357,9 +369,9 @@ namespace RunPilot
             foreach (var line in plugins) list.Add(new JsonString(line));
             m["plugins"] = list;
             m["survivor"] = S(spec.Survivor);
-            var loadout = new JsonObject();
-            foreach (var p in picks) loadout[p.Slot] = S(p.Name);
-            m["loadout"] = loadout;
+            var picked = new JsonObject();
+            foreach (var p in picks) picked[p.Slot] = S(p.Name);
+            m["loadout"] = picked;
             m["stage"] = S(spec.Stage);
             m["pod"] = spec.Pod ? JsonBool.True : JsonBool.False;
             m["difficulty"] = S(spec.Difficulty);
@@ -375,6 +387,7 @@ namespace RunPilot
             director["swept"] = new JsonNumber(swept);
             m["director"] = director;
             m["god"] = S(God.Read());
+            m["unlocks"] = RunEnd.Unlocks();
             m["applied"] = RowsJson(rows);
             return m;
         }
@@ -421,13 +434,13 @@ namespace RunPilot
         }
 
         /// <summary>One console line through the filter, as the local user (or no user, as the title menu sends).</summary>
-        static void Submit(GameConsole console, LocalUser user, string line)
+        internal static void Submit(GameConsole console, LocalUser user, string line)
         {
             if (!Readiness.Alive(console)) throw new ApiException(ErrorKind.PreconditionFailed, "the console isn't up yet", true);
             long blocked = ConsoleFilter.BlockedCount;
             GameReads.ConsoleSubmit(console, GameReads.Sender(user), line, false);
             if (ConsoleFilter.BlockedCount != blocked)
-                throw new ApiException(ErrorKind.Internal, "the console filter blocked run.start's own line: " + ConsoleFilter.LastBlocked);
+                throw new ApiException(ErrorKind.Internal, "the console filter blocked RunPilot's own line: " + ConsoleFilter.LastBlocked);
         }
     }
 }

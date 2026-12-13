@@ -108,6 +108,7 @@ namespace RunPilot
         {
             Set(true, true);
             pinned = false;
+            gated = 0;
         }
 
         /// <summary>The teams whose bodies are the player's enemies on any stage.</summary>

@@ -54,6 +54,16 @@ namespace RunPilot
             if (job.State == JobState.Queued) job.TryComplete(JobState.Cancelled, null, Cancelled("the job was cancelled"));
         }
 
+        /// <summary>Main thread: cancels every queued or running job of any other command.</summary>
+        public static void CancelOthers(string command)
+        {
+            lock (gate)
+                foreach (var job in pending.Keys)
+                    if (job.Command != command) Cancel(job);
+            foreach (var r in running)
+                if (r.Job.Command != command) Cancel(r.Job);
+        }
+
         /// <summary>Main thread, once a frame.</summary>
         public static void Step()
         {

@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -439,10 +438,7 @@ namespace RunPilot
 
         static IEnumerator TimeScale(double value)
         {
-            var console = GameReads.ConsoleInstance();
-            var cv = Readiness.Alive(console) ? console.FindConVar("timescale") : null;
-            if (cv == null) throw new ApiException(ErrorKind.Internal, "the timescale ConVar isn't there");
-            cv.SetString(value.ToString("R", CultureInfo.InvariantCulture));
+            TimeScales.Set(value);
             yield return Wait.Frames(1);
             yield return Obj(w => { w.Name("timeScale"); w.Value(Math.Round(Time.timeScale, 4)); });
         }
