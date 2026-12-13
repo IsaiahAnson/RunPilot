@@ -18,15 +18,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import procs
+from runpilot import fsutil, procs
 
 REPO = Path(__file__).resolve().parents[2]
-# A test that starts a program of its own, writes its pid to pid.txt and waits for it: it never ends by itself.
+# A test that starts a program of its own, writes both their pids to pids.txt and waits for it: it never ends by itself.
 HANGS = """
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
 print("waiting for a program")
-(ROOT / "pid.tmp").write_text(str(child.pid))
-(ROOT / "pid.tmp").rename(ROOT / "pid.txt")
+(ROOT / "pids.tmp").write_text("%d %d" % (os.getpid(), child.pid))
+(ROOT / "pids.tmp").rename(ROOT / "pids.txt")
 child.wait()
 """
 # A class that skips itself. unittest counts that as one skip and no test.
@@ -125,9 +125,11 @@ class Clock:
 
 class ToolTestCase(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="rp-tools-", ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
+        tmp = tempfile.TemporaryDirectory(prefix="rp-tools-")
+        self.addCleanup(fsutil.retrying, tmp.cleanup)
         self.root = Path(tmp.name)
+        self.temp = self.root / "temp & more"
+        self.temp.mkdir()
         self.tests = self.root / "bridge" / "tests"
         self.tests.mkdir(parents=True)
         (self.tests / "__init__.py").touch()
@@ -135,15 +137,21 @@ class ToolTestCase(unittest.TestCase):
         for name in ("bridge_tests.py", "run_tests.ps1"):
             shutil.copyfile(REPO / "tools" / name, self.root / "tools" / name)
         self.times = self.root / "data" / "bridge-test-times.json"
+        self.watched = []
 
     def plant(self, **files):
         for name, text in files.items():
             (self.tests / (name + ".py")).write_text(text, encoding="utf-8")
 
+    def environment(self, **more):
+        """What a tool here is started with, so that whatever it leaves in the temp folder goes away with the test's."""
+        return dict(os.environ, TMP=str(self.temp), TEMP=str(self.temp), **more)
+
     def start(self, *argv):
         """The runner as its own process, the way run_tests.ps1 starts it."""
         return subprocess.Popen([sys.executable, "-B", "-I", str(self.root / "tools" / "bridge_tests.py"), *argv],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                env=self.environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
 
     def runner(self):
         """The runner's module, for a test that gives it another clock or reads one of its functions."""
@@ -151,6 +159,17 @@ class ToolTestCase(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+
+    def watch(self, pid):
+        """Keeps a handle to a process, for assert_ended()."""
+        process = procs.open_process(pid)
+        self.addCleanup(process.close)
+        self.watched.append(process)
+        return process
+
+    def assert_ended(self):
+        """No watched process is left. One that has only just been ended may still hold its files and its folder."""
+        self.assertEqual([process for process in self.watched if not process.wait(30000)], [])
 
     def line(self, out, name):
         """The one line that is about the file name."""
@@ -239,14 +258,13 @@ class EndTests(ToolTestCase):
 
     def setUp(self):
         super().setUp()
-        self.child = None
         self.plant(test_hangs=planted(HANGS))
 
     def begun(self):
-        if self.child is None and (self.root / "pid.txt").exists():
-            self.child = procs.open_process(int((self.root / "pid.txt").read_text()))
-            self.addCleanup(self.child.close)
-        return self.child is not None
+        if not self.watched and (self.root / "pids.txt").exists():
+            for pid in (self.root / "pids.txt").read_text().split():
+                self.watch(int(pid))
+        return bool(self.watched)
 
     def run_with(self, clock):
         runner, out = self.runner(), io.StringIO()
@@ -254,9 +272,6 @@ class EndTests(ToolTestCase):
             code = runner.main([])
         self.assert_ended()
         return code, out.getvalue()
-
-    def assert_ended(self):
-        self.assertTrue(self.child.wait(30000), "the program the test started is still there")
 
     def test_a_file_that_hangs_is_ended_at_the_limit(self):
         code, out = self.run_with(Clock(self.begun, late_s=600))
@@ -278,6 +293,7 @@ class EndTests(ToolTestCase):
         process.kill()
         process.communicate()
         self.assert_ended()
+        self.assertEqual(list(self.temp.iterdir()), [])
 
 
 class OrderTests(ToolTestCase):
@@ -298,7 +314,7 @@ class OrderTests(ToolTestCase):
         class File:
             """Ends at the fourth look at it when it has to be alone, else at the first."""
 
-            def __init__(self, name, folder):
+            def __init__(self, name):
                 self.name, self.looks = name, 4 if name in ("test_a", "test_b") else 1
                 running.append(name)
                 seen.append(set(running))
@@ -352,7 +368,7 @@ class ScriptTests(ToolTestCase):
                  (("-Files", "-h"), 1, "FAILED: bridge", set()),
                  (("-Files", ","), 1, "-Files names no bridge test file.", set()),
                  (("-Only", "core", "-Files", "test_good"), 1, refused, set()))
-        env = dict(os.environ, RUNPILOT_PYTHON=sys.executable)
+        env = self.environment(RUNPILOT_PYTHON=sys.executable)
         script = str(self.root / "tools" / "run_tests.ps1")
         started = [subprocess.Popen(["powershell", "-NoProfile", "-File", script, *args], env=env, text=True,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -366,7 +382,7 @@ class ScriptTests(ToolTestCase):
     def test_the_whole_bridge_suite_ends_with_the_same_line_as_ever(self):
         self.plant(test_good=planted("pass"))
         result = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "run_tests.ps1"),
-                                 "-Only", "bridge"], env=dict(os.environ, RUNPILOT_PYTHON=sys.executable),
+                                 "-Only", "bridge"], env=self.environment(RUNPILOT_PYTHON=sys.executable),
                                 capture_output=True, text=True, timeout=300)
         self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (0, "All suites passed: bridge"),
                          result.stdout)
@@ -380,8 +396,6 @@ class CSharpTests(ToolTestCase):
         (self.root / "dotnet.py").write_text(DOTNET, encoding="utf-8")
         # the interpreter itself, because a venv's python.exe only starts it, as one more process
         (self.root / "dotnet.cmd").write_text('@"%s" -B -I "%%~dp0dotnet.py" %%*\n' % sys._base_executable)
-        self.temp = self.root / "temp & more"
-        self.temp.mkdir()
 
     def command(self, *suites):
         script = str(self.root / "tools" / "run_tests.ps1")
@@ -389,8 +403,8 @@ class CSharpTests(ToolTestCase):
 
     def environment(self, suites, broken="", stuck="", long=""):
         """One with the stand-in first in PATH."""
-        return dict(os.environ, SUITES=",".join(suites), BROKEN=broken, STUCK=stuck, LONG=long, TMP=str(self.temp),
-                    TEMP=str(self.temp), PATH="%s;%s" % (self.root, os.environ["PATH"]))
+        return super().environment(SUITES=",".join(suites), BROKEN=broken, STUCK=stuck, LONG=long,
+                                   PATH="%s;%s" % (self.root, os.environ["PATH"]))
 
     def start_suites(self, *suites, command=None, flags=0, **kw):
         """run_tests.ps1 as its own process. What it says goes to out.txt and err.txt."""
@@ -414,16 +428,16 @@ class CSharpTests(ToolTestCase):
         return self.end_of(self.start_suites(*suites, **kw))
 
     def start_with_core_stuck(self, *suites, **kw):
-        """The script once it has shown core's lines but the one core is stuck in, and a handle to core's process."""
+        """The script once it has shown core's lines, but for the one core is stuck in. Core itself is watched."""
         process, until = self.start_suites("core", *suites, stuck="core", **kw), time.monotonic() + 120
         while (self.said(), self.said("err.txt")) != (self.rows("core"), self.errors("core")):
             self.assertIsNone(process.poll(), self.said())
             self.assertLess(time.monotonic(), until, "nothing shows what core has said: %s" % self.said())
             time.sleep(0.05)
-        core = procs.open_process(int((self.root / "core").read_text()))
-        self.addCleanup(core.close)
+        core = self.watch(int((self.root / "core").read_text()))
+        self.watch(core.parent_pid())                                  # the cmd.exe it runs in
         self.addCleanup(core.terminate, core.expect())
-        return process, core
+        return process
 
     def rows(self, *suites):
         return [line for name in suites for line in (b"PASS \x81\xff", b"RESULT " + name.encode())]
@@ -447,7 +461,7 @@ class CSharpTests(ToolTestCase):
         clock = """(New-Object psobject | Add-Member -PassThru ScriptProperty Elapsed {
             New-TimeSpan -Seconds $(if (Test-Path -LiteralPath '%s') { 300 } else { 0 }) })""" % late
         script.write_text(text.replace(watch, clock), encoding="utf-8")
-        process, core = self.start_with_core_stuck("members", "guard", broken="members")
+        process = self.start_with_core_stuck("members", "guard", broken="members")
         self.assertEqual(text.count(watch), 1)
         late.touch()
         code, out, err = self.end_of(process)
@@ -455,7 +469,7 @@ class CSharpTests(ToolTestCase):
         self.assertEqual((code, out), (1, self.rows("core") + ended + self.rows("members", "guard")
                                        + [b"FAILED: core, members"]), err)
         self.assertEqual(err, self.errors("core", "members", "guard"))
-        self.assertTrue(core.wait(30000), "core still runs")
+        self.assert_ended()
 
     def in_a_console(self, *suites):
         """Runs the script in a console of its own, in which Ctrl+C is pressed once there is a file named pressed."""
@@ -463,13 +477,13 @@ class CSharpTests(ToolTestCase):
         return {"command": command, "flags": subprocess.CREATE_NO_WINDOW}
 
     def test_ctrl_c_ends_the_suites_and_shows_what_they_said(self):
-        process, core = self.start_with_core_stuck("members", "guard", **self.in_a_console("core", "members", "guard"))
+        process = self.start_with_core_stuck("members", "guard", **self.in_a_console("core", "members", "guard"))
         (self.root / "pressed").touch()
         out = b"\n".join(self.end_of(process)[1])
         # Not whole lines: cmd.exe can ask whether to end its batch file, right in front of the next suite's first row.
         self.assertEqual(re.findall(b"PASS \x81\xff|RESULT \\w+", out), self.rows("core", "members", "guard"), out)
         self.assertNotIn(b"All suites passed", out)
-        self.assertTrue(core.wait(30000), "core still runs")
+        self.assert_ended()
 
     def test_ctrl_c_loses_nothing_of_what_is_being_shown(self):
         process = self.start_suites("core", "members", long="core", **self.in_a_console("core", "members"))
@@ -482,13 +496,14 @@ class CSharpTests(ToolTestCase):
                          [b"RESULT core", b"RESULT members"])
 
     def test_a_script_that_is_ended_itself_leaves_no_file_behind(self):
-        process, _ = self.start_with_core_stuck("members")
+        process, until = self.start_with_core_stuck("members"), time.monotonic() + 120
         process.kill()
-        process.wait()
-        until = time.monotonic() + 30
-        while left := list(self.temp.iterdir()):
+        while left := list(self.temp.iterdir()):           # cmd.exe may be about to delete the lines it has just shown
             self.assertLess(time.monotonic(), until, left)
             time.sleep(0.05)
+        core = self.watched[0]
+        core.terminate(core.expect())                                  # the script isn't there any more to do it
+        self.assert_ended()
 
     def test_two_environment_names_that_differ_only_in_case(self):
         """Git Bash can set http_proxy next to HTTP_PROXY. Popen would keep only one of the two."""
