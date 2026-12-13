@@ -383,9 +383,8 @@ def _hidden_hits(args, windows):
     victim = args.get("victim")
     gods = [g for w in windows for g in w["god"]
             if (g.get("player") if victim == "player" else _fits(g.get("body"), victim))]
-    if args.get("attacker") == "player" and victim != "player":
-        gods = [g for g in gods if not g.get("player")]          # it asks what the player does to others
-    why = ["god master hides hits; use god: buddha"] if any(g.get("player") for g in gods) else \
+    other = ", or name another victim" if victim in (None, "any") else ""          # the player can hit himself too
+    why = ["god master hides hits; use god: buddha" + other] if any(g.get("player") for g in gods) else \
         ["%s was in god mode, and the game doesn't report hits on it" % b for b in sorted({str(g["body"]) for g in gods})]
     mixed = sum(r.get("hits") or 0 for w in windows for r in w["rows"] if r.get("other"))
     if mixed:

@@ -243,14 +243,21 @@ class DamageTests(unittest.TestCase):
     def test_god_master_hides_hits_on_the_player(self):
         hidden = "no data: god master hides hits; use god: buddha"
         vr = fought(R(hits=5), god=[{"body": "CommandoBody", "player": True}])
-        for args in ({"victim": "player"}, {"victim": "player", "hits": {"max": 0}}, {"victim": "CommandoBody"},
-                     {"attacker": "GolemBody", "hits": {"max": 0}}, {"hits": {"max": 9}}, {"hits": {"min": 9}},
-                     {"each": {"max": 10}}):
+        for args in ({"victim": "player"}, {"victim": "player", "hits": {"max": 0}}, {"victim": "CommandoBody"}):
             row = ev("damage", vr, after="fight", **args)
             self.assertEqual((row.status, row.evidence[0]), ("FAIL", hidden), args)
+        # The player can be among the victims a check leaves open, also of his own hits (Helfire Tincture).
+        for args in ({"attacker": "GolemBody", "hits": {"max": 0}}, {"hits": {"max": 9}}, {"hits": {"min": 9}},
+                     {"each": {"max": 10}}, {"attacker": "player", "hits": {"min": 5, "max": 5}},
+                     {"attacker": "player", "victim": "any", "total": {"max": 50}}):
+            row = ev("damage", vr, after="fight", **args)
+            self.assertEqual((row.status, row.evidence[0]), ("FAIL", hidden + ", or name another victim"), args)
+        for victim in ("player", "CommandoBody", "*Body"):
+            row = ev("damage", vr, after="fight", attacker="player", victim=victim, each={"max": 10}, hits={"min": 0})
+            self.assertEqual((row.status, row.evidence[0]), ("FAIL", hidden), victim)
         # What the player does to others isn't hidden, and hidden hits can't undo a minimum that is reached.
-        for args in ({"attacker": "player", "hits": {"min": 5, "max": 5}}, {"victim": "GolemBody", "hits": {"max": 5}},
-                     {"attacker": "player", "victim": "*Body", "each": {"max": 10}}, {"hits": {"min": 5}},
+        for args in ({"attacker": "player", "victim": "GolemBody", "hits": {"min": 5, "max": 5}},
+                     {"victim": "GolemBody", "hits": {"max": 5}}, {"attacker": "player"}, {"hits": {"min": 5}},
                      {"total": {"min": 50}}):
             self.assertEqual(self.status(vr, after="fight", **args), "PASS", args)
         row = ev("damage", vr, after="fight", hits={"max": 4})         # nor a maximum that is passed
