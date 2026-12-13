@@ -2,6 +2,7 @@
 with a 12-hour time. `call` prints its result as JSON on the last line."""
 
 import argparse
+import codecs
 import json
 import os
 import shutil
@@ -19,6 +20,14 @@ PROG = "rp"
 def stamp():
     now = datetime.now()
     return "%d:%02d:%02d %s" % (now.hour % 12 or 12, now.minute, now.second, "AM" if now.hour < 12 else "PM")
+
+
+def _as_in_json(e):
+    """What to write for characters the output has no bytes for: JSON's escapes, so an answer stays JSON."""
+    return json.dumps(e.object[e.start:e.end])[1:-1], e.end
+
+
+codecs.register_error("as-in-json", _as_in_json)
 
 
 class Out:
@@ -175,6 +184,8 @@ def main(argv=None, out=None, stdin=None, messages=None, progress=None):
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else 2
     try:
+        if hasattr(out.stream, "reconfigure"):     # a pipe gets the PC's code page, and a mod can log any character
+            out.stream.reconfigure(errors="as-in-json")
         return COMMANDS[ns.cmd](ns, out, stdin)
     except (launcher.LaunchError, lab.LabError, profiles.ProfileError, baseline.BaselineError, client.RunPilotError,
             scenario.ScenarioError,

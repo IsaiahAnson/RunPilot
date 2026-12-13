@@ -15,6 +15,16 @@ from tests import test_scenario
 from tests.fake_host import HostTestCase, world_env
 
 REPO = Path(__file__).resolve().parents[2]
+ANY_TEXT = "\u52a0\u8f7d caf\u00e9 \U0001f600 \x81"         # a pipe's code page here has the second word only
+
+
+def pipe():
+    """What Python gives a command on a Western PC whose output goes into another program or a file."""
+    return io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+
+
+def piped(stream):
+    return stream.buffer.getvalue().decode("cp1252").splitlines()
 
 
 class DoctorTests(HostTestCase):
@@ -104,6 +114,12 @@ class CallTests(unittest.TestCase):
         expected = ("time.scale", {"value": 0, "name": "café"}, "lease-1")
         self.assertEqual(self.calls, [expected] * 3)
         self.assertEqual(json.loads(out.getvalue().splitlines()[-1]), {"ok": "time.scale"})
+
+    def test_an_answer_stays_json_in_a_pipe_that_lacks_its_characters(self):
+        self.handle.client.call = lambda *args, **kw: {"text": ANY_TEXT}
+        out = pipe()
+        self.assertEqual(cli.main(["call", "game.status"], out=out), 0)
+        self.assertEqual(json.loads(piped(out)[-1]), {"text": ANY_TEXT})
 
     def test_call_refuses_bad_json(self):
         out = io.StringIO()
@@ -259,6 +275,18 @@ class StopTests(unittest.TestCase):
         self.assertIn("after run X ended and Steam settled", lines[0])
         self.assertTrue(any("checking the PC" in line for line in lines[1:]), lines)
         self.assertTrue(lines[-1].endswith("ready in 41 s: 2 to the process"), lines)
+
+    def test_launch_ends_well_whatever_a_mod_logs(self):
+        """The game is up by then, and the line after a long silence can be any mod's."""
+        out = pipe()
+        handle = mock.Mock(run_id="20261209-111500-smoke", pid=77,
+                           boot=["the line after it: " + ANY_TEXT, "the PC was busy: 97%"])
+        with mock.patch.object(launcher, "settle_warning", lambda paths: None), \
+                mock.patch.object(launcher, "launch", lambda paths, profile, **kw: handle):
+            self.assertEqual(cli.main(["launch", "smoke", "--reason", "test"], out=out), 0)
+        gap, busy = piped(out)[-2:]
+        self.assertTrue(gap.endswith(" the line after it: \\u52a0\\u8f7d caf\u00e9 \\ud83d\\ude00 \\u0081"), gap)
+        self.assertTrue(busy.endswith(" the PC was busy: 97%"), busy)
 
     def launch_with(self, *argv):
         asked, err = [], io.StringIO()
