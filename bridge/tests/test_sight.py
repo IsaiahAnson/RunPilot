@@ -699,6 +699,7 @@ class ArgTests(ScenarioTestCase):
     STEPS = """
 steps:
   - spawn: {as: beast, master: GolemMaster}
+  - call: {command: spawn, args: {as: called, master: GolemMaster}}
   - mark: fight
   - sample: {targets: [beast, player], fields: [hp, pos], every_s: 0.5, for_s: 1}
   - sample: {targets: enemies, fields: [pos], every_s: 0.5, for_s: 1}
@@ -803,6 +804,7 @@ checks:
                           ("{victim: ''}", "victim"), ("{victim: beast}", "body name"),
                           ("{attacker: beast}", "body name"), ("{victim: Beast}", "body name"),
                           ("{victim: enemies}", "body name"), ("{attacker: Allies, hits: {max: 0}}", "body name"),
+                          ("{victim: called, hits: {max: 0}}", "spawn group"),
                           ("{skill: r}", "primary, secondary"), ("{skill: Primary}", "primary, secondary"),
                           ("{inflictor: [a]}", "inflictor"), ("{dot: 2}", "dot"), ("{crit: 'yes'}", "crit"),
                           ("{hits: 3}", "hits"), ("{hits: {}}", "hits"), ("{hits: {min: 1.5}}", "whole"),
