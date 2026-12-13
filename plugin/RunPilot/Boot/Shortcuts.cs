@@ -9,8 +9,8 @@ using RunPilot.Core;
 
 namespace RunPilot
 {
-    /// <summary>What the lab's start-up leaves out that a player's has: the splash's own clock, the intro, and the first
-    /// of two titles. The title is loaded once, when the game has nothing left to start up.
+    /// <summary>What the lab's start-up leaves out that a player's has: the splash's own clock, the intro, and the rest of
+    /// what StartParts names. The title is loaded when the game has nothing left to start up.
     /// None of this guards anything, so each part is applied by itself, and a start can do without any of them: on
     /// request, or because a game update took its member away. The game does it its own way then, only slower.
     /// Of the game's own start nothing here changes anything. It only reads, so that ready means the same.</summary>
