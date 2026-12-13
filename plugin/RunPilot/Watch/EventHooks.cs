@@ -234,11 +234,13 @@ namespace RunPilot
 
         static void OnDamage(DamageReport r) { try { Damage(r); } catch (Exception e) { Warn("damage", e); } }
 
-        /// <summary>Runs on every hit, so it allocates only for a big hit on the player.</summary>
+        /// <summary>Runs on every hit, so it allocates only for a big hit on the player. The ledger comes first: it also
+        /// takes the hits that land while the player has no body.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void Damage(DamageReport r)
         {
             if (r == null) return;
+            CombatLog.Hit(r);
             var player = GameReads.PlayerBody();
             if (player == null) return;
             float amount = r.damageDealt;
