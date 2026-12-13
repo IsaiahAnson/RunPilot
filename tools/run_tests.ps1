@@ -158,7 +158,7 @@ if ($suites -contains 'bridge') {
     $global:LASTEXITCODE = $null
     $started = $true
     try {
-        & $python -B -I tools/bridge_tests.py @testFiles
+        & $python -B -I tools/bridge_tests.py -- @testFiles         # after --, a name with a dash is no option
     } catch {
         $started = $false
     }

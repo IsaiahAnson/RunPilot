@@ -327,6 +327,9 @@ class ScriptTests(ToolTestCase):
                   {"test_good", "test_fine"}),
                  (("-Only", "bridge", "-Files", "test_bad"), 1, "FAILED: bridge", {"test_bad"}),
                  (("-Files", "test_nowhere"), 1, "FAILED: bridge", set()),
+                 (("-Files", "test_good,--help"), 1, "FAILED: bridge", set()),          # names, whatever they look like
+                 (("-Files", "--jobs=1"), 1, "FAILED: bridge", set()),
+                 (("-Files", "-h"), 1, "FAILED: bridge", set()),
                  (("-Files", ","), 1, "-Files names no bridge test file.", set()),
                  (("-Only", "core", "-Files", "test_good"), 1, refused, set()))
         env = dict(os.environ, RUNPILOT_PYTHON=sys.executable)
