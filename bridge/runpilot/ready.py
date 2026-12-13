@@ -61,7 +61,7 @@ def tested(paths, sc, toggles):
         found["build"] = _build(sc, marker)
         changed = _changed(sc, marker, toggles)
         if changed:
-            found["error"] = "the profile was changed before this launch: %s" % changed
+            found["error"] = "the profile isn't as this variant asks (did another run change it?): %s" % changed
         found["settings"], found["settings_unread"] = profiles.sideload_settings(paths, sc.profile["name"])
     except Exception:                  # whatever it is: the game is up, and has to be played and stopped
         pass
@@ -230,7 +230,7 @@ def _changed(sc, marker, toggles):
     wrong = profiles.not_as_toggled(marker, toggles)
     wrong = ["%s is %s" % (dest, "on" if on else "off") for dest, on in wrong.items()]
     if len(wrong) > SHOWN_DLLS:
-        wrong[SHOWN_DLLS:] = ["%d more DLLs aren't as the variant has them" % (len(wrong) - SHOWN_DLLS)]
+        wrong[SHOWN_DLLS:] = ["and %d more" % (len(wrong) - SHOWN_DLLS)]
     return "; ".join(said + wrong)
 
 

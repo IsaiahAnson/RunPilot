@@ -566,7 +566,7 @@ class SetTests(ReadyTestCase):
         def another_run():
             self.source(TWO)
             ready.make(self.P, self.load(PLAIN))
-        changed = "the profile was changed before this launch: "
+        changed = "the profile isn't as this variant asks (did another run change it?): "
         other = "it holds Patch.dll %s and the scenario asks for %s" % (md5(TWO)[:8], md5(ONE)[:8])
         is_on = "%s/Patch.dll is on" % PLACE
         for text, off, on in ((SCENARIO, changed + is_on, None),
@@ -595,9 +595,18 @@ class SetTests(ReadyTestCase):
         self.assertNotIn("error", ready.tested(self.P, self.load(PLAIN), {}))
         profiles.toggle(self.P, "demo", folder, False)
         self.assertEqual(ready.tested(self.P, self.load(PLAIN), {})["error"],
-                         "the profile was changed before this launch: %s/DebugToolkit.dll is off; %s/Part0.dll is off; "
-                         "%s/Part1.dll is off; 3 more DLLs aren't as the variant has them" % (folder, folder, folder))
+                         "the profile isn't as this variant asks (did another run change it?): %s/DebugToolkit.dll is "
+                         "off; %s/Part0.dll is off; %s/Part1.dll is off; and 3 more" % (folder, folder, folder))
         self.assertNotIn("error", ready.tested(self.P, self.load(PLAIN), {folder: False}))
+
+    def test_a_dll_left_on_inside_a_folder_that_a_variant_turns_off_is_named(self):
+        """The folder's own toggle says off, so the variant's does nothing. No run changed anything here."""
+        self.make()
+        for rel, on in ((PLACE, False), (PLACE + "/Patch.dll", True)):
+            profiles.toggle(self.P, "demo", rel, on)
+        rs = self.run_set(variants=["patch-off"])
+        self.assertEqual(rs["variants"][0]["error"], "the profile isn't as this variant asks (did another run change "
+                                                     "it?): %s/Patch.dll is on" % PLACE)
 
     def test_as_is_launches_nothing(self):
         self.make()
