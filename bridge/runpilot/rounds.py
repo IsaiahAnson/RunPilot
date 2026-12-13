@@ -243,6 +243,7 @@ class _Player:
     def _steps(self, run, runner):
         sc, v = run.job.sc, run.v
         started = time.monotonic()
+        who = runner.api.who = "%s/%s" % (sc.name, run.variant)         # in the run's log of calls
         if sc.watch:                       # at the title: it needs no run, and its scan would stall the first steps
             runner.call("events.watch", dict(sc.watch), timeout_s=scenario.WATCH_S)
         v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=scenario.RUN_START_S)
@@ -256,6 +257,7 @@ class _Player:
                 self.say("phase %s (%d steps)" % (pname, len(plist)))
                 try:
                     for i, step in enumerate(plist):
+                        runner.api.who = "%s/%s/%d" % (who, pname, i + 1)
                         try:
                             runner.run(step, pname, i + 1)
                         except steps.StepFailed as e:
@@ -270,6 +272,7 @@ class _Player:
                     status.update(status="error", why=str(e))
                     raise
         finally:
+            runner.api.who = who
             v["times"]["steps"] = round(time.monotonic() - playing, 2)
 
     # --- the end of a game ---

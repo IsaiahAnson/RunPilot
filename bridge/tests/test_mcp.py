@@ -188,6 +188,7 @@ class AttachTests(McpTestCase):
         self.assertIsNotNone(self.server.handle)
         self.assertEqual(self.game._live_lease()["owner"], "mcp")
         self.assertEqual(self.game._live_lease()["id"], self.server.handle.keeper.lease_id)
+        self.assertEqual(self.server.handle.client.who, "mcp", "the run's log of calls says who asks")
 
     def test_one_attach_serves_later_tools(self):
         self.game.on_call["state.get"] = lambda a: {"scene": "title"}

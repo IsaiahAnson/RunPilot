@@ -747,6 +747,14 @@ def live_run(paths):
     return None
 
 
+def _call_log(paths, run_dir):
+    """The run's log of calls, or None when its path isn't one to write to: that mustn't keep anyone from the run."""
+    try:
+        return client.CallLog(config.assert_writable(paths, run_dir / "calls.jsonl"))
+    except config.UnsafePathError:
+        return None
+
+
 def attach(paths, run_id=None, lease=True):
     """Re-opens run_id's game (the live run when None) by handle and, with lease, takes the lease."""
     if run_id is None:
@@ -767,7 +775,7 @@ def attach(paths, run_id=None, lease=True):
     if procs.listener_pid(port) != run["pid"]:
         proc.close()
         raise LaunchError("another program holds the API port %d" % port)
-    api = client.Client(port, run.get("token"))
+    api = client.Client(port, run.get("token"), log=_call_log(paths, run_dir))
     keeper = None
     if lease:
         keeper = client.LeaseKeeper(api, OWNER)

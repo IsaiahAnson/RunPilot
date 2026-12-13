@@ -5,8 +5,10 @@ token, and never an Origin or Sec-Fetch-* header. Every failure raises RunPilotE
 """
 
 import collections
+import contextlib
 import http.client
 import json
+import re
 import secrets
 import socket
 import threading
@@ -14,10 +16,16 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
+from datetime import datetime
+
+from . import jsonio
 
 MAX_WAIT_MS = 25_000
 MAX_TIMEOUT_MS = 3_600_000          # the longest timeoutMs the game takes (Router.MaxTimeoutMs); more is refused
 LEASE_RETRY_S = 0.5
+COMMAND = re.compile(r"(?=.{1,40}$)[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*")       # how the game spells its commands
+NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}")                           # and their arguments, and kinds of error
 
 
 def new_request_id():
@@ -34,13 +42,76 @@ class RunPilotError(Exception):
         self.kind, self.status, self.message, self.retryable, self.data = kind, status, message, retryable, data or {}
 
 
+def _ended(env):
+    """Whether a job's envelope holds its result: a job that failed raised instead, and one that runs has none."""
+    return (env.get("job") or {}).get("state", "done") == "done" and "result" in env
+
+
+class CallLog:
+    """calls.jsonl in a run's folder: one line for each call, written once it is over. It says when the call was made,
+    the command, the names of its arguments, how it ended, how long it took and who made it. Never a value or the
+    token, and nothing that isn't spelled like a name, because a person can type anything. Without a path it keeps no
+    log, and a line that can't be written is dropped: neither may cost a call.
+
+    A call that may go on is kept back under a key: its requestId when it can be sent again, its job's id when the job
+    still runs. What nobody came back for is written as it stands by flush."""
+
+    def __init__(self, path=None):
+        self.path, self._lock, self._open = path, threading.Lock(), {}
+
+    def begin(self, command, args, by, request_id=None):
+        """A call that goes out now; the one that was kept back when this is another try of it."""
+        with self._lock:
+            line, started = self._open.pop(request_id, (None, time.monotonic()))
+        if line is not None:
+            return dict(line, tries=line.get("tries", 1) + 1), started
+        return {"wall": datetime.now().astimezone().isoformat(timespec="milliseconds"), "by": by,
+                "command": _spelled(COMMAND, command), "args": [_spelled(NAME, a) for a in args]}, started
+
+    def end(self, call, key=None, **how):
+        """The call ended, as how says: ok=True, error=<kind> or job=<id>. With a key it may go on."""
+        line, started = call
+        line = {k: v for k, v in line.items() if k not in ("ms", "ok", "error", "job")}
+        line.update(ms=round((time.monotonic() - started) * 1000), **how)
+        if key is None:
+            self._write(line)
+        else:
+            with self._lock:
+                self._open[key] = line, started
+
+    def job_ended(self, job_id, **how):
+        with self._lock:
+            call = self._open.pop(job_id, None)
+        if call is not None:                   # None: somebody else's job, or one whose end was seen before
+            self.end(call, **how)
+
+    def flush(self):
+        with self._lock:
+            left, self._open = list(self._open.values()), {}
+        for line, _ in left:
+            self._write(line)
+
+    def _write(self, line):
+        if self.path is not None:
+            with self._lock, contextlib.suppress(OSError, ValueError):
+                jsonio.append_jsonl(self.path, line)
+
+
+def _spelled(pattern, text):
+    return text if isinstance(text, str) and pattern.fullmatch(text) else "?"
+
+
 class Client:
-    def __init__(self, port, token, host="127.0.0.1", timeout_s=30):
+    """One run's game. who names the caller in the log of calls: rp, mcp, or the step of a scenario."""
+
+    def __init__(self, port, token, host="127.0.0.1", timeout_s=30, log=None):
         if not isinstance(port, int) or not 0 < port < 65536:
             raise ValueError("not a port: %r" % (port,))
         self.port, self.host, self.timeout_s = port, host, timeout_s
         self._token = token
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.who, self._log = "rp", log if log is not None else CallLog()
+        weakref.finalize(self, self._log.flush)          # without the client nobody can ask for its jobs any more
 
     def __repr__(self):
         return "Client(port=%d)" % self.port              # never the token
@@ -136,6 +207,22 @@ class Client:
         timeout with data.jobId); with follow=False a 202 returns {jobId} at once. Every call carries a
         requestId; a caller that sends a call again gives the first one's, so the game runs it once. timeout_ms
         is cut to the longest the game takes."""
+        call = self._log.begin(command, args or {}, self.who, request_id)
+        try:
+            job_id, result = self._call(command, args, timeout_ms, wait_ms, lease_id, overall_s, follow, request_id)
+        except BaseException as e:                    # Ctrl+C while it waited too: the call was made all the same
+            game_said = isinstance(e, RunPilotError)
+            self._log.end(call, request_id if game_said and e.retryable else None,
+                          error=_spelled(NAME, e.kind if game_said else type(e).__name__))
+            raise
+        if job_id is not None:
+            self._log.end(call, job_id, job=job_id)
+            return {"jobId": job_id}
+        self._log.end(call, ok=True)
+        return result
+
+    def _call(self, command, args, timeout_ms, wait_ms, lease_id, overall_s, follow, request_id):
+        """(None, the result), or (the job's id, None) for a job that isn't followed."""
         started = time.monotonic()
         wait_ms = min(wait_ms, MAX_WAIT_MS)
         body = {"command": command, "args": args or {}, "timeoutMs": min(timeout_ms, MAX_TIMEOUT_MS), "waitMs": wait_ms,
@@ -144,10 +231,10 @@ class Client:
             body["leaseId"] = lease_id
         status, env = self._post("/v1/call", body, timeout_s=self._wait_timeout(wait_ms))
         if status != 202:
-            return env.get("result")
+            return None, env.get("result")
         job_id = env["job"]["id"]
         if not follow:
-            return {"jobId": job_id}
+            return job_id, None
         while True:
             left_ms = wait_ms
             if overall_s is not None:
@@ -157,14 +244,22 @@ class Client:
                                         {"jobId": job_id})
                 left_ms = max(0, min(wait_ms, int(left * 1000)))
             env = self.job(job_id, wait_ms=left_ms)
-            if (env.get("job") or {}).get("state", "done") == "done" and "result" in env:
-                return env["result"]
+            if _ended(env):
+                return None, env["result"]
 
     def job(self, job_id, wait_ms=20000):
         """The job's envelope; an ended job that failed, was cancelled or timed out raises."""
         wait_ms = min(wait_ms, MAX_WAIT_MS)
-        return self._get("/v1/jobs/%s" % urllib.parse.quote(job_id, safe=""), {"waitMs": wait_ms},
-                         timeout_s=self._wait_timeout(wait_ms))
+        try:
+            env = self._get("/v1/jobs/%s" % urllib.parse.quote(job_id, safe=""), {"waitMs": wait_ms},
+                            timeout_s=self._wait_timeout(wait_ms))
+        except RunPilotError as e:
+            if e.data.get("jobId") == job_id:                # the job's own end, not a failure to ask about it
+                self._log.job_ended(job_id, error=_spelled(NAME, e.kind))
+            raise
+        if _ended(env):
+            self._log.job_ended(job_id, ok=True)
+        return env
 
     def cancel(self, job_id, lease_id):
         return self._post("/v1/jobs/%s/cancel" % urllib.parse.quote(job_id, safe=""), {"leaseId": lease_id})[1]["result"]

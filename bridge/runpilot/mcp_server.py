@@ -161,6 +161,7 @@ class Server:
     def keep(self, handle, held=False):
         with self._lock:
             self.handle, self.held = handle, held
+            handle.client.who = "mcp"
             token = getattr(handle.client, "_token", None)
             if isinstance(token, str) and token and token not in self._tokens:
                 self._tokens.append(token)

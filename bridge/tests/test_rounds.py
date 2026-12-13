@@ -8,7 +8,7 @@ import re
 import unittest
 from unittest import mock
 
-from runpilot import checks, cli, jsonio, lab, launcher, rounds, scenario, steps
+from runpilot import checks, cli, client, jsonio, lab, launcher, rounds, scenario, steps
 from tests import fake_game, test_scenario
 
 ONE_PHASE, BASE = test_scenario.ONE_PHASE, test_scenario.BASE
@@ -439,6 +439,20 @@ class RecordTests(RoundsTestCase):
             self.assertEqual((held["name"], held["sha256"]), ("demo.yaml", sha))
             self.assertEqual(held["text"].replace("\r\n", "\n"),
                              "# side-loaded from %USERPROFILE%\\mod, for UserProfile <profile name>\n" + SHORT)
+
+    def test_the_log_of_calls_is_told_which_step_asks(self):
+        real, asked = client.Client.call, []
+
+        def call(api, command, *args, **kw):
+            asked.append((api.who, command))
+            return real(api, command, *args, **kw)
+        with mock.patch.object(client.Client, "call", call):
+            self.play(self.job(PHASES), self.job())
+        self.assertEqual(asked, [
+            ("demo/mod-on", "events.watch"), ("demo/mod-on", "run.start"), ("demo/mod-on/grab/1", "harness.mark"),
+            ("demo/mod-on/grab/2", "act"), ("demo/mod-on/throw/1", "harness.mark"), ("demo/mod-on/throw/2", "act"),
+            ("demo/mod-on", "run.end"),
+            ("demo/mod-on", "events.watch"), ("demo/mod-on", "run.start"), ("demo/mod-on/main/1", "act")])
 
     def test_where_the_time_went(self):
         first, second = [rs["variants"][0]["times"] for rs in self.play(self.job(), self.job())]
