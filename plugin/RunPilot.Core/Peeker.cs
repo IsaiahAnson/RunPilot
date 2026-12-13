@@ -367,11 +367,12 @@ namespace RunPilot.Core
             return type.IsEnum || type == typeof(string) || type == typeof(decimal) || type.IsPrimitive && type != typeof(IntPtr) && type != typeof(UIntPtr);
         }
 
-        /// <summary>The fields of a vector, a rotation or a color: a struct of two to four numbers with those names.</summary>
+        /// <summary>The fields of a vector, a rotation or a color: a struct of two to four numbers with those names. A Color32
+        /// also has its four bytes as one number, rgba, which says nothing new.</summary>
         static FieldInfo[] Numbers(Type type)
         {
             if (!type.IsValueType || type.IsPrimitive || type.IsEnum) return null;
-            var fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            var fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Where(f => f.Name != "rgba").ToArray();
             return fields.Length >= 2 && fields.Length <= 4 && fields.All(f => Array.IndexOf(Axes, f.Name) >= 0 && IsPlain(f.FieldType)) ? fields : null;
         }
 
