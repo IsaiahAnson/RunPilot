@@ -8,7 +8,10 @@ namespace RunPilot.Core
     public static class OffLimits
     {
         const string Account = "it has to do with saves, the user profile or the platform account";
-        const string Net = "it's part of .NET", Harmony = "it's part of Harmony", Unity = "it's part of Unity";
+        const string Net = "it's part of .NET", Harmony = "it's part of Harmony";
+
+        /// <summary>The reason for the engine's own types. What their objects are called says nothing about the player.</summary>
+        public const string Unity = "it's part of Unity";
 
         /// <summary>The name of an assembly, or a type's outermost namespace: the whole of it, or up to a dot.</summary>
         static readonly (string Root, string Why)[] Roots =

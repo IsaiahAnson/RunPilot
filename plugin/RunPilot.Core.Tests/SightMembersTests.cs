@@ -37,6 +37,20 @@ namespace RunPilot.Core.Tests
             // Each goes to the engine itself, so one sound is never counted twice.
             var twice = posts.Where(m => Calls(m, row.Name).Any() || Calls(m, "CSharp_PostEvent__SWIG_").Count() != 1).ToList();
             T.Check("sounds_asked_for_once", twice.Count == 0, string.Join("; ", twice.Select(m => m.FullName)));
+            DocumentedPaths(Load("RoR2.dll").MainModule);
+        }
+
+        /// <summary>The fields and methods of the examples in PROTOCOL and the README. state.peek answers "computed, not read"
+        /// for a property without a field behind it, so each has to be a real field.</summary>
+        static void DocumentedPaths(ModuleDefinition game)
+        {
+            foreach (var (type, field) in new[]
+            {
+                ("RoR2.EntityStateMachine", "<state>k__BackingField"), ("RoR2.ModelLocator", "_modelTransform"), ("RoR2.CharacterModel", "baseRendererInfos"),
+            })
+                T.Check("documented_field " + type + "." + field, game.GetType(type)?.Fields.Any(f => f.Name == field && !f.IsStatic) == true);
+            const string barrage = "EntityStates.Commando.CommandoWeapon.FireBarrage";
+            T.Check("documented_method " + barrage, game.GetType(barrage)?.Methods.Count(m => m.Name == "OnEnter" && m.HasBody) == 1);
         }
 
         static IEnumerable<string> Calls(MethodDefinition m, string name)

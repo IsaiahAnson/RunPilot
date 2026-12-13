@@ -177,6 +177,7 @@ Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn`,
 | `state.get` | | `sections?[...], detail?(brief/full)` | the snapshot (section 8) |
 | `state.sample` | run | `targets(player/enemies/allies/body names/group names), fields[hp, hpFrac, shield, barrier, pos, alive, velocity, buffs, buffs.<BuffDef name>], everyS(min 0.05), forS, as?` | `{series:{"<target>":{"<BodyName>#<netId>":{"<field>":[[t,v],...]}}}}`: one series per entity, with `t` on the event clock so samples line up with `harness.mark`; a member that dies keeps its series plus one `alive=false` point. Also written to trace.jsonl |
 | `state.wait` | run | a condition: the keys of the act step `wait_for` without `event` (section 4.1) | waits until it's true: `{who, met, living, waitedS, frame, t}`. It fails with `timeout`, saying what was still missing; with `optional` it answers `met: false` and `notMet` instead. A condition that is already true answers at once |
+| `state.peek` | | `of, path` | one field, public or private, read without running any code of the game or of a mod (section 4.3): `{t, entity?, type, value, fields?, count?, gone?, truncated?}`, or `why` and no `value`. For several bodies it is `{t, rows:[...], count}` |
 | `input.set` | body | `move?{x,y}\|{world:[x,y,z]}, hold?[btn], release?[btn], tap?[btn], look?{...}, ttlMs?` | the input state |
 | `input.release` | | | `{}` (all buttons up, move 0, look off, owner Human) |
 | `look.at` | body | `target?(enemy/pickup/interactable/body name/"teleporter"/"<group>.center"), point?[x,y,z], yaw?, pitch?, track?(bool)` | the camera's yaw and pitch, the error to target, and `settled`. It answers once the aim is on the target (a moving target may be one frame's movement off), or with `settled: false` when the aim stops getting closer, 1.5 s at most. While `time.scale` is 0, it answers 412 `precondition_failed` "time is paused" |
@@ -248,6 +249,26 @@ Each method gets a Harmony prefix that does nothing but count, under an id of it
   - To patch a method the runtime compiles it, and that can run its type's static constructor earlier than the game would.
   - Harmony can't undo a patch completely: once the counter is off, the method runs a copy of its own code. Don't compare frame times with those of a game that had a watch.
 - **`sounds`** counts the calls of every `AkSoundEngine.PostEvent` overload, where all the game's sounds go through. It says which sounds the game asked for, not which ones could be heard.
+
+### 4.3 `state.peek`
+
+```json
+{ "of": "player", "path": "EntityStateMachine[Body].state" }
+```
+It looks at one thing in the game as it is now. The answer to this one has the body's state as its `type`, such as `EntityStates.GenericCharacterMain`, and the state's own numbers under `fields`.
+
+- **`of`** is where the path starts: `player`, or several bodies by the names `state.sample` takes (`enemies`, `allies`, a spawn group, a body name), or a type by its full name, with a `+` before a nested type.
+- **`path`** is names joined by dots, with at most 8 steps; a `[key]` is a step too.
+  - On a body the first name is one of its components, by its type or a type it derives from. Where there are several, `[Body]` takes the one that carries that name (the `customName` of an `EntityStateMachine` or an `AISkillDriver`, the `skillName` of a `GenericSkill`, the `groupName` of a `HitBoxGroup`) and `[0]` the first one.
+  - Any other name is a field of the value so far, its type's own or one of a type it derives from. On a type the first name is a static field.
+  - `[2]` takes an item of an array or a `List`, counted from 0.
+  - A game object or a Transform goes on with one of its components: `ModelLocator._modelTransform.CharacterModel.baseRendererInfos[0]`.
+- **The answer**: `type` is the value's own type. `value` is a number, a flag, a text, an enum by its name, `[x, y, z]` for a vector or a color, or the first 20 items of a list, with the length in `count`. For any other object it is `{type, object}`: `object` is the name of an engine object, and the first 40 fields are in `fields`, also by the names of automatic properties. `gone: true` is an object that was destroyed.
+- **Several bodies** answer in `rows`, one `{entity, type, value, ...}` for each, at most 20, with their number in `count`. `entity` is written as in `state.sample`.
+- **No value**: then `why` has the reason, and there is no `value`: a null on the way, a name that nothing has (with the closest ones), several components and no key, or one of the next two points. An `of` that names nothing, or a path that isn't one, gets 400.
+- **No code runs**: no property, method or static constructor of the game or of a mod. An automatic property (`{ get; set; }`) is read from the field behind it, and any other is `computed, not read`. A type whose static constructor hasn't run yet keeps its static fields to itself, because reading one would run it.
+- **Off limits** is what `calls.watch` refuses (section 4.2), at every step of the path. Such a value is answered by its type alone, and a vector and the name of an engine object are the only things told of Unity's types.
+- A number of 17 digits (an account's id), the run's token and the home folder are masked. A text holds 200 characters. `truncated` says that something was left out. An answer holds 12 KB, and `trimmed` counts what a list lost for that, as in `state.get`.
 
 ## 5. Events
 

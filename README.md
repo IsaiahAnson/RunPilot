@@ -99,6 +99,19 @@ In a name `*` stands for anything, and upper and lower case are the same. What i
 
 `calls` grades how often something in `watch: {calls: [...]}` ran: `of` is a method's `as`, or `sounds.<name>` for a sound the game asked for (`*` stands for anything). It takes the same two edges, and `min` and `max`; at least one call unless it says otherwise. A method is named by its type's full name, its own name, and `params`, the types of its parameters, when it has several overloads. It can be the game's or a mod's. One that can't be counted fails its checks with the reason, and no calls pass only while the counter was in place. `docs/PROTOCOL.md` section 4.2 says what a count can't see.
 
+To look at one field of the game or of a mod, public or private, call `state.peek` and grade what it found with a `state` check:
+
+```yaml
+steps:
+  - call: {command: state.peek, args: {of: player, path: 'EntityStateMachine[Weapon].state'}}
+    id: weapon
+checks:
+  mod-on:
+    - state: {path: results.weapon.type, op: eq, value: EntityStates.Commando.CommandoWeapon.FireBarrage}
+```
+
+`of` is `player`, `enemies`, a spawn group, a body name, or the full name of a type for its static fields. The path goes through components, fields and the items of a list. Nothing of the game's or a mod's code runs for it, so a property that computes its value can't be read. The answer says why when there is no value, and a check on it is then a FAIL. `docs/PROTOCOL.md` section 4.3 has the details.
+
 A window that isn't on record is a FAIL, `no data`. So is a check on hits the game doesn't report: it raises none for a body in god mode, so use `god: buddha` to see hits on the player. `rp scenario check` reads every argument. `docs/PROTOCOL.md` section 5 has the windows as the game sends them.
 
 ## MCP server

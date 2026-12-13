@@ -4,7 +4,8 @@ using RunPilot.Core;
 
 namespace RunPilot
 {
-    /// <summary>The commands that show what a mod did (PROTOCOL section 4): combat.read, calls.watch and calls.read.</summary>
+    /// <summary>The commands that show what a mod did (PROTOCOL section 4): combat.read, calls.watch, calls.read and
+    /// state.peek.</summary>
     internal static class SightCommands
     {
         public static void Register()
@@ -44,6 +45,24 @@ namespace RunPilot
                 Needs = Needs.None,
                 Args = new ArgSpec[0],
             }, args => Once(CallWatch.Read));
+
+            CommandRegistry.Register(new CommandDescriptor
+            {
+                Name = "state.peek",
+                Summary = "reads one field, public or private: of is player, enemies, allies, a spawn group, a body name or a type's full name, path names components and fields, such as EntityStateMachine[Body].state, or starts at a static field of the type; it runs no property, method or static constructor, and says why when there is no value",
+                Mutates = false,
+                Needs = Needs.None,
+                Args = new[]
+                {
+                    new ArgSpec { Name = "of", Type = "string", Required = true },
+                    new ArgSpec { Name = "path", Type = "string", Required = true },
+                },
+            }, args =>
+            {
+                string of = args.Str("of", required: true);
+                var path = PeekPath.Parse(args.Str("path", required: true));
+                return Once(() => Peek.Read(of, path));
+            });
         }
 
         /// <summary>A command that answers in the frame it starts.</summary>

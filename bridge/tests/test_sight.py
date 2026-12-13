@@ -408,6 +408,26 @@ class WatchTests(ScenarioTestCase):
         self.assertEqual(self.commands(self.played("{projectiles: [Flower]}"))[:2], ["events.watch", "run.start"])
 
 
+class PeekTests(ScenarioTestCase):
+    """A call step keeps what state.peek answers for the state check."""
+    STEPS = ("steps:\n  - call: {command: state.peek, args: {of: player, path: 'EntityStateMachine[Weapon].state'}}\n"
+             "    id: weapon\n")
+
+    def test_a_state_check_grades_the_answer_and_no_value_is_no_data(self):
+        idle = "EntityStates.Idle"
+        for answer, status in (({"type": idle, "value": {"type": idle}}, "PASS"),
+                               ({"why": "there is no component EntityStateMachine"}, "FAIL")):
+            with self.subTest(status):
+                self.setup_game = lambda game, variant: game.on_call.update({"state.peek": lambda a: dict(answer, t=5.0)})
+                v = scenario.run(self.P, self.load(BASE + self.STEPS), variants=["mod-on"])["variants"][0]
+                self.assertIsNone(v["error"])
+                self.assertEqual(self.bodies(self.games[-1], "state.peek"),
+                                 [{"of": "player", "path": "EntityStateMachine[Weapon].state"}])
+                row = ev("state", v, path="results.weapon.type", op="eq", value=idle)
+                self.assertEqual(row.status, status)
+                self.assertIn(idle if status == "PASS" else "no data", row.evidence[0])
+
+
 class SeriesNumberTests(unittest.TestCase):
     """Numbers in the series check, next to the words it knows."""
     HP = {"GolemBody#7": [[99.0, 500], [100.5, 480], [105.0, 430.5], [119.0, 380.2], [121.0, 10]]}
