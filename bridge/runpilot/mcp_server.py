@@ -1,4 +1,4 @@
-"""RunPilot's MCP server (design section 10): 15 coarse tools over stdio.
+"""RunPilot's MCP server (design section 10): 16 coarse tools over stdio.
 
 Every result is at most 2,000 characters of text, starts with a one-line state and ends with `next:` and the
 tools that make sense now. Every string passes through redact.text, which also replaces a run's token. An error
@@ -24,8 +24,8 @@ import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import (baseline, checks, cli, client, config, lab, launcher, procs, profiles, redact, report, rounds, scenario,
-               steps)
+from . import (baseline, checks, cli, client, config, do, lab, launcher, procs, profiles, redact, report, rounds,
+               scenario, steps)
 
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
@@ -34,9 +34,9 @@ AUTOPILOT_S = 1800               # an autopilot run's deadline unless options.ti
 PROGRESS_LINES = 6               # how many of a long job's latest stage lines status shows
 LIST_CHARS = 1400                # how much of a result an event or log listing may fill
 NAMES = ("status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
-         "observe", "events", "logs", "check", "scenario_run", "report")
+         "do", "observe", "events", "logs", "check", "scenario_run", "report")
 NEXT_NONE = ("launch", "profile_create", "profile_toggle", "scenario_run", "check", "report", "status")
-NEXT_RUN = ("run_start", "setup", "act", "observe", "events", "logs", "quit")
+NEXT_RUN = ("run_start", "setup", "act", "do", "observe", "events", "logs", "quit")
 NEXT_HELD = ("status", "observe", "events", "logs")
 # What `setup` may send: the run-setup commands of PROTOCOL section 4. Control, console and debug commands have
 # their own tools or none.
@@ -407,6 +407,25 @@ class Server:
         return self.start("autopilot", lambda job: self.reply(
             ["autopilot: %s" % compact(self.game("autopilot.start", options, deadline))]), wait_s)
 
+    def do(self, steps_, wait_s=60):
+        plan = do.check(steps_)                              # a wrong step fails here, before any is played
+        handle = self.run(lease=True)
+        room = max(40, LIST_CHARS // len(plan) - 40)         # every step's answer gets its share of the reply
+
+        def work(job):
+            lines = []
+
+            def told(n, step, seconds, answer):
+                lines.append(do.line(n, step, seconds, answer, self.clean, room))
+                job.say(lines[-1])
+            try:
+                do.play(handle, plan, told)
+            except do.Stopped as e:
+                before = "; played before it: " + "; ".join(lines) if lines else ""
+                raise ToolFail(kind_of(e.__cause__)[0], "%s%s" % (e, before)) from e
+            return self.reply(lines)
+        return self.start("do", work, wait_s)
+
     def observe(self, sections=None, detail="brief", image=False):
         handle = self.run()
         args = {"detail": detail}
@@ -594,6 +613,14 @@ def build(server):
         """Autopilot start, status or stop. start is a job: follow it with status. options for start: until
         ({stage: N}, {seconds: N} or {event: kind}) and timeout_s. act and setup are busy while it runs."""
         return server.autopilot(action, options, wait_s)
+
+    @tool
+    def do(steps: list[dict], wait_s: float = 60) -> CallToolResult:
+        """Play a list of scenario steps in the live run, one after another: teleport, spawn, look, tap, hold, move, act,
+        wait, wait_for, assert_near, mark, respawn, sample, capture, console, give, god, autopilot and call, as in
+        [{tap: special}, {wait_for: {event: kill, timeout_s: 10}}, {call: {command: state.get}}]. The whole list is
+        checked first; a step that fails ends it. The game stays open. It is a job: follow it with status."""
+        return server.do(steps, wait_s)
 
     @tool
     def observe(sections: Optional[list[str]] = None, detail: str = "brief", image: bool = False) -> CallToolResult:

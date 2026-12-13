@@ -51,11 +51,11 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 2. `rp profile create <name> --kind minimal --source Default --packages <Package-Folder> --sideload "<dll>|<folder under BepInEx>|<md5>"`: a lab profile with one mod set.
 3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. `run` takes several files, `--times <n>` to repeat them, and `--variant` and `--phase` to play part of one (below).
 4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
-5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp job <id>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
+5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp do <steps.yaml>`, `rp job <id>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
 
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
 
-`runs\<run id>\calls.jsonl` in the lab says what was asked of a game: a line for each call with the time, who made it (`rp`, `mcp` or the step of a scenario), the command, the names of its arguments, how it ended and how long it took.
+`runs\<run id>\calls.jsonl` in the lab says what was asked of a game: a line for each call with the time, who made it (`rp`, `mcp`, or the step of a scenario or of `rp do`), the command, the names of its arguments, how it ended and how long it took.
 
 ### Looking into a game that plays
 
@@ -65,12 +65,31 @@ Commands that only read work on any live run, also while a scenario plays it or 
 - `act` and `autopilot.start` go on only while their caller stays, so they don't take `--no-wait`. Run them in one shell and look from another.
 - A game that nobody drives for 10 minutes ends by itself (`rp launch --orphan-minutes`, 0 for never). Reading doesn't count as driving.
 
+### A list of steps in a live game
+
+`rp do <file>` plays a list of steps in the live run. The steps are the ones of a scenario file, with the same names, checks and waits, and `rp do -` reads the list from stdin. Several calls take one program start that way:
+
+```yaml
+- teleport: {pos: [10, 5, -3]}
+- tap: special
+- wait_for: {event: kill, timeout_s: 10}
+- call: {command: state.get, args: {sections: [player]}}
+```
+
+Each step prints one line: what it did, how long that took and what the game answered. A `call` step's answer is whole, or cut down to the `--fields` it has; any other is cut at 300 characters.
+
+- The whole list is checked before the first step. A wrong step means nothing is played, with exit code 2.
+- The first step that fails ends the list, with the reason and exit code 1.
+- `rp do` has the session lease only while it plays and leaves the game open, so the next list goes on where this one stopped. What happened before the list doesn't count for its `wait_for` steps.
+
+The MCP tool `do` plays the same list as a job.
+
 ### What rp prints
 
 `rp` cleans what it prints, the JSON of `rp call`, errors and crashes included: the home folder reads `%USERPROFILE%`, and the user name, Steam name and ids, game profile names, e-mail addresses and run tokens are replaced or left out. `--raw` turns that off, for a person at the keyboard or a script that needs a full path; a run token stays out even then.
 
 - `--tail <n>` prints only the newest records of `rp events` and `rp logs`, with the cursor line after them. With `rp call` and `rp job` it keeps the last entries of each list in the answer, and with any other command the last lines.
-- `--fields <a,b.c>` prints only these fields of what `call`, `job`, `events` and `logs` answer, in the shape they have: `rp call state.get --fields player.hp,enemies.name`. A line before the answer names a field that isn't there. Records with none of the fields are counted, not printed.
+- `--fields <a,b.c>` prints only these fields of what `call`, `job`, `do`, `events` and `logs` answer, in the shape they have: `rp call state.get --fields player.hp,enemies.name`. A line before the answer names a field that isn't there. Records with none of the fields are counted, not printed.
 
 So nothing has to go through another program to hide or shorten it, which would lose rp's exit code: 0 done, 1 failed or not a pass, 2 wrong arguments, 3 a run is held for a decision.
 
@@ -110,7 +129,7 @@ A scenario whose own checks are only `saves_unchanged`, `single_player`, `pc_unt
 
 ## MCP server
 
-`bridge/rp_mcp.py` serves 15 tools over stdio: `status`, `profile_create`, `profile_toggle`, `launch`, `quit`, `run_start`, `setup`, `act`, `autopilot`, `observe`, `events`, `logs`, `check`, `scenario_run` and `report`. Results are short, start with the run's state and end with the tools that make sense next.
+`bridge/rp_mcp.py` serves 16 tools over stdio: `status`, `profile_create`, `profile_toggle`, `launch`, `quit`, `run_start`, `setup`, `act`, `autopilot`, `do`, `observe`, `events`, `logs`, `check`, `scenario_run` and `report`. Results are short, start with the run's state and end with the tools that make sense next.
 
 Register it for this repo folder only. Run this from the repo folder in PowerShell, which writes both paths out in full (the MCP config doesn't expand `%...%`):
 

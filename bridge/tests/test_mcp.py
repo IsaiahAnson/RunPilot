@@ -27,7 +27,7 @@ logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request
 TOKEN = "k" * 43
 RUN = "20261209-101500-smoke"
 NAMES = ["status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
-         "observe", "events", "logs", "check", "scenario_run", "report"]
+         "do", "observe", "events", "logs", "check", "scenario_run", "report"]
 
 
 class Proc:
@@ -92,7 +92,7 @@ class McpTestCase(unittest.TestCase):
 
 
 class ListTests(McpTestCase):
-    def test_the_fifteen_tools(self):
+    def test_the_sixteen_tools(self):
         async def go():
             async with create_connected_server_and_client_session(self.app._mcp_server) as session:
                 return [t.name for t in (await session.list_tools()).tools]
@@ -319,6 +319,44 @@ class JobTests(McpTestCase):
         done = self.call("status", {"job": job, "wait_s": 10})
         self.assertFalse(done[0], done[1])
         self.assertIn('"stage":2', done[1].replace(" ", ""))
+
+    def test_a_list_of_steps_is_a_job(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.game.on_call["state.get"] = lambda a: {"hp": 110}
+        self.game.on_call["act"] = lambda a: gate.wait(10) and {"ticks": 3}
+        first = self.call("do", {"steps": [{"call": {"command": "state.get"}}, {"tap": "jump"}], "wait_s": 1})
+        self.assertFalse(first[0], first[1])
+        job = re.search(r"job (j\d+) \(do\)", first[1]).group(1)
+        self.assertIn('1 call state.get: ', first[1], "status shows how far it is")
+        self.assertRegex(self.call("setup", {"command": "spawn"})[1], r"^not_found: ", "other tools still work")
+        gate.set()
+        done = self.call("status", {"job": job, "wait_s": 10})
+        self.assertFalse(done[0], done[1])
+        self.assertRegex(done[1], r'1 call state\.get: \d\.\d\d s, \{"hp": 110\}\n2 tap jump: \d\.\d\d s, \{"ticks": 3\}\n')
+        self.assertIsNotNone(self.game._live_lease(), "the server keeps its lease, and so the game")
+
+    def test_a_list_that_fails_leads_with_the_step(self):
+        def refuse(args):
+            raise fake_game.GameError("not_in_run", 409, "no run is going")
+        self.game.on_call["act"], self.game.on_call["spawn"] = lambda a: {"ticks": 3}, refuse
+        is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"spawn": {"master": "BeetleMaster"}}, {"tap": "jump"}],
+                                             "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^not_in_run: step 2 of 3 \(spawn\): spawn failed: .*no run is going; "
+                               r"played before it: 1 tap jump: \d\.\d\d s, \{\"ticks\": 3\}$")
+
+    def test_a_wrong_list_starts_nothing(self):
+        is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"tpa": "jump"}]})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^step: step 2: unknown step 'tpa'")
+        self.assertEqual((self.server.jobs, self.attaches), ({}, []))
+
+    def test_every_steps_answer_gets_its_share_of_the_reply(self):
+        self.game.on_call["state.get"] = lambda a: {"pad": "x" * 5000}
+        _, text, _ = self.call("do", {"steps": [{"call": {"command": "state.get"}}] * 6, "wait_s": 10})
+        self.assertLessEqual(len(text), 2000)
+        self.assertEqual(re.findall(r"(?m)^(\d) call state\.get: ", text), list("123456"))
 
     def act_deadline_ms(self, steps_):
         self.game.on_call["act"] = lambda a: {}

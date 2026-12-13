@@ -17,8 +17,8 @@ import traceback
 import uuid
 from datetime import datetime
 
-from . import (baseline, checks, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact,
-               report, ring, rounds, scenario)
+from . import (baseline, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact,
+               report, ring, rounds, scenario, steps)
 
 PROG = "rp"
 PAGE = 5000                    # records to ask for at once when only the newest are wanted
@@ -124,8 +124,8 @@ def _parser(messages=None, clean=str):
             super()._print_message(clean(message) if message else message, file if messages is None else messages)
     p = kind(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
                                                        "on a separate test profile.",
-             epilog="Every command takes --tail N and --raw; call, job, events and logs take --fields A,B.C as well.")
-    sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,job,events,logs,"
+             epilog="Every command takes --tail N and --raw; call, job, do, events and logs take --fields A,B.C too.")
+    sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,job,do,events,logs,"
                                                "selftest,registry,scenario}")
     sub.required = True
 
@@ -185,6 +185,10 @@ def _parser(messages=None, clean=str):
     s.add_argument("--cancel", action="store_true")
     s.add_argument("--run")
 
+    s = sub.add_parser("do", help="do <file>|-: play a list of scenario steps in the live run, one line a step")
+    s.add_argument("file", help="the list, as YAML or JSON, like the one under a scenario's steps; - reads it from stdin")
+    s.add_argument("--run")
+
     s = sub.add_parser("events", help="events [--after N] [--wait MS]")
     s.add_argument("--after", type=int, default=0)
     s.add_argument("--wait", type=int, default=0)
@@ -230,7 +234,7 @@ def _parser(messages=None, clean=str):
             "print only the newest N records" if name in PAGED else
             "keep only the last N entries of each list in the answer" if name in ANSWERS else
             "print only the last N lines, once the command is over"))
-        if name in PAGED + ANSWERS:
+        if name in PAGED + ANSWERS + ("do",):
             s.add_argument("--fields", type=_fields, metavar="A,B.C", help="print only these fields of the JSON")
     return p
 
@@ -254,7 +258,10 @@ def cleaner(raw):
 
 
 def entry():
-    """rp as a program of its own: it writes UTF-8 whatever reads it, and a crash shows no personal values either."""
+    """rp as a program of its own: it reads and writes UTF-8 whatever is at the other end of a pipe, and a crash shows
+    no personal values either."""
+    if sys.stdin is not None:
+        sys.stdin.reconfigure(encoding="utf-8-sig")
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -512,13 +519,17 @@ def cmd_watch(ns, out, stdin):
     return watch.run(ns.run_dir)
 
 
+def _text_of(path, stdin):
+    """What a file holds, or with - what comes from stdin."""
+    if path == "-":
+        return stdin.read()
+    with open(path, "r", encoding="utf-8-sig") as f:
+        return f.read()
+
+
 def _json_args(ns, stdin):
     if ns.json_file is not None:
-        if ns.json_file == "-":
-            text = stdin.read()
-        else:
-            with open(ns.json_file, "r", encoding="utf-8-sig") as f:
-                text = f.read()
+        text = _text_of(ns.json_file, stdin)
     else:
         text = ns.args if ns.args is not None else "{}"
     value = json.loads(text)
@@ -614,6 +625,35 @@ def cmd_job(ns, out, stdin):
         handle.close()
     _print_answer(ns, out, job)
     return 0 if over or not (ns.wait or ns.cancel) else 1
+
+
+def cmd_do(ns, out, stdin):
+    try:
+        plan = do.load(_text_of(ns.file, stdin))
+    except (OSError, UnicodeDecodeError) as e:
+        out.say("failed: the list can't be read: %s" % e)
+        return 2
+    except steps.StepError as e:
+        out.say("failed: %s" % e)
+        return 2
+
+    def told(n, step, seconds, answer):
+        asked = step["kind"] == "call"
+        if asked and ns.fields:
+            cut, missing = pick(answer, ns.fields)
+            answer = cut if len(missing) < len(ns.fields) else answer       # another call's fields, or a wrong name
+        out.say(do.line(n, step, seconds, answer, out.clean, None if asked else do.ANSWER_CHARS))
+    handle = launcher.attach(config.load(), ns.run)
+    started = time.monotonic()
+    try:
+        do.play(handle, plan, told, who="do")
+    except do.Stopped as e:
+        out.say("failed: %s" % e)
+        return 1
+    finally:
+        handle.close()
+    out.say("%d step%s played in %.1f s" % (len(plan), "" if len(plan) == 1 else "s", time.monotonic() - started))
+    return 0
 
 
 def cmd_events(ns, out, stdin):
@@ -832,5 +872,6 @@ def cmd_issues(ns, out, stdin):
 
 
 COMMANDS = {"issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
-            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "events": cmd_events, "logs": cmd_logs,
+            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events,
+            "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}
