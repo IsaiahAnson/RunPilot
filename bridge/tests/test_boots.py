@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import boots, cli, config, jsonio, launcher
+from runpilot import boots, cli, config, jsonio, lab, launcher
 from tests import fixtures
 from tests.fake_host import HostTestCase, filetime, world_env
 
@@ -316,6 +316,12 @@ class SaidTests(Case):
         logs = [log(12.0, "RunPilot: hooking"), log(15.0, "layer lobby ok"), log(16.2, "RunPilot: armed; x")]
         self.assertEqual(len(self.said(self.run_folder(logs=logs, run=self.PC))), 1)
 
+    def test_a_launch_waits_for_no_redaction_it_has_no_use_for(self):
+        """What to redact is in a megabyte of the game's text. Only a silence that gets said needs it."""
+        with mock.patch.object(boots.redact.Context, "load") as load:
+            self.assertEqual(len(self.said(self.run_folder(run=self.PC))), 1)
+        load.assert_not_called()
+
     def test_a_busy_pc(self):
         folder = self.run_folder(run=self.PC)
         self.assertEqual(self.said(folder, pc=(128.0, 600.0))[1:],
@@ -352,6 +358,26 @@ class LaunchTests(HostTestCase):
         [line] = [json.loads(x) for x in (self.P.lab_root / "boots.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual((line["run"], line["profile"], line["cpu"]), (handle.run_id, "smoke", 75))
         self.assertRegex(line["build"], r"(^|\+)abcdef01$")
+
+    def filed(self):
+        return [json.loads(x) for x in (self.P.lab_root / "boots.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_the_lab_is_free_before_the_line_is_made(self):
+        """stop returns at stop.json, and a set starts its next game at once. It mustn't find the lab still locked."""
+        handle, locked, line = self.launch(), [], boots._line
+        with mock.patch.object(boots, "_line", lambda *a: locked.append(lab.lock_info(self.P)) or line(*a)):
+            self.launcher.stop(self.P, handle)
+        self.assertEqual(locked, [None])
+        self.assertEqual([r["run"] for r in self.filed()], [handle.run_id])
+
+    def test_a_start_that_failed_is_on_file_at_once(self):
+        """Its lab stays locked until Steam has settled, minutes later, when the processor load would say nothing."""
+        self.script.hello_at = None
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        self.assertTrue(lab.lock_info(self.P)["alive"])
+        [line] = self.filed()
+        self.assertEqual((line["cpu"], "ready" in line["at"]), (75, False))
 
     def test_a_broken_stopwatch_changes_nothing(self):
         with contextlib.ExitStack() as stack:
