@@ -119,6 +119,7 @@ namespace RunPilot.Core.Tests
             T.Check("options_until_event", Parse("{\"until\":{\"event\":\"boss.defeated\"}}").Until.Done(0, 1, "boss.defeated"));
             var secs = Parse("{\"until\":{\"seconds\":5}}").Until;
             T.Check("options_until_seconds", !secs.Done(100, 1, null) && secs.Done(105, 1, null));
+            T.Check("options_until_seconds_ends_by_itself", secs.Timed && !plain.Until.Timed && !Parse("{\"until\":{\"stage\":2}}").Until.Timed);
             var left = Parse("{\"until\":{\"event\":\"teleporter.state\",\"match\":{\"state\":\"finished\"}}}").Until;
             T.Check("options_until_match", !left.Done(0, 1, "teleporter.state", Json.Parse("{\"state\":\"charged\"}")) && left.Done(0, 1, "teleporter.state", Json.Parse("{\"state\":\"finished\"}")));
             T.Check("options_until_match_goes_with_an_event", T.Throws<ApiException>(() => Parse("{\"until\":{\"stage\":2,\"match\":{\"state\":\"finished\"}}}"), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("event"))

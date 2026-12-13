@@ -2,8 +2,8 @@ using System;
 
 namespace RunPilot.Core
 {
-    /// <summary>How an autopilot job ended, or None while it runs.</summary>
-    public enum ApEnd { None, Done, Stopped, Cancelled, RunOver }
+    /// <summary>How an autopilot job ended, or None while it runs. Hopeless: it got nowhere any more (Standstill).</summary>
+    public enum ApEnd { None, Done, Stopped, Cancelled, RunOver, Hopeless }
 
     /// <summary>What autopilot.start was asked for. With none of it the autopilot plays as it always has.</summary>
     public sealed class AutopilotOptions
@@ -42,6 +42,112 @@ namespace RunPilot.Core
             u.Done();
             if (match != null && ev == null) throw ArgReader.Invalid("match", "given with an event", "match compares the fields of the event until waits for");
             return new UntilClock(seconds, stage, ev, match);
+        }
+    }
+
+    /// <summary>Whether an autopilot round still gets anywhere. Three recorded rounds didn't and ran on to the job's
+    /// limit of 1,700 s: a key pressed elsewhere had paused the game, the teleporter didn't take it along, or it
+    /// went after chests it couldn't get for 20 minutes.
+    ///
+    /// A step forward is a chest, an item, a level, anything the teleporter or its boss does, a charge that grows,
+    /// or a way to the teleporter that is shorter than ever on this stage. A kill is none: monsters come for ever,
+    /// and the level they bring counts. Nor is a shorter way to a chest: every new one starts with a long way.
+    ///
+    /// It lives on events alone, so a recorded round can be played through it.</summary>
+    public sealed class Standstill
+    {
+        /// <summary>Real seconds in one pause. Game time stands still in it, so no other clock would end it.</summary>
+        public const double PausedS = 60;
+
+        /// <summary>Game seconds without a step forward. In the 134 recorded runs that finished the longest such stretch
+        /// is 222 s: a walk to the teleporter with 27 kills on the way, at 12 frames a second.</summary>
+        public const double StillS = 300;
+
+        /// <summary>Game seconds on a stage without its teleporter started: chests and levels alone don't end a stage.
+        /// The slowest run that finished needed 687 s, when loot had no budget yet.</summary>
+        public const double StageS = 900;
+
+        /// <summary>How much shorter a way has to be, and how much a charge has to grow, to count.</summary>
+        const double NearerM = 10, ChargeStep = 0.01;
+
+        readonly bool timed;
+        double movedAt, stageAt, pausedAt = double.NaN, nearest = double.NaN, charge;
+        bool started;
+
+        /// <summary>timed: the round ends by itself after a number of seconds (until: {seconds}). It may be meant to
+        /// stand still, so only a pause ends it early.</summary>
+        public Standstill(double now, bool timed = false)
+        {
+            movedAt = stageAt = now;
+            this.timed = timed;
+        }
+
+        /// <summary>Every event of the round, at the game time it was seen.</summary>
+        public void Note(string kind, JsonValue data, double now)
+        {
+            var o = data as JsonObject;
+            switch (kind)
+            {
+                case "stage.start":
+                    stageAt = now;
+                    nearest = double.NaN;
+                    charge = 0;
+                    started = false;
+                    break;
+                case "teleporter.state":
+                    started = true;
+                    break;
+                case "boss.start":
+                case "boss.defeated":
+                case "stage.complete":
+                case "player.levelup":
+                    break;
+                case "purchase":
+                case "item.pickup":
+                    if (o == null || !o.Bool("player")) return;
+                    break;
+                case "autopilot.where":
+                    if (o == null) return;
+                    bool nearer = Nearer(o), charged = Charged(o);      // each keeps its own mark
+                    if (!nearer && !charged) return;
+                    break;
+                default:
+                    return;
+            }
+            movedAt = now;
+        }
+
+        /// <summary>The first way on a stage is only the mark the next ones are held against.</summary>
+        bool Nearer(JsonObject where)
+        {
+            string goal = where.Str("goal");
+            if (goal != "GoToTeleporter" && goal != "StartTeleporter" && goal != "Leave" || !(where["pathLeft"] is JsonNumber left)) return false;
+            bool first = double.IsNaN(nearest);
+            if (!first && left.Value > nearest - NearerM) return false;
+            nearest = left.Value;
+            return !first;
+        }
+
+        bool Charged(JsonObject where)
+        {
+            if (!(where["charge"] is JsonNumber now)) return false;
+            started = true;
+            if (now.Value < charge + ChargeStep) return false;
+            charge = now.Value;
+            return true;
+        }
+
+        /// <summary>Why the round is hopeless, or null while it isn't. now: game seconds; real: real seconds; paused:
+        /// the game stands still and the harness didn't ask for it.</summary>
+        public string Why(double now, double real, bool paused)
+        {
+            if (!paused) pausedAt = double.NaN;
+            else if (double.IsNaN(pausedAt)) pausedAt = real;
+            if (real - pausedAt >= PausedS) return "the game has been paused for " + PausedS + " s, and not by the harness";
+            if (timed) return null;
+            if (now - movedAt >= StillS)
+                return "nothing moved forward for " + StillS + " game seconds: no chest, item, level, boss or charge, and no shorter way to the teleporter";
+            return !started && now - stageAt >= StageS ? "the teleporter isn't started after " + StageS + " game seconds on this stage" : null;
         }
     }
 

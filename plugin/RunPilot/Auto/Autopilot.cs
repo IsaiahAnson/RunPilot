@@ -141,6 +141,8 @@ namespace RunPilot
             int stage = Stage();
             float stageBegan = Time.time;
             ApEnd end = ApEnd.None;
+            var still = new Standstill(Time.time, options.Until.Timed);
+            string hopeless = null;
             string lastTarget = null;
             VirtualInput.Owner = InputOwner.Autopilot;
             VirtualInput.Hold();
@@ -153,6 +155,7 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind, e.Data);
+                        still.Note(e.Kind, e.Data, Time.time);
                         if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; leftSaid.Clear(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind, e.Data);
@@ -160,6 +163,11 @@ namespace RunPilot
                     }
                     if (end == ApEnd.None) end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, lastEvent);
                     if (end == ApEnd.None && RoR2.Run.instance == null) end = ApEnd.RunOver;
+                    if (end == ApEnd.None && (hopeless = still.Why(Time.time, Clock.Ms / 1000.0, GameSpeed.PausedByOthers())) != null)
+                    {
+                        end = ApEnd.Hopeless;
+                        Events.Emit("autopilot.hopeless", w => { w.Name("goal"); w.Value(run.Goal.ToString()); w.Name("stage"); w.Value(stage); w.Name("why"); w.Value(hopeless); });
+                    }
                     if (end != ApEnd.None) break;
 
                     var body = GameReads.PlayerBody();
@@ -491,13 +499,15 @@ namespace RunPilot
                         nextWhere = now + WhereEveryS;
                         Vector3 at = body.footPosition;
                         double hp = Math.Round(sight.View.hpFrac, 2);
-                        double zoneFrac = sight.View.tpState == TpState.Charging ? Math.Round(sight.View.zoneFrac, 2) : 0;
+                        bool charging = sight.View.tpState == TpState.Charging && sight.Teleporter;
+                        double zoneFrac = charging ? Math.Round(sight.View.zoneFrac, 2) : 0, charge = charging ? Math.Round(sight.Teleporter.chargeFraction, 2) : 0;
                         bool walking = walkTo != null, reach = nav.LastReachable, boldPlan = nav.Bold;
                         double? pathLeft = walking ? nav.PathLeftTo(walkTo.Value) : null;
                         Events.Emit("autopilot.where", w =>
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
                             if (zoneFrac > 0) { w.Name("zone"); w.Value(zoneFrac); }
+                            if (charging) { w.Name("charge"); w.Value(charge); }
                             if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); if (pathLeft != null) { w.Name("pathLeft"); w.Value(Math.Round(pathLeft.Value)); } }
                         });
                     }
@@ -527,6 +537,12 @@ namespace RunPilot
             {
                 LastSummary = Summary(run, sight, "cancelled");
                 throw new ApiException(ErrorKind.Cancelled, "the autopilot lost the input (a person or a lapsed lease took it)");
+            }
+            if (end == ApEnd.Hopeless)
+            {
+                LastSummary = Summary(run, sight, "hopeless");
+                LastSummary["why"] = new JsonString(hopeless);
+                throw new ApiException(ErrorKind.Timeout, "the round got nowhere any more (" + run.Goal + " on stage " + stage + "): " + hopeless, data: LastSummary);
             }
             LastSummary = Summary(run, sight, end == ApEnd.Stopped ? "stopped" : end == ApEnd.RunOver ? "run over" : "done");
             yield return LastSummary;

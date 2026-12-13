@@ -479,6 +479,9 @@ namespace RunPilot.Core
             this.match = match;
         }
 
+        /// <summary>It ends by itself after a number of seconds, whatever happens.</summary>
+        public bool Timed { get { return seconds != null; } }
+
         /// <summary>data: the fields of lastEvent. Without them an event never meets a match.</summary>
         public bool Done(double gameTime, int stageIndex, string lastEvent, JsonValue data = null)
         {
