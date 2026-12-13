@@ -105,6 +105,15 @@ namespace RunPilot.Core.Tests
             T.Equal("members_prepopulate_event_type", "System.Action`1<RoR2.SceneDirector>", MemberType(PluginRows.PrePopulateScene));
             T.Check("members_teleport_three_args", PluginRows.TeleportBody.Params.SequenceEqual(new[] { "RoR2.CharacterBody", "UnityEngine.Vector3", "System.Boolean" }));
 
+            // director.set charge after_boss fills the teleporter's zone the way Prismatic Trials does it, through the
+            // zone's own public method, when the game says a boss group was defeated.
+            var charge = new[] { PluginRows.BossGroupDefeated, PluginRows.TpZone, PluginRows.ZoneFill, PluginRows.RunStartGlobal };
+            T.Check("members_charge_rows", charge.All(m => m != null && GameMembers.All.Contains(m)),
+                string.Join(", ", charge.Where(m => m == null || !GameMembers.All.Contains(m)).Select(m => m == null ? "null" : m.Name)));
+            T.Equal("members_boss_defeated_event_type", "System.Action`1<RoR2.BossGroup>", MemberType(PluginRows.BossGroupDefeated));
+            T.Equal("members_prismatic_trials_fills_the_same_zone", 1, CallCount("RoR2.dll", "RoR2.WeeklyRun", "OnServerBossDefeated",
+                "System.Void " + PluginRows.ZoneFill.Type + "::" + PluginRows.ZoneFill.Name + "()"));
+
             ConsoleChecks();
 
             // The cursor layer's transpiler replaces exactly one Cursor.lockState write in each method.

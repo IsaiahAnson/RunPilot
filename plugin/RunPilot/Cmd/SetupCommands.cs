@@ -103,13 +103,14 @@ namespace RunPilot
                     args.Done();
                     return KillAll(force);
                 });
-            Add("director.set", "turns combat (with the spawn gate) and interactable spawns on or off; interactables apply at the next populate", true, Needs.Run,
-                new[] { A("combat", "string", false, OnOff), A("interactables", "string", false, OnOff) },
+            Add("director.set", "turns combat (with the spawn gate) and interactable spawns on or off; interactables apply at the next populate. charge after_boss fills the teleporter's zone when its own boss dies", true, Needs.Run,
+                new[] { A("combat", "string", false, OnOff), A("interactables", "string", false, OnOff), A("charge", "string", false, ChargeEnd.Modes) },
                 args =>
                 {
                     string combat = args.Enum("combat", OnOff), interactables = args.Enum("interactables", OnOff);
+                    string charge = args.Enum("charge", ChargeEnd.Modes);
                     args.Done();
-                    return DirectorSet(combat, interactables);
+                    return DirectorSet(combat, interactables, charge);
                 });
             Add("player.god", "off, master (CharacterMaster god mode) or buddha (no lethal damage)", true, Needs.Run,
                 new[] { A("mode", "string", true, God.Modes) },
@@ -282,8 +283,9 @@ namespace RunPilot
             });
         }
 
-        static IEnumerator DirectorSet(string combat, string interactables)
+        static IEnumerator DirectorSet(string combat, string interactables, string charge)
         {
+            if (charge != null) Director.SetCharge(charge);
             int swept = Director.Set(combat == null ? (bool?)null : combat == "on", interactables == null ? (bool?)null : interactables == "on");
             yield return Wait.Frames(1);
             var w = new JsonWriter();

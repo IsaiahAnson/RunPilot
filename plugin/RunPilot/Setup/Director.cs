@@ -27,10 +27,12 @@ namespace RunPilot
     /// also zeroes the scene's monster credit; a SceneDirector.onPrePopulateSceneServer handler sets only
     /// interactableCredit = 0, so interactables go off from the next populate. While combat is off a spawn gate
     /// removes every enemy-team body that no spawn call made, and a sweep removes the ones already standing. L1 also
-    /// pins the run stopwatch (a postfix on Run.ShouldUpdateRunStopwatch), which pins the difficulty.</summary>
+    /// pins the run stopwatch (a postfix on Run.ShouldUpdateRunStopwatch), which pins the difficulty. With charge
+    /// after_boss a teleporter's zone is filled when its own boss group is defeated, as in Prismatic Trials.</summary>
     internal static class Director
     {
-        static bool interactablesOff, gate, pinned;
+        static bool interactablesOff, gate, pinned, bossBound;
+        static string charge = ChargeEnd.Full;
         static long gated;
 
         public static void Install(Harmony harmony, List<string> failed)
@@ -51,6 +53,13 @@ namespace RunPilot
                 harmony.Patch(Bind.Method(PluginRows.RunStopwatchShouldUpdate), postfix: new HarmonyMethod(typeof(Director), nameof(StopwatchPostfix)));
             }
             catch (Exception e) { failed.Add("stopwatch pin (" + e.Message + ")"); }
+            try
+            {
+                Bind.Event(PluginRows.RunStartGlobal).AddEventHandler(null, (Action<Run>)OnRunStart);
+                Bind.Event(PluginRows.BossGroupDefeated).AddEventHandler(null, (Action<BossGroup>)OnBossDefeated);
+                bossBound = true;
+            }
+            catch (Exception e) { failed.Add("charge after_boss (" + e.Message + ")"); }
         }
 
         public static bool CombatOff { get { return CombatDirector.cvDirectorCombatDisable.value; } }
@@ -58,6 +67,9 @@ namespace RunPilot
         public static bool InteractablesOff { get { return interactablesOff; } }
 
         public static bool Pinned { get { return pinned; } }
+
+        /// <summary>What ends a teleporter's charge: ChargeEnd.Full or AfterBoss.</summary>
+        public static string Charge { get { return charge; } }
 
         /// <summary>Sets the parts given (null leaves one as it is). Combat off turns the gate on and sweeps; on turns
         /// it off. Returns how many bodies the sweep removed.</summary>
@@ -76,6 +88,15 @@ namespace RunPilot
 
         public static void Pin(bool on) { pinned = on; }
 
+        /// <summary>One of ChargeEnd.Modes. after_boss is refused while the game's boss event isn't bound: nothing
+        /// would ever fill the zone.</summary>
+        public static void SetCharge(string mode)
+        {
+            if (mode == ChargeEnd.AfterBoss && !bossBound)
+                throw new ApiException(ErrorKind.PreconditionFailed, "the game's boss event isn't bound, so no zone can be filled; hello's setup_hooks says why");
+            charge = mode;
+        }
+
         /// <summary>Removes every living enemy-team body that no spawn call made; returns the count.</summary>
         public static int Sweep()
         {
@@ -91,23 +112,26 @@ namespace RunPilot
             return n;
         }
 
-        /// <summary>{combat, interactables, gate, stopwatch, gated} as the game and the gate hold them now.</summary>
+        /// <summary>{combat, interactables, charge, gate, stopwatch, gated} as the game and the gate hold them now.</summary>
         public static void Write(JsonWriter w)
         {
             w.BeginObject();
             w.Name("combat"); w.Value(CombatOff ? "off" : "on");
             w.Name("interactables"); w.Value(interactablesOff ? "off" : "on");
+            w.Name("charge"); w.Value(charge);
             w.Name("gate"); w.Value(gate);
             w.Name("stopwatch"); w.Value(pinned ? "pinned" : "running");
             w.Name("gated"); w.Value(gated);
             w.EndObject();
         }
 
-        /// <summary>Everything back to the game's own behavior: combat and interactables on, gate off, stopwatch free.</summary>
+        /// <summary>Everything back to the game's own behavior: combat and interactables on, gate off, stopwatch free,
+        /// a teleporter charging its whole time.</summary>
         public static void Reset()
         {
             Set(true, true);
             pinned = false;
+            charge = ChargeEnd.Full;
         }
 
         /// <summary>The teams whose bodies are the player's enemies on any stage.</summary>
@@ -162,6 +186,30 @@ namespace RunPilot
             if (!NetworkServer.active || !Unwanted(body)) return;
             Remove(body);
             gated++;
+        }
+
+        /// <summary>charge belongs to one run (director.set needs one), so the next run starts without it. run.start
+        /// at L1 sets its own parts and doesn't come through Reset.</summary>
+        static void OnRunStart(Run run) { charge = ChargeEnd.Full; }
+
+        static void OnBossDefeated(BossGroup group)
+        {
+            if (charge != ChargeEnd.AfterBoss) return;
+            try { FillZone(group); }
+            catch (Exception e) { EventHooks.Warn("charge after_boss", e); }
+        }
+
+        /// <summary>The teleporter is looked up on the boss group that died, the way WeeklyRun.OnServerBossDefeated does
+        /// it, so a shrine's or a stage event's boss never fills a zone. The teleporter itself then finishes the charge:
+        /// it is charged once its zone is full and its boss group is dead.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void FillZone(BossGroup group)
+        {
+            bool onTeleporter = group.TryGetComponent<TeleporterInteraction>(out var tp) && Readiness.Alive(tp.holdoutZoneController);
+            double was = onTeleporter ? tp.holdoutZoneController.charge : 0;
+            if (!ChargeEnd.FillsNow(charge, NetworkServer.active, onTeleporter, was)) return;
+            tp.holdoutZoneController.FullyChargeHoldoutZone();
+            Events.Emit("teleporter.filled", w => { w.Name("charge"); w.Value(Math.Round(was, 3)); });
         }
 
         static void StopwatchPostfix(ref bool __result)

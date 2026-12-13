@@ -348,6 +348,15 @@ namespace RunPilot.Core.Tests
             T.Check("until_stage", !new UntilClock(null, 2, null).Done(0, 1, null) && new UntilClock(null, 2, null).Done(0, 2, null));
             T.Check("until_event", !new UntilClock(null, null, "boss.defeated").Done(0, 1, "purchase") && new UntilClock(null, null, "boss.defeated").Done(0, 1, "boss.defeated"));
             T.Check("until_nothing_never_ends", !new UntilClock(null, null, null).Done(1e9, 99, "run.end"));
+
+            // director.set charge: with after_boss the teleporter's zone is full the moment its own boss is dead. A
+            // two-stage round stood 72 and 60 s in the zone of a boss that was dead already.
+            T.Equal("charge_modes", "full,after_boss", string.Join(",", ChargeEnd.Modes));
+            T.Check("charge_after_boss_fills_the_teleporters_zone", ChargeEnd.FillsNow(ChargeEnd.AfterBoss, true, true, 0.2));
+            T.Check("charge_full_is_left_to_the_game", !ChargeEnd.FillsNow(ChargeEnd.Full, true, true, 0.2));
+            T.Check("charge_another_boss_group_fills_nothing", !ChargeEnd.FillsNow(ChargeEnd.AfterBoss, true, false, 0.2));
+            T.Check("charge_only_the_server_fills", !ChargeEnd.FillsNow(ChargeEnd.AfterBoss, false, true, 0.2));
+            T.Check("charge_a_full_zone_is_not_filled_again", !ChargeEnd.FillsNow(ChargeEnd.AfterBoss, true, true, 1));
         }
     }
 }

@@ -441,6 +441,7 @@ namespace RunPilot
         public static readonly GameMember DirectorCombatDisable = Fld("RoR2.CombatDirector", "cvDirectorCombatDisable", "L1 and director.set combat");
         public static readonly GameMember PrePopulateScene = Ev("RoR2.SceneDirector", "onPrePopulateSceneServer", "L1 and director.set interactables");
         public static readonly GameMember InteractableCredit = Prop(R, "RoR2.SceneDirector", "interactableCredit", "L1 and director.set interactables: zeroed");
+        public static readonly GameMember ZoneFill = M(R, "RoR2.HoldoutZoneController", "FullyChargeHoldoutZone", None, "director.set charge after_boss: the teleporter's zone is full when its boss dies");
         public static readonly GameMember TeleportBody = M(R, "RoR2.TeleportHelper", "TeleportBody", new[] { "RoR2.CharacterBody", "UnityEngine.Vector3", "System.Boolean" }, "player.teleport");
         public static readonly GameMember RunStopwatchShouldUpdate = M(R, "RoR2.Run", "ShouldUpdateRunStopwatch", None, "L1: the stopwatch is pinned by a postfix");
         public static readonly GameMember RunAdvanceStage = M(R, "RoR2.Run", "AdvanceStage", new[] { "RoR2.SceneDef" }, "stage.set");
@@ -502,7 +503,7 @@ namespace RunPilot
             SummonMasterPrefab, SummonPosition, SummonRotation, SummonTeam, SummonIgnoreLimit, SummonAmbientLevel, SummonPerform, FindMasterPrefab,
             PreGameRunSeed, VoteFindForUser, VoteSetVote, ProfileCopyLoadout, ProfileSetLoadout, UserNetworkLoadout, NetworkLoadoutCopy,
             UserSetBodyPreference, UserBodyPreference, BodySkillSlots, SkillVariantIndex, LoadoutSetSkillVariant, LoadoutGetSkillVariant,
-            DirectorCombatDisable, PrePopulateScene, InteractableCredit, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
+            DirectorCombatDisable, PrePopulateScene, InteractableCredit, ZoneFill, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
             TeamSetLevel, TakeDamage,
             PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, ReInputReady, ReInputControllers, ControllerList, ControllerEnabled, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,

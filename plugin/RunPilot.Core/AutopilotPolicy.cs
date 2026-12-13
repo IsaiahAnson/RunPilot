@@ -41,6 +41,22 @@ namespace RunPilot.Core
         public bool saving;
     }
 
+    /// <summary>What ends a teleporter's charge (director.set charge): the zone's own clock, or the death of the
+    /// teleporter's own boss. Over 38 rounds the boss was dead after 18 s of a 90 s charge on stage 1 and after 35 s
+    /// on stage 2; the rest was standing in the zone.</summary>
+    public static class ChargeEnd
+    {
+        public const string Full = "full", AfterBoss = "after_boss";
+        public static readonly string[] Modes = { Full, AfterBoss };
+
+        /// <summary>A boss group was defeated: whether the harness fills a teleporter's zone now. onTeleporter: the
+        /// group sits on the teleporter itself, which a shrine's or a stage event's group doesn't. charge: 0 to 1.</summary>
+        public static bool FillsNow(string mode, bool server, bool onTeleporter, double charge)
+        {
+            return mode == AfterBoss && server && onTeleporter && charge < 1;
+        }
+    }
+
     /// <summary>Whether it is walking back to the middle of the charging teleporter's zone: from when it is outside
     /// the zone or past AutopilotPolicy.ZoneLeaveFrac of its radius, until it is inside ZoneBackFrac.</summary>
     public sealed class ZoneReturn

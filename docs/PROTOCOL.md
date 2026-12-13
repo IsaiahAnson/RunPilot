@@ -185,7 +185,7 @@ Names: the `name` of `harness.mark` and `capture.save`, and the `as` of `spawn` 
 | `level.set` | run | `level` | `{level}` |
 | `spawn` | run | `master, count?, at?[x,y,z] \| distance?+bearing? \| around?(last_projectile\|[x,y,z])+distance?, spread?, team?(default Monster), elite?, braindead?, god?, as?(group name)` | `[{name, netId, position}]`; positions snapped to the ground; `as` names the group for `state.sample` and `look.at` |
 | `enemies.kill_all` | run | `force?` | `{killed, left}`, counted a frame later: a body in god mode stays (`left`) unless `force` is true |
-| `director.set` | run | `combat?(on/off), interactables?(on/off)` | the director state |
+| `director.set` | run | `combat?(on/off), interactables?(on/off), charge?(full/after_boss)` | the director state `{combat, interactables, charge, gate, stopwatch, gated, swept}`. `charge` says what ends a teleporter's charge: `full` is the game's own (the whole time in the zone, and the boss dead); with `after_boss` the zone is filled the moment the teleporter's own boss group is defeated, through the game's public method, as Prismatic Trials does it; event `teleporter.filled`. Another boss (a shrine's, a stage event's) fills nothing. With combat off the teleporter's boss group is empty and counts as defeated one second after the start, so the charge then ends there. Every run starts with `full` |
 | `player.god` | body | `mode(off/master/buddha)` | `{mode}` |
 | `player.respawn` | run | `at?[x,y,z], yaw?, wait_ready?(default true)` | the new body's position and `ready`; event `player.respawned`. It answers once the new body has spawned in (about 1.5 s); with `wait_ready: false` it answers at once. Uses `CharacterMaster.Respawn` at the current (or given) position with a fixed yaw; the old body is destroyed |
 | `player.teleport` | body | `to[x,y,z] \| target, yaw?` | position (`TeleportHelper.TeleportBody`) |
@@ -241,7 +241,7 @@ v0.1 kinds:
 - **Combat**: `character.death` (victim, killer, team, damage type), `damage.player` (one hit at least 20% of the player's health), `damage.summary` (every second while the player deals or takes damage).
 - **Items and interactions**: `item.pickup`, `inventory.changed` (diff), `purchase`, `interact {object, id, player}`, `equipment.used`. `id` is the used object's instance id; the act `interact` step accepts only an `interact` event by the player on its own target. The autopilot's `kills` count the deaths of enemies (team Monster, Lunar or Void), not the player's, an ally's or a drone's.
 - **Buffs**: `buff.added`, `buff.removed` (player only, by catalog name such as `bdEntangle`; other bodies' buffs come from `state.sample`).
-- **Teleporter and boss**: `teleporter.state {state, charge}` (state: idle/charging/charged/finished), `boss.start`, `boss.defeated`.
+- **Teleporter and boss**: `teleporter.state {state, charge}` (state: idle/charging/charged/finished), `boss.start`, `boss.defeated` (any boss group, not only the teleporter's), `teleporter.filled {charge}` when `director.set charge: after_boss` filled the zone: `charge` (0 to 1) is how far it had got by itself.
 - **Player**: `player.levelup`, `player.respawned`.
 - **Watched only** (see `events.watch`; vanilla has no such events, so they come from postfixes on `ProjectileController.Start` and `EntityStateMachine.SetState`): `projectile.spawned {prefab, position, owner}` and `state.entered {machine, state, entity, position}`.
 - **Chat**: `chat`.
@@ -274,7 +274,7 @@ v0.1 kinds:
   "plugins": [ "com.DestroyedClone.AncientScepter@1.1.38", "..." ],
   "survivor": "TreebotBody", "loadout": { "special": "TreebotBodyFireFlower2" },
   "stage": "golemplains", "difficulty": "Easy", "artifacts": [], "rules": { "...": "..." },
-  "director": { "combat": "off", "interactables": "off" }, "god": "master",
+  "director": { "combat": "off", "interactables": "off", "charge": "full" }, "god": "master",
   "applied": [ { "what": "seed", "want": 4242, "got": 4242, "ok": true } ]
 }
 ```
@@ -282,7 +282,7 @@ Every `applied` row has to be `ok`, or `run.start` fails with `precondition_fail
 
 ## 8. State snapshot
 
-`state.get` returns `{meta, scene, run, player, teleporter, holdouts, enemies, allies, interactables, pickups, objectives, chat, perf, logs}`, or the requested sections (`enemies` is every living body on team Monster, Lunar or Void, here and in `state.sample`):
+`state.get` returns `{meta, scene, run, director, player, teleporter, holdouts, enemies, allies, interactables, pickups, objectives, chat, perf, logs}`, or the requested sections (`enemies` is every living body on team Monster, Lunar or Void, here and in `state.sample`):
 - **detail**: brief stays under 2 KB, full under 12 KB.
 - **ids** are catalog names, such as `ItemIndex` names, `BodyCatalog` names and `BuffDef` names.
 - **positions** are `[x,y,z]` rounded to 0.01. Distances and bearings are from the player (bearing 0 = camera forward, clockwise in degrees).

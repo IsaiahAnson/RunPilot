@@ -11,7 +11,7 @@ namespace RunPilot
             CommandRegistry.Register(new CommandDescriptor
             {
                 Name = "state.get",
-                Summary = "a snapshot of the game: meta, scene, run, player, teleporter, holdouts, enemies, allies, interactables, pickups, objectives, chat, perf, logs (brief under 2 KB, full under 12 KB)",
+                Summary = "a snapshot of the game: meta, scene, run, director, player, teleporter, holdouts, enemies, allies, interactables, pickups, objectives, chat, perf, logs (brief under 2 KB, full under 12 KB)",
                 Mutates = false,
                 Needs = Needs.None,
                 Args = new[]
