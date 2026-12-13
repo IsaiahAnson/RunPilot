@@ -76,6 +76,8 @@ def setup_deadline(command, args):
         return 3 * number("forS") + steps.CALL_S
     if command == "skills.ready":
         return number("wait_s") + steps.CALL_S
+    if command == "stage.set":
+        return steps.STAGE_SET_S
     return steps.CALL_S
 
 
@@ -371,9 +373,14 @@ class Server:
         def work(job):
             runner = steps.Runner(handle)
             manifest = runner.call("run.start", args, timeout_s=scenario.RUN_START_S)
-            if not (isinstance(manifest, dict) and manifest.get("ready") is True):
+            ready = manifest.get("ready") if isinstance(manifest, dict) else None
+            if ready is not True:
                 runner.settle()
-            return self.reply(["the run started and the player can act", compact(manifest)])
+            # In the first line, because a long mod list is cut and the manifest has it at its end.
+            return self.reply(["the run started and the player can act" if ready is True else
+                               "the run started, but the player can't act yet: %s"
+                               % (manifest.get("notReady") or "the game gave no reason") if ready is False else
+                               "the run started, but the game didn't say whether the player can act", compact(manifest)])
         return self.start("run_start", work, wait_s)
 
     def setup(self, command, args=None):
@@ -508,7 +515,8 @@ class Server:
         def work(job):
             code, lines = self.cli(argv, progress=job.say)
             if code == 3:
-                lines.append("STOP and tell Mentalize: a run is held, and only his rp stop --yes ends it")
+                # first, because a long reply loses its end
+                lines.insert(0, "STOP and tell Mentalize: a run is held, and only his rp stop --yes ends it")
             return self.reply(lines, nxt=("report", "check", "status"))
         return self.start("scenario_run", work, wait_s)
 

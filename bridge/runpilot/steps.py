@@ -17,6 +17,7 @@ NAME_WANT = "a name of 1 to 40 lowercase letters, digits and hyphens, not starti
 POLL_MS = 1000                                            # no long-poll outlives a look at the game's handle
 JOB_POLL_MS = 5000
 CALL_S = 30
+STAGE_SET_S = 230          # stage.set waits up to 120 s for the stage, 60 s for the new body and 20 s until it can act
 WALK_TIMEOUT_S = 120       # a move_to or interact step's timeout_s when it gives none (ActSteps.DefaultWalkTimeoutS)
 STALL_WAIT_S = 60          # how long a call waits for frames to come back (a stage load freezes the game)
 STALL_POLL_S = 0.25
@@ -523,7 +524,8 @@ class Runner:
         self.call("player.god", {"mode": a})
 
     def _call(self, a, step, *_):
-        self.results[step["id"]] = self.call(a["command"], a.get("args") or {}, timeout_s=a.get("timeout_s", CALL_S))
+        usual = STAGE_SET_S if a["command"] == "stage.set" else CALL_S
+        self.results[step["id"]] = self.call(a["command"], a.get("args") or {}, timeout_s=a.get("timeout_s", usual))
 
     def _autopilot(self, a, step, *_):
         """Waits for the autopilot job; its summary is kept under the step's id. A cancelled or failed job fails

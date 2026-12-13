@@ -422,6 +422,7 @@ class ScenarioRunTests(McpTestCase):
                              "variants: {mod-off: {toggle: {a: off}}, mod-on: {toggle: {a: on}}}\nrun: {seed: 1}\n"
                              "phases:\n  grab:\n    - tap: jump\n  throw:\n    - tap: jump\n", encoding="utf-8")
         self.argv, self.go, self.said = None, threading.Event(), threading.Event()
+        self.more, self.code = "", 0
         self.addCleanup(self.go.set)
 
         def main(argv, out=None, progress=None, **kw):
@@ -430,8 +431,8 @@ class ScenarioRunTests(McpTestCase):
             progress("phase main (1 steps)")
             self.said.set()
             self.go.wait(20)
-            out.write("1:02:03 AM result set X\n")
-            return 0
+            out.write("1:02:03 AM result set X\n" + self.more)
+            return self.code
         patcher = mock.patch.object(mcp_server.cli, "main", main)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -444,6 +445,13 @@ class ScenarioRunTests(McpTestCase):
                                      "--phase", "throw", "--fresh"])
         self.assertIn("result set X", text)
         self.assertNotIn("phase main", text, "the result has room for the outcome only")
+
+    def test_a_held_run_is_said_first_however_much_there_is_to_read(self):
+        self.go.set()
+        self.code, self.more = 3, "1:02:04 AM one more line about a set\n" * 100
+        _, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertIn("... cut:", text)
+        self.assertTrue(text.splitlines()[1].startswith("STOP and tell Mentalize: a run is held"), text[:300])
 
     def test_one_file_is_enough(self):
         self.go.set()
@@ -501,6 +509,35 @@ class ReviewFixTests(McpTestCase):
         self.assertEqual(seen["state.sample"], 3 * 40 + mcp_server.steps.CALL_S)
         self.assertEqual(seen["skills.ready"], 45 + mcp_server.steps.CALL_S)
         self.assertEqual(seen["spawn"], mcp_server.steps.CALL_S)
+
+    def test_stage_set_may_take_as_long_as_the_game_gives_it(self):
+        """The game waits up to 120 s for the stage, 60 s for the new body and 20 s until it can act."""
+        seen = []
+
+        def call(runner, command, args=None, timeout_s=None, **kw):
+            seen.append(timeout_s)
+            return {}
+        with mock.patch.object(mcp_server.steps.Runner, "call", call):
+            self.call("setup", {"command": "stage.set", "args": {"scene": "ancientloft"}})
+            runner = steps.Runner.__new__(steps.Runner)
+            runner.results = {}
+            for given in ({}, {"timeout_s": 7}):
+                runner._call(dict(given, command="stage.set", args={"scene": "ancientloft"}), {"id": "stage"})
+            runner._call({"command": "money.set"}, {"id": "money"})
+        self.assertEqual(seen, [230, 230, 7, steps.CALL_S])
+
+    def run_start(self, **manifest):
+        self.game.on_call["run.start"] = lambda a: dict({"mods": ["Some-Mod-%d-1.0.0" % i * 3 for i in range(70)]}, **manifest)
+        with mock.patch.object(steps, "SETTLE_STEADY_S", 0.05):
+            is_error, text, _ = self.call("run_start", {"survivor": "CommandoBody", "wait_s": 20})
+        self.assertFalse(is_error, text)
+        return text.splitlines()[1]
+
+    def test_run_start_says_whether_the_player_can_act(self):
+        self.assertEqual(self.run_start(ready=True), "the run started and the player can act")
+        self.assertEqual(self.run_start(ready=False, notReady="no player body"),
+                         "the run started, but the player can't act yet: no player body")
+        self.assertEqual(self.run_start(), "the run started, but the game didn't say whether the player can act")
 
     def test_tools_leave_the_game_alone_while_a_launch_job_runs(self):
         gate = threading.Event()
