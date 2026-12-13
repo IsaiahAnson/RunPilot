@@ -109,7 +109,7 @@ namespace RunPilot.Core
             if (why == null)
             {
                 var all = assemblies.ToList();
-                var found = Live(Named(all, name));
+                var found = Named(all, name);
                 if (found.Count == 1) why = offLimits(name, found[0]);
                 if (found.Count == 1 && why == null) return found[0];
                 if (found.Count > 1)
@@ -136,21 +136,9 @@ namespace RunPilot.Core
                 Type type = null;
                 try { type = assembly.GetType(name, false); }
                 catch (Exception) { }                         // an assembly that can't answer has no such type
-                if (type != null) found.Add(type);
+                if (type != null && !found.Contains(type)) found.Add(type);          // one that forwards to another answers too
             }
             return found;
-        }
-
-        /// <summary>Without the types of a second copy. The game's own assembly is loaded twice when a preloader patched it,
-        /// and only the copy that a reference by name gets is the one that runs.</summary>
-        static List<Type> Live(List<Type> found)
-        {
-            if (found.Count < 2 || found.Any(t => t.Assembly.FullName != found[0].Assembly.FullName)) return found;
-            Assembly runs;
-            try { runs = Assembly.Load(found[0].Assembly.FullName); }
-            catch (Exception) { return found; }
-            var live = found.Where(t => t.Assembly == runs).ToList();
-            return live.Count == 1 ? live : found;
         }
 
         /// <summary>The name with its last dots as +, when that is a type.</summary>
