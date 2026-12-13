@@ -5,6 +5,7 @@ import dataclasses
 import hashlib
 import io
 import os
+import shlex
 import unittest
 from unittest import mock
 
@@ -133,7 +134,8 @@ class ReadyTestCase(ScenarioTestCase):
         real = getattr(profiles, fn)
 
         def call(*args, **kw):
-            self.did.append(fn)
+            if not kw.get("check_only"):                             # which does nothing
+                self.did.append(fn)
             return real(*args, **kw)
         return call
 
@@ -512,6 +514,21 @@ class MakeTests(ReadyTestCase):
                                                       "%s; run rp profile refresh demo" % (old, new))
         self.assertEqual((self.did, self.said), ([], []))
 
+    def test_as_is_promises_no_build_that_would_be_refused(self):
+        asks = ((pinned(TWO), "sideload Patch.dll has md5 %s, not %s" % (md5(ONE), md5(TWO))),
+                (SCENARIO.replace(TOOLKIT, "Fake-Disabled"), "disabled in the source profile: Fake-Disabled"),
+                (SCENARIO.replace("source: Default", "source: Gone"), "no mod-manager profile named 'Gone'"))
+        for text, why in asks:
+            with self.subTest(why=why):
+                self.assertEqual(self.refusal(text, prepare=False),
+                                 "there is no profile demo; rp scenario run without --as-is can't build it: " + why)
+        self.make()
+        for text, why in asks:
+            with self.subTest(why=why):
+                said = self.refusal(text, prepare=False)
+                self.assertTrue(said.startswith("the profile holds "), said)
+                self.assertTrue(said.endswith("; rp scenario run without --as-is can't rebuild it: " + why), said)
+
 
 class SetTests(ReadyTestCase):
     def test_a_stale_profile_is_rebuilt_before_the_first_launch_and_the_set_says_so(self):
@@ -549,7 +566,7 @@ class SetTests(ReadyTestCase):
         def another_run():
             self.source(TWO)
             ready.make(self.P, self.load(PLAIN))
-        changed = "the profile was changed before this launch: "
+        changed = "the profile isn't as this variant asks (did another run change it?): "
         other = "it holds Patch.dll %s and the scenario asks for %s" % (md5(TWO)[:8], md5(ONE)[:8])
         is_on = "%s/Patch.dll is on" % PLACE
         for text, off, on in ((SCENARIO, changed + is_on, None),
@@ -578,9 +595,18 @@ class SetTests(ReadyTestCase):
         self.assertNotIn("error", ready.tested(self.P, self.load(PLAIN), {}))
         profiles.toggle(self.P, "demo", folder, False)
         self.assertEqual(ready.tested(self.P, self.load(PLAIN), {})["error"],
-                         "the profile was changed before this launch: %s/DebugToolkit.dll is off; %s/Part0.dll is off; "
-                         "%s/Part1.dll is off; 3 more DLLs aren't as the variant has them" % (folder, folder, folder))
+                         "the profile isn't as this variant asks (did another run change it?): %s/DebugToolkit.dll is "
+                         "off; %s/Part0.dll is off; %s/Part1.dll is off; and 3 more" % (folder, folder, folder))
         self.assertNotIn("error", ready.tested(self.P, self.load(PLAIN), {folder: False}))
+
+    def test_a_dll_left_on_inside_a_folder_that_a_variant_turns_off_is_named(self):
+        """The folder's own toggle says off, so the variant's does nothing. No run changed anything here."""
+        self.make()
+        for rel, on in ((PLACE, False), (PLACE + "/Patch.dll", True)):
+            profiles.toggle(self.P, "demo", rel, on)
+        rs = self.run_set(variants=["patch-off"])
+        self.assertEqual(rs["variants"][0]["error"], "the profile isn't as this variant asks (did another run change "
+                                                     "it?): %s/Patch.dll is on" % PLACE)
 
     def test_as_is_launches_nothing(self):
         self.make()
@@ -725,6 +751,25 @@ class CliTests(ReadyTestCase):
         self.assertLess(text.index("there was no profile"), text.index("result set"))
         code, text = self.rp("scenario", "run", path, "--as-is", "--variant", "patch-on")
         self.assertEqual(code, 0, text)
+
+    def test_without_packages_anywhere_it_names_a_command_that_works(self):
+        """The repo's own smoke.yaml leaves its packages open: they stay as the profile has them, so there must be one."""
+        path = str(self.write(SCENARIO.replace("[%s]" % TOOLKIT, "[]")))
+        for there in (False, True):                                          # no profile; a mirror, which has no list
+            if there:
+                profiles.create(self.P, "demo", "mirror", "Default", [], replace=True)
+            del self.did[:], self.launches[:]
+            with self.subTest(there=there):
+                for option in ("--as-is",), ():
+                    code, text = self.rp("scenario", "run", path, *option)
+                    self.assertEqual((code, self.did), (1, []), text)
+                    command = text.partition("profile demo should hold; name them there or run rp ")[2]
+                    self.assertIn("<Package-Folder>", command, text)
+                code, text = self.rp(*shlex.split(command.replace("<Package-Folder>", TOOLKIT)))
+                self.assertEqual(code, 0, text)
+                code, text = self.rp("scenario", "run", path)
+                self.assertEqual(code, 0, text)
+                self.assertEqual((self.marker()["requested"], self.held()), ([TOOLKIT], ONE))
 
     def test_a_dll_that_a_build_still_writes_is_named(self):
         path = str(self.write(SCENARIO))

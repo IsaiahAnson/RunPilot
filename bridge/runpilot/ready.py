@@ -20,7 +20,8 @@ def make(paths, sc, say=None, prepare=True):
     thing it did; say hears them too. The profile is built when there is none, built again when its marker differs
     from the file, and refreshed when only RunPilot's build is another one. What is off in it without a variant that
     toggles it is turned on. The member check runs when it isn't on record for this game build. With prepare=False
-    nothing changes, and a ProfileError names each difference and the command that puts it right.
+    nothing changes, and a ProfileError names each difference and the command that puts it right, or what would stop
+    that one.
 
     A rebuild copies the mods as the source profile has them now. What has changed there since gets a line too: the
     set would otherwise credit the build it tests with what an update of another mod did.
@@ -28,7 +29,8 @@ def make(paths, sc, say=None, prepare=True):
     Call it once, before a set's first launch: all variants of a set test one build. The lab lock is held while
     something changes, so a live run refuses it."""
     say = say or (lambda line: None)
-    todo = [job for job in (_profile_job(paths, sc.profile), _toggles_job(paths, sc), _members_job(paths, say)) if job]
+    jobs = _profile_job(paths, sc.profile, prepare), _toggles_job(paths, sc), _members_job(paths, say)
+    todo = [job for job in jobs if job]
     if not todo:
         return []
     if not prepare:
@@ -59,7 +61,7 @@ def tested(paths, sc, toggles):
         found["build"] = _build(sc, marker)
         changed = _changed(sc, marker, toggles)
         if changed:
-            found["error"] = "the profile was changed before this launch: %s" % changed
+            found["error"] = "the profile isn't as this variant asks (did another run change it?): %s" % changed
         found["settings"], found["settings_unread"] = profiles.sideload_settings(paths, sc.profile["name"])
     except Exception:                  # whatever it is: the game is up, and has to be played and stopped
         pass
@@ -97,23 +99,37 @@ def check_members(paths, say):
 # ---- what there is to do ---------------------------------------------------------------------------------
 # A job is (what is wrong, the command that puts it right, a function that does and returns the lines for it).
 
-def _profile_job(paths, p):
+def _profile_job(paths, p, prepare):
     name = p["name"]
     marker = profiles.marker_of(paths, name)
     loads = [profiles.asked_sideload(paths, item) for item in _sideloads(p)]
 
-    def create():
-        packages = p["packages"]
-        if not packages and marker is not None and p["kind"] == "minimal":
-            packages = marker.get("requested") or []          # the file leaves them open, so they stay
+    def create(check_only=False):
+        packages, again = p["packages"], marker is not None
+        if not packages and p["kind"] == "minimal":
+            packages = (marker or {}).get("requested") or []          # the file leaves them open, so they stay
+            if not packages:
+                raise profiles.ProfileError(
+                    "the scenario file doesn't say which packages profile %s should hold; name them there or run rp "
+                    "profile create %s --kind minimal --source \"%s\" --packages <Package-Folder>%s"
+                    % (name, name, p["source"], " --replace" if again else ""))
         return profiles.create(paths, name, p["kind"], p["source"], packages, sideloads=[load for _, load in loads],
-                               replace=marker is not None)
+                               replace=again, check_only=check_only)
+
+    def way(verb):
+        """The command that builds the profile, or what would stop it."""
+        if not prepare:
+            try:
+                create(check_only=True)
+            except profiles.ProfileError as e:
+                return "rp scenario run without --as-is can't %s it: %s" % (verb, e)
+        return "rp scenario run without --as-is %ss it" % verb
 
     if marker is None:
         def build():
             create()
             return ["there was no profile %s; built it as the scenario asks" % name]
-        return "there is no profile %s" % name, "rp scenario run without --as-is builds it", build
+        return "there is no profile %s" % name, way("build"), build
 
     old, new = _in_words(_other_build(marker, profiles.build_shas(paths)))
     refreshed = ["the profile held %s; refreshed it with %s from this checkout's build" % (old, new)] if old else []
@@ -125,8 +141,7 @@ def _profile_job(paths, p):
             if changed:
                 lines.append("the rebuild also took in what has changed in %s: %s" % (p["source"], ", ".join(changed)))
             return lines
-        return ("the profile holds %s and the scenario asks for %s" % (held, asked),
-                "rp scenario run without --as-is rebuilds it", rebuild)
+        return "the profile holds %s and the scenario asks for %s" % (held, asked), way("rebuild"), rebuild
     if old:
         def refresh():
             profiles.refresh_runpilot(paths, name)
@@ -218,7 +233,7 @@ def _changed(sc, marker, toggles):
     wrong = profiles.not_as_toggled(marker, toggles)
     wrong = ["%s is %s" % (dest, "on" if on else "off") for dest, on in wrong.items()]
     if len(wrong) > SHOWN_DLLS:
-        wrong[SHOWN_DLLS:] = ["%d more DLLs aren't as the variant has them" % (len(wrong) - SHOWN_DLLS)]
+        wrong[SHOWN_DLLS:] = ["and %d more" % (len(wrong) - SHOWN_DLLS)]
     return "; ".join(said + wrong)
 
 
