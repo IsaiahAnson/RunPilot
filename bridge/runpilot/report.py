@@ -135,14 +135,22 @@ def overall(rs):
     if odd or not verdicts:
         return "INCONCLUSIVE", "INCONCLUSIVE: %s" % ("not every result is a pass (%s). %s" % ("; ".join(odd[:3]), parts)
                                                      if odd else "nothing was graded")
+    if any((v.get("game") or {}).get("kept") for v in rs.get("variants") or []):
+        return "INCONCLUSIVE", "INCONCLUSIVE: ran in a kept game, which never gives the final verdict (--fresh does). %s" % parts
     return "PASS", "PASS: %s%s" % (parts, "; " + checks.NO_BEHAVIOUR if checks.no_behaviour(rs) else "")
 
 
 def shared(rs):
-    """What to know about the games the runs were played in: which runs weren't the first in theirs, and which games
-    didn't start the lab's usual way. "" when that is all as usual."""
+    """What to know about the games the runs were played in: which runs used a kept game or weren't the first in
+    theirs, and which games didn't start the lab's usual way. "" when that is all as usual."""
     variants, said, starts = rs.get("variants") or [], [], {}
-    later = [(v["game"]["nth"], v["variant"]) for v in variants if (v.get("game") or {}).get("nth", 1) > 1]
+    kept = [(v["game"].get("nth", 1), v["variant"]) for v in variants if (v.get("game") or {}).get("kept")]
+    if kept:
+        said.append("%s. A kept game never gives the final verdict; run with --fresh for the final proof." % "; ".join(
+            "%s (run %d in its game): %s" % ("Kept game" if not i else "kept game", nth, name)
+            for i, (nth, name) in enumerate(kept)))
+    later = [(v["game"]["nth"], v["variant"]) for v in variants
+             if (v.get("game") or {}).get("nth", 1) > 1 and not (v.get("game") or {}).get("kept")]
     if later:
         said.append("%s. A run in a game of its own (--fresh) is the final proof." % "; ".join(
             "%s %d in its game: %s" % ("run" if i else "Run", nth, name) for i, (nth, name) in enumerate(later)))

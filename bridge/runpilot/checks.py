@@ -1081,6 +1081,15 @@ def _build_diffs(a, b):
 SAVES_CHECK = {"kind": "saves_unchanged", "args": {}}
 AT_STOP = ("saves_unchanged", "single_player", "pc_untouched")       # only the game's stop can answer these
 PARTIAL = "every phase was played"                                   # the row of a run that played only some
+KEPT_GAME = "a fresh game of its own"                                # the row of a run that used a kept game
+
+
+def kept_row(vr):
+    """The INCONCLUSIVE row for a variant that ran in a kept game: a kept game never gives the final verdict."""
+    nth = (vr.get("game") or {}).get("nth") or 1
+    return Row(KEPT_GAME, "INCONCLUSIVE", "a fresh game of its own (--fresh)",
+               ["ran in a kept game (run %d in %s); a fresh launch (--fresh) is the final verdict"
+                % (nth, vr.get("run_id") or "its game")])
 
 
 def _nothing_read(row):
@@ -1152,6 +1161,8 @@ def _rows(sc, vr, partial):
         out.append(Row(PARTIAL, "INCONCLUSIVE", "a whole run of the scenario", ["played %s; left out %s" % (
             ", ".join(partial), ", ".join(p for p in sc.phases if p not in partial))]))
         cut = cut or "some phases were left out"
+    if (vr.get("game") or {}).get("kept"):
+        out.append(kept_row(vr))
     out += [Row("INCONCLUSIVE %s: %s" % (pname, p.get("why")), "INCONCLUSIVE",
                 "the setup reaches the condition under test",
                 ["attempt %s" % vr.get("attempt")], {"evidence": p.get("evidence")})

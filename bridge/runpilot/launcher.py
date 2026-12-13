@@ -139,12 +139,77 @@ def _run_dir(paths, run_id):
     return paths.lab_root / "runs" / run_id
 
 
+KEPT_STATES = ("title", "failed", "starting")
+
+
 def held_info(paths, run_id):
     """The record of a run held for Mentalize's decision ({owner, since, ...}, never the lease id), or None."""
     held = _read(_run_dir(paths, run_id) / "held.json")
     if not isinstance(held, dict):
         return None
     return {k: v for k, v in held.items() if k != "leaseId"}
+
+
+def kept_info(paths, run_id):
+    """The record of a run kept warm at the title, left open after a failed step, or starting in the background,
+    or None. Never returns a token or lease id."""
+    if paths is None:
+        return None
+    try:
+        run_dir = _run_dir(paths, run_id)
+    except LaunchError:
+        return None
+    kept = _read(run_dir / "kept.json")
+    if not isinstance(kept, dict) or kept.get("state") not in KEPT_STATES:
+        return None
+    return {k: v for k, v in kept.items() if k not in ("token", "leaseId")}
+
+
+def is_kept(run_dir):
+    return os.path.lexists(Path(run_dir) / "kept.json")
+
+
+def write_kept(paths, run_id, record):
+    """Writes kept.json for run_id. Never writes a token or lease id."""
+    if not isinstance(record, dict) or record.get("state") not in KEPT_STATES:
+        raise ValueError("kept.json state must be one of %s" % ", ".join(KEPT_STATES))
+    clean = {k: v for k, v in record.items() if k not in ("token", "leaseId")}
+    _write(paths, _run_dir(paths, run_id) / "kept.json", clean)
+
+
+def clear_kept(paths, run_id):
+    if paths is None:
+        return
+    try:
+        path = _run_dir(paths, run_id) / "kept.json"
+    except LaunchError:
+        return
+    if os.path.lexists(path):
+        config.assert_writable(paths, path)
+        fsutil.unlink(path)
+
+
+def find_kept(paths):
+    """(run_id, kept_record) for the live kept/starting run (without stop.json), else (None, None)."""
+    if paths is None:
+        return None, None
+    first = live_run(paths)
+    seen = set()
+    candidates = ([first] if first else []) + [d.name for d in reversed(_run_dirs(paths))]
+    for run_id in candidates:
+        if not run_id or run_id in seen:
+            continue
+        seen.add(run_id)
+        try:
+            run_dir = _run_dir(paths, run_id)
+        except LaunchError:
+            continue
+        if os.path.lexists(run_dir / "stop.json"):
+            continue
+        kept = kept_info(paths, run_id)
+        if kept is not None:
+            return run_id, kept
+    return None, None
 
 
 def _run_dirs(paths):
@@ -289,6 +354,9 @@ def _problems(paths, profile, end_stale, l1):
     for run_dir in _run_dirs(paths):
         if os.path.lexists(run_dir / "held.json"):
             problems.append("run %s is held for your decision; rp stop %s --yes ends it" % (run_dir.name, run_dir.name))
+        kept = _read(run_dir / "kept.json")
+        if isinstance(kept, dict) and kept.get("state") == "failed" and not os.path.lexists(run_dir / "stop.json"):
+            problems.append("run %s was left open after a failed step; rp stop %s ends it" % (run_dir.name, run_dir.name))
     info = lab.lock_info(paths)
     if info is not None and info.get("alive"):
         problems.append("the lab lock is being written" if info.get("unreadable")
@@ -704,6 +772,58 @@ def launch(paths, profile, label="", reason="", scenario=None, selftest=False, o
             s.watcher.close()
 
 
+def await_ready(paths, run_id):
+    """Waits for a run already started by start() to reach the title and attaches (lease held)."""
+    run_dir = _run_dir(paths, run_id)
+    stop_rec = _read(run_dir / "stop.json")
+    if isinstance(stop_rec, dict):
+        raise LaunchError(failure_text(stop_rec.get("failure") or "run %s already ended" % run_id, stop_rec, run_id),
+                          stop_rec)
+    info = lab.lock_info(paths)
+    watcher = None
+    if isinstance(info, dict) and info.get("runId") == run_id and info.get("alive") and _whole(info.get("pid")):
+        watcher = procs.open_process(info["pid"])
+    if watcher is None and not _watcher_alive(paths, run_id) and not isinstance(_read(run_dir / "hello.json"), dict):
+        run = _read(run_dir / "run.json")
+        if not (isinstance(run, dict) and _whole(run.get("pid"))):
+            raise LaunchError("run %s's watcher stopped before the game started" % run_id)
+    s = Started(paths, run_id, run_dir, watcher)
+    handle = None
+    try:
+        handle = _await_ready(paths, s)
+        handle.boot = boots.at_ready(paths, s.run_dir, _clock())
+        return handle
+    except (LaunchError, _Ended, client.RunPilotError, procs.ProcError) as e:
+        if handle is not None:
+            handle.close()
+        _fail_started(paths, s, e)
+    finally:
+        if handle is None:
+            s.close()
+        elif s.watcher is not None:
+            s.watcher.close()
+
+
+def stop_starting(paths, run_id):
+    """Stops a run that is still booting (before hello) by signalling its watcher, and returns its stop record."""
+    run_dir = _run_dir(paths, run_id)
+    stop_path = run_dir / "stop.json"
+    existing = _read(stop_path)
+    if isinstance(existing, dict):
+        return existing
+    _write(paths, run_dir / "failed.json", {"reason": "stopped before hello"})
+    c = _clock()
+    deadline = c.monotonic() + STOP_WAIT_S + CHILD_GRACE_S
+    while not os.path.lexists(stop_path):
+        if not _watcher_alive(paths, run_id) or c.monotonic() >= deadline:
+            break
+        c.sleep(TICK_S)
+    result = _read(stop_path)
+    if not isinstance(result, dict):
+        result = collect(paths, run_id, failure="stopped before hello")
+    return result
+
+
 def _await_ready(paths, s):
     deadline = _clock().monotonic() + LAUNCH_WAIT_S
 
@@ -980,6 +1100,10 @@ def stop(paths, handle, yes=False, say=None):
                       "unwatched": not _watcher_alive(paths, run_id)}
             if check_error:
                 result["steam_error"] = check_error
+            kept = kept_info(paths, run_id)
+            if isinstance(kept, dict) and kept.get("sets"):
+                from . import rounds
+                rounds.finalize_kept(paths, run_id, kept, result)
             return result
     temp = None
     if handle.keeper is not None:
@@ -1044,6 +1168,12 @@ def stop(paths, handle, yes=False, say=None):
                          if there else None)
     if not result.get("failure"):
         _wait_let_go(paths, run_id)
+    kept = kept_info(paths, run_id)
+    if kept is not None and not result.get("running") and not result.get("closing"):
+        clear_kept(paths, run_id)
+        if kept.get("sets"):
+            from . import rounds
+            rounds.finalize_kept(paths, run_id, kept, result)
     return result
 
 
@@ -1507,10 +1637,22 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     held = _read(held_path)
     if isinstance(held, dict):
         result["heldWhenEnded"] = {k: held[k] for k in ("steamChanged", "steamCheckError", "since") if k in held}
+    kept_path = run_dir / "kept.json"
+    kept = _read(kept_path)
+    if isinstance(kept, dict):
+        result["keptWhenEnded"] = {k: kept[k] for k in ("state", "since", "reason", "runs") if k in kept}
+        if kept.get("sets"):
+            result["keptSets"] = list(kept["sets"])
     _write(paths, run_dir / "stop.json", result)
     if os.path.lexists(held_path):
         config.assert_writable(paths, held_path)
         fsutil.unlink(held_path)
+    if os.path.lexists(kept_path):
+        config.assert_writable(paths, kept_path)
+        fsutil.unlink(kept_path)
+    if isinstance(kept, dict) and kept.get("sets"):
+        from . import rounds
+        rounds.finalize_kept(paths, run_id, kept, result)
     if not unchanged(diff):
         mark_keep(paths, run_dir)
     if file_start:
