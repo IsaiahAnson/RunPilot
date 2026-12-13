@@ -184,12 +184,13 @@ def _is_excluded(name):
 # ---- creating a profile ----------------------------------------------------------------------------------
 
 @_file_errors("couldn't build the profile")
-def create(paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None):
+def create(paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None, check_only=False):
     r"""Builds lab profile `name` from the mod-manager profile `source` and returns its marker.
 
     kind "minimal" copies `packages` and their closure; "mirror" copies every enabled package (and takes no
     package list). Sideloads add local builds. With replace an existing profile is swapped for the new one
-    once the new one is complete; without it an existing profile is an error.
+    once the new one is complete; without it an existing profile is an error. With check_only nothing is made:
+    it refuses what it would refuse before the first copy, and returns None.
     """
     check_name(name)
     if kind not in ("minimal", "mirror"):
@@ -223,6 +224,8 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
     if old:
         _collect(final, [], [])               # a link or junction anywhere in it stops the replace here
     config.assert_writable(paths, root)
+    if check_only:
+        return None
     root.mkdir(parents=True, exist_ok=True)
     temp = root / (".%s.%s.new" % (name, uuid.uuid4().hex[:8]))
     try:

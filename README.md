@@ -57,12 +57,12 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 
 Before its first launch, `rp scenario run` makes the lab ready for the file:
 
-- It builds the profile when there is none, and builds it again when its kind, source, packages or sideloads differ from what the file asks for. An empty `packages` list isn't compared. A rebuild copies the mods as the source profile has them now, so it also takes in what was updated there since, and names it.
+- It builds the profile when there is none, and builds it again when its kind, source, packages or sideloads differ from what the file asks for. An empty `packages` list isn't compared: a minimal profile keeps the packages it has. When there is none yet, the list has to name them, or you make the profile yourself first (step 2 above). A rebuild copies the mods as the source profile has them now, so it also takes in what was updated there since, and names it.
 - It turns on what is off in the profile, such as a patch that an earlier run left off, unless one of the file's variants toggles it. To play without a mod, toggle it in a variant. Mods that may write outside the profile stay off, so a sideload that may is refused.
 - It puts this checkout's RunPilot build in.
 - It runs the member check when that isn't on record for this game build.
 
-Each thing it does is one line on screen, one entry in the set's `prepared` and one line in `report.md`. It refuses while a run is live, and between two variants only their toggles change. With `--as-is` it changes nothing: when something differs it stops, says what, and names the command for it. Use that for a series of rounds that must all test one build.
+Each thing it does is one line on screen, one entry in the set's `prepared` and one line in `report.md`. It refuses while a run is live, and between two variants only their toggles change. With `--as-is` it changes nothing: when something differs it stops, says what, and names the command for it or what would stop that one. Use that for a series of rounds that must all test one build.
 
 Each variant's `build` in `results.json` says which files ran: the hashes of RunPilot's own files and of every sideload, read from the profile's marker once the game was up. A sideload that was turned off has `on: false`: it is in the profile but didn't load. The md5 in the drafts comes from there, not from the scenario file, and is that of a sideload that was on in at least one variant. When the profile no longer is what the file and the variant ask for, because another run changed it while this one waited to launch, the variant fails and says what differs. Two variants with different builds are not comparable.
 
