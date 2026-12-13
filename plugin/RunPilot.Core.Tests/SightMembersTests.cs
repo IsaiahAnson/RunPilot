@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.Loader;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -38,6 +39,7 @@ namespace RunPilot.Core.Tests
             var twice = posts.Where(m => Calls(m, row.Name).Any() || Calls(m, "CSharp_PostEvent__SWIG_").Count() != 1).ToList();
             T.Check("sounds_asked_for_once", twice.Count == 0, string.Join("; ", twice.Select(m => m.FullName)));
             DocumentedPaths(Load("RoR2.dll").MainModule);
+            FoundOnce();
         }
 
         /// <summary>The fields and methods of the examples in PROTOCOL and the README. state.peek answers "computed, not read"
@@ -51,6 +53,18 @@ namespace RunPilot.Core.Tests
                 T.Check("documented_field " + type + "." + field, game.GetType(type)?.Fields.Any(f => f.Name == field && !f.IsStatic) == true);
             const string barrage = "EntityStates.Commando.CommandoWeapon.FireBarrage";
             T.Check("documented_method " + barrage, game.GetType(barrage)?.Methods.Count(m => m.Name == "OnEnter" && m.HasBody) == 1);
+        }
+
+        /// <summary>The running game has both of these DLLs loaded, and both answer for the types of RoR2.dll. Asked for here
+        /// the way calls.watch and state.peek do it.</summary>
+        static void FoundOnce()
+        {
+            string At(string dll) { return Path.Combine(MembersTests.Meta("Managed"), dll); }
+            var game = new AssemblyLoadContext("game");
+            game.Resolving += (context, name) => File.Exists(At(name.Name + ".dll")) ? context.LoadFromAssemblyPath(At(name.Name + ".dll")) : null;
+            var both = new[] { "Assembly-CSharp.dll", "RoR2.dll" }.Select(dll => game.LoadFromAssemblyPath(At(dll))).ToList();
+            foreach (var name in new[] { "RoR2.Run", "EntityStates.Commando.CommandoWeapon.FirePistol2", "EntityStates.Commando.CommandoWeapon.FireBarrage" })
+                T.Check("found_once " + name, CallTargets.FindType(name, both, OffLimits.Why, out string why)?.Assembly == both[1], why);
         }
 
         static IEnumerable<string> Calls(MethodDefinition m, string name)

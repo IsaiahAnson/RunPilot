@@ -136,7 +136,7 @@ namespace RunPilot.Core
                 Type type = null;
                 try { type = assembly.GetType(name, false); }
                 catch (Exception) { }                         // an assembly that can't answer has no such type
-                if (type != null) found.Add(type);
+                if (type != null && !found.Contains(type)) found.Add(type);          // one that forwards to another answers too
             }
             return found;
         }

@@ -150,6 +150,13 @@ namespace RunPilot.Core.Tests
             var twins = new[] { typeof(Json).Assembly, guardAssembly };
             m = CallTargets.Find(new CallTarget { As = "x", Type = "RunPilot.Core.Json", Method = "Parse" }, twins, (name, t) => null, out why);
             Check("calls_two_types_of_one_name", m == null && why.Contains("RunPilot.Core") && why.Contains("RunPilot.Guard"), why);
+
+            // An assembly that only forwards to where a type lives now answers for it too: the game's Assembly-CSharp does
+            // that for every type of RoR2.dll. It is one type.
+            var forwards = Assembly.Load("netstandard");
+            var lives = typeof(System.Text.StringBuilder).Assembly;
+            var t = CallTargets.FindType("System.Text.StringBuilder", new[] { forwards, lives }, (name, x) => null, out why);
+            Check("calls_a_forwarded_type_is_one_type", forwards != lives && t == typeof(System.Text.StringBuilder), why);
         }
 
         static readonly Assembly guardAssembly = Assembly.Load("RunPilot.Guard");
