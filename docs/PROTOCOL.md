@@ -261,7 +261,7 @@ v0.1 kinds:
 - **A record is the whole entry**: its first line in `text` and its `Stack trace:` block in `stack` (BepInEx adds the block only for exceptions). A mod's method name often appears only in `stack`, so text matchers search `text` and `stack` together.
 - **level**: `fatal|error|warning|message|info|debug`. Unity exceptions map to `error`, with `exception: true`.
 - **plugin**: the GUID of the plugin whose assembly holds the first non-game, non-framework stack frame. It is null when there is none.
-- **sig**: FNV-1a 32-bit (hex) over level, source, the first line with numbers, hex ids and GUIDs normalized, and the top 3 stack frames without offsets.
+- **sig**: FNV-1a 32-bit (hex) over level, source, the first line with numbers, hex ids and GUIDs normalized, and the top 3 stack frames without offsets. A line of `stack` that isn't a frame (the second line of a message such as `Parameter name: ...`, `Rethrow as ...`, a listing) is normalized like the first line and takes no frame's place; only the first 3 such lines count. So an error that writes new numbers into its message every frame is one signature. A record without such lines keeps the signature older plugins gave it, so runs still compare.
 - **Limits**: `text` is capped at 2,000 characters and `stack` at 4,000.
 - **Files**: every record is appended to `runs\<id>\logs.jsonl`. The startup lines logged before RunPilot loaded are read back from `LogOutput.log` and flagged `startup: true`.
 - **summary**: `{bySig:[{sig, level, plugin, count, first, last, text}], counts:{level:n}}`.

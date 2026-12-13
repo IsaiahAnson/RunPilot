@@ -127,6 +127,77 @@ namespace RunPilot.Core.Tests
             Equal("frames_top_n", "a ()", LogSignature.TopFrames("a ()\nb ()", 1));
             Equal("frames_skip_header_and_blanks", "a ()\nb ()", LogSignature.TopFrames("Stack trace:\n\n  a ()\r\n  b ()\n"));
             Equal("frames_null", "", LogSignature.TopFrames(null));
+            TextLineRows();
+            PinnedSignatureRows();
+        }
+
+        const string LightError = "ArgumentOutOfRangeException: Specified argument was out of the range of valid values.";
+
+        static string LightStack(string red, string green, string blue, string third = "Lightmapping+<>c.<.cctor>b__7_0 (UnityEngine.Light[] requests)")
+        {
+            return "Parameter name: The input color to be converted must not contain negative values (red: " + red + ", green: "
+                + green + ", blue: " + blue + ").\nStack trace:\n"
+                + "UnityEngine.LinearColor.Convert (UnityEngine.Color color, System.Single intensity) (at <806021f955ec43bb97cd1adca41e00da>:IL_00BD)\n"
+                + "UnityEngine.LightmapperUtils.Extract (UnityEngine.Light l, UnityEngine.PointLight& point) (at <806021f955ec43bb97cd1adca41e00da>:IL_0067)\n"
+                + "UnityEngine." + third + " (at <806021f955ec43bb97cd1adca41e00da>:IL_009A)\n"
+                + "UnityEngine.Lightmapping.RequestLights (System.Int32 outLightsCount) (at <806021f955ec43bb97cd1adca41e00da>:IL_000F)";
+        }
+
+        /// <summary>A line of the stack that isn't a frame: the rest of a message, "Rethrow as ...", a listing.</summary>
+        static void TextLineRows()
+        {
+            // One light that keeps erroring writes new numbers into the second line of its message every time.
+            string one = LogSignature.Compute("error", "Unity Log", LightError, LightStack("-77.39938", "-4.5", "-12.25"));
+            Equal("sig_message_of_two_lines", one, LogSignature.Compute("error", "Unity Log", LightError, LightStack("-4.134872", "-0.9", "-0.05")));
+            Check("sig_text_takes_no_frames_place", one != LogSignature.Compute("error", "Unity Log", LightError,
+                LightStack("-77.39938", "-4.5", "-12.25", "Another.Caller ()")));
+            Equal("frames_keep_the_text", "Parameter name: key #\na ()\nb ()\nc ()",
+                LogSignature.TopFrames("Parameter name: key 12.5\n  at a () [0x00001] in <aa>:0\n  at b ()\n  at c ()\n  at d ()"));
+            Equal("frames_text_between", "a ()\nRethrow as Outer: try #\nb ()\nc ()",
+                LogSignature.TopFrames("a ()\nRethrow as Outer: try 3\nb ()\nc ()\nd ()"));
+            // Names and their types, numbers with a bracket behind them: no frame has a space in its name or a tail.
+            Equal("frames_text_with_brackets", "Heat Sink # (EffectDef)\n(SkillDef)\nBody(Clone) (RoR#.CharacterBody) costs # credits\na ()",
+                LogSignature.TopFrames("Heat Sink 2 (EffectDef)\n(SkillDef)\nBody(Clone) (RoR2.CharacterBody) costs 45 credits\na ()"));
+            // A hook's id changes sign and value every launch, in a message as in a frame.
+            Equal("frames_text_hook_id", LogSignature.TopFrames("no match for method: System.Void DMD<X::Run>?-294371212::X::Run(X)"),
+                LogSignature.TopFrames("no match for method: System.Void DMD<X::Run>?708263681::X::Run(X)"));
+            Equal("frames_listing_counts_by_its_start", LogSignature.TopFrames("item one\nitem two\nitem three\nitem four"),
+                LogSignature.TopFrames("item one\nitem two\nitem three\nitem five\nitem six"));
+            Equal("frames_listing_shape", "item one\nitem two\nitem three\na ()", LogSignature.TopFrames("item one\nitem two\nitem three\nitem four\na ()"));
+
+            // MonoMod's hook frames and a wrapper are frames; digits in their names stay, the ids go.
+            const string hook = "(wrapper dynamic-method) MonoMod.Utils.DynamicMethodDefinition.Hook<X.Flower2Projectile::OnEnter>?{0}(X.Flower2Projectile) (at IL_0019)\n"
+                + "(wrapper dynamic-method) RoR2.EntityStateMachine.DMD<RoR2.EntityStateMachine::SetState>(RoR2.EntityStateMachine,EntityStates.EntityState) (at IL_0096)\n"
+                + "MonoMod.Utils.DynamicMethodDefinition:Trampoline<X::Start>?{1}(X)\nRoR2.Never.Counted ()";
+            Equal("frames_hook_shape", "(wrapper dynamic-method) MonoMod.Utils.DynamicMethodDefinition.Hook<X.Flower2Projectile::OnEnter>?#(X.Flower2Projectile)\n"
+                + "(wrapper dynamic-method) RoR2.EntityStateMachine.DMD<RoR2.EntityStateMachine::SetState>(RoR2.EntityStateMachine,EntityStates.EntityState)\n"
+                + "MonoMod.Utils.DynamicMethodDefinition:Trampoline<X::Start>?#(X)",
+                LogSignature.TopFrames(string.Format(CultureInfo.InvariantCulture, hook, "1326563708", "-1137612288")));
+            // Mono's own format, with the places RoR2BepInExPack and other mods add behind it.
+            Equal("frames_mono_tails", "X2.Run (System.Object[] args)\nX2.Load[T] (System.String path) in <aa>:\nX2+<Go>d__5.MoveNext () in <aa>: | Line=7 : Member=Go",
+                LogSignature.TopFrames("  at X2.Run (System.Object[] args) [0x00012] in <aa>:0 \n  at X2.Load[T] (System.String path) [0x00000] in <aa>:IL_0000 \n"
+                    + "  at X2+<Go>d__5.MoveNext () [0x00031] in <aa>:IL_0031 | Line=7 : Member=Go\n  at X2.Four ()"));
+        }
+
+        /// <summary>The values of an earlier build: the lab compares a signature with the runs before it, so a one-line
+        /// error keeps the one it had.</summary>
+        static void PinnedSignatureRows()
+        {
+            const string nre = "NullReferenceException: Object reference not set to an instance of an object";
+            Equal("sig_pinned_no_stack", "1c5cbe16", LogSignature.Compute("error", "Unity Log", "OrbEffect: No owning pool set. EntangleOrbEffect(Clone) (-12345)", null));
+            Equal("sig_pinned_unity_trace", "93049daf", LogSignature.Compute("error", "Unity Log", nre,
+                "RoR2.Glyphs.GetGlyphString (RoR2.UI.MPEventSystem eventSystem, System.Boolean lastActive) (at <352b7c6eb3bc4e5cbd6754854fbfaf2d>:IL_0292)\n"
+                + "RoR2.InputBindingDisplayController.Refresh () (at <352b7c6eb3bc4e5cbd6754854fbfaf2d>:IL_00A0)\n"
+                + "UnityEngine.Object:Instantiate(GameObject, Transform)\nRoR2.UI.MainMenu.SubmenuMainMenuScreen:Awake()"));
+            Equal("sig_pinned_hook_trace", "3994376c", LogSignature.Compute("error", "Unity Log", "NullReferenceException",
+                "UnityEngine.GameObject.GetComponent[T] () (at <806021f955ec43bb97cd1adca41e00da>:IL_0021)\n"
+                + "AncientScepter.TreebotFlower2_2.On_TreebotFlower2Enter (On.X+orig_OnEnter orig, X self) (at <5882e0e2560743f4b50e21ef1dabaf7c>:IL_001F)\n"
+                + "(wrapper dynamic-method) MonoMod.Utils.DynamicMethodDefinition.Hook<X::OnEnter>?1326563708(X) (at IL_0019)"));
+            Equal("sig_pinned_mono_trace", "a66a3f7d", LogSignature.Compute("error", "Some Mod", nre,
+                "  at SomeMod.Looks.Paint (UnityEngine.Renderer r) [0x00012] in <4c1e5d5b0f5d4a5a>:0 \n"
+                + "  at SomeMod.Looks+<Go>d__5.MoveNext () [0x00031] in <4c1e5d5b0f5d4a5a>:IL_0031 "));
+            Equal("sig_pinned_listing", "47354681", LogSignature.Compute("warning", "Unity Log", "Failed to assign 2 fields",
+                "Failed to assign Items.NegateAttack: Asset \"NegateAttack\" not found.\nFailed to assign Items.ResetChests: Asset \"ResetChests\" not found."));
         }
 
         static void RateRows()
