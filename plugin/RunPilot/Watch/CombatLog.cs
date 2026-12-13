@@ -23,7 +23,7 @@ namespace RunPilot
         static readonly DamageLedger ledger = new DamageLedger();
         static readonly NameIds inflictors = new NameIds();
         static readonly Names names = new Names();
-        static readonly SortedSet<string> gods = new SortedSet<string>(StringComparer.Ordinal);
+        static readonly SortedSet<int> gods = new SortedSet<int>();          // a body index * 2, + 1 for the player's own body
         static readonly Windows windows = new Windows(WriteContent, Events.T);
         static long lost;
 
@@ -74,9 +74,8 @@ namespace RunPilot
             return Json.Parse(w.ToString());
         }
 
-        /// <summary>Adds every body in god mode now to the window's god list, and "player" when it's the player's. It runs
-        /// every fixed tick: the game raises no report for a hit on such a body, so the window has to remember who was
-        /// in god mode, however short that was.</summary>
+        /// <summary>Adds every body in god mode now to the window's god list. It runs every fixed tick: the game raises no
+        /// report for a hit on such a body, so the window has to remember who was in god mode, however short that was.</summary>
         public static void NoteGods()
         {
             var player = GameReads.PlayerBody();
@@ -85,9 +84,7 @@ namespace RunPilot
             {
                 var body = bodies[i];
                 if (body == null || body.healthComponent == null || !body.healthComponent.godMode) continue;
-                string name = BodyCatalog.GetBodyName(body.bodyIndex);
-                if (name != null) gods.Add(name);
-                if (body == player) gods.Add("player");
+                gods.Add((int)body.bodyIndex * 2 + (body == player ? 1 : 0));
             }
         }
 
@@ -98,7 +95,13 @@ namespace RunPilot
             w.Name("lost"); w.Value(lost);
             w.Name("god");
             w.BeginArray();
-            foreach (var body in gods) w.Value(body);
+            foreach (int god in gods)
+            {
+                w.BeginObject();
+                w.Name("body"); w.Value(names.Body(god >> 1));
+                w.Name("player"); w.Value((god & 1) != 0);
+                w.EndObject();
+            }
             w.EndArray();
         }
 

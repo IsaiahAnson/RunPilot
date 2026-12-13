@@ -8,13 +8,16 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from . import launcher
-from .steps import matches
+from .sight import DAMAGE_RANGES, END_MARK
+from .steps import _num, matches
 
 BLOCKING_GUARD = "OutputBadFileResults"       # the lab's own profile files were bad
 PC_KINDS = ("harness.focus_stolen", "harness.cursor_clipped")
 ERROR_LEVELS = ("error", "fatal")
 DROP = 0.99                                   # "dropped" and "unchanged" turn on a 1% fall below the baseline
 EVIDENCE_MAX = 6
+SAME_S = 0.001                                # two times this close are the same edge
+NEAR = 0.01                                   # the game rounds its sums to 0.001; a limit allows for that
 IGNORED_MANIFEST_KEYS = ("runId", "plugins", "profile", "ready", "notReady")      # the last two are about timing
 SERIES_EXPECT = ("never", "present_on_all", "dropped_on_all", "unchanged", "decreasing", "increasing", "constant",
                  "present", "absent")
@@ -245,6 +248,212 @@ def _series(args, vr):
     return Row(name, "FAIL" if bad else "PASS", expect, evidence, {"members": summary, "failed": bad})
 
 
+# ---- what the game counted between two marks -------------------------------------------------------------
+
+def _windows(vr, kind, args):
+    """The data of every window of one kind between the check's two marks, in order. Without after they begin with the
+    run, without before they go on to the end of the variant. A window that isn't on record is no data: nobody knows
+    what happened in it."""
+    what = kind.replace(".", " ")
+    events = vr.get("events") or []
+    found = sorted((e["data"] for e in events if e.get("kind") == kind and isinstance(e.get("data"), dict)
+                    and _num(e["data"].get("fromT")) and _num(e["data"].get("toT"))), key=lambda w: w["fromT"])
+    if args.get("after"):
+        start = _marker(vr, args["after"])["t"]
+    else:
+        start = max((w["fromT"] for w in found if w.get("window") == "run.start"), default=None)
+        if start is None:
+            raise _NoData("no %s begins at the run's start" % what)
+    if args.get("before"):
+        end = _marker(vr, args["before"])["t"]
+    else:
+        end = max((e["t"] for e in events if e.get("kind") == "harness.mark" and _num(e.get("t"))
+                   and (e.get("data") or {}).get("name") == END_MARK), default=None)
+        if end is None:
+            raise _NoData("the variant's last %s was never closed" % what)
+    if end <= start:
+        raise _NoData("%s isn't after %s" % (args.get("before") or "the end", args.get("after") or "the run's start"))
+    picked, at = [], start
+    for w in found:
+        if start - SAME_S < w["fromT"] < end - SAME_S and abs(w["fromT"] - at) <= SAME_S:
+            picked.append(w)
+            at = w["toT"]
+    if abs(at - end) > SAME_S:
+        raise _NoData("the %s from t=%s on isn't on record" % (what, at))
+    return picked
+
+
+def _edges_text(args):
+    edges = ["%s %s" % (k, args[k]) for k in ("after", "before") if args.get(k)]
+    return ", ".join(edges) or "in the whole run"
+
+
+def _text(number):
+    return ("%.3f" % number).rstrip("0").rstrip(".")
+
+
+def _range_text(r):
+    lo, hi = r.get("min"), r.get("max")
+    if lo is not None and hi is not None:
+        return "exactly %s" % _text(lo) if lo == hi else "%s to %s" % (_text(lo), _text(hi))
+    return "at least %s" % _text(lo) if lo is not None else "at most %s" % _text(hi)
+
+
+def _plural(count, word):
+    return "%d %s%s" % (count, word, "" if count == 1 else "s")
+
+
+# ---- damage ----------------------------------------------------------------------------------------------
+
+def _fits(name, want):
+    """True when a name the game gave is the one the check asks for. `*` stands for anything, `none` for no name."""
+    if want in (None, "any"):
+        return True
+    if name is None or want == "none":
+        return name is None and want == "none"
+    return re.fullmatch(".*".join(map(re.escape, want.split("*"))), name, re.IGNORECASE | re.DOTALL) is not None
+
+
+def _skill_fits(tag, want):
+    """The game's tag is one skill or several at once (`Primary, Special`; SkillMask is all four)."""
+    tags = {t.strip().casefold() for t in str(tag).split(",")}
+    if "skillmask" in tags:
+        tags |= {"primary", "secondary", "utility", "special"}
+    return want in (None, "any") or ("nonespecified" if want == "none" else want) in tags
+
+
+def _hit_fits(row, args):
+    for key, players in (("attacker", "byPlayer"), ("victim", "onPlayer")):
+        if not (row.get(players) is True if args.get(key) == "player" else _fits(row.get(key), args.get(key))):
+            return False
+    return _fits(row.get("inflictor"), args.get("inflictor")) and _fits(row.get("dot"), args.get("dot")) \
+        and _skill_fits(row.get("skill"), args.get("skill")) and args.get("crit") in (None, row.get("crit"))
+
+
+def _hidden_hits(args, windows):
+    """Why hits the check asks about may be missing from its windows."""
+    victim = args.get("victim")
+    gods = [g for w in windows for g in w["god"]
+            if (g.get("player") if victim == "player" else _fits(g.get("body"), victim))]
+    if args.get("attacker") == "player" and victim != "player":
+        gods = [g for g in gods if not g.get("player")]          # it asks what the player does to others
+    why = ["god master hides hits; use god: buddha"] if any(g.get("player") for g in gods) else \
+        ["%s was in god mode, and the game doesn't report hits on it" % b for b in sorted({str(g["body"]) for g in gods})]
+    mixed = sum(r.get("hits") or 0 for w in windows for r in w["rows"] if r.get("other"))
+    if mixed:
+        why.append("a window had more than 500 rows, so %s can't be told apart; put the marks closer together"
+                   % _plural(mixed, "hit"))
+    lost = sum(w.get("lost") or 0 for w in windows)
+    if lost:
+        why.append("%s couldn't be read" % _plural(lost, "hit"))
+    return why
+
+
+def _sum(rows, key):
+    if not all(_num(r.get(key)) for r in rows):
+        raise _NoData("a hit of infinite damage spoiled the numbers")
+    return round(sum(r[key] for r in rows), 3)
+
+
+def _hits_text(rows):
+    """`10 hits, 100 damage (9.5 to 12 each), 100 of health, proc 10`, with a ? for a number that was spoiled."""
+    def over(key, fn):
+        values = [r.get(key) for r in rows]
+        return _text(fn(values)) if all(map(_num, values)) else "?"
+    text = _plural(sum(r.get("hits") or 0 for r in rows), "hit")
+    if not rows:
+        return text
+    each = " to ".join(dict.fromkeys((over("min", min), over("max", max))))          # once when they're the same
+    text += ", %s damage (%s each), %s of health, proc %s" % (over("dealt", sum), each, over("toHealth", sum),
+                                                             over("proc", sum))
+    kills = sum(r.get("kills") or 0 for r in rows)
+    return text + (", %s" % _plural(kills, "kill") if kills else "")
+
+
+def _hit_line(row):
+    how = [str(row.get("skill")), "inflictor %s" % (row.get("inflictor") or "none")]
+    how += ["dot %s" % row["dot"]] if row.get("dot") else []
+    how += ["crit"] if row.get("crit") else []
+    return "%s on %s (%s): %s" % (row.get("attacker") or "no body", row.get("victim"), ", ".join(how), _hits_text([row]))
+
+
+def _health_lost(vr, target, windows):
+    """What the samples of a target lost in that time: each body's first health less its last."""
+    members = _points(vr, target, "hp")
+    if not members:
+        raise _NoData("no samples of %s.hp" % target)
+    lost = 0
+    for member, points in sorted(members.items()):
+        inside = [v for t, v in points if windows[0]["fromT"] - SAME_S <= t <= windows[-1]["toT"] + SAME_S]
+        if len(inside) < 2:
+            raise _NoData("fewer than two samples of %s.hp for %s in that time" % (target, member))
+        lost += inside[0] - inside[-1]
+    return round(lost, 3)
+
+
+def _damage_texts(args, wants):
+    """The row's name, which says whose hits, and its expectation, which says how many and how much."""
+    who = [{None: "anyone", "any": "anyone", "none": "no body"}.get(args.get(k), args.get(k)) for k in ("attacker", "victim")]
+    parts = ["%s on %s" % tuple(who)]
+    parts += ["%s %s" % (k, args[k]) for k in ("skill", "inflictor", "dot") if args.get(k) not in (None, "any")]
+    if args.get("crit") is not None:
+        parts.append("crits only" if args["crit"] else "no crits")
+    count = wants["hits"]
+    expect = ["no hits" if count.get("max") == 0 else "%s hit%s" % (
+        _range_text(count), "" if count.get("max", count.get("min")) == 1 else "s")]
+    expect += ["%s %s" % (k, _range_text(r)) for k, r in wants.items() if k != "hits"]
+    if args.get("health_lost_by"):
+        expect.append("the health %s lost in the samples" % args["health_lost_by"])
+    return "damage: %s, %s" % (", ".join(parts), _edges_text(args)), "; ".join(expect)
+
+
+def _damage(args, vr):
+    wants = dict({"hits": {"min": 1}}, **{k: args[k] for k in DAMAGE_RANGES if args.get(k)})
+    name, expect = _damage_texts(args, wants)
+    target, evidence = args.get("health_lost_by"), []
+    try:
+        windows = _windows(vr, "damage.window", args)
+        for w in windows:
+            if not (isinstance(w.get("rows"), list) and isinstance(w.get("god"), list)):
+                raise _NoData("the damage window %s can't be read" % w.get("window"))
+        rows = [r for w in windows for r in w["rows"] if not r.get("other")]
+        hits = [r for r in rows if _hit_fits(r, args)]
+        shown = hits or rows                  # with no hit that fits, the others show a name written wrong
+        evidence = [_hits_text(hits)] + [("" if hits else "not counted: ") + _hit_line(r) for r in shown[:EVIDENCE_MAX]]
+        if len(shown) > EVIDENCE_MAX:
+            evidence.append("and %s more" % _plural(len(shown) - EVIDENCE_MAX, "row"))
+
+        # A hit the windows don't show can add to a sum and break a limit, but it can't take anything away.
+        short = broken = limited = False
+        for key, want in wants.items():
+            if key == "each":
+                low = min((_sum([r], "min") for r in hits), default=want.get("min", 0))
+                high = max((_sum([r], "max") for r in hits), default=want.get("max", 0))
+            else:
+                low = high = _sum(hits, {"total": "dealt"}.get(key, key))
+            under = low < want.get("min", low) - NEAR
+            broken |= high > want.get("max", high) + NEAR or (under and key == "each")
+            short |= under
+            limited |= "max" in want or key == "each"
+        if target:
+            if any(r.get("kills") for r in hits):
+                raise _NoData("a hit killed, and a kill counts more than the health that was left")
+            lost, took = _health_lost(vr, target, windows), _sum(hits, "toHealth")
+            evidence.insert(1, "%s lost %s in the samples, these hits took %s" % (target, _text(lost), _text(took)))
+            near = max(1, abs(lost) / 100)
+            short |= took < lost - near
+            broken |= took > lost + near
+        hidden = _hidden_hits(args, windows)
+        if hidden and not broken and (short or limited):
+            raise _NoData("; ".join(hidden))
+    except _NoData as e:
+        row = _no_data(name, expect, str(e))
+        row.evidence += evidence
+        return row
+    data = {"hits": sum(r["hits"] for r in hits), "windows": [w.get("window") for w in windows]}
+    return Row(name, "FAIL" if short or broken else "PASS", expect, evidence, data)
+
+
 # ---- state and screen ------------------------------------------------------------------------------------
 
 def _state(args, vr):
@@ -393,7 +602,7 @@ def _plugin_loaded(args, vr):
 
 EVALUATORS = {"log": _log, "event": _event, "series": _series, "state": _state, "screen": _screen,
               "saves_unchanged": _saves_unchanged, "single_player": _single_player, "pc_untouched": _pc_untouched,
-              "no_new_errors": _no_new_errors, "plugin_loaded": _plugin_loaded}
+              "no_new_errors": _no_new_errors, "plugin_loaded": _plugin_loaded, "damage": _damage}
 
 
 def evaluate(check, vr):

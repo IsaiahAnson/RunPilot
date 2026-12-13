@@ -59,6 +59,37 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 
 `rp issues` says where the open issues that show only once in a while stand. Every finished round goes into a ledger in the lab (`issue-watch.jsonl`, which outlives the run folders), whatever the round was run for. Each watched issue gets one line: the rounds it showed in, the last of them, and its clean streak against its done-when. `rp scenario run` prints the same lines after a set with an autopilot round. It posts and closes nothing. The list of watched issues is `WATCHES` in `bridge/runpilot/issuewatch.py`; take an issue's line out when it closes.
 
+## See what a mod did
+
+A log line says that a mod's hook ran, not what it did. The game side also counts every hit: who dealt it, to whom, with what and for how much. Each `mark` step closes a window of that count, and a check adds up the windows between two marks:
+
+```yaml
+steps:
+  - mark: fight
+  - tap: special
+  - wait: {seconds: 3}
+  - mark: end
+checks:
+  mod-on:
+    - damage: {after: fight, before: end, attacker: player, victim: GolemBody, skill: special, hits: {min: 1, max: 3}, each: {min: 50, max: 60}}
+```
+
+`damage` grades the hits that fit all of these, each of them optional:
+
+- `after`, `before`: two marks. Without them the check runs from the run's start to the variant's end.
+- `attacker`, `victim`: `player`, a body name such as `GolemBody`, or `none`. `attacker: player` includes what the player owns, such as turrets and drones.
+- `skill`: the game's own tag: `primary`, `secondary`, `utility`, `special`, `equipment`, `dot`, `hazard`, or `none`, which most item damage has.
+- `inflictor`: the object that dealt the hit, such as a projectile's prefab. `dot`: the dot's name. Both take `none`.
+- `crit`: `true` or `false`.
+
+In a name `*` stands for anything, and upper and lower case are the same. What it expects:
+
+- `hits`: how many, as `{min, max}`. At least one unless it says otherwise; `hits: {max: 0}` is none.
+- `each`: the damage of every single hit. `total`: all of it. `proc`: the sum of the proc coefficients. Damage is after armour.
+- `health_lost_by: <target>`: these hits took the health that the samples of that target lose between the marks (within 1, or 1%).
+
+A window that isn't on record is a FAIL, `no data`. So is a check on hits the game doesn't report: it raises none for a body in god mode, so use `god: buddha` to see hits on the player. `rp scenario check` reads every argument. `docs/PROTOCOL.md` section 5 has the windows as the game sends them.
+
 ## MCP server
 
 `bridge/rp_mcp.py` serves 15 tools over stdio: `status`, `profile_create`, `profile_toggle`, `launch`, `quit`, `run_start`, `setup`, `act`, `autopilot`, `observe`, `events`, `logs`, `check`, `scenario_run` and `report`. Results are short, start with the run's state and end with the tools that make sense next.

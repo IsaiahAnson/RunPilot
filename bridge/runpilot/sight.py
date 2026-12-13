@@ -1,8 +1,18 @@
-"""What the bridge does with the numbers the game keeps about a fight: who hit whom with what (the damage windows)."""
+"""What the bridge does with the numbers the game keeps: closing a variant's last window, and reading the arguments of
+the checks on them when a scenario loads. Grading is in the checks module."""
+
+import math
 
 from . import client, steps
 
 END_MARK = "variant-end"       # closes a variant's last window; it isn't one of the scenario's own marks
+SKILLS = ("primary", "secondary", "utility", "special", "equipment", "dot", "hazard", "none")
+DAMAGE_NAMES = ("attacker", "victim", "inflictor", "dot")
+DAMAGE_RANGES = ("hits", "each", "total", "proc")
+
+
+class _Wrong(Exception):
+    pass
 
 
 def finish(runner, failed=False):
@@ -15,3 +25,75 @@ def finish(runner, failed=False):
     except (steps.StepFailed, client.RunPilotError):
         pass
     runner.pull()
+
+
+# ---- the arguments, when a scenario loads ----------------------------------------------------------------
+
+def wrong_args(kind, args, phases):
+    """What is wrong with a check's arguments as written, or None. phases is the scenario's parsed steps: a check may
+    only name marks and samples that a step makes. The checks without numbers aren't looked at."""
+    try:
+        if kind == "damage":
+            _damage_args(args, phases)
+    except _Wrong as e:
+        return str(e)
+    return None
+
+
+def _need(cond, what):
+    if not cond:
+        raise _Wrong(what)
+
+
+def _damage_args(a, phases):
+    _known(a, ("after", "before", "skill", "crit", "health_lost_by") + DAMAGE_NAMES + DAMAGE_RANGES)
+    _edges(a, phases)
+    groups = [s["arg"].get("as") for s in _steps(phases, "spawn")]
+    for key in DAMAGE_NAMES:
+        _need(key not in a or (isinstance(a[key], str) and a[key]), "%s is a name; * stands for anything" % key)
+    for key in ("attacker", "victim"):
+        _need(a.get(key) is None or a[key] not in groups,
+              "%s takes a body name such as GolemBody, not the spawn group %s" % (key, a.get(key)))
+    _need(a.get("skill", "any") in SKILLS + ("any",), "skill is one of %s, any" % ", ".join(SKILLS))
+    _need(isinstance(a.get("crit", True), bool), "crit is true or false")
+    for key in DAMAGE_RANGES:
+        _range(a, key, whole=key == "hits")
+    if "health_lost_by" in a:
+        sampled = [t for s in _steps(phases, "sample") if "hp" in s["arg"]["fields"] for t in _targets(s)]
+        _need(a["health_lost_by"] in sampled, "health_lost_by names a target a sample step reads hp of: %s"
+              % (", ".join(sampled) or "there is none"))
+
+
+def _known(a, keys):
+    unknown = [str(k) for k in a if k not in keys]
+    _need(not unknown, "it doesn't know %s; it takes %s" % (", ".join(unknown), ", ".join(keys)))
+
+
+def _steps(phases, kind):
+    return [s for plist in phases.values() for s in plist if s["kind"] == kind]
+
+
+def _targets(sample):
+    targets = sample["arg"]["targets"]
+    return [targets] if isinstance(targets, str) else targets
+
+
+def _edges(a, phases):
+    """after and before name marks of the scenario, in the order the steps make them."""
+    marks = [s["arg"] for s in _steps(phases, "mark")]
+    for key in ("after", "before"):
+        _need(key not in a or a[key] in marks, "%s: no step marks %s" % (key, a.get(key)))
+    if "after" in a and "before" in a:
+        _need(marks.index(a["after"]) < marks.index(a["before"]),
+              "before: the mark %s comes before %s, or is the same one" % (a["before"], a["after"]))
+
+
+def _range(a, key, whole=False):
+    if key not in a:
+        return
+    r = a[key]
+    _need(isinstance(r, dict) and r and set(r) <= {"min", "max"}, "%s is {min: ..., max: ...}, or one of the two" % key)
+    for value in r.values():
+        _need(steps._num(value) and math.isfinite(value), "%s: min and max are numbers" % key)
+        _need(not whole or (isinstance(value, int) and value >= 0), "%s: min and max are whole numbers from 0" % key)
+    _need(len(r) < 2 or r["min"] <= r["max"], "%s: min is more than max" % key)

@@ -13,7 +13,7 @@ import yaml
 from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, sight, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
-               "no_new_errors", "plugin_loaded")
+               "no_new_errors", "plugin_loaded", "damage")
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
@@ -116,7 +116,7 @@ class Scenario:
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
-                        list(console_allow), phases, _checks(raw.get("checks") or {}, variants), str(path))
+                        list(console_allow), phases, _checks(raw.get("checks") or {}, variants, phases), str(path))
 
 
 def _profile(profile):
@@ -138,7 +138,7 @@ def _profile(profile):
             "packages": list(packages), "sideload": sideload}
 
 
-def _checks(raw_checks, variants):
+def _checks(raw_checks, variants, phases):
     _need(isinstance(raw_checks, dict), "checks is a mapping of all or a variant's name to a list of checks")
     checks = {}
     for group, rows in raw_checks.items():
@@ -154,6 +154,8 @@ def _checks(raw_checks, variants):
             _need(kind in CHECK_KINDS,
                   "%s: unknown check %r; a check is one of %s" % (where, kind, ", ".join(CHECK_KINDS)))
             _need(args is None or isinstance(args, dict), "%s: a %s check's value is a mapping" % (where, kind))
+            wrong = sight.wrong_args(kind, args or {}, phases)
+            _need(wrong is None, "%s (%s): %s" % (where, kind, wrong))
             parsed.append({"kind": kind, "args": args or {}})
         checks[group] = parsed
     return checks
