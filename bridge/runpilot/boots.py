@@ -399,3 +399,26 @@ def _span(at, first, end):
 
 def _field(row, *keys):
     return _known(lambda: row[keys[0]][keys[1]])
+
+
+def of_run(paths, run_id):
+    """The boot record for run_id: from boots.jsonl when filed, else read from its run folder. None when unavailable."""
+    if not isinstance(run_id, str) or not run_id:
+        return None
+    for row in reversed(_launches(paths)):
+        if row.get("run") == run_id:
+            return row
+    run_dir = paths.lab_root / "runs" / run_id
+    if not os.path.isdir(run_dir):
+        return None
+    line = _known(_line, paths, run_dir, _number(_dict(run_dir / "boot.json").get("cpu")), GAP_S)
+    return line if isinstance(line, dict) and (line.get("at") or line.get("created")) else None
+
+
+def baseline_ready(paths, profile="smoke", start=None, last=LAST, exclude=None):
+    """(median seconds to ready, launch count) for the last `last` ready launches of `profile` with `start`,
+    excluding run id `exclude`. Returns (None, 0) when none are on file."""
+    launches = [r for r in _launches(paths, profile, start) if r.get("run") != exclude]
+    times = [_span(r["at"], None, "ready") for r in launches]
+    times = [t for t in times if t is not None][-last:]
+    return (round(median(times), 2), len(times)) if times else (None, 0)

@@ -20,8 +20,8 @@ import uuid
 import warnings
 from datetime import datetime
 
-from . import (baseline, boots, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, profiles, ready,
-               redact, report, ring, rounds, scenario, steps)
+from . import (baseline, boots, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, profiles,
+               quickcheck, ready, redact, report, ring, rounds, scenario, steps)
 
 PROG = "rp"
 PAGE = 5000                    # records to ask for at once when only the newest are wanted
@@ -136,7 +136,7 @@ def _parser(messages=None, clean=str):
                                                        "on a separate test profile.",
              epilog="Every command takes --tail N and --raw; call, job, do, events and logs take --fields A,B.C too.")
     sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,job,do,events,logs,"
-                                               "selftest,registry,scenario}")
+                                               "selftest,registry,scenario,check}")
     sub.required = True
 
     s = sub.add_parser("lab", help="lab init [--refresh]: make the lab folders and the cloud template")
@@ -245,6 +245,16 @@ def _parser(messages=None, clean=str):
                         "what the file asks for, holds another RunPilot build, or the member check is due")
 
     sub.add_parser("issues", help="issues: what the rounds on file say about the open issues that show only now and then")
+    s = sub.add_parser("check", help="check <mod> [--source S] [--profile P] [--deps A ...] [--base B]: "
+                                     "quick check of a mod in the game")
+    s.add_argument("mod", help="a mod's local folder or mod-manager package name")
+    s.add_argument("--source", default=quickcheck.DEFAULT_SOURCE,
+                   help="mod-manager profile to copy dependencies (or the package) from")
+    s.add_argument("--profile", help="lab profile name (defaults to check-<mod>)")
+    s.add_argument("--deps", "--packages", dest="deps", nargs="+", action="extend", default=[],
+                   help="extra packages from --source to include")
+    s.add_argument("--base", default=quickcheck.DEFAULT_BASE,
+                   help="baseline profile in boots.jsonl to compare start time against")
     s = sub.add_parser("report", help="report <set> [--ring] [--keep] [--title T] [--note N]: write the report and drafts")
     s.add_argument("set")
     s.add_argument("--ring", action="store_true", help="also put the page on the Agentic OS ring")
@@ -939,7 +949,16 @@ def cmd_issues(ns, out, stdin):
     return 0
 
 
-COMMANDS = {"boots": cmd_boots, "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile,
-            "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status, "watch": cmd_watch,
-            "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
+def cmd_check(ns, out, stdin):
+    paths = config.load()
+    summary, code = quickcheck.run(paths, ns.mod, source=ns.source, profile=ns.profile, extra_deps=ns.deps,
+                                   base=ns.base, say=out.progress)
+    for line in quickcheck.format_report(summary):
+        out.say(line)
+    return code
+
+
+COMMANDS = {"boots": cmd_boots, "check": cmd_check, "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab,
+            "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status,
+            "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}
