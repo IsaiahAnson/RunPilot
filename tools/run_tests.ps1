@@ -1,5 +1,5 @@
 # Runs RunPilot's offline test suites.
-#   core, members, guard  the C# suites in plugin\RunPilot.Core.Tests
+#   core, members, guard  the C# suites in plugin\RunPilot.Core.Tests, at the same time
 #   bridge         the Python bridge tests, their files side by side (tools\bridge_tests.py)
 # Usage: tools/run_tests.ps1 [-Only core|members|guard|bridge[,...]] [-Files test_rounds[,...]]
 #   -Files         only these files of the bridge suite, and no other suite unless -Only names it
@@ -61,10 +61,22 @@ if ($csharp.Count -gt 0) {
         $failed += $csharp
     } else {
         $tests = Join-Path $root 'plugin\RunPilot.Core.Tests\bin\Release\net6.0\RunPilot.Core.Tests.dll'
+        # They share nothing, so they run at the same time. What each one says goes to files first, and is shown once
+        # it has ended, in the same order every time.
+        $said = Join-Path ([IO.Path]::GetTempPath()) ('runpilot-tests-' + [guid]::NewGuid())
+        [void](New-Item -ItemType Directory -Path $said)
+        $running = @{}
         foreach ($suite in $csharp) {
-            dotnet $tests --only $suite
-            if ($LASTEXITCODE -ne 0) { $failed += $suite }
+            $running[$suite] = Start-Process dotnet "`"$tests`" --only $suite" -NoNewWindow -PassThru `
+                -RedirectStandardOutput "$said\$suite.out" -RedirectStandardError "$said\$suite.err"
+            [void]$running[$suite].Handle        # held from here on, or there is no exit code to read when it has ended
         }
+        foreach ($suite in $csharp) {
+            $running[$suite].WaitForExit()
+            cmd /d /c "type `"$said\$suite.out`" & type `"$said\$suite.err`" 1>&2"
+            if ($running[$suite].ExitCode -ne 0) { $failed += $suite }
+        }
+        Remove-Item -LiteralPath $said -Recurse -ErrorAction SilentlyContinue
     }
 }
 

@@ -1,4 +1,4 @@
-"""tools/bridge_tests.py and the bridge part of tools/run_tests.ps1, on small test files planted in a temp folder.
+"""tools/bridge_tests.py and tools/run_tests.ps1, on small test files and a stand-in for dotnet planted in a temp folder.
 
 The copies of the two tools there take that folder for the repo, so nothing is ever planted in the repo's own tests."""
 
@@ -35,6 +35,35 @@ until = time.monotonic() + 60
 while not (ROOT / "{other}").exists():
     self.assertLess(time.monotonic(), until, "{other} isn't running")
     time.sleep(0.02)
+"""
+
+
+# Stands in for dotnet: built once, each suite run once. A suite waits until all the SUITES run, and then for the ones
+# that are shown after it, so they end in the opposite order.
+DOTNET = """
+import os, sys, time
+from pathlib import Path
+HERE = Path(__file__).parent
+WHAT = "build" if sys.argv[1] == "build" else sys.argv[sys.argv.index("--only") + 1]
+SUITES = os.environ["SUITES"].split(",")
+
+
+def wait_for(names):
+    until = time.monotonic() + 60
+    while not all((HERE / name).exists() for name in names):
+        if time.monotonic() > until:
+            sys.exit(WHAT + " waited for " + " and ".join(names))
+        time.sleep(0.02)
+
+
+(HERE / WHAT).touch(exist_ok=False)
+if WHAT != "build":
+    wait_for(SUITES)
+    wait_for([name + ".ended" for name in SUITES[SUITES.index(WHAT) + 1:]])
+    sys.stdout.buffer.write(b"PASS \\x81\\xff\\r\\nRESULT " + WHAT.encode() + b"\\r\\n")
+    sys.stderr.write("an error line of " + WHAT + "\\n")
+    (HERE / (WHAT + ".ended")).touch()
+sys.exit(WHAT == os.environ["BROKEN"])
 """
 
 
@@ -297,6 +326,50 @@ class ScriptTests(ToolTestCase):
                                 capture_output=True, text=True, timeout=300)
         self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (0, "All suites passed: bridge"),
                          result.stdout)
+
+
+class CSharpTests(ToolTestCase):
+    """The C# suites are built once and run at the same time. What they say comes out as if one ran after the other."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "dotnet.py").write_text(DOTNET, encoding="utf-8")
+        (self.root / "dotnet.cmd").write_text('@"%s" -B -I "%%~dp0dotnet.py" %%*\n' % sys.executable)
+        self.temp = self.root / "temp & more"
+        self.temp.mkdir()
+
+    def run_suites(self, *suites, broken="", asked=None):
+        """(exit code, the lines on stdout, those on stderr) of run_tests.ps1 with the stand-in first in PATH."""
+        env = dict(os.environ, SUITES=",".join(suites), BROKEN=broken, PATH="%s;%s" % (self.root, os.environ["PATH"]),
+                   TMP=str(self.temp), TEMP=str(self.temp))
+        done = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "run_tests.ps1"),
+                               "-Only", asked or ",".join(suites)], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=300)
+        self.assertEqual(list(self.temp.iterdir()), [])
+        return done.returncode, done.stdout.splitlines(), done.stderr.splitlines()
+
+    def rows(self, *suites):
+        return [line for name in suites for line in (b"PASS \x81\xff", b"RESULT " + name.encode())]
+
+    def test_they_run_at_the_same_time_and_are_shown_in_order(self):
+        code, out, err = self.run_suites("core", "members", "guard")
+        self.assertEqual((code, out), (0, self.rows("core", "members", "guard")
+                                       + [b"All suites passed: core, members, guard"]), err)
+        self.assertEqual(err, [b"an error line of core", b"an error line of members", b"an error line of guard"])
+
+    def test_one_that_fails_is_named_and_hides_no_other(self):
+        code, out, err = self.run_suites("core", "members", "guard", broken="members")
+        self.assertEqual((code, out), (1, self.rows("core", "members", "guard") + [b"FAILED: members"]), err)
+
+    def test_only_the_suites_asked_for_run(self):
+        code, out, err = self.run_suites("core", "guard", asked="guard,core", broken="guard")
+        self.assertEqual((code, out), (1, self.rows("core", "guard") + [b"FAILED: guard"]), err)
+        self.assertFalse((self.root / "members").exists())
+
+    def test_nothing_runs_after_a_failed_build(self):
+        code, out, err = self.run_suites("core", "members", broken="build")
+        self.assertEqual((code, out), (1, [b"The C# test build failed.", b"FAILED: core, members"]), err)
+        self.assertFalse((self.root / "core").exists() or (self.root / "members").exists())
 
 
 if __name__ == "__main__":
