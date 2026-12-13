@@ -473,6 +473,7 @@ class HostTestCase(unittest.TestCase):
         self.P = make_lab(self.root, self.profile)
         self.clock = FakeClock()
         self.fake = FakeProcs(clock=self.clock)
+        self.limits = fake_game.patient(self)
         self.api = fake_game.FakeGame("not-yet")
         self.addCleanup(self.api.stop)
         self.reg_values = {}

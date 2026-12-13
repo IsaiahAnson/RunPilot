@@ -50,6 +50,7 @@ class McpTestCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="rp-mcp-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
         self.P = fixtures.make_world(self.tmp)
+        self.limits = fake_game.patient(self)
         self.game = fake_game.FakeGame(TOKEN)
         self.addCleanup(self.game.stop)
         self.attaches = []
@@ -132,6 +133,7 @@ class ResultRuleTests(McpTestCase):
         self.assertEqual([c.type for c in asked[2]], ["text", "image"])
         self.assertEqual(asked[2][1].mimeType, "image/jpeg")
         self.assertIn("x.jpg", asked[1])
+        self.assertEqual([s for s in self.limits if s < 30], [1.5], "the one for the image")
 
     def test_an_image_says_which_frame_it_shows(self):
         self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}

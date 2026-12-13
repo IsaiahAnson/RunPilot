@@ -384,6 +384,7 @@ class PreflightTests(HostTestCase):
         problems = launcher.preflight(self.P, "smoke")
         self.assertIn("run %s is live" % run_dir.name, problems)
         self.assertEqual(self.fake.terminated, [])
+        self.assertEqual(self.limits, [2])                         # it is asked once, and has 2 s to answer
 
     def test_preflight_ends_stale_owned_game(self):
         run_dir, game = self.earlier_run()
