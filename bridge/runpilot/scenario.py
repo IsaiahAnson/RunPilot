@@ -124,10 +124,9 @@ class Scenario:
                 phases[pname] = [steps.parse(s, "phase %s step %d" % (pname, i + 1)) for i, s in enumerate(plist)]
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
-        captured = {s["arg"]["name"] for plist in phases.values() for s in plist if s["kind"] == "capture"}
-        checked = _checks(raw.get("checks") or {}, variants, Path(path).parent, captured)
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
-                        list(console_allow), phases, checked, str(path))
+                        list(console_allow), phases,
+                        _checks(raw.get("checks") or {}, variants, phases, Path(path).parent), str(path))
 
 
 def _profile(profile):
@@ -149,7 +148,7 @@ def _profile(profile):
             "packages": list(packages), "sideload": sideload}
 
 
-def _checks(raw_checks, variants, folder, captured):
+def _checks(raw_checks, variants, phases, folder):
     _need(isinstance(raw_checks, dict), "checks is a mapping of all or a variant's name to a list of checks")
     checks = {}
     for group, rows in raw_checks.items():
@@ -167,7 +166,7 @@ def _checks(raw_checks, variants, folder, captured):
             _need(args is None or isinstance(args, dict), "%s: a %s check's value is a mapping" % (where, kind))
             if kind == "screen":
                 try:
-                    args = picture.parse(args or {}, folder, captured)
+                    args = picture.parse(args or {}, phases, folder)
                 except ValueError as e:
                     raise ScenarioError("%s: %s" % (where, e)) from None
             parsed.append({"kind": kind, "args": args or {}})

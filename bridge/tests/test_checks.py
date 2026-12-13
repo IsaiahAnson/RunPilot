@@ -400,6 +400,7 @@ class ScreenGradeTests(unittest.TestCase):
         row = self.grade(dict(before, fade=0.4), after, differs_from="before")
         self.no_data(row, "the game's fade still lies over the picture")
         self.assertEqual(row.evidence[1], "frame " + before["path"])
+        self.no_data(self.grade(dict(after, fade=0.4), matches=before["path"]), "the game's fade still lies over")
         self.assertEqual(ev("screen", V(frames=[dict(after, fade=0.4)]), frame="after").status, "LOOK",
                          "a person can judge a dim picture")
 

@@ -158,9 +158,10 @@ def _need(cond, what):
         raise ValueError(what)
 
 
-def parse(args, folder, captured):
-    """A screen check's args as a scenario writes them, with matches as a full path. folder is the scenario
-    file's; captured holds the names its capture steps give. Raises ValueError with what is wrong."""
+def parse(args, phases, folder):
+    """A screen check's args as a scenario writes them, with matches as a full path. phases are the scenario's
+    parsed steps, whose captures give the frames their names; folder is its file's. Raises ValueError with what is
+    wrong."""
     args = dict(args)
     unknown = [str(k) for k in args if k not in KEYS]        # a misspelt key would leave a row nobody grades
     _need(not unknown, "screen doesn't know %s; it takes %s" % (", ".join(unknown), ", ".join(KEYS)))
@@ -172,6 +173,7 @@ def parse(args, folder, captured):
         _need(key not in args or set(partners) & set(others), "%s goes with %s" % (key, " or ".join(partners)))
     if not others:
         return args
+    captured = [step["arg"]["name"] for steps in phases.values() for step in steps if step["kind"] == "capture"]
     for key in ("frame", "differs_from"):
         _need(key not in args or (isinstance(args[key], str) and args[key] in captured),
               "%s: no step captures a frame named %s" % (key, args.get(key)))
@@ -192,7 +194,7 @@ def _inside(region):
     if not (isinstance(region, list) and len(region) == 4 and all(_number(v) and 0 <= v <= 1 for v in region)):
         return False
     x, y, width, height = region
-    return width > 0 and height > 0 and max(x + width, y + height) <= 1 + 1e-9         # 0.7 + 0.3 may round up
+    return width > 0 and height > 0 and x + width <= 1 and y + height <= 1
 
 
 def _reference(text, folder):
