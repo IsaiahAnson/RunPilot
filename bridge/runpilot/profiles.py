@@ -20,8 +20,10 @@ import re
 import shutil
 import stat
 import struct
+import threading
 import uuid
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 
@@ -42,6 +44,10 @@ ROOT_FILES = ("winhttp.dll", "doorstop_config.ini", ".doorstop_version")
 PACKAGE_ROOTS = ("plugins", "patchers", "monomod")
 SIDELOAD_ROOTS = (("OneDrive", "Desktop", "RoR2 Mod Watcher"), ("Projects",))
 GUI_EXE = "bepinex_gui.exe"
+MMHOOK_FILE = "BepInEx/plugins/MMHOOK/MMHOOK_RoR2.dll"       # HookGenPatcher generates it for the game's RoR2.dll
+READERS = 8                    # threads that read files: a cold file costs its open, about a tenth of a second each
+READ_CHUNK = 1 << 18
+READ_CLOSE_S = 1               # leaving a read_ahead waits this long at most for the reads under way to close
 LAB_CONFIG = (       # (file in BepInEx\config, section, key, value), applied in this order
     ("BepInEx.cfg", "Logging.Console", "Enabled", "false"),
     ("BepInEx.cfg", "Logging", "UnityLogListening", "true"),
@@ -998,24 +1004,69 @@ def _rel(prof, path):
 
 # ---- verify and refresh ----------------------------------------------------------------------------------
 
+def hash_files(files):
+    """{path: sha256} for files, None for one that can't be read. READERS threads read them side by side: on a cold
+    start nearly all the time goes into opening one file after the other."""
+    files = [*dict.fromkeys(files)]
+    with ThreadPoolExecutor(READERS) as pool:
+        return dict(zip(files, pool.map(_sha_or_none, files)))
+
+
+@contextlib.contextmanager
+def read_ahead(paths, name):
+    """While this is open, threads of its own read the files that a boot of lab profile name opens first and no check
+    reads, so a cold boot finds them in Windows' file cache. It decides nothing and nothing waits for it: an error
+    ends that one read, and on the way out the reads under way stop, close their files, and no other begins. An
+    open file would keep HookGenPatcher from replacing it."""
+    stop, pool, reads = threading.Event(), None, []
+    with contextlib.suppress(Exception):
+        pool = ThreadPoolExecutor(READERS)
+        for path in _boot_files(paths, name) if name else ():
+            reads.append(pool.submit(_read_through, path, stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+            wait([r for r in reads if not r.cancelled()], READ_CLOSE_S)      # wait never counts a cancelled one as done
+
+
+def _boot_files(paths, name):
+    """The profile's generated MMHOOK file (28 MB, so it goes first) and the game's Managed DLLs, every one of which
+    BepInEx opens before the first patcher runs."""
+    hooks = (paths.lab_root / "profiles" / name).joinpath(*MMHOOK_FILE.split("/"))
+    return [hooks] + sorted(paths.managed_dir.glob("*.dll"))
+
+
+def _read_through(path, stop):
+    with open(path, "rb") as f:
+        while not stop.is_set() and f.read(READ_CHUNK):
+            pass
+
+
 def verify(paths, name, build_dir=None):
     """(ok, problems) for lab profile name: its files against the marker (toggled DLLs under their current
     names), RunPilot's files against the marker and the build, the sideloads and their sources, the lab config,
-    a BepInEx GUI exe, and the source profile against the packages and files it gave."""
+    a BepInEx GUI exe, and the source profile against the packages and files it gave. Every file is hashed, all in
+    one go; the problems come in the marker's order."""
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
     toggles = [(k.casefold(), state) for k, state in marker.get("toggles", {}).items()]
-    problems = []
-    for rel, digest in marker.get("files", {}).items():
-        found = _sha_or_none(_current(prof, rel, toggles))
-        if found != digest:
-            problems.append(("file missing: " if found is None else "file changed: ") + rel)
+    own = [(rel, _current(prof, rel, toggles), digest) for rel, digest in marker.get("files", {}).items()]
     for key, root, file_name in BUILD_FILES:
         rel = "BepInEx/%s/%s/%s" % (root, RUNPILOT_FOLDER, file_name)
-        found = _sha_or_none(prof / rel)
-        if found != marker.get("runpilot", {}).get(key):
-            problems.append(("file missing: " if found is None else "file changed: ") + rel)
+        own.append((rel, prof / rel, marker.get("runpilot", {}).get(key)))
+    loads = [(record, _current(prof, "BepInEx/" + record["dest"], toggles), _load_source(paths, record))
+             for record in marker.get("sideloads", [])]
+    source_problems, given = _source_drift(paths, marker)
+    sha = hash_files([path for _, path, _ in own + given]
+                     + [path for _, copy, source in loads for path in (copy, source) if path is not None])
+    problems = []
+    for rel, path, digest in own:
+        if sha[path] != digest:
+            problems.append(("file missing: " if sha[path] is None else "file changed: ") + rel)
     try:
         build = _build_files(paths, build_dir)
     except ProfileError as e:
@@ -1024,18 +1075,20 @@ def verify(paths, name, build_dir=None):
         if any(hashlib.sha256(data).hexdigest() != marker.get("runpilot", {}).get(key)
                for key, (_, _, data) in build.items()):
             problems.append("RunPilot build changed; run rp profile refresh %s" % name)
-    home = _home(paths)
-    for record in marker.get("sideloads", []):
-        found = _sha_or_none(_current(prof, "BepInEx/" + record["dest"], toggles))
-        if found != record["sha256"]:
-            problems.append(("sideload missing: " if found is None else "sideload changed: ") + record["dest"])
-        source = home.joinpath(*record["src"][2:].split("/")) if record["src"].startswith("~/") else None
-        if source is None or _sha_or_none(source) != record["sha256"]:
+    for record, copy, source in loads:
+        if sha[copy] != record["sha256"]:
+            problems.append(("sideload missing: " if sha[copy] is None else "sideload changed: ") + record["dest"])
+        if source is None or sha[source] != record["sha256"]:
             problems.append("sideload source changed: " + record["dest"])
     if any(p.name.casefold() == GUI_EXE for p in _all_files(prof)):
         problems.append("bepinex_gui.exe is in the profile")
     problems.extend("lab config changed: " + key for key in _lab_config_drift(prof))
-    problems.extend(_source_drift(paths, marker))
+    problems.extend(source_problems)
+    for rel, path, digest in given:
+        if sha[path] is None:
+            problems.append("source profile changed: %s (removed)" % rel)
+        elif sha[path] != digest:
+            problems.append("source profile changed: %s" % rel)
     return not problems, problems
 
 
@@ -1051,6 +1104,12 @@ def _current(prof, rel, toggles):
     return path
 
 
+def _load_source(paths, record):
+    """The file a sideload record came from (its src is ~/<path under the home folder>), or None without one."""
+    src = record["src"]
+    return _home(paths).joinpath(*src[2:].split("/")) if src.startswith("~/") else None
+
+
 def _all_files(folder):
     for dirpath, _, filenames in os.walk(folder):
         for file_name in filenames:
@@ -1058,14 +1117,16 @@ def _all_files(folder):
 
 
 def _source_drift(paths, marker):
+    """(problems, files): what changed in the source profile's packages since, and the files it gave that have to be
+    the same still, as (rel, path, sha256). A changed package's own files are covered by its line."""
     source = marker.get("source")
     src = paths.tmm_profiles / str(source)
     if not isinstance(source, str) or not plain_dir(src):
-        return ["source profile missing: %s" % source]
+        return ["source profile missing: %s" % source], []
     try:
         mods = read_mods(src)
     except ProfileError as e:
-        return ["source profile unreadable: %s" % e]
+        return ["source profile unreadable: %s" % e], []
     now = {m.name: m for m in mods}
     out, changed = [], set()
     for package, old in marker.get("packages", {}).items():
@@ -1085,17 +1146,13 @@ def _source_drift(paths, marker):
         for mod in mods:
             if mod.enabled and not _is_excluded(mod.name) and mod.name.casefold() not in known:
                 out.append("source profile changed: %s (none) %s %s" % (mod.name, ARROW, mod.version))
+    files = []
     for rel, digest in marker.get("files", {}).items():
         parts = rel.split("/")
         package = parts[2] if len(parts) >= 4 and parts[0] == "BepInEx" else None
-        if package is not None and package.casefold() in changed:
-            continue
-        found = _sha_or_none(src.joinpath(*parts))
-        if found is None:
-            out.append("source profile changed: %s (removed)" % rel)
-        elif found != digest:
-            out.append("source profile changed: %s" % rel)
-    return out
+        if package is None or package.casefold() not in changed:
+            files.append((rel, src.joinpath(*parts), digest))
+    return out, files
 
 
 def refresh_runpilot(paths, name, build_dir=None):

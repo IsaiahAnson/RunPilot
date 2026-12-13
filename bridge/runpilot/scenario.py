@@ -174,11 +174,8 @@ def _ensure_profile(paths, sc, variant):
     if p["name"] not in [entry.get("name") for entry in profiles.list(paths)]:
         loads = [profiles.Sideload(Path(s["from"]), s["to"], s["md5"]) for s in p["sideload"]]
         profiles.create(paths, p["name"], p["kind"], p["source"], p["packages"], sideloads=loads)
-    else:
-        ok, problems = profiles.verify(paths, p["name"])
-        if not ok:
-            raise profiles.ProfileError("profile %s doesn't verify: %s" % (p["name"], "; ".join(problems[:5])))
-    # Every file any variant toggles is set for this one: its own state, or on when it doesn't name the file.
+    # Every file any variant toggles is set for this one: its own state, or on when it doesn't name the file. The
+    # launch's preflight verifies the profile after that, in the state that boots.
     wanted = {rel: True for v in sc.variants.values() for rel in v["toggle"]}
     wanted.update(sc.variants.get(variant, {}).get("toggle", {}))
     now = {}

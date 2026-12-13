@@ -45,6 +45,8 @@ QUIT_GRACE_S = 10              # a quitting game gets this long before it is end
 CLOSE_WAIT_S = 300             # a game that wrote its exit record gets this long to go: 177 s on a full PC (issue 73)
 CLOSE_GRACE_S = 60             # one that is still there after this may have hung, so it is ended too
 CLOSE_SAY_S = 15               # how often a stop says it is still waiting for that
+UNLOCK_WAIT_S = 10             # stop waits this long for the watcher to let go of the lab after stop.json: about 50 ms
+UNLOCK_EVERY_S = 0.05
 HEALTH_TIMEOUT_S = 2
 LEASE_WAIT_S = 6
 TICK_S = 0.25
@@ -235,7 +237,13 @@ def _busy():
 
 def preflight(paths, profile, end_stale=True, l1=False):
     """Everything that stops a launch now, one sentence each; empty when ready. With end_stale, a leftover
-    game of an earlier run is ended through its handle when the stale-game rule allows it."""
+    game of an earlier run is ended through its handle when the stale-game rule allows it. The files the boot
+    opens first are read on the side meanwhile (profiles.read_ahead), which decides nothing here."""
+    with profiles.read_ahead(paths, profile):
+        return _problems(paths, profile, end_stale, l1)
+
+
+def _problems(paths, profile, end_stale, l1):
     problems = []
     if not procs.steam_running():
         problems.append("Steam isn't running")
@@ -806,6 +814,15 @@ def _watcher_alive(paths, run_id):
     return isinstance(info, dict) and info.get("runId") == run_id and bool(info.get("alive"))
 
 
+def _wait_let_go(paths, run_id):
+    """Waits until the lab lock no longer names a collected run. Its watcher writes stop.json a moment before it
+    lets go, and a launch in that moment was refused ("the lab is locked by run ...")."""
+    c = _clock()
+    deadline = c.monotonic() + UNLOCK_WAIT_S
+    while _watcher_alive(paths, run_id) and c.monotonic() < deadline:
+        c.sleep(UNLOCK_EVERY_S)
+
+
 def stop(paths, handle, yes=False, say=None):
     """Ends the run. A Steam cloud change found first pauses and holds the run instead and returns
     {steam_changed, paused, held}. Otherwise quits, waits for stop.json and returns it. yes answers a hold: it
@@ -814,7 +831,10 @@ def stop(paths, handle, yes=False, say=None):
 
     A game whose exit record exists may take minutes to go on a full PC. Only the watcher, which waits for the
     process, can make the whole save check then, so this waits for it (say gets a line now and then), and at
-    the limit returns {closing: True, exit, diff: None} instead of a half-made check."""
+    the limit returns {closing: True, exit, diff: None} instead of a half-made check.
+
+    It returns once the watcher has let go of the lab, so the next launch can follow at once. After a failure the
+    watcher keeps the lab until Steam has settled, and that isn't waited for."""
     run_dir, run_id = handle.run_dir, handle.run_id
     answered = yes and isinstance(_read(run_dir / "held.json"), dict)
     if not answered and not handle.proc.wait(0):
@@ -900,6 +920,8 @@ def stop(paths, handle, yes=False, say=None):
                     "exit": {k: ended.get(k) for k in ("reason", "code")} if isinstance(ended, dict) else None}
         _end_children(paths, handle)
         result = collect(paths, run_id)
+    if not result.get("failure"):
+        _wait_let_go(paths, run_id)
     return result
 
 
