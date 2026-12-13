@@ -31,10 +31,12 @@ namespace RunPilot
             public readonly Dictionary<CharacterBody, MeasuredSpeed> Riders = new Dictionary<CharacterBody, MeasuredSpeed>();
         }
 
-        /// <summary>Why the game reads no input for a body yet, or null. It says nothing about a vehicle: a seat can
-        /// idle its rider's machine, and a rider isn't spawning.</summary>
+        /// <summary>Why the game reads no input for a body yet, or null. A drop pod takes one press, interact, once it has
+        /// landed. Any other vehicle says nothing here: a seat can idle its rider's machine, and a rider isn't spawning.</summary>
         public static string Spawning(CharacterBody body)
         {
+            var pod = body.currentVehicle ? body.currentVehicle.GetComponent<SurvivorPodController>() : null;
+            if (pod) return pod.exitAllowed ? null : "in a pod that can't be left yet";
             var machine = EntityStateMachine.FindByCustomName(body.gameObject, "Body");
             if (machine == null) return null;
             var now = machine.state;

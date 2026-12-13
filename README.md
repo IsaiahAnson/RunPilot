@@ -131,7 +131,7 @@ The MCP tool `do` plays the same list as a job.
 `rp` cleans what it prints, the JSON of `rp call`, errors and crashes included: the home folder reads `%USERPROFILE%`, and the user name, Steam name and ids, game profile names, e-mail addresses and run tokens are replaced or left out. `--raw` turns that off, for a person at the keyboard or a script that needs a full path; a run token stays out even then.
 
 - `--tail <n>` prints only the newest records of `rp events` and `rp logs`, with the cursor line after them. With `rp call` and `rp job` it keeps the last entries of each list in the answer, and with any other command the last lines.
-- `--fields <a,b.c>` prints only these fields of what `call`, `job`, `do`, `events` and `logs` answer, in the shape they have: `rp call state.get --fields player.hp,enemies.name`. A line before the answer names a field that isn't there. Records with none of the fields are counted, not printed.
+- `--fields <a,b.c>` prints only these fields of what `call`, `job`, `do`, `events` and `logs` answer, in the shape they have: `rp call state.get --fields player.hp,enemies.nearest.body`. A line before the answer names a field that isn't there. Records with none of the fields are counted, not printed.
 
 So nothing has to go through another program to hide or shorten it, which would lose rp's exit code: 0 done, 1 failed or not a pass, 2 wrong arguments, 3 a run is held for a decision.
 

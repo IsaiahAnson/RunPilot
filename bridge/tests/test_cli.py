@@ -238,7 +238,7 @@ class OutputTests(unittest.TestCase):
             "player": {"hp": 110, "name": "Night Owl", "items": [{"item": "Hoof", "count": 2}, {"item": "Syringe", "count": 1}],
                        "pos": [1.5, 2, 3]},
             "note": "line one\nFake Player said\nsomeone@example.com hi", "dir": str(self.home) + "\\x",
-            "id": int(test_redact.ID64), "enemies": []}
+            "id": int(test_redact.ID64), "enemies": {"count": 0, "nearest": []}}
 
     def rp(self, *argv):
         out, messages = io.StringIO(), io.StringIO()
@@ -316,12 +316,13 @@ class OutputTests(unittest.TestCase):
     def test_fields_keep_the_shape(self):
         code, text = self.rp("call", "state.get", "--fields", "player.hp,player.items.item")
         self.assertEqual((code, json.loads(text)), (0, {"player": {"hp": 110, "items": [{"item": "Hoof"}, {"item": "Syringe"}]}}))
-        self.assertEqual(json.loads(self.rp("call", "state.get", "--fields", "enemies.name")[1]), {"enemies": []})
+        self.assertEqual(json.loads(self.rp("call", "state.get", "--fields", "enemies.nearest.body")[1]),
+                         {"enemies": {"nearest": []}})
 
     def test_a_list_keeps_the_entries_that_lack_the_field(self):
-        self.api.on_call["state.get"] = lambda args: {"enemies": [{"name": "Lemurian", "hp": 80}, {"hp": 35}]}
-        self.assertEqual(json.loads(self.rp("call", "state.get", "--fields", "enemies.name")[1]),
-                         {"enemies": [{"name": "Lemurian"}, {}]}, "two enemies are still two")
+        self.api.on_call["state.get"] = lambda args: {"enemies": {"count": 2, "nearest": [{"body": "LemurianBody", "hp": 80}, {"hp": 35}]}}
+        self.assertEqual(json.loads(self.rp("call", "state.get", "--fields", "enemies.nearest.body")[1]),
+                         {"enemies": {"nearest": [{"body": "LemurianBody"}, {}]}}, "two enemies are still two")
 
     def test_a_field_that_is_not_there_is_said(self):
         code, text = self.rp("call", "state.get", "--fields", "player.hp, playr.hp")
@@ -333,7 +334,7 @@ class OutputTests(unittest.TestCase):
     def test_tail_of_an_answer_is_the_end_of_each_list(self):
         code, text = self.rp("call", "state.get", "--tail", "1", "--fields", "player.items.item,player.pos,enemies")
         self.assertEqual((code, json.loads(text)), (0, {"player": {"items": [{"item": "Syringe"}], "pos": [1.5, 2, 3]},
-                                                        "enemies": []}), "a position isn't cut")
+                                                        "enemies": {"count": 0, "nearest": []}}), "a position isn't cut")
 
     def test_an_answer_that_has_no_fields_is_printed_whole(self):
         self.api.on_call["state.get"] = lambda args: "golemplains"

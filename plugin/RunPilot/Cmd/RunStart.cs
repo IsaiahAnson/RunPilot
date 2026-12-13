@@ -184,8 +184,8 @@ namespace RunPilot
             yield return Wait.Until(() =>
             {
                 var b = GameReads.PlayerBody();
-                return Readiness.Alive(Stage.instance) && Readiness.Alive(b) && !b.currentVehicle;
-            }, BodyWaitS, "the stage to start and the player's body to stand outside any vehicle");
+                return Readiness.Alive(Stage.instance) && Readiness.Alive(b) && (spec.Pod || !b.currentVehicle);
+            }, BodyWaitS, "the stage to start and the player's body to " + (spec.Pod ? "be there" : "stand outside any vehicle"));
             BootMarks.Now(BootMoments.Stage);
 
             // 9. Level and god.
@@ -201,7 +201,8 @@ namespace RunPilot
             Fail(rows, "after the start");
             var manifest = Manifest(spec, rows, picks, named, swept);
 
-            // 10. The body plays its teleport-in for about 1.5 s and reads no input until it's over.
+            // 10. The body plays its teleport-in for about 1.5 s and reads no input until it's over. A pod comes down first,
+            // and then keeps the player until somebody presses interact.
             var ready = Conditions.PlayerReady(manifest, ReadyWaitS);
             while (ready.MoveNext()) yield return ready.Current;
             BootMarks.Now(BootMoments.Player);

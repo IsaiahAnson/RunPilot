@@ -1,0 +1,34 @@
+name: pod-proof
+# Proves a start in the drop pod, with no mod under test: run.start answers once the pod has landed, one press of
+# interact opens it, and the waits see the player ride, get out and stand still. It can share a game with start-proof:
+#   rp scenario run scenarios/start-proof.yaml scenarios/pod-proof.yaml
+profile:
+  name: smoke
+  kind: minimal
+  source: Default
+  packages: [bbepis-BepInExPack]
+run: {survivor: CommandoBody, seed: 7, stage: golemplains, pod: true, difficulty: Easy, level: L1, god: "off"}
+watch: {states: [EntityStates.Commando.CommandoWeapon.FirePistol2]}
+phases:
+  inside:
+    - wait_for: {riding: true, ready: true, still: true, timeout_s: 2}
+    - capture: {name: inside}
+    - mark: pressed
+    - tap: interact
+    - wait_for: {riding: false, timeout_s: 10}
+  outside:                  # the first press outside counts, as after any other start
+    - wait_for: {ready: true, grounded: true, still: true, for_s: 0.5, timeout_s: 10}
+    - capture: {name: outside}
+    - mark: fired
+    - tap: primary
+    - wait_for: {event: state.entered, state: FirePistol2, timeout_s: 3}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - state: {path: manifest.pod, op: eq, value: true}
+    - state: {path: manifest.ready, op: eq, value: true}
+    - event: {kind: interact, match: {object: SurvivorPod, player: true}, after: pressed, within_s: 1, min: 1, max: 1}
+    - event: {kind: state.entered, match: {state: FirePistol2}, after: fired, within_s: 1, min: 1}
+    - screen: {frame: outside, differs_from: inside, min_changed: 0.2}
