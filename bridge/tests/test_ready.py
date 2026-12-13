@@ -425,6 +425,10 @@ class MakeTests(ReadyTestCase):
         profiles.toggle(self.P, "demo", "plugins/" + TOOLKIT, False)
         self.assertEqual(len(self.make(text)), 1)
         self.assertEqual(self.marker()["toggles"], {"plugins/aaa-Saver": "off", "plugins/" + TOOLKIT: "on"})
+        for on in (True, False):                                 # somebody tried its DLL and turned it off again
+            profiles.toggle(self.P, "demo", "plugins/aaa-Saver/Mod.dll", on)
+        self.assertEqual(self.make(text), [])
+        self.assertFalse(profiles.is_on(self.marker(), "plugins/aaa-Saver/Mod.dll"))
 
     def test_the_member_check_runs_when_it_is_due(self):
         self.make()
