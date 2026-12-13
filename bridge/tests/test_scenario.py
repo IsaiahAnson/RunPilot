@@ -165,9 +165,10 @@ class ScenarioTestCase(unittest.TestCase):
             return {"steps": []}
 
         game.on_call.update({
-            "run.start": lambda a: {"applied": [], "runSeedRead": a.get("seed"), "manifest": {"seed": a.get("seed")}},
+            "run.start": lambda a: {"seed": a.get("seed"), "runSeedRead": a.get("seed"), "unlocks": self.UNLOCKS,
+                                    "applied": [], "ready": True, "notReady": None},
             "run.end": lambda a: {"left": "run", "stage": "title", "seconds": 2.5, "settingsRestored": [],
-                                  "settingsStuck": [], "unlocks": 485},
+                                  "settingsStuck": [], "unlocks": self.UNLOCKS},
             "events.watch": lambda a: {}, "player.teleport": lambda a: {}, "spawn": spawn,
             "look.at": lambda a: {"errorDeg": 0.1}, "act": tap, "harness.mark": mark, "player.respawn": lambda a: {},
             "state.sample": lambda a: {"series": {}, "points": 0},
@@ -187,6 +188,8 @@ class ScenarioTestCase(unittest.TestCase):
 
     CLEAN = {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
              "registry": {"added": [], "changed": [], "removed": [], "deviceId": "unchanged"}}
+
+    UNLOCKS = 485                           # what the test profile holds, at run.start and at run.end
 
     def fake_stop(self, paths, handle, yes=False, say=None):
         self.stops.append(handle.run_id)
@@ -1093,8 +1096,8 @@ class SettleTests(ScenarioTestCase):
         def setup(game, variant):
             game.health["frameAgeMs"] = 4000
             game.on_call["player.teleport"] = lambda a: self.stepped.append(time.monotonic()) or {}
-            if ready is not None:
-                game.on_call["run.start"] = lambda a: {"seed": a.get("seed"), "ready": ready}
+            said = {} if ready is None else {"ready": ready}
+            game.on_call["run.start"] = lambda a: dict({"seed": a.get("seed")}, **said)
             timer = threading.Timer(seconds, lambda: game.health.update(frameAgeMs=16))
             timer.daemon = True
             timer.start()

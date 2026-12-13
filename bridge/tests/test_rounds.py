@@ -39,6 +39,9 @@ class RoundsTestCase(test_scenario.ScenarioTestCase):
     def setUp(self):
         super().setUp()
         self.said = []
+        patcher = mock.patch.object(rounds.procs, "free_mb", return_value=9000)       # not what this PC has free now
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def play(self, *jobs, **kw):
         sets, self.over = rounds.play(self.P, list(jobs), say=self.said.append, **kw)
@@ -173,6 +176,9 @@ class SharedGameTests(RoundsTestCase):
         text = SHORT.replace("watch:", "fresh: true\nwatch:")
         self.play(self.job(text), self.job(text), self.job())
         self.assertEqual(len(self.launches), 3)
+        self.launches.clear()
+        self.play(self.job(), self.job(text))
+        self.assertEqual(len(self.launches), 2, "nor is it played in the game of a plain one before it")
         with self.assertRaises(scenario.ScenarioError):
             self.load(SHORT.replace("watch:", "fresh: maybe\nwatch:"))
 
@@ -199,7 +205,7 @@ class FreshGameTests(RoundsTestCase):
 
     def test_after_an_unlock(self):
         self.each_run("run.start", lambda n, game, args: {"seed": 1, "unlocks": 480, "ready": True})
-        self.play(self.job(), self.job())                                    # the fake's run.end counts 485
+        self.play(self.job(), self.job())                                    # the fake's run.end counts UNLOCKS
         self.fresh_after("unlocked")
 
     def test_after_a_setting_that_will_not_go_back(self):
@@ -225,6 +231,19 @@ class FreshGameTests(RoundsTestCase):
         self.assertIn("the game ended on the way back to the title", sets[0]["variants"][0]["error"])
         self.assertIsNone(sets[1]["variants"][0]["error"])
         self.assertEqual(len(self.launches), 2)
+
+    def test_the_way_back_gets_the_time_the_game_takes_for_it(self):
+        """run.end itself waits up to 60 s for the title, longer than a plain call may take."""
+        self.play(self.job(), self.job())
+        (end,) = [c["body"] for c in self.games[0].calls if c["path"] == "/v1/call" and c["body"]["command"] == "run.end"]
+        self.assertEqual(end["timeoutMs"], rounds.RUN_END_S * 1000)
+        self.assertGreater(rounds.RUN_END_S, 60 + 10)
+
+    def test_after_a_steam_check_that_fails(self):
+        """What can't be checked counts as changed."""
+        with mock.patch.object(rounds.baseline, "steam_check", side_effect=OSError("the cloud folder is locked")):
+            self.play(self.job(), self.job())
+        self.fresh_after("the cloud folder is locked")
 
     def test_after_enough_runs(self):
         with mock.patch.object(rounds, "RUNS_PER_GAME", 2):
@@ -360,6 +379,37 @@ class SafetyTests(RoundsTestCase):
         self.assertEqual(["the launch failed" in e for e in errors[:2]], [True, True])
         self.assertEqual(["not tried" in e and "Steam isn't running" in e for e in errors[2:]], [True, True])
 
+    def test_failed_launches_count_only_in_a_row(self):
+        bad = {1, 3}
+
+        def launch(paths, profile, **kw):
+            if len(self.launches) + 1 in bad:
+                self.launches.append({"profile": profile})
+                raise launcher.LaunchError("Steam isn't running")
+            return self.fake_launch(paths, profile, **kw)
+        with mock.patch.object(scenario.launcher, "launch", launch):
+            sets = self.play(*[self.job() for _ in range(5)], fresh=True)
+        self.assertEqual([bool(rs["variants"][0]["error"]) for rs in sets], [True, False, True, False, False])
+
+    def test_failed_launches_of_one_kind_leave_the_others(self):
+        self.fail_launch = {"mod-on"}
+        sets = self.play(self.job(), self.job(), self.job(), self.job(variants=("mod-off",)))
+        self.assertIn("not tried", sets[2]["variants"][0]["error"])
+        self.assertIsNone(sets[3]["variants"][0]["error"])
+
+    def test_a_game_that_died_after_the_last_step_fails_its_run(self):
+        """Nothing reads from the game after that, so only the stop can see it."""
+        real = rounds.sight.finish
+
+        def finish(runner, failed=False):
+            real(runner, failed)
+            self.handles[0].proc.dead = True
+        with mock.patch.object(rounds.sight, "finish", finish):
+            rs = self.play(self.job())[0]
+        self.assertIn("the game ended during the run", rs["variants"][0]["error"])
+        self.assertEqual(rs["verdicts"]["mod-on"], "FAIL")
+        self.assertEqual(self.stops, [], "a dead game isn't asked to stop")
+
     def test_a_bug_in_the_bridge_still_stops_the_game(self):
         with mock.patch.object(steps.Runner, "_tap", side_effect=KeyError("oops")), self.assertRaises(KeyError):
             self.play(self.job())
@@ -402,6 +452,16 @@ class RecordTests(RoundsTestCase):
         text = BASE + "steps:\n  - wait_for: {event: demo.tap, timeout_s: 0.3}\n"
         rs = self.play(self.job(), self.job(text))[1]
         self.assertIn("no demo.tap event", rs["variants"][0]["error"] or "")
+
+    def test_a_failed_run_keeps_the_lines_of_the_step_that_failed(self):
+        """They say why it failed."""
+        def act(n, game, args):
+            game.push_log({"text": "NullReferenceException in the axe", "level": "error"})
+            raise fake_game.GameError("internal", 500, "no body")
+        self.each_run("act", act)
+        v = self.play(self.job())[0]["variants"][0]
+        self.assertIn("no body", v["error"])
+        self.assertIn("NullReferenceException in the axe", [l["text"] for l in v["logs"]])
 
     def test_the_watchers_records_go_to_the_run_they_fell_in(self):
         walls = []
@@ -477,6 +537,10 @@ phases:
         self.assertIn("left out jump", rs["rows"]["mod-on"][0]["evidence"][0])
         self.assertEqual(self.job(text, phases=["setup"]).brought, [])
         self.assertFalse(self.job(text, phases=["walk", "jump"]).partial)
+        deep = text.replace("  jump:\n    - mark: jumped\n", "  jump:\n    needs: [walk]\n    steps:\n      - mark: jumped\n"
+                            "  rest:\n    - mark: rested\n")
+        self.assertEqual(self.job(deep, phases=["jump"]).phases, ["setup", "fight", "walk", "jump"],
+                         "and what those need in turn")
 
     def test_a_phase_can_only_need_one_before_it(self):
         for needs in ("[later]", "[nothing]", "[main]", "later", "[]x"):
