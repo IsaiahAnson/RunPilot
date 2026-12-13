@@ -858,6 +858,34 @@ class RecordTests(RoundsTestCase):
         sets = self.play(self.job(text), self.job(text))
         self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["PASS", "PASS"])
 
+    def test_dropped_counts_follow_the_run_and_its_boot(self):
+        def setup_boot_drop(game, variant):
+            game.event_ring = 2
+            game.log_ring = 2
+            for i in range(4):
+                game.push_event("boot.noise", {"i": i})
+                game.push_log({"text": "boot %d" % i, "startup": True})
+            game.event_ring = 8192
+            game.log_ring = 8192
+        self.setup_game = setup_boot_drop
+        first, second = [rs["variants"][0] for rs in self.play(self.job(), self.job())]
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual((first["events_dropped"], second["events_dropped"]), (2, 2))
+        self.assertEqual((first["logs_dropped"], second["logs_dropped"]), (2, 2))
+
+        self.launches.clear()
+        def act(n, game, args):
+            if n == 1:
+                game.event_ring = 2
+                for i in range(5):
+                    game.push_event("noise", {"i": i})
+                game.event_ring = 8192
+        self.each_run("act", act)
+        first, second = [rs["variants"][0] for rs in self.play(self.job(), self.job())]
+        self.assertEqual(len(self.launches), 1)
+        self.assertGreater(first["events_dropped"], 0)
+        self.assertEqual(second["events_dropped"], 0)
+
     def broken_start(self, start=lambda n, game, args: game.push_event("run.start", {})):
         """Every game's log has a mod whose Start threw while the game loaded, then a run.start event per run."""
         self.each_run("run.start", start)

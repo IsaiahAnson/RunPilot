@@ -84,7 +84,7 @@ class _Game:
         self.handle, self.allowed, self.launch_s = handle, allowed, launch_s
         self.toggles, self.toggled_plugins = toggles, toggled_plugins
         self.played, self.starts, self.runner, self.died = [], [], None, False
-        self.boot = None                  # (logs, events) from before its first run.start, marked boot: every run's
+        self.boot = None                  # (logs, events, logs_dropped, events_dropped) before first run.start: every run's
         self.tested = {}                  # what ready.tested found: build, saved settings, and error if it's another game
         try:
             self.hello = handle.client._get("/v1/hello")["result"]
@@ -326,10 +326,12 @@ class _Player:
             game.died = True
             v["error"] = "%s during the run" % e
             _catch_up(runner)
-        logs, events = ([], []) if nth == 1 else game.boot        # the first run's runner read them itself
+        logs, events, logs_lost, events_lost = ([], [], 0, 0) if nth == 1 or game.boot is None else game.boot
         v["logs"] = logs + [r for r in runner.logs if not r.get("startup")]
         v["startup_logs"] = [r for r in runner.logs if r.get("startup")] if nth == 1 \
             else game.played[0].v["startup_logs"]
+        v["events_dropped"] = events_lost + runner.events_dropped
+        v["logs_dropped"] = logs_lost + runner.logs_dropped
         v["samples"], v["frames"], v["markers"] = runner.samples, runner.frames, runner.markers
         v["results"], v["steps"], v["events"] = runner.results, runner.steps, events + runner.events
 
@@ -376,7 +378,8 @@ class _Player:
             for rec in runner.logs + runner.events:
                 if not rec.get("startup"):
                     rec["boot"] = True
-            game.boot = [r for r in runner.logs if r.get("boot")], list(runner.events)
+            game.boot = ([r for r in runner.logs if r.get("boot")], list(runner.events),
+                         runner.logs_dropped, runner.events_dropped)
 
     # --- the end of a game ---
 
@@ -388,9 +391,13 @@ class _Player:
         if died:
             runner, into = game.runner, last.v.get("after") or last.v
             logs, events = len(runner.logs), len(runner.events)
+            logs_lost, events_lost = runner.logs_dropped, runner.events_dropped
             _catch_up(runner)              # it ended on the way back or after the last read
             into["logs"] += runner.logs[logs:]
             into["events"] += runner.events[events:]
+            if into is last.v:
+                last.v["logs_dropped"] += runner.logs_dropped - logs_lost
+                last.v["events_dropped"] += runner.events_dropped - events_lost
             handle.close(release=False)
             result = launcher.collect(self.paths, handle.run_id)
             last.v["error"] = last.v["error"] or "the game ended during the run"
@@ -554,7 +561,8 @@ class _Player:
 def blank(variant, attempt, phases):
     """A run's result before it is played."""
     return {"variant": variant, "run_id": None, "attempt": attempt, "manifest": None, "hello": None, "events": [],
-            "logs": [], "startup_logs": [], "samples": [], "frames": [], "markers": [], "results": {}, "steps": [],
+            "logs": [], "startup_logs": [], "events_dropped": 0, "logs_dropped": 0, "samples": [], "frames": [],
+            "markers": [], "results": {}, "steps": [],
             "times": {}, "game": None, "start": None, "toggles": {}, "toggled_plugins": [],
             "phases": {p: {"status": "not_run", "why": None} for p in phases},
             "exit": None, "registry": None, "steam": None, "focus": [], "stop": None, "error": None}

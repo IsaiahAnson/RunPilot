@@ -64,15 +64,15 @@ def _no_data(name, expect, what):
     return Row(name, "FAIL", expect, ["no data: %s" % what])
 
 
+def _dropped_text(count, word):
+    return "%s %s dropped by the game" % (_plural(count, word), "was" if count == 1 else "were")
+
+
 def _marker(vr, name):
     for m in vr.get("markers") or []:
         if m.get("name") == name and isinstance(m.get("t"), (int, float)):
             return m
     raise _NoData("no marker named %s" % name)
-
-
-def _count_ok(count, lo, hi):
-    return (lo is None or count >= lo) and (hi is None or count <= hi)
 
 
 def _bounds(args):
@@ -173,8 +173,14 @@ def _log(args, vr):
     evidence += [_log_line(r) for r in hits[:EVIDENCE_MAX]]
     if len(hits) > EVIDENCE_MAX:
         evidence.append("and %d more" % (len(hits) - EVIDENCE_MAX))
-    return Row(name, "PASS" if _count_ok(count, lo, hi) else "FAIL", expect, evidence,
-               {"count": count, "short": lo is not None and count < lo})
+    short, broken = lo is not None and count < lo, hi is not None and count > hi
+    dropped = vr.get("logs_dropped") or 0
+    if dropped > 0 and not broken and (short or hi is not None):      # a dropped line can only add to the count
+        row = _no_data(name, expect, _dropped_text(dropped, "log record"))
+        row.evidence += evidence
+        return row
+    return Row(name, "FAIL" if short or broken else "PASS", expect, evidence,
+               {"count": count, "short": short})
 
 
 # ---- event -----------------------------------------------------------------------------------------------
@@ -192,10 +198,13 @@ def _event(args, vr):
         start = _marker(vr, args["after"])["t"] if args.get("after") else None
     except _NoData as e:
         return _no_data(name, expect, str(e))
+    dropped = vr.get("events_dropped") or 0
     if start is not None:
         events = [e for e in events if isinstance(e.get("t"), (int, float)) and e["t"] >= start]
     if args.get("within_s") is not None:
         if start is None:
+            if dropped > 0:                     # an earlier event may have been dropped, so min(times) isn't known
+                return _no_data(name, expect, _dropped_text(dropped, "event"))
             times = [e["t"] for e in vr.get("events") or [] if isinstance(e.get("t"), (int, float)) and not e.get("boot")]
             if not times:
                 return _no_data(name, expect, "no timed events were recorded")
@@ -206,8 +215,13 @@ def _event(args, vr):
     evidence = ["%d such event%s" % (len(hits), "" if len(hits) == 1 else "s")]
     evidence += ["%st=%s %s %s" % ("while the game started, " if e.get("boot") else "", e.get("t"), e.get("kind"),
                                    e.get("data") or {}) for e in hits[:EVIDENCE_MAX]]
-    return Row(name, "PASS" if _count_ok(len(hits), lo, hi) else "FAIL", expect, evidence,
-               {"count": len(hits), "short": lo is not None and len(hits) < lo})
+    short, broken = lo is not None and len(hits) < lo, hi is not None and len(hits) > hi
+    if dropped > 0 and not broken and (short or hi is not None):      # a dropped event can only add to the count
+        row = _no_data(name, expect, _dropped_text(dropped, "event"))
+        row.evidence += evidence
+        return row
+    return Row(name, "FAIL" if short or broken else "PASS", expect, evidence,
+               {"count": len(hits), "short": short})
 
 
 # ---- series ----------------------------------------------------------------------------------------------
@@ -833,6 +847,9 @@ def _no_new_errors(args, vr):
     if hits:
         return Row(name, "FAIL", expect, [_log_line(r) for r in hits[:EVIDENCE_MAX]],
                    {"count": sum(r.get("repeat") or 1 for r in hits)})
+    dropped = vr.get("logs_dropped") or 0
+    if dropped > 0:
+        return _no_data(name, expect, _dropped_text(dropped, "log record"))
     return Row(name, "PASS", expect, ["no error or fatal line in %d live records" % len(live)])
 
 
@@ -935,6 +952,9 @@ def _startup_threw(args, vr):
         return Row(name, "FAIL", expect, _first(bad), {"count": count})
     if not vr.get("startup_logs"):
         return _no_data(name, expect, "no startup log records were read")
+    dropped = vr.get("logs_dropped") or 0
+    if dropped > 0:
+        return _no_data(name, expect, _dropped_text(dropped, "log record"))
     missing = [x for key, x in expected.items() if key not in came]
     if missing:                                 # nothing was broken, so a patch that stops the error shows nothing
         return Row(name, "INCONCLUSIVE", expect,
@@ -986,6 +1006,9 @@ def _mod_applied(args, vr):
                    {"count": sum(r.get("repeat") or 1 for r in hits)})
     if not vr.get("startup_logs"):
         return _no_data(name, expect, "no startup log records were read")
+    dropped = vr.get("logs_dropped") or 0
+    if dropped > 0:
+        return _no_data(name, expect, _dropped_text(dropped, "log record"))
     unheard = [", ".join(p["dlls"]) for p in packages if not p["guids"] and not any(_theirs(p, rec) for rec in lines)]
     if unheard:
         return _no_data(name, expect, "no line in the log is from %s, and the game's plugin list doesn't have it. If it "
