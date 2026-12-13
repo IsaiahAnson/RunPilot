@@ -23,7 +23,8 @@ import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import baseline, cli, client, config, lab, launcher, picture, procs, profiles, redact, report, scenario, steps
+from . import (baseline, checks, cli, client, config, lab, launcher, picture, procs, profiles, redact, report, scenario,
+               steps)
 
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
@@ -471,6 +472,9 @@ class Server:
             for r in rows:
                 if r.get("status") in ("FAIL", "INCONCLUSIVE"):
                     lines.append("%s %s %s: %s" % (name, r["status"], r.get("name"), "; ".join((r.get("evidence") or [])[:1])))
+            looks = checks.looks(rows)
+            if looks:
+                lines.append("%s %s" % (name, looks))
         return self.reply(lines)
 
     def scenario_run(self, file, variants=None, wait_s=60):
@@ -596,7 +600,7 @@ def build(server):
 
     @tool
     def check(file: str = "", set_id: str = "") -> CallToolResult:
-        """Validate a scenario file, or read a result set's verdict and failing rows."""
+        """Validate a scenario file, or read a result set's verdict, failing rows and frames a person has to judge."""
         return server.check(file, set_id)
 
     @tool

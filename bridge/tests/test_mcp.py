@@ -489,6 +489,17 @@ class CliBackedTests(McpTestCase):
         self.assertIn("valid: 1 variants, 1 phases, 1 checks", text)
         self.assertRegex(text, r"there is no reference picture at .*view\.jpg yet")
 
+    def test_check_names_the_frames_a_person_has_to_judge(self):
+        row = {"name": "screen: after", "kind": "screen", "status": "LOOK", "expect": "a reviewer looks at the frame",
+               "evidence": ["frame C:\\lab\\after.jpg", "game time 41.3"], "data": {}}
+        rs = {"set_id": "20261209-101500-s", "scenario": "s", "variants": [], "comparable": None, "held": None,
+              "rows": {"default": [row], "other": [dict(row, status="PASS")]}, "verdicts": {"default": "PASS", "other": "PASS"}}
+        fixtures.put(self.P.lab_root / "results" / rs["set_id"] / "results.json", json.dumps(rs).encode())
+        is_error, text, _ = self.call("check", {"set_id": rs["set_id"]})
+        self.assertFalse(is_error, text)
+        self.assertIn("default LOOK, a person has to judge: screen: after: frame C:\\lab\\after.jpg\n", text)
+        self.assertEqual(text.count("LOOK"), 1)
+
     def test_check_needs_a_file_or_a_set(self):
         is_error, text, _ = self.call("check")
         self.assertTrue(is_error)

@@ -10,8 +10,8 @@ import sys
 import uuid
 from datetime import datetime
 
-from . import (baseline, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact, report, ring,
-               scenario)
+from . import (baseline, checks, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact,
+               report, ring, scenario)
 
 PROG = "rp"
 
@@ -494,6 +494,9 @@ def cmd_scenario(ns, out, stdin):
         for r in rows:
             if r["status"] in ("FAIL", "INCONCLUSIVE"):
                 out.say("  %s %s: %s" % (r["status"], r["name"], "; ".join(r["evidence"][:2])))
+        looks = checks.looks(rows)
+        if looks:
+            out.say("  " + looks)
     if rs["comparable"] is not None:
         out.say("comparable: %s" % ("yes" if rs["comparable"] else "no (%s)" % "; ".join(rs["diffs"][:3])))
     _say_issue_watch(paths, rs, out)

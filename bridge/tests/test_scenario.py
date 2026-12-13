@@ -826,6 +826,19 @@ class CliTests(ScenarioTestCase):
         self.assertIn("mod-on: FAIL", text)
         self.assertIn("comparable: yes", text)
 
+    def test_scenario_run_names_the_frames_a_person_has_to_judge(self):
+        self.setup_game = lambda game, variant: game.on_call.update(
+            {"capture.save": lambda a: {"path": "C:\\lab\\%s-%s.jpg" % (variant, a["name"]), "brightness": 110.0, "fade": 0}})
+        text = (SHOTS % "{frame: before}").replace("  all:", "  all:\n    - saves_unchanged: {}\n  mod-on:") \
+            + "    - screen: {frame: after}\n"
+        code, out = self.run_cli("scenario", "run", str(self.write(text)))
+        self.assertEqual(code, 0, out)
+        lines = [line.split("M ", 1)[1] for line in out.splitlines()]          # without the clock
+        at = lines.index("mod-on: PASS (1 of 3 rows pass)")
+        self.assertEqual(lines[at + 1], "  LOOK, a person has to judge: screen: before: frame C:\\lab\\mod-on-before.jpg; "
+                                        "screen: after: frame C:\\lab\\mod-on-after.jpg")
+        self.assertEqual(out.count("LOOK"), 1, "mod-off has no frame to look at")
+
 
 if __name__ == "__main__":
     unittest.main()

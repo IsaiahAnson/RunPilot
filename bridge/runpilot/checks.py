@@ -430,6 +430,13 @@ def compare(a, b, toggled):
     return not diffs, diffs
 
 
+def looks(rows):
+    """One line naming the rows that only a person can judge, each with its file, or None without any. They don't
+    stop a PASS, so whoever reads the verdict has to be told."""
+    found = ["%s: %s" % (r["name"], (r.get("evidence") or ["no file"])[0]) for r in rows if r["status"] == "LOOK"]
+    return "LOOK, a person has to judge: %s" % "; ".join(found) if found else None
+
+
 SAVES_CHECK = {"kind": "saves_unchanged", "args": {}}
 
 
