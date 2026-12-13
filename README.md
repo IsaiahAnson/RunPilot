@@ -6,7 +6,7 @@
 
 RunPilot lets Claude launch, play, test and troubleshoot modded Risk of Rain 2 on its own. It builds a throwaway mod profile, starts the game offline in single player, sets up the exact conditions a mod issue describes, plays by direct control or an autopilot, watches state, logs and the screen, grades the result with evidence, and drafts the test round and issue update.
 
-Status: v0.1. The first end-to-end round on a real mod issue has run; the autopilot plays a stage alone (v0.2). Private test tool by Mentalize; not a mod to install for play.
+Status: v0.2. The first end-to-end round on a real mod issue has run, and the autopilot clears the first two stages alone. Private test tool by Mentalize; not a mod to install for play.
 
 ## Promises
 

@@ -61,7 +61,7 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **A dirty save check fails a variant even when the scenario has no `saves_unchanged` check,** and `rp scenario run` prints one `<variant> saves:` line per game.
 - **A variant that didn't run makes the whole set INCONCLUSIVE,** not PASS. Running one variant with `--variant` gives that on purpose.
 - **Two `wait_for` steps in a row need two events.** Before, the second one matched the event the first had already used.
-- **`rp report --ring` never overwrites a ring page:** a second export of the same set is written as `<slug>-2`. Move it over the old page by hand when it replaces your own earlier export.
+- **`rp report --ring` never overwrites a ring page:** without `--keep` the name carries the minute (`runpilot-<scenario>-YYYYMMDD-HHMM`), so a later export is a new page next to the old one. A byte-identical page reuses the file already there (only its JSON sidecar is written again). `<slug>-2`, `-3` and so on appear only when the name is taken by a different page, as with `--keep` or two exports in the same minute. Move or delete the old page by hand when the new one replaces your own earlier export.
 - **MCP: while a launch or scenario job runs, other tools answer `busy:`** and `status` reports the job without touching its game. A held run keeps its lease when the server exits.
 
 ## Walker (LIVE D1, 2026-12-09)
