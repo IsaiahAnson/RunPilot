@@ -306,6 +306,17 @@ class Server:
         info = lab.lock_info(self.paths)
         lines.append("the lab is unlocked" if info is None else "the lab is locked by run %s (%s)"
                      % (info.get("runId"), "watcher running" if info.get("alive") else "its holder is gone"))
+        kept_id, kept_rec = launcher.find_kept(self.paths)
+        if kept_rec is not None:
+            state = kept_rec.get("state")
+            if state == "title":
+                runs = kept_rec.get("runs") or 0
+                lines.append("run %s is kept at the title (%d run%s played); quit ends it"
+                             % (kept_id, runs, "" if runs == 1 else "s"))
+            elif state == "failed":
+                lines.append("run %s was left open after a failed step; quit ends it" % kept_id)
+            elif state == "starting":
+                lines.append("run %s is starting in the background; quit ends it" % kept_id)
         if self.owner() is None:                 # a launch or scenario job owns its game: say so and don't touch it
             try:
                 handle = self.run()
@@ -525,13 +536,21 @@ class Server:
                 lines.append("%s %s" % (name, looks))
         return self.reply(lines)
 
-    def scenario_run(self, file, variants=None, phases=None, times=1, fresh=False, wait_s=60):
+    def scenario_run(self, file, variants=None, phases=None, times=1, fresh=False, keep=False, keep_on_fail=False,
+                     prelaunch=False, wait_s=60):
+        if fresh and keep:
+            raise ToolFail("invalid_request",
+                           "fresh and keep can't be used together: fresh is for a final verdict, and a kept game never gives one")
         try:
             live = self.run()
         except launcher.LaunchError:
             live = None
         if live is not None:
-            raise ToolFail("busy", "run %s is live; quit it first, because a scenario launches its own games" % live.run_id)
+            kept = launcher.kept_info(self.paths, live.run_id)
+            if kept is not None and kept.get("state") in ("title", "starting") and not self.held:
+                self.drop(release=True)          # let scenario_run reuse or stop and replace the warm game
+            else:
+                raise ToolFail("busy", "run %s is live; quit it first, because a scenario launches its own games" % live.run_id)
         files = [file] if isinstance(file, str) else list(file)
         for name in files:
             rounds.Job(scenario.Scenario.load(name), variants, phases)       # a broken file or a wrong name fails here
@@ -542,13 +561,19 @@ class Server:
             for name in names or []:
                 argv += [_Flag(flag), name]
         argv += [_Flag("--fresh")] * bool(fresh)
+        argv += [_Flag("--keep")] * bool(keep)
+        argv += [_Flag("--keep-on-fail")] * bool(keep_on_fail)
+        argv += [_Flag("--prelaunch")] * bool(prelaunch)
 
         def work(job):
             code, lines = self.cli(argv, progress=job.say)
             if code == 3:
                 # first, because a long reply loses its end
                 lines.insert(0, "STOP and tell Mentalize: a run is held, and only his rp stop --yes ends it")
-            return self.reply(lines, nxt=("report", "check", "status"))
+            _, after_kept = launcher.find_kept(self.paths)
+            nxt = ("observe", "do", "events", "logs", "quit", "scenario_run", "status") \
+                if after_kept is not None else ("report", "check", "status")
+            return self.reply(lines, nxt=nxt)
         return self.start("scenario_run", work, wait_s)
 
     def report(self, set_id, ring=False, title="", note="", keep=False):
@@ -671,12 +696,14 @@ def build(server):
     @tool
     def scenario_run(file: Union[str, list[str]], variants: Optional[list[str]] = None,
                      phases: Optional[list[str]] = None, times: int = 1, fresh: bool = False,
+                     keep: bool = False, keep_on_fail: bool = False, prelaunch: bool = False,
                      wait_s: float = 60) -> CallToolResult:
         """Run one scenario file or several (all variants, or the ones named), each times over. Runs that need the same
-        game share one; fresh=true gives each its own launch, which is the final proof. phases plays only those, for a
-        quick look that is never a pass. It launches its own games and takes minutes: follow the job with status, then
-        call report."""
-        return server.scenario_run(file, variants, phases, times, fresh, wait_s)
+        game share one; fresh=true gives each its own launch, which is the final proof. keep=true leaves the last game
+        warm at the title for the next command (never gives the final verdict; quit ends it). keep_on_fail=true leaves
+        a failed step's run open for inspection. prelaunch=true starts the next launch right after a clean stop while
+        results are read. phases plays only those, for a quick look that is never a pass."""
+        return server.scenario_run(file, variants, phases, times, fresh, keep, keep_on_fail, prelaunch, wait_s)
 
     @tool
     def report(set_id: str, ring: bool = False, title: str = "", note: str = "", keep: bool = False) -> CallToolResult:

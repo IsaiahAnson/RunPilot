@@ -190,11 +190,17 @@ def issue_comment(rs, issue, ctx=None):
     elif word == "PASS" and looks:
         result = "every graded check passed and %d frame%s still need%s a look" % (
             looks, "" if looks == 1 else "s", "s" if looks == 1 else "")
+    kept = any((v.get("game") or {}).get("kept") for v in rs.get("variants") or [])
     if _partial(rs):
         other = [r for rows in (rs.get("rows") or {}).values() for r in rows
-                 if r.get("status") == "INCONCLUSIVE" and r.get("name") != checks.PARTIAL]
+                 if r.get("status") == "INCONCLUSIVE" and r.get("name") not in (checks.PARTIAL, checks.KEPT_GAME)]
         result = "%s, so it is inconclusive" % _partial(rs) if word == "INCONCLUSIVE" and not other and not skipped \
             else "%s; %s" % (result, _partial(rs))
+    elif kept and word == "INCONCLUSIVE":
+        other = [r for rows in (rs.get("rows") or {}).values() for r in rows
+                 if r.get("status") == "INCONCLUSIVE" and r.get("name") != checks.KEPT_GAME]
+        if not other and not skipped:
+            result = "ran in a kept game, which never gives the final verdict (run with --fresh)"
     lines = [
         "%s on #%s, evidence level %s." % (ROUND, str(issue).lstrip("#"), report.evidence_level(rs)),
         "",

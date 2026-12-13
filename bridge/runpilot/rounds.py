@@ -8,9 +8,11 @@ and written after every run, and again when its game has stopped and the save ch
 second save check minutes later, and that one counts for every run it played."""
 
 import contextlib
+import dataclasses
 import hashlib
 import json
 import math
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +31,10 @@ CLOUD_CHANGED = "Steam's cloud copy changed"
 TO_COME = "the last one, after Steam settles, hasn't come yet"
 LAUNCH_ERRORS = (launcher.LaunchError, profiles.ProfileError, lab.LabError, baseline.BaselineError,
                  client.RunPilotError, procs.ProcError, config.ConfigError, config.UnsafePathError)
+READ_ONLY_COMMANDS = frozenset((
+    "game.status", "state.get", "state.peek", "state.sample", "state.wait",
+    "skills.ready", "combat.read", "capture.save", "autopilot.status", "events.watch",
+))
 
 
 def now():
@@ -70,6 +76,7 @@ class _Run:
         self.runner = None                # what plays it
         self.back = False                 # run.end was sent for it
         self.refused = None               # (phase or None, error) when the game refused a request as wrong
+        self.step_failed = False          # a step failed during this run (for --keep-on-fail)
         sc = job.sc
         self.kind = json.dumps([sc.profile, sc.run.get("level") == "L1", sorted(scenario.toggles(sc, variant).items()),
                                 sc.start], sort_keys=True)
@@ -78,12 +85,31 @@ class _Run:
         return "%s %s" % (self.job.sc.name, self.variant)
 
 
+class _SavedCursor:
+    """Event and log cursors carried over from a kept game's previous command."""
+
+    def __init__(self, cursors):
+        cursors = cursors if isinstance(cursors, dict) else {}
+        self.event_cursor = int(cursors.get("event") or 0)
+        self.log_cursor = int(cursors.get("log") or 0)
+        at = cursors.get("logAt")
+        self.log_at = (int(at[0]), int(at[1])) if isinstance(at, (list, tuple)) and len(at) == 2 else (0, 0)
+
+
 class _Game:
     """A launched game and the runs played in it."""
 
-    def __init__(self, handle, allowed, toggles, toggled_plugins, launch_s):
+    def __init__(self, handle, allowed, toggles, toggled_plugins, launch_s, reused=False,
+                 prior_runs=0, kept_sets=(), first_private_mb=None, startup_logs=(), first_run=None):
         self.handle, self.allowed, self.launch_s = handle, allowed, launch_s
         self.toggles, self.toggled_plugins = toggles, toggled_plugins
+        self.reused = reused
+        self.prior_runs = prior_runs
+        self.kept_sets = list(kept_sets)
+        self.first_private_mb = first_private_mb
+        self.startup_logs = list(startup_logs)
+        self.first_run = first_run
+        self.kept_open = None             # "failed" or "title" when left open instead of stopping
         self.played, self.starts, self.runner, self.died = [], [], None, False
         self.boot = None                  # (logs, events, logs_dropped, events_dropped) before first run.start: every run's
         self.tested = {}                  # what ready.tested found: build, saved settings, and error if it's another game
@@ -93,22 +119,31 @@ class _Game:
             self.hello = None
 
 
-def play(paths, jobs, fresh=False, say=None, prepare=True):
+def play(paths, jobs, fresh=False, say=None, prepare=True, keep=False, keep_on_fail=False, prelaunch=False):
     """Plays the jobs, each into its own result set (lab/results/<setId>/results.json), in as few games as they allow;
     fresh gives every run its own. say gets a line at each stage. Before a job's first game the lab is made ready for
     it (ready.make, which takes prepare); a job that it can't be made ready for isn't played, and its refused says why.
+    With keep, the last game stays warm at the title for the next command (never gives the final verdict). With
+    keep_on_fail, a failed step leaves its run open for inspection until rp stop. With prelaunch, a new launch starts
+    right after a clean stop while the last result is graded and read.
     Returns the sets that began, in order, and why nothing more may be played (None when nothing is wrong). That can
     come from the very last game as well, with everything played."""
-    return _Player(paths, jobs, fresh, say or (lambda text: None), prepare).play()
+    return _Player(paths, jobs, fresh, say or (lambda text: None), prepare,
+                   keep=keep, keep_on_fail=keep_on_fail, prelaunch=prelaunch).play()
 
 
 class _Player:
-    def __init__(self, paths, jobs, fresh, say, prepare):
+    def __init__(self, paths, jobs, fresh, say, prepare, keep=False, keep_on_fail=False, prelaunch=False):
         self.paths, self.jobs, self.fresh, self.say, self.prepare = paths, list(jobs), fresh, say, prepare
+        self.keep = bool(keep) and not bool(fresh)
+        self.keep_on_fail = bool(keep_on_fail)
+        self.prelaunch = bool(prelaunch)
         self.todo = [_Run(job, name) for job in self.jobs for name in job.variants]
         self.over = None                  # why nothing more is played
         self.failed = {}                  # a run's kind -> its launches that failed in a row
         self.unsettled = None             # (run id, owed) of a run that may still have the lab, as _settle takes it
+        self.prelaunched = None           # run id of a background launch started while results are read
+        self._next_started = None         # pre-started next game in self.todo while previous game was graded
         self.ctx = redact.Context.load(paths)
 
     def play(self):
@@ -130,6 +165,24 @@ class _Player:
             self._settle(*unsettled)
         if self.over is not None:
             return
+        if self._next_started is not None:
+            game, first = self._finish_prestarted()
+            if game is not None:
+                self._play_game(game, first)
+            return
+        kept_id, kept = launcher.find_kept(self.paths)
+        if kept is not None and kept.get("state") in ("title", "starting"):
+            first = next((r for r in self.todo if self._kept_mismatch(kept_id, kept, r) is None), self.todo[0])
+            why = self._kept_mismatch(kept_id, kept, first)
+            if why is None:
+                game = self._attach_kept(kept_id, kept, first)
+                if game is not None:
+                    self._play_game(game, first)
+                    return
+                if self.over is not None or first not in self.todo:
+                    return
+            elif not self._stop_kept(kept_id, kept, why):
+                return
         first = self.todo[0]
         for job in dict.fromkeys(r.job for r in list(self.todo) if self._shares(first, r)):
             self._ready(job)
@@ -148,11 +201,19 @@ class _Player:
             self._no_game(first, e, before)
             return
         self.failed.pop(first.kind, None)
-        game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started)
+        game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started, first_run=first)
         game.tested = ready.tested(self.paths, first.job.sc, toggles)
         self.say("at the title after %d s" % game.launch_s)
+        self._play_game(game, first)
+
+    def _play_game(self, game, first):
         try:
             self._runs(game, first)
+            if game.kept_open == "failed":
+                self._leave_open(game, "failed", game.played[-1].v["error"])
+                return
+            if self._try_keep_title(game):
+                return
             self._put_back(game)
         except BaseException as e:         # a bug here, or Ctrl+C: the game still has to go, and its saves be checked
             self._cut_short(game, e)
@@ -160,6 +221,314 @@ class _Player:
         self._stop(game)
         if self.over is None and game.played and game.played[-1].refused:
             self._skip_refused(game.played[-1])
+
+    def _try_keep_title(self, game):
+        """Keeps the game warm at the title for the next command when asked and safe. Returns True if kept."""
+        if not (self.keep and not self.todo and self.over is None and game.played):
+            return False
+        last = game.played[-1]
+        if game.died or game.handle.proc.wait(0):
+            return False
+        if last.job.sc.fresh:
+            self.say("not keeping run %s: the scenario asks for a fresh launch" % game.handle.run_id)
+            return False
+        why = self._doubt(game, last)
+        if why is None and not last.back:
+            why = self._back(game, last)
+        if why is not None:
+            if self.over is None and why != CLOUD_CHANGED:
+                self.say("not keeping run %s: %s" % (game.handle.run_id, why))
+            return False
+        self._leave_open(game, "title", "kept at the title")
+        return True
+
+    def _leave_open(self, game, state, reason):
+        """Writes kept.json, marks this game's runs as kept, releases the lease, and leaves the game running."""
+        handle = game.handle
+        for run in game.played:
+            if run.v is not None:
+                run.v["game"] = dict(run.v.get("game") or {}, kept=True)
+        self._write_all(game)
+        first = game.first_run or game.played[0]
+        sc = first.job.sc
+        all_sets = list(game.kept_sets) + [
+            {"set_id": run.job.rs["set_id"], "variant": run.variant, "start": start_ts,
+             "asked_saves": _asked_saves(run.job.sc, run.variant)}
+            for run, start_ts in zip(game.played, game.starts) if run.job.rs is not None
+        ]
+        record = {
+            "state": state,
+            "runId": handle.run_id,
+            "profile": sc.profile["name"],
+            "l1": sc.run.get("level") == "L1",
+            "toggles": dict(game.toggles),
+            "toggled_plugins": list(game.toggled_plugins),
+            "start": sc.start,
+            "consoleAllow": list(game.allowed),
+            "profileSpecSha": _profile_sha(sc.profile),
+            "tested": game.tested,
+            "hello": game.hello,
+            "runs": game.prior_runs + len(game.played),
+            "firstPrivateMb": game.first_private_mb,
+            "sets": all_sets,
+            "callsCount": _calls_count(handle.run_dir),
+            "since": now().isoformat(timespec="seconds"),
+            "reason": str(reason or state),
+        }
+        if state == "title":
+            runner = game.runner
+            if runner is not None:
+                record["cursors"] = {"event": runner.event_cursor, "log": runner.log_cursor,
+                                     "logAt": list(runner.log_at)}
+            startup = list(game.startup_logs) if game.reused else (
+                list(game.played[0].v.get("startup_logs") or []) if game.played and game.played[0].v else [])
+            if game.boot is not None:
+                logs, events, logs_lost, events_lost = game.boot
+                record["boot"] = {"logs": logs, "events": events, "logs_dropped": logs_lost,
+                                  "events_dropped": events_lost, "startup_logs": startup}
+            else:
+                record["boot"] = {"logs": [], "events": [], "logs_dropped": 0, "events_dropped": 0,
+                                  "startup_logs": startup}
+        launcher.write_kept(self.paths, handle.run_id, record)
+        handle.close(release=True)
+        if state == "failed":
+            self.say("leaving run %s open after the failed step; rp stop %s ends it" % (handle.run_id, handle.run_id))
+            self._end("run %s was left open after a failed step; rp stop %s ends it" % (handle.run_id, handle.run_id))
+        else:
+            self.say("kept run %s at the title for the next command; rp stop %s ends it"
+                     % (handle.run_id, handle.run_id))
+
+    def _kept_mismatch(self, kept_id, kept, run):
+        """Why a kept warm or starting game can't be used for run, or None when it matches."""
+        state, sc = kept.get("state"), run.job.sc
+        if state == "title":
+            if self.fresh:
+                return "--fresh asks for a new launch"
+            if sc.fresh:
+                return "the scenario asks for a fresh launch"
+            if (kept.get("runs") or 0) >= RUNS_PER_GAME:
+                return "%d runs in one game are enough" % RUNS_PER_GAME
+        elif state != "starting":
+            return "run %s isn't reusable (%s)" % (kept_id, state)
+        if kept.get("profile") != sc.profile["name"]:
+            return "it runs profile %s, not %s" % (kept.get("profile"), sc.profile["name"])
+        if kept.get("start") != sc.start:
+            return "it started another way"
+        if sc.run.get("level") == "L1" and not (kept.get("l1") or kept.get("l1_clean")):
+            return "it wasn't checked as clean for L1"
+        allowed_cf = {c.casefold() for c in (kept.get("consoleAllow") or [])}
+        need_cf = {c.casefold() for c in sc.console_allow}
+        if not (need_cf <= allowed_cf):
+            return "it doesn't allow all console commands this scenario needs"
+        if not _toggles_match(kept.get("toggles"), scenario.toggles(sc, run.variant)):
+            return "its plugin toggles differ"
+        if kept.get("profileSpecSha") is not None and kept["profileSpecSha"] != _profile_sha(sc.profile):
+            return "the scenario's profile differs"
+        ok, _ = profiles.verify(self.paths, sc.profile["name"])
+        if not ok:
+            return "the profile on disk has changed"
+        if profiles.marker_of(self.paths, sc.profile["name"]) is not None:
+            if ready._profile_job(self.paths, sc.profile, False) is not None:
+                return "the profile or a side-loaded build changed since this game started"
+            if ready._members_job(self.paths, lambda _: None) is not None:
+                return "the member check is due"
+        mutated = _outside_mutations(self.paths.lab_root / "runs" / kept_id, kept.get("callsCount") or 0)
+        if mutated:
+            return "it was modified outside the scenario (%s)" % ", ".join(mutated[:3])
+        return None
+
+    def _attach_kept(self, kept_id, kept, first):
+        """Attaches to a matching warm ('title') or background ('starting') game. Returns _Game or None."""
+        sc = first.job.sc
+        toggles = scenario.toggles(sc, first.variant)
+        toggled = list(kept.get("toggled_plugins") or scenario._toggled_plugins(self.paths, sc.profile["name"], toggles))
+        for job in dict.fromkeys(r.job for r in list(self.todo) if self._shares(first, r)):
+            if job.prepared is None:
+                job.prepared = []
+        if kept.get("state") == "starting":
+            self.say("waiting for run %s to reach the title" % kept_id)
+            started, before = time.monotonic(), lab.lock_info(self.paths)
+            try:
+                handle = launcher.await_ready(self.paths, kept_id)
+            except LAUNCH_ERRORS as e:
+                launcher.clear_kept(self.paths, kept_id)
+                self._no_game(first, e, before)
+                return None
+            mutated = _outside_mutations(handle.run_dir, kept.get("callsCount") or 0)
+            if mutated:
+                self._stop_kept(kept_id, kept, "it was modified while starting (%s)" % ", ".join(mutated[:3]),
+                                handle=handle)
+                return None
+            launcher.clear_kept(self.paths, kept_id)
+            self.failed.pop(first.kind, None)
+            game = _Game(handle, list(kept.get("consoleAllow") or []), toggles, toggled,
+                         time.monotonic() - started, reused=False, first_run=first)
+            game.tested = ready.tested(self.paths, sc, toggles)
+            self.say("at the title after %d s" % game.launch_s)
+            return game
+        # state == "title": warm kept game
+        try:
+            handle = launcher.attach(self.paths, kept_id)
+        except launcher.LaunchError as e:
+            if os.path.lexists(self.paths.lab_root / "runs" / kept_id / "stop.json"):
+                launcher.clear_kept(self.paths, kept_id)
+                return None
+            if launcher.is_held(self.paths.lab_root / "runs" / kept_id):
+                self._end(str(e))
+                return None
+            self.say("couldn't reuse kept run %s: %s" % (kept_id, e))
+            self._stop_kept(kept_id, kept, str(e))
+            return None
+        if handle.proc.wait(0):
+            handle.close(release=False)
+            self._stop_kept(kept_id, kept, "the game ended")
+            return None
+        cloud = self._cloud_handle(handle)
+        if cloud is not None:
+            self._stop_kept(kept_id, kept, cloud, handle=handle)
+            return None
+        try:
+            hello = handle.client.hello()
+        except client.RunPilotError as e:
+            self._stop_kept(kept_id, kept, "the game didn't answer: %s" % e, handle=handle)
+            return None
+        if not (isinstance(hello, dict) and hello.get("ready") is True and hello.get("stage") in (None, "title")):
+            self._stop_kept(kept_id, kept, "it is no longer at the title", handle=handle)
+            return None
+        first_mb = kept.get("firstPrivateMb")
+        now_mem = _memory(handle)
+        grown = now_mem.get("privateMb", 0) - (first_mb if first_mb is not None else now_mem.get("privateMb", 0))
+        if now_mem.get("freeMb", FREE_MB) < FREE_MB and grown >= GROWN_MB:
+            self._stop_kept(kept_id, kept, "the PC is low on memory and the game has grown by %d MB" % grown,
+                            handle=handle)
+            return None
+        b = kept.get("boot") if isinstance(kept.get("boot"), dict) else {}
+        game = _Game(handle, list(kept.get("consoleAllow") or []), toggles, toggled, 0.0, reused=True,
+                     prior_runs=int(kept.get("runs") or 0), kept_sets=kept.get("sets") or [],
+                     first_private_mb=first_mb, startup_logs=b.get("startup_logs") or [], first_run=first)
+        game.hello = kept.get("hello") or hello
+        game.tested = kept.get("tested") or ready.tested(self.paths, sc, toggles)
+        if b:
+            game.boot = (list(b.get("logs") or []), list(b.get("events") or []),
+                         int(b.get("logs_dropped") or 0), int(b.get("events_dropped") or 0))
+        game.runner = _SavedCursor(kept.get("cursors"))
+        self.say("reusing run %s at the title (run %d in this game)" % (handle.run_id, game.prior_runs + 1))
+        return game
+
+    def _stop_kept(self, kept_id, kept, why, handle=None):
+        """Stops a kept warm/starting game that can't be reused, checking its saves first. True if clean."""
+        self.say("stopping kept run %s: %s" % (kept_id, why))
+        if handle is None:
+            try:
+                handle = launcher.attach(self.paths, kept_id)
+            except launcher.LaunchError as e:
+                stop_rec = jsonio.read(self.paths.lab_root / "runs" / kept_id / "stop.json")
+                if isinstance(stop_rec, dict):
+                    launcher.clear_kept(self.paths, kept_id)
+                    if kept.get("sets"):
+                        finalize_kept(self.paths, kept_id, kept, stop_rec)
+                    if not launcher.unchanged(stop_rec.get("diff")):
+                        self._end("the save check of run %s isn't clean" % kept_id)
+                        return False
+                    return True
+                if kept.get("state") == "starting":
+                    self._end("run %s is still starting (%s); wait for it or run rp stop %s" % (kept_id, why, kept_id))
+                    return False
+                self._end("couldn't stop kept run %s: %s" % (kept_id, e))
+                return False
+        result = launcher.stop(self.paths, handle, say=self.say)
+        if result.get("held"):
+            if kept.get("sets"):
+                finalize_kept(self.paths, kept_id, kept, result)
+            self._end("run %s is held for your decision" % kept_id)
+            return False
+        if result.get("closing"):
+            self._end("run %s's game is still closing, so its save check is still to come" % kept_id)
+            return False
+        if result.get("running"):
+            self._end("run %s's game is still running: it didn't quit and couldn't be stopped" % kept_id)
+            return False
+        launcher.clear_kept(self.paths, kept_id)
+        if kept.get("sets"):
+            finalize_kept(self.paths, kept_id, kept, result)
+        if not launcher.unchanged(result.get("diff")):
+            self._end("the save check of run %s isn't clean" % kept_id)
+            return False
+        return True
+
+    def _finish_prestarted(self):
+        """Waits for a game pre-started while the previous game was graded."""
+        run_id, first, allowed, toggles, toggled, started = self._next_started
+        self._next_started = None
+        before = lab.lock_info(self.paths)
+        try:
+            handle = launcher.await_ready(self.paths, run_id)
+        except LAUNCH_ERRORS as e:
+            launcher.clear_kept(self.paths, run_id)
+            self._no_game(first, e, before)
+            return None, first
+        launcher.clear_kept(self.paths, run_id)
+        self.failed.pop(first.kind, None)
+        game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started, first_run=first)
+        game.tested = ready.tested(self.paths, first.job.sc, toggles)
+        self.say("at the title after %d s" % game.launch_s)
+        return game, first
+
+    def _prelaunch_after_stop(self, game):
+        """Starts the next launch right after a clean stop and before grading/ledger run."""
+        if self.todo:
+            first = self.todo[0]
+            for job in dict.fromkeys(r.job for r in list(self.todo) if self._shares(first, r)):
+                self._ready(job)
+            if first.job.refused or first not in self.todo:
+                return
+            sharing = [r for r in self.todo if self._shares(first, r)]
+            allowed = sorted({c for r in sharing for c in r.job.sc.console_allow})
+            started = time.monotonic()
+            try:
+                toggles = scenario._ensure_profile(self.paths, first.job.sc, first.variant)
+                toggled = scenario._toggled_plugins(self.paths, first.job.sc.profile["name"], toggles)
+                s = launcher.start(self.paths, first.job.sc.profile["name"], label=first.variant,
+                                   reason="scenario %s variant %s" % (first.job.sc.name, first.variant),
+                                   scenario={"consoleAllow": list(allowed), "l1": first.job.sc.run.get("level") == "L1",
+                                             "start": first.job.sc.start})
+                if s.watcher is not None:
+                    s.watcher.close()
+                launcher.write_kept(self.paths, s.run_id, {
+                    "state": "starting", "runId": s.run_id, "profile": first.job.sc.profile["name"],
+                    "l1": first.job.sc.run.get("level") == "L1", "toggles": dict(toggles),
+                    "toggled_plugins": list(toggled), "start": first.job.sc.start,
+                    "consoleAllow": list(allowed), "profileSpecSha": _profile_sha(first.job.sc.profile),
+                    "runs": 0, "sets": [], "callsCount": 0, "since": now().isoformat(timespec="seconds"),
+                    "reason": "prelaunched for %s" % first,
+                })
+                self._next_started = (s.run_id, first, allowed, toggles, toggled, started)
+                self.say("started next launch %s while grading %s" % (s.run_id, game.played[-1]))
+            except LAUNCH_ERRORS as e:
+                self.say("couldn't start the next launch early: %s" % e)
+            return
+        last = game.played[-1]
+        sc = last.job.sc
+        try:
+            s = launcher.start(self.paths, sc.profile["name"], label=last.variant,
+                               reason="prelaunch after %s %s" % (sc.name, last.variant),
+                               scenario={"consoleAllow": list(game.allowed), "l1": sc.run.get("level") == "L1",
+                                         "start": sc.start})
+            if s.watcher is not None:
+                s.watcher.close()
+            launcher.write_kept(self.paths, s.run_id, {
+                "state": "starting", "runId": s.run_id, "profile": sc.profile["name"],
+                "l1": sc.run.get("level") == "L1", "toggles": dict(game.toggles),
+                "toggled_plugins": list(game.toggled_plugins), "start": sc.start,
+                "consoleAllow": list(game.allowed), "profileSpecSha": _profile_sha(sc.profile),
+                "runs": 0, "sets": [], "callsCount": 0, "since": now().isoformat(timespec="seconds"),
+                "reason": "prelaunched after %s" % last,
+            })
+            self.prelaunched = s.run_id
+            self.say("started next launch %s in the background; rp status or rp stop %s follows it"
+                     % (s.run_id, s.run_id))
+        except LAUNCH_ERRORS as e:
+            self.say("couldn't start the next launch: %s" % e)
 
     def _cut_short(self, game, e):
         """Stops a game whose play broke off. What its stop finds goes into the sets and is said, as at any other stop."""
@@ -199,6 +568,10 @@ class _Player:
             self._run(game, run)
             run.done = True
             self._write(run.job)
+            if self.keep_on_fail and run.step_failed and not game.died and not game.handle.proc.wait(0):
+                if self._cloud(game) is None:
+                    game.kept_open = "failed"
+                    return
             if run.attempt == 1 and run.v["error"] is None and _inconclusive(run.v):
                 self.todo.insert(0, _Run(run.job, run.variant, 2))        # once more, from a fresh launch
             following = next((r for r in self.todo
@@ -222,18 +595,22 @@ class _Player:
         if any(e.get("kind") == "run.gameover" or (e.get("kind") == "character.death"
                                                    and (e.get("data") or {}).get("player") is True) for e in v["events"]):
             return "the player died"
-        if len(game.played) >= RUNS_PER_GAME:
+        if game.prior_runs + len(game.played) >= RUNS_PER_GAME:
             return "%d runs in one game are enough" % RUNS_PER_GAME
-        now, first = _memory(game.handle), game.played[0].v["game"] or {}
-        grown = now.get("privateMb", 0) - first.get("privateMb", now.get("privateMb", 0))
-        if now.get("freeMb", FREE_MB) < FREE_MB and grown >= GROWN_MB:
+        now_mem = _memory(game.handle)
+        first_mb = game.first_private_mb if game.first_private_mb is not None else (game.played[0].v["game"] or {}).get("privateMb")
+        grown = now_mem.get("privateMb", 0) - (first_mb if first_mb is not None else now_mem.get("privateMb", 0))
+        if now_mem.get("freeMb", FREE_MB) < FREE_MB and grown >= GROWN_MB:
             return "the PC is low on memory and the game has grown by %d MB" % grown
         return self._cloud(game)
 
     def _cloud(self, game):
+        return self._cloud_handle(game.handle)
+
+    def _cloud_handle(self, handle):
         """What is wrong with Steam's cloud copy, or None."""
         try:
-            changed = baseline.steam_check(self.paths, game.handle.run_dir)
+            changed = baseline.steam_check(self.paths, handle.run_dir)
         except Exception as e:             # what can't be checked counts as changed: the stop looks again, and holds
             return "Steam's cloud copy couldn't be checked: %s" % e
         return CLOUD_CHANGED if changed else None
@@ -300,10 +677,15 @@ class _Player:
 
     def _run(self, game, run):
         """Plays the run into run.v, which stays pending until the game has stopped."""
-        handle, nth = game.handle, len(game.played)
+        handle, nth = game.handle, game.prior_runs + len(game.played)
         v = self._begin(run)
+        game_info = dict(_memory(handle), nth=nth)
+        if game.reused:
+            game_info["kept"] = True
+        if game.first_private_mb is None and "privateMb" in game_info:
+            game.first_private_mb = game_info["privateMb"]
         v.update(run_id=handle.run_id, hello=game.hello, toggles=game.toggles, toggled_plugins=game.toggled_plugins,
-                 game=dict(_memory(handle), nth=nth), start=boots.start_note(game.hello) or v["start"], **game.tested)
+                 game=game_info, start=boots.start_note(game.hello) or v["start"], **game.tested)
         if nth == 1:
             v["times"]["launch"] = round(game.launch_s, 2)
         else:
@@ -321,6 +703,7 @@ class _Player:
                 self._boot(game, runner)
         except steps.StepFailed as e:
             v["error"] = v["error"] or str(e)
+            run.step_failed = True
             if e.refused and run.refused is None:
                 run.refused = (None, v["error"])
             try:
@@ -335,7 +718,7 @@ class _Player:
         logs, events, logs_lost, events_lost = ([], [], 0, 0) if nth == 1 or game.boot is None else game.boot
         v["logs"] = logs + [r for r in runner.logs if not r.get("startup")]
         v["startup_logs"] = [r for r in runner.logs if r.get("startup")] if nth == 1 \
-            else game.played[0].v["startup_logs"]
+            else (list(game.startup_logs) if game.reused else game.played[0].v["startup_logs"])
         v["events_dropped"] = events_lost + runner.events_dropped
         v["logs_dropped"] = logs_lost + runner.logs_dropped
         v["samples"], v["frames"], v["markers"] = runner.samples, runner.frames, runner.markers
@@ -430,9 +813,18 @@ class _Player:
             self.unsettled = None if owed else (handle.run_id, False)
         if owed:
             result = dict(result, diff={"error": TO_COME})
+        if not result.get("held") and not result.get("closing") and not result.get("running"):
+            launcher.clear_kept(self.paths, handle.run_id)
+        if self.prelaunch and wait and self.over is None and not owed and reason != "lobby":
+            self._prelaunch_after_stop(game)
         watched = _watched(handle.run_dir)
+        all_starts = [s["start"] for s in game.kept_sets] + list(game.starts)
+        offset = len(game.kept_sets)
+        if game.kept_sets:
+            finalize_kept(self.paths, handle.run_id, {"sets": game.kept_sets}, result,
+                          all_starts=all_starts, has_later=True)
         for i, run in enumerate(game.played):
-            v, mine = run.v, _window(game.starts, i)
+            v, mine = run.v, _window(all_starts, offset + i)
             v["stop"] = dict(result, focus=[f for f in result["focus"] if mine(f)]) if result.get("focus") else result
             if result.get("held"):
                 run.job.rs["held"] = {"variant": run.variant, "run_id": handle.run_id,
@@ -453,6 +845,9 @@ class _Player:
                 run.v["stop"] = dict(run.v["stop"], diff=diff)
                 run.v["registry"], run.v["steam"] = diff.get("registry"), diff.get("steam")
             self._write_all(game)
+            if game.kept_sets:
+                finalize_kept(self.paths, handle.run_id, {"sets": game.kept_sets},
+                              dict(result, diffAfterSettle=diff), all_starts=all_starts, has_later=True)
         if reason == "lobby":
             self._end("a lobby appeared in run %s" % handle.run_id)
         self._ledger(game)
@@ -668,3 +1063,130 @@ def _watched(run_dir):
         if isinstance(rec, dict) and rec.get("kind") in scenario.WATCH_KINDS:
             out.append(dict(rec, source="watch"))
     return out
+
+
+def _profile_sha(profile):
+    return hashlib.sha256(json.dumps(profile, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _asked_saves(sc, variant):
+    own = list(sc.checks.get("all", [])) + list(sc.checks.get(variant, []))
+    return any(c.get("kind") == "saves_unchanged" for c in own)
+
+
+def _toggles_match(kept_toggles, wanted_toggles):
+    kept_off = {scenario._key(k) for k, v in (kept_toggles or {}).items() if not v}
+    wanted_off = {scenario._key(k) for k, v in (wanted_toggles or {}).items() if not v}
+    return kept_off == wanted_off
+
+
+def _calls_count(run_dir):
+    try:
+        return len((Path(run_dir) / "calls.jsonl").read_text(encoding="utf-8", errors="replace").splitlines())
+    except OSError:
+        return 0
+
+
+def _outside_mutations(run_dir, since_count):
+    """Mutating commands logged in calls.jsonl after since_count lines."""
+    try:
+        lines = (Path(run_dir) / "calls.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    found = []
+    for line in lines[int(since_count or 0):]:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        cmd = rec.get("command") if isinstance(rec, dict) else None
+        if isinstance(cmd, str) and cmd not in READ_ONLY_COMMANDS:
+            found.append(cmd)
+    return list(dict.fromkeys(found))
+
+
+def finalize_kept(paths, run_id, kept, stop_result, all_starts=None, has_later=False):
+    """Finalizes pending result sets that ran in a kept game once it stops (or is held, or finishes its settle check)."""
+    sets = [s for s in (kept.get("sets") or []) if isinstance(s, dict) and s.get("set_id") and s.get("variant")]
+    if not sets or not isinstance(stop_result, dict):
+        return
+    ended = stop_result.get("exit")
+    reason = ended.get("reason") if isinstance(ended, dict) else ended
+    effective = dict(stop_result)
+    if isinstance(stop_result.get("diffAfterSettle"), dict):
+        effective["diff"] = stop_result["diffAfterSettle"]
+    elif (not stop_result.get("held") and not stop_result.get("closing") and not stop_result.get("running")
+          and launcher.unchanged(stop_result.get("diff")) and bool(stop_result.get("failure"))):
+        effective["diff"] = {"error": TO_COME}
+    starts = list(all_starts) if all_starts is not None else [s.get("start", 0.0) for s in sets]
+    watched = _watched(paths.lab_root / "runs" / run_id)
+    for i, entry in enumerate(sets):
+        out = paths.lab_root / "results" / str(entry["set_id"]) / "results.json"
+        try:
+            rs = jsonio.read(out)
+        except (ValueError, OSError):
+            continue
+        if not isinstance(rs, dict):
+            continue
+        variant = entry["variant"]
+        vr = next((v for v in rs.get("variants") or [] if v.get("variant") == variant and v.get("run_id") == run_id), None)
+        if vr is None:
+            continue
+        mine = _window(starts, i)
+        is_last = (not has_later) and (i == len(sets) - 1)
+        vr["stop"] = (dict(effective, focus=[f for f in effective["focus"] if mine(f)])
+                      if effective.get("focus") else dict(effective))
+        if effective.get("held"):
+            rs["held"] = {"variant": variant, "run_id": run_id,
+                          "steam_changed": effective.get("steam_changed"), "paused": bool(effective.get("paused"))}
+        else:
+            if isinstance(rs.get("held"), dict) and rs["held"].get("run_id") == run_id:
+                rs["held"] = None
+            vr["exit"] = ended if is_last or reason in watch.CLEAN_EXITS else {"reason": "run.end"}
+            diff_src = effective.get("diff") if isinstance(effective.get("diff"), dict) else {}
+            vr["registry"] = diff_src.get("registry") if "registry" in diff_src else effective.get("registry")
+            vr["steam"] = diff_src.get("steam") if "steam" in diff_src else effective.get("steam")
+            vr["focus"] = vr["stop"].get("focus") or []
+            base_events = [e for e in vr.get("events") or [] if e.get("source") != "watch"]
+            vr["events"] = sorted(base_events + [e for e in watched if mine(e)], key=_wall)
+            vr.pop("pending", None)
+            if reason == "lobby" and is_last:
+                vr["error"] = vr.get("error") or "a lobby appeared, so the game ended itself"
+        _regrade_at_stop(rs, variant, vr, asked_saves=bool(entry.get("asked_saves")))
+        with contextlib.suppress(config.UnsafePathError, OSError):
+            config.assert_writable(paths, out)
+            jsonio.write_atomic(out, rs)
+    if not effective.get("held") and not effective.get("closing") and not effective.get("running"):
+        with contextlib.suppress(Exception):
+            issuewatch.record(paths, run_id)
+
+
+def _regrade_at_stop(rs, variant, vr, asked_saves=True):
+    """Re-grades AT_STOP rows and verdict for a finalized kept-game variant without needing the scenario file."""
+    rows = list((rs.get("rows") or {}).get(variant) or [])
+    if vr.get("error") and not any(r.get("name") == "the variant ran" for r in rows):
+        rows.insert(0, dataclasses.asdict(checks.Row("the variant ran", "FAIL", "the run plays every phase",
+                                                     [str(vr["error"])])))
+    updated = []
+    has_saves = False
+    for row in rows:
+        kind = row.get("kind")
+        if kind in checks.AT_STOP:
+            fresh_row = checks._graded({"kind": kind, "args": {}}, vr)
+            if kind == "saves_unchanged":
+                has_saves = True
+                if not asked_saves and fresh_row["status"] == "PASS":
+                    continue
+            updated.append(fresh_row)
+        else:
+            updated.append(row)
+    began = not vr.get("error") or isinstance(vr.get("manifest"), dict)
+    if began and not has_saves:
+        fresh_saves = checks._graded(checks.SAVES_CHECK, vr)
+        if asked_saves or fresh_saves["status"] != "PASS":
+            updated.append(fresh_saves)
+    if (vr.get("game") or {}).get("kept") and not any(r.get("name") == checks.KEPT_GAME for r in updated):
+        updated.append(dataclasses.asdict(checks.kept_row(vr)))
+    updated.sort(key=lambda r: not checks.is_cause(r))
+    rs.setdefault("rows", {})[variant] = updated
+    rs.setdefault("verdicts", {})[variant] = checks._verdict(updated)
