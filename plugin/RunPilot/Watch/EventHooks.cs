@@ -204,15 +204,7 @@ namespace RunPilot
 
         static void OnPauseStart() { try { Events.Emit("pause.changed", w => { w.Name("paused"); w.Value(true); }); } catch (Exception e) { Warn("pause.changed", e); } }
 
-        static void OnPauseEnd()
-        {
-            try
-            {
-                Events.Emit("pause.changed", w => { w.Name("paused"); w.Value(false); });
-                GameSpeed.Resumed();
-            }
-            catch (Exception e) { Warn("pause.changed", e); }
-        }
+        static void OnPauseEnd() { try { Events.Emit("pause.changed", w => { w.Name("paused"); w.Value(false); }); } catch (Exception e) { Warn("pause.changed", e); } }
 
         // --- combat ---
 

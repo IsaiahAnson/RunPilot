@@ -63,34 +63,33 @@ namespace RunPilot.Core
         }
     }
 
-    /// <summary>When the time scale goes back to 1 after a round that was asked to run faster: as it ends, but only
-    /// while the scale is still the round's own. A paused or held game stays paused, and a scale somebody chose
+    /// <summary>The two places the game has a time scale in.</summary>
+    public interface IGameClock
+    {
+        /// <summary>The scale the game runs at; 0 is a pause.</summary>
+        double Scale { get; set; }
+
+        /// <summary>The scale the game's pause control saw as the last pause began, or NaN without such a control. It
+        /// sets that one again when the pause ends, and also, however long after, when the run is left. The next run in
+        /// the same game starts at it.</summary>
+        double AfterPause { get; set; }
+    }
+
+    /// <summary>How a round that was asked to run faster ends: 1 goes back wherever the game still has the round's own
+    /// speed, so that nothing brings it back later. A paused or held game stays paused, and a scale somebody chose
     /// meanwhile stays theirs.</summary>
-    public sealed class RoundSpeed
+    public static class RoundSpeed
     {
         /// <summary>At 60 frames a second, 3 is 50 ms of game in a frame. A recorded round cleared both stages at 83 ms.</summary>
         public const double Max = 3;
 
-        /// <summary>The speed of a round that ended in a pause, or 0: the pause screen will bring it back.</summary>
-        double owed;
-
-        /// <summary>The round that ran at speed is over, and the scale is now: does 1 go back?</summary>
-        public bool Over(double speed, double now)
+        /// <summary>The round that was asked to run at speed is over.</summary>
+        public static void Over(double speed, IGameClock clock)
         {
-            owed = speed != 1 && now == 0 ? speed : 0;
-            return speed != 1 && Same(speed, now);
+            if (speed == 1) return;
+            if (Same(clock.AfterPause, speed)) clock.AfterPause = 1;
+            if (Same(clock.Scale, speed)) clock.Scale = 1;
         }
-
-        /// <summary>The pause screen closed and the game brought back the scale from before it: does 1 go back now?</summary>
-        public bool Resumed(double now)
-        {
-            double was = owed;
-            owed = 0;
-            return was != 0 && Same(was, now);
-        }
-
-        /// <summary>Somebody set a scale.</summary>
-        public void Chosen() { owed = 0; }
 
         /// <summary>The game keeps the scale as a float.</summary>
         static bool Same(double a, double b) { return Math.Abs(a - b) < 0.0001; }
