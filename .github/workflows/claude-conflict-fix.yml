@@ -4,11 +4,13 @@
 # clear, it changes nothing and explains the conflict instead.
 #
 # It runs after each push to the default branch, and by hand from the Actions
-# tab for one pull request number.
+# tab for one pull request number. The Claude action refuses `push` events, so a
+# push only looks for conflicts (the `find` job: no Claude, no cost) and starts
+# this workflow again for each pull request that has one (the `fix` job).
 #
 # Limits, on purpose:
 #   - Only pull requests from a branch in this repo. Never from a fork. Drafts are skipped.
-#   - At most 3 pull requests per run.
+#   - At most 3 pull requests per push.
 #   - A merge commit only: never a rebase, never a force-push, never the default branch.
 #   - It does not build or run the project.
 #
@@ -28,16 +30,54 @@ on:
         required: true
         type: string
 
+# One group per pull request, or per pushed branch: a waiting run is replaced by a
+# newer one in its group, and a push to some other branch must not replace it.
 concurrency:
-  group: claude-conflict-fix
+  group: claude-conflict-fix-${{ inputs.pr || github.ref }}
   cancel-in-progress: false
 
+permissions: {}
+
 jobs:
-  fix:
+  find:
     # Pushes to other branches and tags start this workflow too; they stop here, for free.
     if: |
-      github.event_name == 'workflow_dispatch' ||
-      (github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)
+      github.event_name == 'push' && github.ref_type == 'branch' &&
+      github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write # to start a fix run; a run's own token may do that only this way
+    steps:
+      - name: Find pull requests that conflict and start a run for each
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
+          MAX_PRS: "3"
+        run: |
+          set -euo pipefail
+          # GitHub works out "mergeable" in the background, so ask again while it is unknown.
+          for try in 1 2 3 4 5; do
+            json=$(gh pr list --repo "$REPO" --state open --base "$BASE" --limit 50 \
+              --json number,mergeable,isDraft,isCrossRepository)
+            unknown=$(echo "$json" | jq '[.[] | select(.mergeable == "UNKNOWN")] | length')
+            if [ "$unknown" = "0" ]; then break; fi
+            sleep 15
+          done
+          prs=$(echo "$json" | jq -r --argjson max "$MAX_PRS" '
+            [.[] | select(.mergeable == "CONFLICTING"
+                          and (.isCrossRepository | not) and (.isDraft | not)) | .number]
+            | .[:$max] | map(tostring) | join(" ")')
+          echo "Pull requests with conflicts: ${prs:-none}"
+          for n in $prs; do
+            gh workflow run claude-conflict-fix.yml --repo "$REPO" --ref "$BASE" -f pr="$n"
+          done
+
+  fix:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -45,56 +85,47 @@ jobs:
       pull-requests: write
       id-token: write
     steps:
-      - name: Find pull requests that conflict
-        id: find
+      - name: Check that the pull request conflicts
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BASE: ${{ github.event.repository.default_branch }}
-          INPUT_PR: ${{ inputs.pr }}
-          MAX_PRS: "3"
+          PR: ${{ inputs.pr }}
         run: |
           set -euo pipefail
-          fields=number,mergeable,isDraft,isCrossRepository,state
-          if [ -n "${INPUT_PR:-}" ]; then
-            case "$INPUT_PR" in *[!0-9]*) echo "Not a pull request number."; exit 1 ;; esac
-          fi
-          # GitHub works out "mergeable" in the background, so ask again while it is unknown.
+          case "$PR" in ''|*[!0-9]*) echo "Not a pull request number."; exit 1 ;; esac
           for try in 1 2 3 4 5; do
-            if [ -n "${INPUT_PR:-}" ]; then
-              json=$(gh pr view "$INPUT_PR" --repo "$REPO" --json "$fields" --jq '[.]')
-            else
-              json=$(gh pr list --repo "$REPO" --state open --base "$BASE" --limit 50 --json "$fields")
-            fi
-            unknown=$(echo "$json" | jq '[.[] | select(.mergeable == "UNKNOWN")] | length')
-            if [ "$unknown" = "0" ]; then break; fi
+            json=$(gh pr view "$PR" --repo "$REPO" --json mergeable,isDraft,isCrossRepository,state)
+            if [ "$(echo "$json" | jq -r .mergeable)" != "UNKNOWN" ]; then break; fi
             sleep 15
           done
-          prs=$(echo "$json" | jq -r --argjson max "$MAX_PRS" '
-            [.[] | select(.state == "OPEN" and .mergeable == "CONFLICTING"
-                          and (.isCrossRepository | not) and (.isDraft | not)) | .number]
-            | .[:$max] | map(tostring) | join(" ")')
-          echo "Pull requests with conflicts: ${prs:-none}"
-          echo "prs=$prs" >> "$GITHUB_OUTPUT"
+          echo "$json"
+          run=$(echo "$json" | jq -r '.state == "OPEN" and .mergeable == "CONFLICTING"
+            and (.isCrossRepository | not) and (.isDraft | not)')
+          if [ "$run" != "true" ]; then echo "Nothing to fix: not open, no conflict, a draft or from a fork."; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        if: steps.find.outputs.prs != ''
+        if: steps.check.outputs.run == 'true'
         with:
           fetch-depth: 0 # the merge needs the full history of both branches
 
       - uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1
-        if: steps.find.outputs.prs != ''
+        if: steps.check.outputs.run == 'true'
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # The `find` job starts this run as github-actions[bot]. The action refuses
+          # bots it isn't told about.
+          allowed_bots: "github-actions"
           prompt: |
             REPO: ${{ github.repository }}
             DEFAULT BRANCH: ${{ github.event.repository.default_branch }}
-            PR NUMBERS: ${{ steps.find.outputs.prs }}
+            PR NUMBER: ${{ inputs.pr }}
 
-            Each of these open pull requests conflicts with the default branch. Read
-            CLAUDE.md first; it holds the project's rules. For each number, one at a time:
+            This open pull request conflicts with the default branch. Read CLAUDE.md
+            first; it holds the project's rules. Then:
 
-            1. `gh pr checkout <number>`, then `git fetch origin` and
+            1. `gh pr checkout ${{ inputs.pr }}`, then `git fetch origin` and
                `git merge origin/<default branch>`.
             2. For each file with conflicts, read both sides and the commits that made
                them (`git log`, `git show`) until you know what each side was for. Resolve
@@ -102,7 +133,7 @@ jobs:
                side wholesale to make the markers go away.
             3. If a conflict is a judgment call (the two sides want different behaviour,
                or you cannot tell what one side is for), run `git merge --abort` and
-               change nothing on that pull request.
+               change nothing on the pull request.
             4. Otherwise check that no conflict markers are left (`git diff --check`),
                `git add` the files, commit the merge, and push it to the pull request's
                own branch with `git push origin HEAD`. Never force-push, never rebase,
