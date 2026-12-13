@@ -678,15 +678,39 @@ class StartupTests(unittest.TestCase):
     def test_a_side_loaded_mod_that_applied(self):
         quiet = [L("the axe: applied", source="SomePatch"), L("Something else: not applied", source="Other"),
                  L("a thing was skipped", source="BepInEx"), L("a picture was skipped", source="axe"), L("not applied", source="")]
-        for load in (PATCH, PLUGIN, dict(PLUGIN, **{"from": "C:/Projects/y/axe.png"})):
+        for load in (PATCH, PLUGIN):
             self.assertEqual(ev("mod_applied", started(*quiet), sideload=[load]).status, "PASS")
+        row = ev("mod_applied", started(), sideload=[PLUGIN])
+        self.assertEqual((row.status, "wrote no line" in row.evidence[0]), ("PASS", True), "the game's list has it")
         row = ev("mod_applied", started(L("the old axe was skipped", source="SomePatch")), sideload=[PATCH],
                  **{"except": ["the old axe"]})
         self.assertEqual(row.status, "PASS", "a line the scenario knows about")
 
+    def test_a_side_loaded_mod_nobody_heard_is_no_data(self):     # rule 7
+        """It didn't load, or it logs under a name that isn't its file's or its package's."""
+        axes = L("the axe: not applied", source="Axes", startup=True)
+        none = dict(HELLO, plugins=[])
+        for what, vr, loads, dll in (
+                ("a patcher that never spoke", started(), [PATCH], "SomePatch.dll"),
+                ("one that logs under another name", started(startup_logs=[axes]), [PATCH], "SomePatch.dll"),
+                ("a plugin the game doesn't list", started(hello=none), [PLUGIN], "SomeMod.dll"),
+                ("a plugin, and no list", started(hello=None), [PLUGIN], "SomeMod.dll"),
+                ("one of two", started(L("the axe: applied", source="Some Mod")), [PLUGIN, PATCH], "SomePatch.dll")):
+            with self.subTest(what):
+                row = ev("mod_applied", vr, sideload=loads)
+                self.assertEqual(row.status, "FAIL")
+                self.assertIn("no data", row.evidence[0])
+                self.assertIn(dll, row.evidence[0])
+        self.assertNotIn("SomeMod.dll", row.evidence[0], "that one was heard")
+        row = ev("mod_applied", started(startup_logs=[axes]), sideload=[dict(PATCH, log="Axes")])
+        self.assertIn("the axe: not applied", row.evidence[0], "the scenario can say which log is its own")
+        helper = dict(PATCH, **{"from": "C:/Projects/x/bin/Helper.dll"})
+        row = ev("mod_applied", started(L("the axe: applied", source="SomePatch")), sideload=[PATCH, helper])
+        self.assertEqual(row.status, "PASS", "a package speaks for the DLLs it brings along")
+
     def test_a_later_run_still_hears_what_the_patch_said_at_the_start(self):
         said = L("the axe: not applied", source="SomePatch")
-        self.assertEqual(ev("mod_applied", started(boot_logs=[said]), sideload=[PATCH]).status, "FAIL")
+        self.assertIn("the axe: not applied", ev("mod_applied", started(boot_logs=[said]), sideload=[PATCH]).evidence[0])
 
 
 class LeadTests(unittest.TestCase):
@@ -707,9 +731,25 @@ class LeadTests(unittest.TestCase):
                                                     "md5: '0'}]}")
 
     def test_a_clean_start_adds_no_row(self):
-        for text in (SCENARIO, self.SIDELOAD):
-            self.assertEqual([r["kind"] for r in self.rows(started(variant="patch-off"), text=text)["patch-off"]],
-                             ["saves_unchanged", "log"])
+        fine = L("the axe: applied", source="SomePatch", startup=True)
+        for text, vr in ((SCENARIO, started(variant="patch-on")), (self.SIDELOAD, started(fine, variant="patch-on")),
+                         (self.SIDELOAD.replace("SomePatch.dll", "axe.png"), started(variant="patch-on"))):
+            rows = self.rows(vr, text=text)["patch-on"]
+            self.assertEqual([r["kind"] for r in rows], ["saves_unchanged", "log", "screen"])
+
+    def test_a_mod_that_is_switched_off_has_no_row(self):
+        """Nothing of it could apply there. A PASS would say that it did, next to the variant where it didn't."""
+        said = L("the axe: not applied", source="SomePatch", startup=True)
+        asked = self.SIDELOAD.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n    - mod_applied: {}\n")
+        for text in (self.SIDELOAD, asked):
+            rows = self.rows(started(variant="patch-off"), started(said, variant="patch-on"), text=text)
+            its = {name: [r["status"] for r in mine if r["kind"] == "mod_applied"] for name, mine in rows.items()}
+            self.assertEqual(its, {"patch-off": [], "patch-on": ["FAIL"]})
+        row = self.rows(started(variant="patch-on"), text=self.SIDELOAD)["patch-on"][-1]
+        self.assertEqual((row["kind"], row["status"]), ("mod_applied", "FAIL"), "on, and nobody heard it")
+        self.assertIn("no data", row["evidence"][0])
+        row = self.rows(started(variant="patch-off"), text=SCENARIO.replace("all:\n", "all:\n    - mod_applied: {}\n"))
+        self.assertIn("no data", row["patch-off"][0]["evidence"][0], "it asks, and side-loads nothing at all")
 
     def test_a_broken_start_comes_first(self):
         for what, kw in (("in a whole run", {}), ("before the error it led to", {"error": "phase main step 1: no body"})):
@@ -732,12 +772,12 @@ class LeadTests(unittest.TestCase):
     def test_a_scenario_that_asks_for_them_gets_one_row_each(self):
         text = self.SIDELOAD.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n    - startup_threw: {}\n"
                                                                     "    - mod_applied: {except: [the old axe]}\n")
-        rows = self.rows(started(variant="patch-off"), text=text)["patch-off"]
-        self.assertEqual([r["kind"] for r in rows], ["saves_unchanged", "startup_threw", "mod_applied", "log"])
-        vr = started(L("the axe: not applied", source="SomePatch"), L("the old axe was skipped", source="SomePatch"),
-                     variant="patch-off")
-        rows = self.rows(vr, text=text)["patch-off"]
-        self.assertEqual([r["kind"] for r in rows], ["mod_applied", "saves_unchanged", "startup_threw", "log"])
+        known = L("the old axe was skipped", source="SomePatch")
+        rows = self.rows(started(known, variant="patch-on"), text=text)["patch-on"]
+        self.assertEqual([r["kind"] for r in rows], ["saves_unchanged", "startup_threw", "mod_applied", "log", "screen"])
+        vr = started(L("the axe: not applied", source="SomePatch"), known, variant="patch-on")
+        rows = self.rows(vr, text=text)["patch-on"]
+        self.assertEqual([r["kind"] for r in rows], ["mod_applied", "saves_unchanged", "startup_threw", "log", "screen"])
         self.assertEqual(len(rows[0]["evidence"]), 1, rows[0])
 
     def start(self, text, off=(), on=()):

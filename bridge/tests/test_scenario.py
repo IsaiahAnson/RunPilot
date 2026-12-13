@@ -364,6 +364,25 @@ class LoadTests(ScenarioTestCase):
             sc = self.load(text + "steps:\n  - tap: jump\n")
         self.assertEqual(Path(sc.profile["sideload"][0]["from"]), self.tmp / "home" / "Projects" / "x" / "a.dll")
 
+    def test_the_side_loaded_mods_a_variant_has_on(self):
+        def mods(toggle="plugins/Some-Mod: off", variant="mod-off", to="plugins/Me-Axe", log=""):
+            loads = "[{from: x/Axe.DLL, to: '%s', md5: '0'%s}, {from: x/axe.png, to: plugins/Me-Axe, md5: '0'}]" % (to, log)
+            text = BASE.replace("packages: [Some-Mod]}", "packages: [Some-Mod], sideload: %s}" % loads)
+            sc = self.load(text.replace("plugins/Some-Mod: off", toggle) + "steps:\n  - tap: jump\n")
+            return [Path(load["from"]).name for load in sc.mods(variant)]
+        for toggle in ("plugins/Me-Axe: off", "plugins/me-axe/: off", "'plugins\\Me-Axe': off",
+                       "plugins/Me-Axe/axe.dll: off"):
+            self.assertEqual(mods(toggle), [], toggle)
+            self.assertEqual(mods(toggle, "mod-on"), ["Axe.DLL"], "a variant that doesn't name it has it on")
+            self.assertEqual(mods(toggle, None), ["Axe.DLL"], "whatever the variant")
+        for toggle in ("plugins/Me-Axe: on", "plugins/Me-Ax: off", "plugins/Me-Axe/other.dll: off", "patchers/Me-Axe: off"):
+            self.assertEqual(mods(toggle), ["Axe.DLL"], toggle)
+        self.assertEqual(mods("plugins/Me-Axe: off", to="plugins\\Me-Axe"), [])
+        self.assertEqual((mods(log=", log: Axes"), mods(log=", log: false")), (["Axe.DLL"], []), "false: it writes no log")
+        for bad in ("''", "3", "[Axes]", "true"):
+            with self.assertRaisesRegex(scenario.ScenarioError, "profile.sideload 1.*log"):
+                mods(log=", log: " + bad)
+
     def test_variants_expand_toggles(self):
         sc = self.load(ONE_PHASE)
         self.assertEqual(sc.variants, {"mod-off": {"toggle": {"plugins/Some-Mod": False}},

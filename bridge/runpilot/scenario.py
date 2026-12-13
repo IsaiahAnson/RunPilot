@@ -67,7 +67,7 @@ class Scenario:
         self.fresh = fresh                     # every run needs its own launch
         self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
-        self.expect_startup_errors = dict(expect_startup_errors)      # variant or all -> the plugins that break at its start
+        self.expect_startup_errors = dict(expect_startup_errors)      # variant or all -> plugins that break at its start
         self.text = text                       # the file as it was loaded, to the byte
 
     @property
@@ -77,6 +77,14 @@ class Scenario:
     @property
     def variant_names(self):
         return list(self.variants) or [DEFAULT_VARIANT]
+
+    def mods(self, variant=None):
+        """The side-loads that can say whether they applied, in a variant only those it has on: the DLLs, without the ones
+        that write no log. A mod's pictures and data go in as side-loads too."""
+        off = tuple(_key(rel) + "/" for rel, on in self.variants.get(variant, {}).get("toggle", {}).items() if not on)
+        return [load for load in self.profile["sideload"] if load["from"].casefold().endswith(".dll")
+                and load.get("log") is not False
+                and not (_key("%s/%s" % (load["to"], Path(load["from"]).name)) + "/").startswith(off)]
 
     @staticmethod
     def load(path):
@@ -163,6 +171,10 @@ def _profile(profile):
               "profile.sideload %d needs from, to and md5" % (i + 1))
         sideload.append({"from": str(Path(item["from"].replace("%USERPROFILE%", home))), "to": item["to"],
                          "md5": item["md5"]})
+        if "log" in item:
+            _need(item["log"] is False or item["log"] and isinstance(item["log"], str),
+                  "profile.sideload %d: log is the name it logs under, or false when it writes nothing" % (i + 1))
+            sideload[-1]["log"] = item["log"]
     return {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
             "packages": list(packages), "sideload": sideload}
 

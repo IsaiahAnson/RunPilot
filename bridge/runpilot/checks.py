@@ -491,33 +491,35 @@ def _letters(text):
 
 
 def _side_loaded(loads, vr):
-    """Whether a record is a side-loaded mod's own. A plugin is known by its file: the game's list has its GUID and its
-    log's name. A patcher isn't in that list, so its log's name is compared with its file's and its package's."""
-    loaded = {str(p.get("file")).replace("\\", "/").casefold(): p for p in _plugins(vr)}
-    guids, names = set(), set()
+    """The side-loaded DLLs by the folder they go to, each as {dlls, guids, names}. A plugin is known by its file: the
+    game's list has its GUID and its log's name. A patcher isn't in that list, so its log's name is compared with its
+    file's, its package's and the one the scenario gives."""
+    loaded, packages = {str(p.get("file")).replace("\\", "/").casefold(): p for p in _plugins(vr)}, {}
     for load in loads:
         dll, to = Path(load["from"]), load["to"].replace("\\", "/").strip("/")
-        if dll.suffix.casefold() != ".dll":                  # a mod's pictures and data go in as side-loads too
-            continue
-        package = to.rsplit("/", 1)[-1]
-        p = loaded.get(("%s/%s" % (to, dll.name)).casefold()) or {}
-        names |= {_letters(dll.stem), _letters(package.partition("-")[2] or package), _letters(p.get("name"))}
-        guids.add(str(p.get("guid") or "").casefold())
-    guids.discard("")
-    names.discard("")
-    return lambda rec: str(rec.get("plugin") or "").casefold() in guids or _letters(rec.get("source")) in names
+        package, p = to.rsplit("/", 1)[-1], loaded.get(("%s/%s" % (to, dll.name)).casefold()) or {}
+        its = packages.setdefault(to.casefold(), {"dlls": [], "guids": set(), "names": set()})
+        its["dlls"].append(dll.name)
+        its["guids"] |= {str(p.get("guid") or "").casefold()} - {""}
+        its["names"] |= {_letters(n) for n in (dll.stem, package.partition("-")[2] or package, p.get("name"),
+                                               load.get("log"))} - {""}
+    return list(packages.values())
+
+
+def _theirs(package, rec):
+    return str(rec.get("plugin") or "").casefold() in package["guids"] or _letters(rec.get("source")) in package["names"]
 
 
 def _mod_applied(args, vr):
-    """args: sideload, the scenario's side-loads, and except, texts of lines that say so and are fine."""
+    """args: sideload, the DLLs to listen to, and except, texts of lines that say so and are fine. A mod that wrote no
+    line counts only when the game's list has it: then its log's name is known, and it would have been heard."""
     name, expect = "the side-loaded mods applied", "no line of theirs says %s" % " or ".join(map(repr, NOT_APPLIED))
-    loads, skip = args.get("sideload") or [], args.get("except") or []
-    if not loads:
-        return _no_data(name, expect, "the scenario side-loads nothing")
-    theirs = _side_loaded(loads, vr)
+    packages, skip = _side_loaded(args.get("sideload") or [], vr), args.get("except") or []
+    if not packages:
+        return _no_data(name, expect, "the scenario side-loads no mod that writes a log")
     pool = list(vr.get("startup_logs") or []) + list(vr.get("boot_logs") or []) + list(vr.get("logs") or [])
-    hits = []
-    for rec in filter(theirs, pool):
+    hits, lines = [], [rec for rec in pool if any(_theirs(p, rec) for p in packages)]
+    for rec in lines:
         said = next((line for line in _entry(rec).splitlines() if any(w in line.casefold() for w in NOT_APPLIED)), None)
         if said is not None and not any(s in _entry(rec) for s in skip):
             hits.append(dict(rec, text=said.strip()))
@@ -526,7 +528,12 @@ def _mod_applied(args, vr):
                    {"count": sum(r.get("repeat") or 1 for r in hits)})
     if not vr.get("startup_logs"):
         return _no_data(name, expect, "no startup log records were read")
-    return Row(name, "PASS", expect, ["no such line among their %d" % sum(map(theirs, pool))])
+    unheard = [", ".join(p["dlls"]) for p in packages if not p["guids"] and not any(_theirs(p, rec) for rec in lines)]
+    if unheard:
+        return _no_data(name, expect, "no line in the log is from %s, and the game's plugin list doesn't have it. If it "
+                        "logs under another name, its sideload says so: log: <name>" % ", ".join(unheard))
+    return Row(name, "PASS", expect, ["no such line among their %d" % len(lines) if lines else
+                                      "the game's plugin list has them, and they wrote no line"])
 
 
 EVALUATORS = {"log": _log, "event": _event, "series": _series, "state": _state, "screen": _screen,
@@ -619,14 +626,14 @@ def _told(sc, check, variant):
     """The check with what it has to know about the scenario. What the check says itself counts instead."""
     broken = sc.expect_startup_errors
     more = {"startup_threw": {"expected": broken.get("all", []) + broken.get(variant, [])},
-            "mod_applied": {"sideload": sc.profile.get("sideload") or []}}.get(check["kind"], {})
+            "mod_applied": {"sideload": sc.mods(variant)}}.get(check["kind"], {})
     return dict(check, args=dict(more, **check["args"]))
 
 
 def _start_row(sc, kind, vr):
-    """One of CAUSES for a variant, whether or not the scenario asks for it. None when it can't apply: the scenario
-    side-loads nothing, or no game came up to read."""
-    if kind == "mod_applied" and not sc.profile.get("sideload"):
+    """One of CAUSES for a variant, whether or not the scenario asks for it. None when it can't apply: the variant has no
+    side-loaded mod on, or no game came up to read."""
+    if kind == "mod_applied" and not sc.mods(vr["variant"]):
         return None
     if not isinstance(vr.get("manifest"), dict) and not (vr.get("startup_logs") or vr.get("logs")):
         return None
@@ -649,6 +656,8 @@ def _rows(sc, vr, partial):
             for pname, p in (vr.get("phases") or {}).items() if p.get("status") == "inconclusive"]
     began = not vr.get("error") or isinstance(vr.get("manifest"), dict)
     own = list(sc.checks.get("all", [])) + list(sc.checks.get(vr["variant"], []))
+    if sc.mods() and not sc.mods(vr["variant"]):           # its side-loaded mods are all off, so none could apply
+        own = [c for c in own if c["kind"] != "mod_applied"]
     wanted = [_told(sc, c, vr["variant"]) for c in own]
     if not began:
         wanted = []                              # no run began, so there is nothing to check but the start itself
