@@ -79,6 +79,6 @@ Each pull request gets one automatic review from Claude when it is opened, reope
 
 The review checks the change against the rules in `CLAUDE.md`, then looks for bugs.
 
-For another look, or a fix, write a comment on the pull request or issue that mentions `@claude`, for example `@claude review this again` or `@claude fix this` (`.github/workflows/claude.yml`). Each mention is one paid run. A fix is pushed to the pull request's own branch, never to `main`.
+For another look, or a fix, write a comment on the pull request or issue that mentions `@claude`, for example `@claude review this again` or `@claude fix this` (`.github/workflows/claude.yml`). Each mention is one paid run. A fix is pushed to the pull request's own branch, never to `main`. Claude answers only on issues and pull requests opened by someone with access to the repo, and it can't run builds or tests.
 
 Both need the Claude GitHub App on the repo and an Actions secret named `ANTHROPIC_API_KEY`.
