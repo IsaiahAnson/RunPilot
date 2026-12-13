@@ -450,7 +450,7 @@ def _startup_threw(args, vr):
     name = "the mods started without errors"
     expect = "no error from a mod's own Awake, Start or OnEnable before the first run"
     named = {str(p.get("guid")).casefold(): p for p in _plugins(vr)}
-    known = {str(x).casefold() for x in args.get("expected") or []}
+    expected = {str(x).casefold(): x for x in args.get("expected") or []}
     pool, found = list(vr.get("startup_logs") or []) + list(boot_logs(vr)), {}
     for rec in pool:
         guid = rec.get("plugin")
@@ -460,14 +460,16 @@ def _startup_threw(args, vr):
         if where is not None:
             same = found.setdefault((guid, rec.get("sig") or rec.get("text")), {"rec": rec, "where": where, "count": 0})
             same["count"] += rec.get("repeat") or 1
-    bad, good, count = [], [], 0
+    bad, good, came, count = [], [], set(), 0
     for (guid, _), hit in found.items():
         p = named.get(str(guid).casefold()) or {}
         mod = "%s %s" % (p["name"], p.get("version")) if p.get("name") else guid
         line = "%s %s in %s: %s" % (mod, "threw" if hit["rec"].get("exception") else "had an error", hit["where"],
                                     _log_line(dict(hit["rec"], repeat=hit["count"])))
-        if {str(guid).casefold(), str(p.get("name")).casefold()} & known:
+        names = {str(guid).casefold(), str(p.get("name")).casefold()}
+        if names & set(expected):
             good.append("expected: %s" % line)
+            came |= names
         else:
             bad.append(line)
             count += hit["count"]
@@ -475,6 +477,10 @@ def _startup_threw(args, vr):
         return Row(name, "FAIL", expect, _first(bad), {"count": count})
     if not vr.get("startup_logs"):
         return _no_data(name, expect, "no startup log records were read")
+    missing = [x for key, x in expected.items() if key not in came]
+    if missing:                                 # nothing was broken, so a patch that stops the error shows nothing
+        return Row(name, "INCONCLUSIVE", expect,
+                   _first(["the scenario expects an error from %s, and none came" % ", ".join(missing)] + good))
     if good:
         return Row(name, "PASS", expect, _first(good), {"expected": len(good)})
     return Row(name, "PASS", expect, ["no such error in the %d records of the start" % len(pool)])

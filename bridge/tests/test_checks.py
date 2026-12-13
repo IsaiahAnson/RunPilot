@@ -642,6 +642,19 @@ class StartupTests(unittest.TestCase):
         self.assertEqual((row.status, len(row.evidence)), ("FAIL", 1))
         self.assertIn("Other 2.0.0", row.evidence[0])
 
+    def test_an_expected_error_that_never_came(self):
+        """The version that should be broken isn't, so a patch that stops the error has shown nothing."""
+        row = ev("startup_threw", started(), expected=["Some Mod"])
+        self.assertEqual(row.status, "INCONCLUSIVE")
+        self.assertIn("Some Mod", row.evidence[0])
+        row = ev("startup_threw", started(threw()), expected=["COM.some.mod", "Other"])
+        self.assertEqual(row.status, "INCONCLUSIVE")
+        self.assertIn("Other", row.evidence[0])
+        self.assertNotIn("some.mod", row.evidence[0])
+        self.assertIn(NULL, row.evidence[1], "the one that came is still shown")
+        self.assertEqual(ev("startup_threw", started(threw()), expected=["Other"]).status, "FAIL", "an error is an error")
+        self.assertIn("no data", ev("startup_threw", started(startup_logs=[]), expected=["Other"]).evidence[0])
+
     def test_a_side_loaded_mod_that_says_it_did_not_apply(self):
         skipped = "Item setup isolation: .SetupLate threw and was skipped; the next items still load"
         for what, load, rec in (
@@ -732,7 +745,7 @@ class LeadTests(unittest.TestCase):
         """A scenario that shows a broken version says so; the reader still sees that it broke."""
         text = SCENARIO.replace("run: {", "expect_startup_errors: {patch-off: com.Some.Mod}\nrun: {")
         self.assertEqual(self.start(text, off=[threw()]), [["PASS"], ["PASS"]])
-        self.assertEqual(self.start(text), [[], []], "a fixed version doesn't have to throw")
+        self.assertEqual(self.start(text), [["INCONCLUSIVE"], ["PASS"]], "the broken version has to be broken")
 
     def test_the_patch_under_test_has_to_stop_the_error(self):
         text = SCENARIO.replace("run: {", "expect_startup_errors: {%s: com.Some.Mod}\nrun: {")
