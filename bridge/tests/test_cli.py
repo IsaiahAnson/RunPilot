@@ -283,6 +283,14 @@ class OutputTests(unittest.TestCase):
             self.assertEqual(self.rp("watch", "--run-dir", "C:/x"), (0, ""))
         run.assert_called_once_with("C:/x")
 
+    def test_the_watcher_needs_no_streams(self):
+        """It is started through WMI, and nobody reads what it says."""
+        with mock.patch("runpilot.watch.run", return_value=0), mock.patch.object(sys, "excepthook"), \
+                mock.patch("threading.excepthook"), \
+                mock.patch.multiple(sys, argv=["rp", "watch", "--run-dir", "C:/x"], stdin=None, stdout=None, stderr=None):
+            self.assertEqual(cli.entry(), 0)
+            sys.excepthook(RuntimeError, RuntimeError("nobody reads this"), None)        # and it doesn't crash itself
+
     def test_a_call_prints_clean_json(self):
         code, text = self.rp("call", "state.get")
         self.assertEqual(code, 0)
@@ -309,6 +317,11 @@ class OutputTests(unittest.TestCase):
         code, text = self.rp("call", "state.get", "--fields", "player.hp,player.items.item")
         self.assertEqual((code, json.loads(text)), (0, {"player": {"hp": 110, "items": [{"item": "Hoof"}, {"item": "Syringe"}]}}))
         self.assertEqual(json.loads(self.rp("call", "state.get", "--fields", "enemies.name")[1]), {"enemies": []})
+
+    def test_a_list_keeps_the_entries_that_lack_the_field(self):
+        self.api.on_call["state.get"] = lambda args: {"enemies": [{"name": "Lemurian", "hp": 80}, {"hp": 35}]}
+        self.assertEqual(json.loads(self.rp("call", "state.get", "--fields", "enemies.name")[1]),
+                         {"enemies": [{"name": "Lemurian"}, {}]}, "two enemies are still two")
 
     def test_a_field_that_is_not_there_is_said(self):
         code, text = self.rp("call", "state.get", "--fields", "player.hp, playr.hp")
@@ -349,6 +362,20 @@ class OutputTests(unittest.TestCase):
             *records, said = text.splitlines()
             self.assertEqual([json.loads(r)["text"] for r in records], ["line 5"])
             self.assertRegex(said, r"next 7$")
+
+    def test_events_waits_once_and_says_what_was_dropped(self):
+        asked = []
+
+        def events(after=0, wait_ms=0, kinds=None, limit=500):
+            asked.append((after, wait_ms))
+            return [{"seq": after + 1}, {"seq": after + 2}][:limit if after < 4 else 1], after + 2, 3 if after == 0 else 0
+        with mock.patch.object(client.Client, "events", lambda self, **kw: events(**kw)), mock.patch.object(cli, "PAGE", 2):
+            _, text = self.rp("events", "--wait", "700", "--tail", "1")
+            self.assertEqual(asked, [(0, 700), (2, 0), (4, 0)], "the wait is for the first page only")
+            self.assertRegex(text.splitlines()[-1], r"next 6, 3 dropped$")
+            del asked[:]
+            self.rp("events", "--wait", "700")
+        self.assertEqual(asked, [(0, 700)])
 
     def test_records_without_the_fields_are_counted_not_printed(self):
         self.api.push_event("kill", {"victim": "Lemurian"})
@@ -627,9 +654,9 @@ class ScenarioExitTests(test_scenario.ScenarioTestCase):
 class EntryTests(unittest.TestCase):
     BRIDGE = str(REPO / "bridge")
 
-    def program(self, code, env):
+    def program(self, code, env, stdin=b""):
         return subprocess.run([sys.executable, "-B", "-I", "-c", "import sys; sys.path.insert(0, %r)\n%s" % (self.BRIDGE, code)],
-                              capture_output=True, timeout=60, env=dict(os.environ, **env))
+                              input=stdin, capture_output=True, timeout=60, env=dict(os.environ, **env))
 
     def test_a_crash_shows_no_names_either(self):
         _, home, env, _ = test_redact.make(self)
@@ -645,6 +672,31 @@ class EntryTests(unittest.TestCase):
         blind = self.program(code.replace("cli.main = crash", "cli.main = cli.cleaner = crash"), env)
         self.assertEqual((blind.returncode, blind.stderr.decode("utf-8").split()),
                          (1, "RuntimeError: rp can't clean this error's text, so it isn't shown".split()))
+
+    def test_nor_does_a_crash_in_a_thread(self):
+        _, home, env, _ = test_redact.make(self)
+        result = self.program("import threading\nfrom runpilot import cli\n"
+                              "def crash(): raise RuntimeError('Night Owl broke ' + %r)\n"
+                              "def main():\n    t = threading.Thread(target=crash); t.start(); t.join(); return 0\n"
+                              "cli.main = main\nsys.exit(cli.entry())" % str(home), env)
+        said = result.stderr.decode("utf-8")
+        self.assertEqual(result.returncode, 0, said)
+        self.assertIn("RuntimeError: <steam name> broke %USERPROFILE%", said)
+        self.assertNotIn(test_redact.USER, said)
+
+    def test_a_thread_that_ends_itself_says_nothing(self):
+        _, _, env, _ = test_redact.make(self)
+        result = self.program("import threading\nfrom runpilot import cli\n"
+                              "def main():\n    t = threading.Thread(target=sys.exit); t.start(); t.join(); return 0\n"
+                              "cli.main = main\nsys.exit(cli.entry())", env)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_stdin_is_read_as_utf8(self):
+        _, _, env, _ = test_redact.make(self)
+        result = self.program("from runpilot import cli\nsys.argv = ['rp', 'do', '-']\nsys.exit(cli.entry())", env,
+                              stdin=b"\xef\xbb\xbf" + "- {\u4e2d: 1}\n".encode("utf-8"))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("step 1: unknown step '\u4e2d'", result.stdout.decode("utf-8"))
 
     def test_output_is_utf8_whatever_reads_it(self):
         tmp, _, env, _ = test_redact.make(self)
