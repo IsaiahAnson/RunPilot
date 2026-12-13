@@ -4,16 +4,26 @@ Callers check the destination with config.assert_writable first; these helpers w
 """
 
 import contextlib
+import ctypes
 import json
+import msvcrt
 import os
 import time
 import uuid
+from ctypes import wintypes
 from pathlib import Path
 
 # How long write_atomic keeps retrying while a reader holds the old file open. On Windows a reader that
 # opened the file without FILE_SHARE_DELETE (Python's open() does that) blocks the replace until it closes.
 REPLACE_WAIT_S = 1.0
 _REPLACE_STEP_S = 0.025
+
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.CreateFileW.restype = wintypes.HANDLE
+_k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                             wintypes.DWORD, wintypes.HANDLE]
+_FILE_APPEND_DATA, _SHARE_ALL, _OPEN_ALWAYS, _ATTRIBUTE_NORMAL = 0x4, 0x7, 4, 0x80
+_INVALID_HANDLE = wintypes.HANDLE(-1).value
 
 # str.splitlines() also breaks at these, so a JSON Lines record keeps them escaped.
 _LINE_BREAKS = {ch: json.dumps(ch)[1:-1] for ch in (chr(0x2028), chr(0x2029), chr(0x85))}
@@ -67,9 +77,20 @@ def read(path, default=None):
 
 
 def append_jsonl(path, obj):
-    """Append obj to path as one line of JSON: UTF-8, LF, in a single write."""
+    """Append obj to path as one line of JSON: UTF-8, LF, in a single write. Lines from several processes stay whole."""
     line = _dumps(obj, separators=(",", ":"))
     for ch, escaped in _LINE_BREAKS.items():
         line = line.replace(ch, escaped)
-    with open(path, "ab") as f:
+    with open(path, "ab", buffering=0, opener=_append_only) as f:
         f.write((line + "\n").encode("utf-8"))
+
+
+def _append_only(path, _flags):
+    """An opener whose file can be appended to and nothing else. Windows then puts each write at the end by itself.
+    Python's own append mode looks for the end first and writes there afterwards: two processes that do that at the same
+    moment overwrite each other."""
+    handle = _k32.CreateFileW(path, _FILE_APPEND_DATA, _SHARE_ALL, None, _OPEN_ALWAYS, _ATTRIBUTE_NORMAL, None)
+    if handle == _INVALID_HANDLE:
+        error = ctypes.get_last_error()
+        raise OSError(0, ctypes.FormatError(error), path, error)
+    return msvcrt.open_osfhandle(handle, os.O_APPEND)
