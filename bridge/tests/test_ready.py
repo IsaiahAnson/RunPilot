@@ -6,7 +6,6 @@ import hashlib
 import io
 import os
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from runpilot import cli, drafts, jsonio, lab, launcher, procs, profiles, ready, scenario

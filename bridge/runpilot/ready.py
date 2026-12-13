@@ -1,6 +1,6 @@
 """Gets the lab ready for a scenario before its first launch: the profile its file asks for, with this checkout's
-RunPilot build in it, and the member check on record. The launcher's pre-flight still judges every launch; nothing
-here stands in for it."""
+RunPilot build in it, and the member check on record. Then says what each game really ran. The launcher's pre-flight
+still judges every launch; nothing here stands in for it."""
 
 import contextlib
 import os
