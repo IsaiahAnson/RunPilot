@@ -17,7 +17,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from . import baseline, client, config, fsutil, jsonio, lab, launcher, procs
+from . import baseline, boots, client, config, fsutil, jsonio, lab, launcher, procs
 
 clock = time
 TICK_S = 0.25
@@ -34,6 +34,8 @@ RENEW_EVERY_S = 2.0
 ADOPT_WAIT_S = 30.0           # how long the watcher waits for launch to hand it the lock
 LOG_READ_MAX = 1 << 20
 FILETIME_EPOCH_S = 11644473600
+GUARD_LOADED = " from [RunPilot.Guard "            # BepInEx's line for the guard's patcher, before any patcher runs
+PRELOADER_DONE = "BepInEx] Preloader finished"     # after the last patcher, before any game code
 _ATTACH = re.compile(r"--attach\s+(\d+)", re.IGNORECASE)
 
 
@@ -517,6 +519,7 @@ class Run:
         self.quiet_mono = None
         self._next_renew = 0.0
         self._renew_client = None
+        self._renew_trouble = None        # what watch.jsonl already says about the held lease
         self.t0 = self.clock.monotonic()
         self.mmhook_was_empty = None      # at attach: an empty MMHOOK means HookGenerator builds it this boot
         self.hookgen_seen = False         # LogOutput.log of this boot shows HookGenerator starting
@@ -706,12 +709,16 @@ class Run:
         # After HookGenerator's Done. the guard still has to patch and finish, so it gets the base deadline
         # again from the moment Done. was seen; falling back to 30 s from the process start would end every
         # first boot of a new profile (M2 review).
+        # BepInEx names the guard's patcher before any patcher runs, says PRELOADER_DONE after the last one, and
+        # starts no game code in between, so a busy PC gets longer during that stretch.
+        preloader_done = PRELOADER_DONE in text
+        base = launcher.PRELOADER_LIMIT_S if GUARD_LOADED in text and not preloader_done else launcher.GUARD_DEADLINE_S
         if hookgen:
             limit = launcher.HOOKGEN_LIMIT_S
         elif self.hookgen_done is not None:
-            limit = max(launcher.GUARD_DEADLINE_S, self.hookgen_done - game.start_mono + launcher.GUARD_DEADLINE_S)
+            limit = max(base, self.hookgen_done - game.start_mono + base)
         else:
-            limit = launcher.GUARD_DEADLINE_S
+            limit = base
         w.kill_after_s = limit
         if self.expect_kind == "lab":
             return                                  # the game should end itself; the watcher ends it at the limit
@@ -721,7 +728,9 @@ class Run:
             self.log("guard_ok", {"seconds": round(self.clock.monotonic() - game.start_mono, 1)})
             self.phase = "hello"
             return
-        if self.clock.monotonic() - game.start_mono >= limit:
+        # past the preloader the game's own code runs: no finished guard by then is a failure whatever the time.
+        # guard.json was read after the log, and the guard finishes it before BepInEx writes that line.
+        if preloader_done or self.clock.monotonic() - game.start_mono >= limit:
             what = "the guard didn't finish" if names_game else "the guard didn't run"
             raise launcher.LaunchError("%s; %s" % (what, "BepInEx started from the lab profile" if started
                                                    else "BepInEx didn't start"))
@@ -757,27 +766,49 @@ class Run:
             return
         held = self._read("held.json")
         now = self.clock.monotonic()
-        # a hold made without a lease (rp stop --yes on a run nobody held) has nothing to renew
-        if isinstance(held, dict) and held.get("leaseId") is not None and now >= self._next_renew:
+        if isinstance(held, dict) and now >= self._next_renew:
             self._next_renew = now + RENEW_EVERY_S
-            self._renew(held)
+            trouble = self._keep_lease(held)
+            if trouble != self._renew_trouble and trouble is not None:      # once, however long it goes on
+                self.log(*trouble)
+            self._renew_trouble = trouble
 
-    def _renew(self, held):
+    def _keep_lease(self, held):
+        """Keeps a live lease on the held run, and gives the line for watch.jsonl when that didn't work. Without one the
+        orphan exit ends the game, and Steam uploads the changed file without his answer. A lease that lapsed (the
+        game's listener was restarting) can't be renewed, and a hold can be made without any (rp stop --yes on a run
+        nobody held): then a new one is taken, and held.json names it, because rp stop --yes quits with that."""
         w = self.watcher
         try:
             listener = procs.listener_pid(w.port) if w.port is not None else None
         except procs.ProcError as e:
-            self.log("renew_skipped", {"why": str(e)})
-            return
+            return "renew_skipped", {"why": str(e)}
         if listener is None or listener != w.game.pid:
-            self.log("renew_skipped", {"why": "the API listener isn't the game's"})
-            return
+            return "renew_skipped", {"why": "the API listener isn't the game's"}
+        owner, old = held.get("owner") or launcher.OWNER, held.get("leaseId")
         try:
             if self._renew_client is None:
                 self._renew_client = client.Client(w.port, self.record.get("token"), timeout_s=2)
-            self._renew_client.lease("renew", held.get("owner", launcher.OWNER), held.get("leaseId"))
+            if old is not None and self._renewed(owner, old):
+                return None
+            new = self._renew_client.lease("acquire", owner)["lease"]["id"]
         except client.RunPilotError as e:
-            self.log("renew_failed", {"kind": e.kind})
+            return "renew_failed", {"kind": e.kind}
+        path = self.run_dir / "held.json"
+        config.assert_writable(self.paths, path)
+        jsonio.write_atomic(path, dict(held, leaseId=new, owner=owner))
+        self.log("lease_taken", {"leaseId": new, "was": old})
+        return None
+
+    def _renewed(self, owner, lease_id):
+        """True when the lease lives on, False when the game says it is gone."""
+        try:
+            self._renew_client.lease("renew", owner, lease_id)
+            return True
+        except client.RunPilotError as e:
+            if e.kind != "conflict":
+                raise
+            return False
 
     def _ending(self):
         w = self.watcher
@@ -798,8 +829,9 @@ class Run:
     def _collect(self):
         w = self.watcher
         terminated = bool(w is not None and w.game is not None and w.game.by_us)
-        launcher.collect(self.paths, self.run_id, terminated=terminated, failure=self.failure)
+        launcher.collect(self.paths, self.run_id, terminated=terminated, failure=self.failure, file_start=False)
         self._after_collect()
+        boots.record(self.paths, self.run_id)      # last: whoever waited for stop.json wants the lab now
 
     def _after_collect(self):
         held = self.run_dir / "held.json"

@@ -10,7 +10,9 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -19,15 +21,16 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from runpilot import client, launcher, mcp_server, steps
+from runpilot import client, jsonio, launcher, mcp_server, steps
 from tests import fake_game, fixtures
+from tests.fake_host import HostTestCase
 
 logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request" line per call
 
 TOKEN = "k" * 43
 RUN = "20261209-101500-smoke"
 NAMES = ["status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
-         "observe", "events", "logs", "check", "scenario_run", "report"]
+         "do", "observe", "events", "logs", "check", "scenario_run", "report"]
 
 
 class Proc:
@@ -50,6 +53,7 @@ class McpTestCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="rp-mcp-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
         self.P = fixtures.make_world(self.tmp)
+        self.limits = fake_game.patient(self)
         self.game = fake_game.FakeGame(TOKEN)
         self.addCleanup(self.game.stop)
         self.attaches = []
@@ -91,8 +95,21 @@ class McpTestCase(unittest.TestCase):
         return self.calls((name, args or {}))[0]
 
 
+class MainTests(unittest.TestCase):
+    def test_what_python_writes_by_itself_is_cleaned(self):
+        """A crash and a warning go to stderr, and the client keeps that in a log of its own."""
+        with mock.patch.object(sys, "excepthook"), mock.patch("threading.excepthook"), mock.patch("warnings.showwarning"), \
+                mock.patch.object(mcp_server, "Server"), mock.patch.object(mcp_server, "build") as build, \
+                mock.patch("atexit.register"), mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            self.assertEqual(mcp_server.main(), 0)
+            build.return_value.run.assert_called_once_with()
+            warnings.showwarning(UserWarning("something is odd"), UserWarning, "C:/a/path/x.py", 1)
+            self.assertRegex(stderr.getvalue(), r"warning: something is odd\n$")
+            self.assertNotIn("x.py", stderr.getvalue())
+
+
 class ListTests(McpTestCase):
-    def test_the_fifteen_tools(self):
+    def test_the_sixteen_tools(self):
         async def go():
             async with create_connected_server_and_client_session(self.app._mcp_server) as session:
                 return [t.name for t in (await session.list_tools()).tools]
@@ -132,12 +149,21 @@ class ResultRuleTests(McpTestCase):
         self.assertEqual([c.type for c in asked[2]], ["text", "image"])
         self.assertEqual(asked[2][1].mimeType, "image/jpeg")
         self.assertIn("x.jpg", asked[1])
+        self.assertEqual([s for s in self.limits if s < 30], [1.5], "the one for the image")
 
     def test_an_image_says_which_frame_it_shows(self):
         self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
         self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
         _, text, _ = self.call("observe", {"image": True})
         self.assertIn("image: frame 100, t=41.3", text)
+        self.assertNotIn("black", text)
+
+    def test_a_black_image_says_so(self):
+        self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
+        self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
+        self.game.capture_headers.update({"X-Brightness": "0.12", "X-Fade": "1.4"})
+        _, text, _ = self.call("observe", {"image": True})
+        self.assertIn("image: frame 100, t=41.3; the picture is black: brightness 0.12 of 255, fade 1.4 left", text)
 
 
 class ErrorTests(McpTestCase):
@@ -180,6 +206,14 @@ class ErrorTests(McpTestCase):
 
 
 class AttachTests(McpTestCase):
+    def test_setup_takes_every_setup_command_of_the_game(self):
+        source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot" / "Cmd" / "SetupCommands.cs").read_text(
+            encoding="utf-8")
+        in_game = re.findall(r'^\s+Add\("([a-z_.]+)"', source, re.M)
+        self.assertGreater(len(in_game), 15)
+        self.assertEqual([c for c in in_game if c not in mcp_server.SETUP], [])
+        self.assertIn("stopwatch.set", in_game)
+
     def test_status_attaches_to_cli_run(self):
         is_error, text, _ = self.call("status")
         self.assertFalse(is_error, text)
@@ -188,6 +222,7 @@ class AttachTests(McpTestCase):
         self.assertIsNotNone(self.server.handle)
         self.assertEqual(self.game._live_lease()["owner"], "mcp")
         self.assertEqual(self.game._live_lease()["id"], self.server.handle.keeper.lease_id)
+        self.assertEqual(self.server.handle.client.who, "mcp", "the run's log of calls says who asks")
 
     def test_one_attach_serves_later_tools(self):
         self.game.on_call["state.get"] = lambda a: {"scene": "title"}
@@ -222,6 +257,47 @@ class AttachTests(McpTestCase):
         self.call("status")
         self.assertIsNotNone(self.game._live_lease())
         self.server.close()
+        self.assertIsNone(self.game._live_lease())
+
+    def until(self, what):
+        deadline = time.monotonic() + 8
+        while not what():
+            self.assertLess(time.monotonic(), deadline, "it never came to that")
+            time.sleep(0.02)
+
+    def test_a_lapsed_lease_is_taken_again_and_not_called_held_meanwhile(self):
+        self.game.on_call["spawn"] = lambda a: []
+        self.call("status")
+        keeper = self.server.handle.keeper
+        keeper.period_s = 0.05
+        other = self.game.lapse(to="somebody")
+        self.until(lambda: not keeper.live())
+        _, text, _ = self.call("status")
+        self.assertIn("lapsed", text.splitlines()[0])
+        self.assertNotIn("lease held", text)
+        client.Client(self.game.port, TOKEN).lease("release", "somebody", other)
+        self.until(keeper.live)
+        status, setup = self.calls(("status", {}), ("setup", {"command": "spawn", "args": {"master": "LemurianMaster"}}))
+        self.assertIn("lease held", status[1].splitlines()[0])
+        self.assertFalse(setup[0], setup[1])
+
+    def test_a_run_that_was_held_meanwhile_is_reported_as_held(self):
+        held = self.tmp / "run" / "held.json"
+        held.parent.mkdir()
+
+        def attach(paths, run_id=None, lease=True):
+            self.attaches.append(lease)
+            if lease and held.exists():
+                raise launcher.LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (RUN, RUN))
+            return self.make_handle(lease)
+        with mock.patch.object(launcher, "attach", attach):
+            self.call("status")
+            self.game.lapse()                                    # and rp stop took it, and found a changed cloud file
+            jsonio.write_atomic(held, {"leaseId": "L7"})
+            status, setup = self.calls(("status", {}), ("setup", {"command": "spawn", "args": {}}))
+        self.assertIn("held for your decision", status[1].splitlines()[0])
+        self.assertRegex(setup[1], r"^held: ")
+        self.assertEqual(self.attaches, [True, True, False])
         self.assertIsNone(self.game._live_lease())
 
     def test_a_run_that_ended_is_dropped(self):
@@ -280,7 +356,7 @@ class JobTests(McpTestCase):
         self.attach_error = "no run is live"
 
         def launch(paths, profile, **kw):
-            gate.wait(10)
+            gate.wait(60)
             raise launcher.LaunchError("Steam isn't running")
         with mock.patch.object(launcher, "launch", launch):
             first = self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
@@ -298,7 +374,7 @@ class JobTests(McpTestCase):
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.attach_error = "no run is live"
-        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(10) and None):
+        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(60) and None):
             self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
             is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "again", "wait_s": 0})
         self.assertTrue(is_error)
@@ -307,7 +383,7 @@ class JobTests(McpTestCase):
     def test_autopilot_start_is_a_job_that_keeps_other_work_out(self):
         gate = threading.Event()
         self.addCleanup(gate.set)
-        self.game.on_call["autopilot.start"] = lambda a: gate.wait(10) and {"ended": "done", "stage": 2}
+        self.game.on_call["autopilot.start"] = lambda a: gate.wait(60) and {"ended": "done", "stage": 2}
         first = self.call("autopilot", {"action": "start", "options": {"until": {"stage": 2}}, "wait_s": 0})
         self.assertFalse(first[0], first[1])
         job = re.search(r"job (j\d+) \(autopilot\)", first[1]).group(1)
@@ -318,6 +394,58 @@ class JobTests(McpTestCase):
         done = self.call("status", {"job": job, "wait_s": 10})
         self.assertFalse(done[0], done[1])
         self.assertIn('"stage":2', done[1].replace(" ", ""))
+
+    def test_a_list_of_steps_is_a_job(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.game.on_call["state.get"] = lambda a: {"hp": 110}
+        self.game.on_call["act"] = lambda a: gate.wait(10) and {"ticks": 3}
+        first = self.call("do", {"steps": [{"call": {"command": "state.get"}}, {"tap": "jump"}], "wait_s": 1})
+        self.assertFalse(first[0], first[1])
+        job = re.search(r"job (j\d+) \(do\)", first[1]).group(1)
+        self.assertIn('1 call state.get: ', first[1], "status shows how far it is")
+        self.assertRegex(self.call("setup", {"command": "spawn"})[1], r"^not_found: ", "other tools still work")
+        gate.set()
+        done = self.call("status", {"job": job, "wait_s": 10})
+        self.assertFalse(done[0], done[1])
+        self.assertRegex(done[1], r'1 call state\.get: \d\.\d\d s, \{"hp": 110\}\n2 tap jump: \d\.\d\d s, \{"ticks": 3\}\n')
+        self.assertIsNotNone(self.game._live_lease(), "the server keeps its lease, and so the game")
+
+    def test_a_list_that_fails_leads_with_the_step(self):
+        def refuse(args):
+            raise fake_game.GameError("not_in_run", 409, "no run is going")
+        self.game.on_call["act"], self.game.on_call["spawn"] = lambda a: {"ticks": 3}, refuse
+        is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"spawn": {"master": "BeetleMaster"}}, {"tap": "jump"}],
+                                             "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^not_in_run: step 2 of 3 \(spawn\): spawn failed: .*no run is going; "
+                               r"played before it: 1 tap jump: \d\.\d\d s, \{\"ticks\": 3\}$")
+
+    def test_a_list_that_fails_at_once_has_played_nothing(self):
+        is_error, text, _ = self.call("do", {"steps": [{"spawn": {"master": "BeetleMaster"}}, {"tap": "jump"}], "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertNotIn("played before it", text)
+
+    def test_a_list_says_that_the_game_ended(self):
+        def crash(args):
+            self.server.handle.proc.wait = lambda ms: True
+            raise fake_game.GameError("unavailable", 503, "gone")
+        self.game.on_call["act"], self.game.on_call["spawn"] = lambda a: {"ticks": 3}, crash
+        is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"spawn": {"master": "BeetleMaster"}}], "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^game_ended: step 2 of 2 \(spawn\): the game ended; played before it: 1 tap jump: ")
+
+    def test_a_wrong_list_starts_nothing(self):
+        is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"tpa": "jump"}]})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^step: step 2: unknown step 'tpa'")
+        self.assertEqual((self.server.jobs, self.attaches), ({}, []))
+
+    def test_every_steps_answer_gets_its_share_of_the_reply(self):
+        self.game.on_call["state.get"] = lambda a: {"pad": "x" * 5000}
+        _, text, _ = self.call("do", {"steps": [{"call": {"command": "state.get"}}] * 6, "wait_s": 10})
+        self.assertLessEqual(len(text), 2000)
+        self.assertEqual(re.findall(r"(?m)^(\d) call state\.get: ", text), list("123456"))
 
     def act_deadline_ms(self, steps_):
         self.game.on_call["act"] = lambda a: {}
@@ -330,6 +458,10 @@ class JobTests(McpTestCase):
         self.assertEqual(self.act_deadline_ms([{"tap": "jump"}]), mcp_server.ACT_S * 1000)
         walks = [{"move_to": {"target": "teleporter"}, "timeout_s": 400}, {"interact": {"target": "teleporter"}}]
         self.assertEqual(self.act_deadline_ms(walks), (mcp_server.ACT_S + 400 + steps.WALK_TIMEOUT_S) * 1000)
+
+    def test_act_adds_its_waits_to_the_deadline(self):
+        waits = [{"wait": {"s": 300}}, {"wait_for": {"buff": "X", "timeout_s": 20}}, {"hold": "primary", "for_s": 10}]
+        self.assertEqual(self.act_deadline_ms(waits), (mcp_server.ACT_S + 3 * 310 + 20) * 1000)
 
     def test_act_with_many_walks_keeps_to_the_games_longest_deadline(self):
         # 26 walks at the 120 s default add up to more than the hour the game accepts.
@@ -368,9 +500,18 @@ class JobTests(McpTestCase):
         self.assertFalse(is_error, text)
         self.assertFalse(stopper.call_args.kwargs.get("yes", False))
         self.assertEqual(len(stopper.call_args.args), 2, "yes is never passed by position either")
+        self.assertTrue(callable(stopper.call_args.kwargs.get("say")), "status would show no progress for minutes")
         self.assertIn("quit-requested", text)
         self.assertIn("didn't change", text)
         self.assertIsNone(self.server.handle)
+
+    def test_quit_says_the_save_check_is_still_to_come(self):
+        self.call("status")
+        with mock.patch.object(launcher, "stop", return_value={"closing": True, "diff": None, "exit": {"reason": "quit-requested"}}):
+            is_error, text, _ = self.call("quit")
+        self.assertFalse(is_error, text)
+        self.assertIn("not known yet", text)
+        self.assertNotIn("STOP", text)
 
     def test_quit_on_a_steam_change_holds_and_says_whose_call_it_is(self):
         self.call("status")
@@ -383,6 +524,104 @@ class JobTests(McpTestCase):
             again = self.call("quit")
         self.assertTrue(again[0])
         stopper.assert_not_called()
+
+
+class ClosingGameTests(HostTestCase):
+    """quit and status on a game whose process outlives the stop, with the real launcher on a fake host."""
+
+    def test_nothing_reads_as_over_while_the_game_is_still_there(self):
+        before = self.new_run()
+        jsonio.write_atomic(before / "stop.json", {
+            "runId": before.name, "exit": {"reason": "quit-requested", "code": 0},
+            "diff": {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
+                     "registry": {"added": [], "changed": [], "removed": [], "deviceId": "unchanged"}}})
+        server = mcp_server.Server(self.P)
+        for refuses in (False, True):
+            with self.subTest(refuses=refuses):
+                if refuses:                                      # it ignores quit, and Windows won't end it
+                    self.script.quit_exit_s = 10_000
+                else:
+                    self.script.close_s = launcher.CLOSE_WAIT_S + 60
+                handle = self.launch()
+                self.fake.table[handle.pid].closing = refuses
+                server.keep(handle)
+                quit_ = server.quit(wait_s=60).content[0].text
+                self.fake.listener.clear()
+                status = server.status().content[0].text
+                for text in (quit_, status):
+                    self.assertIn("run %s isn't over yet" % handle.run_id, text.splitlines()[0])
+                    for wrong in ("is collected", "didn't change", "no run is live", "another program", before.name):
+                        self.assertNotIn(wrong, text)
+                    self.assertEqual(text.splitlines()[-1], "next: status")
+                self.assertIn("still running" if refuses else "still closing", quit_)
+                self.assertEqual("STOP and tell Mentalize" in quit_, refuses)
+                if not refuses:
+                    self.assertIn("still closing", status)
+                    self.clock.advance(120)                      # the watcher collects it
+                    self.assertIn("run %s ended: quit-requested" % handle.run_id, server.status().content[0].text)
+                    self.script.close_s = 0
+                    self.script.done, self.script.quit_at, self.script.gone_at = set(), None, None
+                    self.api.quit_requested = False
+
+
+class ScenarioRunTests(McpTestCase):
+    def setUp(self):
+        super().setUp()
+        self.attach_error = "no live run"
+        self.file = self.tmp / "demo.yaml"
+        self.file.write_text("name: demo\nprofile: {name: demo, kind: minimal, source: Default, packages: [A-B]}\n"
+                             "variants: {mod-off: {toggle: {a: off}}, mod-on: {toggle: {a: on}}}\nrun: {seed: 1}\n"
+                             "phases:\n  grab:\n    - tap: jump\n  throw:\n    - tap: jump\n", encoding="utf-8")
+        self.argv, self.go, self.said = None, threading.Event(), threading.Event()
+        self.more, self.code = "", 0
+        self.addCleanup(self.go.set)
+
+        def main(argv, out=None, progress=None, **kw):
+            self.argv = argv
+            progress("starting a game for demo mod-on")
+            progress("phase main (1 steps)")
+            self.said.set()
+            self.go.wait(60)
+            out.write("1:02:03 AM result set X\n" + self.more)
+            return self.code
+        patcher = mock.patch.object(mcp_server.cli, "main", main)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_rounds_options_reach_the_command(self):
+        self.go.set()
+        _, text, _ = self.call("scenario_run", {"file": [str(self.file)] * 2, "variants": ["mod-on"], "phases": ["throw"],
+                                                "times": 3, "fresh": True, "wait_s": 10})
+        self.assertEqual(self.argv, ["scenario", "run", str(self.file), str(self.file), "--times", "3", "--variant", "mod-on",
+                                     "--phase", "throw", "--fresh"])
+        self.assertIn("result set X", text)
+        self.assertNotIn("phase main", text, "the result has room for the outcome only")
+
+    def test_a_held_run_is_said_first_however_much_there_is_to_read(self):
+        self.go.set()
+        self.code, self.more = 3, "1:02:04 AM one more line about a set\n" * 100
+        _, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertIn("... cut:", text)
+        self.assertTrue(text.splitlines()[1].startswith("STOP and tell Mentalize: a run is held"), text[:300])
+
+    def test_one_file_is_enough(self):
+        self.go.set()
+        self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertEqual(self.argv, ["scenario", "run", str(self.file)])
+
+    def test_a_wrong_name_fails_before_anything_starts(self):
+        for args in ({"variants": ["mod-in"]}, {"phases": ["trow"]}):
+            is_error, text, _ = self.call("scenario_run", dict(args, file=str(self.file)))
+            self.assertTrue(is_error, text)
+            self.assertIn("the scenario has", text)
+        self.assertIsNone(self.argv)
+
+    def test_status_says_where_a_running_scenario_is(self):
+        _, first, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 0})
+        self.assertTrue(self.said.wait(60))
+        _, text, _ = self.call("status", {"job": "j1"})
+        self.assertRegex(text, r"\d+ s: starting a game for demo mod-on\n\d+ s: phase main \(1 steps\)")
+        self.go.set()
 
 
 class ReviewFixTests(McpTestCase):
@@ -422,11 +661,40 @@ class ReviewFixTests(McpTestCase):
         self.assertEqual(seen["skills.ready"], 45 + mcp_server.steps.CALL_S)
         self.assertEqual(seen["spawn"], mcp_server.steps.CALL_S)
 
+    def test_stage_set_may_take_as_long_as_the_game_gives_it(self):
+        """The game waits up to 120 s for the stage, 60 s for the new body and 20 s until it can act."""
+        seen = []
+
+        def call(runner, command, args=None, timeout_s=None, **kw):
+            seen.append(timeout_s)
+            return {}
+        with mock.patch.object(mcp_server.steps.Runner, "call", call):
+            self.call("setup", {"command": "stage.set", "args": {"scene": "ancientloft"}})
+            runner = steps.Runner.__new__(steps.Runner)
+            runner.results = {}
+            for given in ({}, {"timeout_s": 7}):
+                runner._call(dict(given, command="stage.set", args={"scene": "ancientloft"}), {"id": "stage"})
+            runner._call({"command": "money.set"}, {"id": "money"})
+        self.assertEqual(seen, [230, 230, 7, steps.CALL_S])
+
+    def run_start(self, **manifest):
+        self.game.on_call["run.start"] = lambda a: dict({"mods": ["Some-Mod-%d-1.0.0" % i * 3 for i in range(70)]}, **manifest)
+        with mock.patch.object(steps, "SETTLE_STEADY_S", 0.05):
+            is_error, text, _ = self.call("run_start", {"survivor": "CommandoBody", "wait_s": 20})
+        self.assertFalse(is_error, text)
+        return text.splitlines()[1]
+
+    def test_run_start_says_whether_the_player_can_act(self):
+        self.assertEqual(self.run_start(ready=True), "the run started and the player can act")
+        self.assertEqual(self.run_start(ready=False, notReady="no player body"),
+                         "the run started, but the player can't act yet: no player body")
+        self.assertEqual(self.run_start(), "the run started, but the game didn't say whether the player can act")
+
     def test_tools_leave_the_game_alone_while_a_launch_job_runs(self):
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.attach_error = "no run is live"
-        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(10) and None):
+        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: gate.wait(60) and None):
             self.call("launch", {"profile": "smoke", "reason": "slow", "wait_s": 0})
             before = len(self.attaches)
             status, observe, events = self.calls(("status", {}), ("observe", {}), ("events", {}))
@@ -448,9 +716,9 @@ class ReviewFixTests(McpTestCase):
 
     def test_redaction_that_makes_rows_longer_keeps_the_cursor_line(self):
         self.call("status")
-        for _ in range(300):
+        for i in range(300):
             self.game.push_event("zz", {})
-            self.game.push_log({"level": "error", "source": "zz", "text": "t", "sig": "x"})
+            self.game.push_log({"level": "error", "source": "zz", "text": "t%d" % (i % 10), "sig": "x"})
         real = mcp_server.redact.text
         with mock.patch.object(mcp_server.redact, "text", lambda s, ctx: real(s, ctx).replace("zz", "<profile name>")):
             results = self.calls(("events", {}), ("logs", {}))
@@ -470,6 +738,43 @@ class CliBackedTests(McpTestCase):
         is_error, text, _ = self.call("check", {"file": str(f)})
         self.assertTrue(is_error)
         self.assertRegex(text, r"^scenario: ")
+
+    def test_check_names_a_reference_picture_that_isnt_there(self):
+        f = self.tmp / "s.yaml"
+        f.write_text("name: s\nprofile: {name: s, kind: minimal, source: Default}\nrun: {}\nsteps:\n"
+                     "  - capture: {name: after}\nchecks:\n  all:\n"
+                     "    - screen: {frame: after, matches: view.jpg, max_changed: 0.1}\n", encoding="utf-8")
+        is_error, text, _ = self.call("check", {"file": str(f)})
+        self.assertFalse(is_error, text)
+        self.assertIn("valid: 1 variants, 1 phases, 1 checks", text)
+        self.assertRegex(text, r"there is no reference picture at .*view\.jpg yet")
+
+    def test_check_names_the_frames_a_person_has_to_judge(self):
+        row = {"name": "screen: after", "kind": "screen", "status": "LOOK", "expect": "a reviewer looks at the frame",
+               "evidence": ["frame C:\\lab\\after.jpg", "game time 41.3"], "data": {}}
+        rs = {"set_id": "20261209-101500-s", "scenario": "s", "variants": [], "comparable": None, "held": None,
+              "rows": {"default": [row], "other": [dict(row, status="PASS")]}, "verdicts": {"default": "PASS", "other": "PASS"}}
+        fixtures.put(self.P.lab_root / "results" / rs["set_id"] / "results.json", json.dumps(rs).encode())
+        is_error, text, _ = self.call("check", {"set_id": rs["set_id"]})
+        self.assertFalse(is_error, text)
+        self.assertIn("default LOOK, a person has to judge: screen: after: frame C:\\lab\\after.jpg\n", text)
+        self.assertEqual(text.count("LOOK"), 1)
+
+    def test_check_leads_with_what_broke_the_start(self):
+        row = {"expect": "", "data": {}, "status": "FAIL"}
+        rs = {"set_id": "20261209-101500-demo", "scenario": "demo", "verdicts": {"off": "FAIL", "on": "FAIL"}, "variants": [],
+              "rows": {"off": [dict(row, name="log: the axe", kind="log", evidence=["0 matching lines"]),
+                               dict(row, name="saves unchanged", kind="saves_unchanged", status="PASS", evidence=["same"])],
+                       "on": [dict(row, name="log: the axe", kind="log", evidence=["0 matching lines"]),
+                              dict(row, name="the mods started without errors", kind="startup_threw",
+                                   evidence=["Some Mod 1.0 threw in SomePlugin.Start"])]}}
+        folder = self.P.lab_root / "results" / rs["set_id"]
+        folder.mkdir(parents=True)
+        jsonio.write_atomic(folder / "results.json", rs)
+        is_error, text, _ = self.call("check", {"set_id": rs["set_id"]})
+        self.assertFalse(is_error, text)
+        self.assertLess(text.index("Some Mod 1.0 threw"), text.index("the axe"))
+        self.assertNotIn("saves unchanged", text, "what passed isn't listed")
 
     def test_check_needs_a_file_or_a_set(self):
         is_error, text, _ = self.call("check")
@@ -507,17 +812,17 @@ class CliBackedTests(McpTestCase):
 
         def main(argv, **kwargs):
             entered[argv[0]].set()
-            go[argv[0]].wait(5)
+            go[argv[0]].wait(60)
             return 0
         before = (sys.stdout, sys.stderr)
         with mock.patch.object(mcp_server.cli, "main", main):
             threads = [threading.Thread(target=self.server.cli, args=([name],)) for name in ("first", "second")]
             for name, thread in zip(("first", "second"), threads):
                 thread.start()
-                self.assertTrue(entered[name].wait(5))
+                self.assertTrue(entered[name].wait(60))
             for name, thread in zip(("first", "second"), threads):      # the first to start is the first to end
                 go[name].set()
-                thread.join(5)
+                thread.join(60)
         self.assertEqual((sys.stdout, sys.stderr), before)
 
     def test_arguments_argparse_refuses_print_nothing(self):

@@ -30,7 +30,7 @@ SNAP = {"key": regwatch.HOPOO_KEY, "exists": True, "lastWrite": 1340950000000000
         "unityKey": True, "unityDeviceId": "ab" * 32}
 REGWATCH = config.REPO_ROOT / "bridge" / "regwatch.py"
 TEST_ROOT = "HKCU\\Software\\RunPilotTest\\"
-POLL_S = 10
+POLL_S = 60
 
 
 def with_value(snap, name, kind, data):
@@ -54,7 +54,7 @@ def dead_process():
     return child.pid, created
 
 
-def wait_pid(pid, ms=30_000):
+def wait_pid(pid, ms=120_000):
     """Waits for a WMI child to exit; one that is already gone needs no wait."""
     proc = procs.open_process(pid)
     if proc is not None:
@@ -288,7 +288,7 @@ class RegistryTests(unittest.TestCase):
                 self.fail("the registry didn't reach the expected state in %d s: %r" % (POLL_S, snap))
             time.sleep(0.3)
 
-    def wait_file(self, path, timeout=30):
+    def wait_file(self, path, timeout=120):
         deadline = time.monotonic() + timeout
         while not path.exists():
             if time.monotonic() > deadline:

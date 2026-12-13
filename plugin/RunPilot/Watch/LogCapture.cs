@@ -116,6 +116,12 @@ namespace RunPilot
                 }
         }
 
+        /// <summary>The run is over: an error the next run logs is new again, whatever this one logged.</summary>
+        public static void ForgetErrors()
+        {
+            lock (workGate) errorSigs.Clear();
+        }
+
         static void Process(LogRecord r)
         {
             r.Sig = LogSignature.Compute(r.Level, r.Source, r.Text, r.Stack);

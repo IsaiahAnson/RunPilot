@@ -20,14 +20,22 @@ namespace RunPilot
         static Type lobbyType;
         static string lobbyName;
 
-        static readonly Action ReleaseInput = VirtualInput.ReleaseAll;
+        static readonly Action ReleaseInput = () =>
+        {
+            VirtualInput.ReleaseAll();
+            GameSpeed.Abandoned();
+        };
         static readonly Action StopAutopilot = () => AutopilotRun.RequestStop();
         static readonly Action SetOwnerHuman = () => VirtualInput.Owner = InputOwner.Human;   // emits input.owner
-        static readonly Action<Lease> EmitExpired = l => Events.Emit("harness.lease_expired", w =>
+        static readonly Action<Lease> EmitExpired = l =>
         {
-            w.Name("leaseId"); w.Value(l.Id);
-            w.Name("owner"); w.Value(l.Owner);
-        });
+            Events.Emit("harness.lease_expired", w =>
+            {
+                w.Name("leaseId"); w.Value(l.Id);
+                w.Name("owner"); w.Value(l.Owner);
+            });
+            CallWatch.Off("the lease lapsed");
+        };
 
         long windowMs, secondMs, lastErrorMs = -60000;
         int frames;
@@ -90,6 +98,8 @@ namespace RunPilot
         {
             long now = Clock.Ms;
             WindowKeeper.Frame();
+            Shortcuts.Frame();
+            BootMarks.Frame();
             Events.Frame = Events.Frame + 1;
             FrameSnapshot.LastFrameMs = now;
             frames++;

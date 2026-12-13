@@ -3,10 +3,12 @@ ledger that outlives the lab's run folders, and the lines rp issues prints."""
 
 import io
 import os
+import re
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from runpilot import cli, config, issuewatch, jsonio, scenario
+from runpilot import cli, config, issuewatch, jsonio, scenario, steps
 from tests import test_scenario
 from tests.fake_host import HostTestCase, world_env
 
@@ -25,8 +27,22 @@ def two_stages(stage2=300.0, charge2=95.0, extra=()):
     return sorted(events + list(extra), key=lambda e: e["gt"])
 
 
+def begin(gt=2.0, **over):
+    asked = {"stage": 1, "until": {"stage": 3}, "loot": "full", "speed": 1, "charge": "full"}
+    return ev("autopilot.begin", gt, **dict(asked, **over))
+
+
+def scale(gt, value):
+    return ev("time.scale", gt, value=value)
+
+
 def row(run="r1", **over):
     return dict(issuewatch.facts(run, two_stages()), **over)
+
+
+def paced(*seconds):
+    """A row's pace: the five numbers of each stage, from stage 1 on."""
+    return {str(i + 1): dict(zip(issuewatch.PACE, five)) for i, five in enumerate(seconds)}
 
 
 class FactsTests(unittest.TestCase):
@@ -101,9 +117,12 @@ class FactsTests(unittest.TestCase):
     def test_odd_values_in_events_do_not_raise(self):
         extra = [ev("autopilot.stuck", 30.0, goal="Loot", target=["a"], id=["b"]),
                  ev("autopilot.goal", 31.0, goal="Pickup"), ev("autopilot.fetch", 31.0, target=["c"]),
-                 ev("autopilot.skip", 32.0, target={"d": 1})]
+                 ev("autopilot.skip", 32.0, target={"d": 1}), begin(loot=["near"], speed="2", charge=3),
+                 ev("teleporter.state", 33.0, state=["idle"]), ev("autopilot.goal", 34.0, goal={"e": 2}),
+                 ev("time.scale", 35.0, value="4")]
         f = issuewatch.facts("r1", two_stages(extra=extra))
         self.assertEqual((f["chestGiveUps"], f["pickupSkips"]), (1, 1))
+        self.assertEqual((f["loot"], f["speed"], f["charge"]), (None, None, None))
 
     def test_pickups_left_for_the_interact_button_are_counted(self):
         extra = [ev("autopilot.skip", 30.0, target="GenericPickup#-4", item="MiscPickupIndex.LunarCoin1",
@@ -111,6 +130,85 @@ class FactsTests(unittest.TestCase):
                  ev("autopilot.drop", 40.0, target="GenericPickup#-5", why="needs the interact button"),
                  ev("autopilot.drop", 50.0, target="GenericPickup#-6", why="too far")]
         self.assertEqual(issuewatch.facts("r1", two_stages(extra=extra))["pickupSkips"], 2)
+
+    def test_a_round_says_how_it_was_played(self):
+        f = issuewatch.facts("r1", two_stages(extra=[begin(loot="near", speed=2, charge="after_boss")]))
+        self.assertEqual((f["loot"], f["speed"], f["charge"], f["from"]), ("near", 2, "after_boss", 1))
+        f = issuewatch.facts("r1", two_stages(extra=[begin()]))
+        self.assertEqual((f["loot"], f["speed"], f["charge"], f["from"]), ("full", 1, "full", 1))
+
+    def test_the_begin_event_is_the_games(self):
+        plugin = Path(__file__).resolve().parents[2] / "plugin"
+        emitted = re.search(r'Emit\("autopilot\.begin", w =>(.*?)\}\);', (plugin / "RunPilot" / "Auto" / "Autopilot.cs").read_text(
+            encoding="utf-8"), re.S)
+        self.assertIsNotNone(emitted, "Autopilot.cs doesn't emit autopilot.begin")
+        self.assertIn("options.Write(w)", emitted.group(1))
+        written = re.search(r"public void Write\(JsonWriter w\)(.*?)\n        \}", (plugin / "RunPilot.Core" / "AutopilotRun.cs").read_text(
+            encoding="utf-8"), re.S)
+        names = re.findall(r'w\.Name\("(\w+)"\)', emitted.group(1) + written.group(1))
+        self.assertEqual(sorted(names), sorted(begin()["data"]))
+        self.assertEqual(sorted(issuewatch.LOOT), sorted(steps.AUTOPILOT_LOOT))
+
+    def test_a_round_from_before_the_begin_event_says_nothing_of_it(self):
+        f = issuewatch.facts("r1", two_stages())
+        self.assertEqual((f["loot"], f["speed"], f["charge"], f["from"]), (None, None, None, 1))
+
+    def test_two_starts_in_one_run_give_the_shortcuts_of_both(self):
+        second = begin(gt=210.0, stage=2, charge="after_boss")
+        f = issuewatch.facts("r1", two_stages(extra=[begin(loot="near", speed=3), second]))
+        self.assertEqual((f["loot"], f["speed"], f["charge"], f["from"]), ("near", 3, "after_boss", 1))
+
+    def test_the_speed_is_the_fastest_the_game_ran_in_the_run(self):
+        handed_back = ev("input.owner", 420.0, owner="Claude")
+        for when, extra, speed in (("never", [begin()], 1),
+                                   ("while the autopilot played", [begin(), scale(50.0, 2.5), scale(60.0, 1)], 2.5),
+                                   ("before it began", [scale(1.0, 3), scale(1.5, 1), begin()], 3),
+                                   ("after it handed back", [begin(), handed_back, scale(430.0, 4)], 4)):
+            with self.subTest(when=when):
+                self.assertEqual(issuewatch.facts("r1", two_stages(extra=extra))["speed"], speed)
+        alone = [ev("stage.start", 0.0), scale(5.0, 4), scale(9.0, 1)]
+        self.assertEqual(issuewatch.facts("r1", alone)["speed"], 4)
+
+    def test_a_pause_is_no_speed(self):
+        paused = [ev("pause.changed", 1.5, paused=True), begin(speed=0), ev("pause.changed", 4.0, paused=False)]
+        self.assertIsNone(issuewatch.facts("r1", two_stages(extra=paused))["speed"])
+        self.assertIsNone(issuewatch.facts("r1", [ev("stage.start", 0.0), scale(5.0, 0)])["speed"])
+        # The autopilot began in a pause, and the pause screen then brought back the speed from before it.
+        self.assertEqual(issuewatch.facts("r1", two_stages(extra=[scale(1.0, 3)] + paused))["speed"], 3)
+
+    def test_a_filled_zone_is_a_charge_that_ended_with_the_boss(self):
+        # director.set can come after the autopilot's start, which then said full.
+        f = issuewatch.facts("r1", two_stages(extra=[begin(), ev("teleporter.filled", 370.0, charge=0.2)]))
+        self.assertEqual(f["charge"], "after_boss")
+
+    def test_the_pace_of_each_stage(self):
+        goals = ((11.0, "Loot"), (31.0, "Pickup"), (36.0, "Fight"), (60.0, "SaveUp"), (80.0, "GoToTeleporter"),
+                 (220.0, "Loot"))
+        extra = [ev("autopilot.goal", gt, goal=g) for gt, g in goals]
+        # The first dies before a teleporter is started (a shrine's), the third after the teleporter's own.
+        extra += [ev("boss.defeated", gt, name="x") for gt in (20.0, 120.0, 130.0, 380.0)]
+        pace = issuewatch.facts("r1", two_stages(extra=extra))["pace"]
+        self.assertEqual(pace, paced((100.0, 20.0, 70.0, 30.0, 25.0), (150.0, 30.0, 65.0, 0, 280.0)))
+
+    def test_a_clock_that_stands_still_has_no_pace(self):
+        # Level L1 pins the run's clock, so every span on it would be 0.
+        events = [dict(e, gt=3.0) for e in two_stages(extra=[begin()])]
+        self.assertEqual(issuewatch.facts("r1", events)["pace"], {})
+
+    def test_what_did_not_happen_on_a_stage_has_no_number(self):
+        f = issuewatch.facts("r1", [ev("stage.start", 0.0), ev("autopilot.goal", 1.0, goal="Loot"),
+                                    ev("teleporter.state", 90.0, state="charging"), ev("run.end", None)])
+        self.assertEqual(f["pace"], paced((90.0, None, None, 0, 89.0)))
+
+    def test_the_time_after_a_handover_belongs_to_no_goal(self):
+        events = [ev("stage.start", 0.0), ev("autopilot.goal", 10.0, goal="Loot"), ev("input.owner", 30.0, owner="Claude"),
+                  ev("run.end", 100.0)]
+        self.assertEqual(issuewatch.facts("r1", events)["pace"], paced((None, None, None, 0, 20.0)))
+
+    def test_a_start_on_stage_two_played_only_that_one(self):
+        events = [e for e in two_stages(extra=[begin(gt=201.0, stage=2)]) if e["kind"] != "autopilot.goal"]
+        f = issuewatch.facts("r1", events)
+        self.assertEqual((f["from"], sorted(f["pace"])), (2, ["2"]))
 
     def test_listener_rebuilds_come_from_the_log(self):
         logs = [{"level": "warning", "text": "RunPilot: the listener failed two self-probes; rebuilding it"},
@@ -165,8 +263,82 @@ class ReportTests(unittest.TestCase):
 
     def test_an_old_row_without_a_newer_field_still_reads(self):
         old = row("r1")
-        del old["pickupSkips"], old["listenerRebuilds"]
-        self.assertEqual(len(issuewatch.report([old])), 1 + len(issuewatch.WATCHES))
+        for key in ("pickupSkips", "listenerRebuilds", "loot", "speed", "charge", "from", "pace"):
+            del old[key]
+        lines = issuewatch.report([old])
+        self.assertEqual(len(lines), 2 + len(issuewatch.WATCHES))
+        for watch in issuewatch.WATCHES:
+            self.assertIn("in 0 of 1 rounds; 1 clean in a row", self.line([old], watch.issue))
+        self.assertEqual(lines[-1], "pace: no round on file says it yet")
+
+    def test_a_fast_round_counts_for_no_issue(self):
+        fast = dict(speed=2, charge2S=150.0, chestGiveUps=3, pickupGiveUps=2, listenerRebuilds=1)
+        rows = [row("r1", speed=1), row("r2", **fast), row("r3", speed=None)]
+        for watch in issuewatch.WATCHES:
+            self.assertIn("in 0 of 2 rounds; 2 clean in a row", self.line(rows, watch.issue))
+        self.assertEqual(issuewatch.report(rows)[0], "issue watch: 3 rounds on file, r1 to r3; 1 ran faster than 1x and "
+                                                     "counts for no issue")
+
+    def test_a_round_counts_for_no_issue_whoever_played_it_fast(self):
+        rebuilt = [{"text": "RunPilot: the listener failed two self-probes; rebuilding it"}]
+        handed_back = ev("input.owner", 420.0, owner="Claude")
+        rounds = (("nobody", [ev("stage.start", 0.0), scale(5.0, 4)]),
+                  ("after the autopilot", two_stages(extra=[begin(), handed_back, scale(430.0, 4)])),
+                  ("from before a pause", two_stages(extra=[scale(1.0, 3), ev("pause.changed", 1.5, paused=True), begin(speed=0)])))
+        for who, events in rounds:
+            rows = [issuewatch.facts("r1", events, rebuilt), row("r2")]
+            with self.subTest(who=who):
+                for watch in issuewatch.WATCHES:
+                    self.assertIn("in 0 of 1 rounds; 1 clean in a row", self.line(rows, watch.issue))
+                self.assertIn("; 1 ran faster than 1x and counts for no issue", issuewatch.report(rows)[0])
+
+    def test_a_charge_that_ended_with_the_boss_says_nothing_of_issue_49(self):
+        rows = [row("r1"), row("r2", charge="after_boss", charge2S=35.0), row("r3", charge="full")]
+        self.assertIn("in 0 of 2 rounds", self.line(rows, 49))
+        self.assertIn("in 0 of 3 rounds", self.line(rows, 46))
+
+    def test_a_round_that_takes_less_loot_says_nothing_of_the_loot_issues(self):
+        rows = [row("r1", loot="near"), row("r2", loot="none"), row("r3", loot="full")]
+        for issue, counted in ((46, 1), (48, 1), (49, 3)):
+            self.assertIn("in 0 of %d rounds" % counted, self.line(rows, issue))
+
+    def test_a_round_that_began_on_stage_two_is_no_two_stage_round(self):
+        rows = [row("r1"), row("r2", **{"from": 2})]
+        self.assertIn("in 0 of 1 rounds", self.line(rows, 48))
+        self.assertIn("in 0 of 2 rounds", self.line(rows, 49))
+
+    def test_the_pace_line_is_the_last_ten_plain_rounds_and_the_last_round(self):
+        old = [row("r%02d" % i, pace=paced((999, 99, 99, 99, 99), (999, 99, 99, 99, 99))) for i in range(5)]
+        ten = [row("s%02d" % i, pace=paced((175.4 + i, 18, 72, 60, 34), (266, 35, 60, 0, 118))) for i in range(10)]
+        quick = row("t1", loot="near", speed=2, charge="after_boss",
+                    pace=paced((90.6, 17, 0.4, 0, 12), (120, 30, None, 0, 20)))
+        self.assertEqual(issuewatch.report(old + ten + [quick])[-1],
+                         "pace in game seconds (to the teleporter/boss/after it/saving up/looting): "
+                         "median of the last 10 plain rounds stage 1 180/18/72/60/34, stage 2 266/35/60/0/118; "
+                         "last round t1 (loot near, speed 2, charge after_boss) "
+                         "stage 1 91/17/0/0/12, stage 2 120/30/-/0/20")
+
+    def test_a_round_with_any_shortcut_is_no_plain_round(self):
+        plain = row("r1", pace=paced((100, 10, 70, 0, 50), (200, 20, 60, 0, 90)))
+        for how in ({"loot": "near"}, {"speed": 2}, {"charge": "after_boss"}, {"from": 2}):
+            with self.subTest(how=how):
+                quick = row("r2", pace=paced((900, 90, 90, 90, 90), (900, 90, 90, 90, 90)), **how)
+                self.assertIn(": median of the last 1 plain round stage 1 100/10/70/0/50, stage 2 200/20/60/0/90; last round r2 (",
+                              issuewatch.report([plain, quick])[-1])
+
+    def test_the_pace_line_without_a_plain_round(self):
+        direct = row("r1", loot="full", speed=1, charge="full", **{"from": 2})
+        direct["pace"] = {"2": paced((200, 30, 60, 0, 90))["1"]}
+        self.assertEqual(issuewatch.report([row("r0", pace={}), direct])[-1],
+                         "pace in game seconds (to the teleporter/boss/after it/saving up/looting): no plain round yet; "
+                         "last round r1 (from stage 2) stage 2 200/30/60/0/90")
+
+    def test_a_round_that_ended_early_is_no_plain_round(self):
+        rows = [row("r1", pace=paced((100, 10, 70, 0, 50), (200, 20, 60, 0, 90))),
+                row("r2", stages=2, pace=paced((900, 90, 90, 90, 90)))]
+        self.assertTrue(issuewatch.report(rows)[-1].endswith(
+            ": median of the last 1 plain round stage 1 100/10/70/0/50, stage 2 200/20/60/0/90; "
+            "last round r2 stage 1 900/90/90/90/90"))
 
 
 class LedgerTests(HostTestCase):
@@ -184,6 +356,24 @@ class LedgerTests(HostTestCase):
         for l in logs:
             jsonio.append_jsonl(folder / "logs.jsonl", l)
         return folder
+
+    def test_a_game_is_on_file_whole_or_not_at_all(self):
+        """A game counts as recorded once its first row is there, so rows missing after that would never come."""
+        paths, run_id, real, calls = self.paths(), "20261213-010000-smoke", jsonio.append_jsonl, []
+        self.make_run(paths, run_id, [{"kind": "run.start", "t": t, "data": {}} for t in (10, 20, 30)])
+
+        def append(*args):
+            calls.append(args)
+            if len(calls) == 2:
+                raise OSError("the ledger is in use")
+            return real(*args)
+        with mock.patch.object(issuewatch.jsonio, "append_jsonl", append):
+            try:
+                issuewatch.record(paths, run_id)
+            except OSError:
+                pass
+        issuewatch.backfill(paths)
+        self.assertEqual([r["run"] for r in issuewatch.rounds(paths)], [run_id, run_id + "#02", run_id + "#03"])
 
     def test_record_writes_one_row_per_run(self):
         paths = self.paths()
@@ -214,6 +404,29 @@ class LedgerTests(HostTestCase):
             f.write(b'{"kind":"autopilot.stuck","gt":5')
         self.assertEqual(issuewatch.record(paths, "20261211-152119-smoke-default")["stages"], 3)
 
+    def test_every_run_of_a_shared_game_is_a_round_of_its_own(self):
+        """Its stages, its clock and its log lines, not the game's: the run clock begins again with each run."""
+        paths = self.paths()
+        events, t = [{"kind": "harness.ready", "t": 1.0}], 10.0
+        for charge in (90.0, 130.0, 90.0):
+            events.append({"kind": "run.start", "gt": None})
+            events += [dict(e) for e in two_stages(charge2=charge)] + [{"kind": "run.end", "gt": 999.0}]
+        for e in events[1:]:
+            t += 1.0
+            e["t"] = t
+        starts = [e["t"] for e in events if e["kind"] == "run.start"]
+        logs = [{"text": "the listener died; rebuilding it", "t": at + 0.5} for at in starts[1:]] + [{"text": "no clock"}]
+        self.make_run(paths, "20261213-010000-smoke", events, logs=logs)
+        first = issuewatch.record(paths, "20261213-010000-smoke")
+        rows = issuewatch.rounds(paths)
+        self.assertEqual(first, rows[0])
+        self.assertEqual([r["run"] for r in rows],
+                         ["20261213-010000-smoke", "20261213-010000-smoke#02", "20261213-010000-smoke#03"])
+        self.assertEqual([r["stages"] for r in rows], [3, 3, 3])
+        self.assertEqual([r["charge2S"] for r in rows], [90.0, 130.0, 90.0])
+        self.assertEqual([r["listenerRebuilds"] for r in rows], [0, 1, 1])
+        self.assertEqual(issuewatch.backfill(paths), 0, "the game is on file")
+
     def test_backfill_takes_the_runs_not_on_file_and_keeps_the_order(self):
         paths = self.paths()
         self.make_run(paths, "20261211-153640-smoke-default", two_stages())
@@ -242,7 +455,7 @@ class LedgerTests(HostTestCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(code, 0)
         self.assertTrue(lines[0].endswith("issue watch: 1 round on file, 20261211-152119-smoke-default"), lines)
-        self.assertEqual(len(lines), 1 + len(issuewatch.WATCHES))
+        self.assertEqual(len(lines), 2 + len(issuewatch.WATCHES))
 
 
 class RunnerTests(test_scenario.ScenarioTestCase):

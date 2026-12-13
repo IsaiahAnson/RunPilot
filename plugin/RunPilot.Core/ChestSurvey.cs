@@ -29,10 +29,15 @@ namespace RunPilot.Core
 
     /// <summary>Which closed chest the autopilot goes for (issue 46). It knows each chest it can pay for by three
     /// measurements: the path from where it stands to the chest, the path from the chest to the teleporter, and
-    /// the path from where it stands to the teleporter. The pick is the nearest chest by path that is worth the
-    /// walk (AutopilotPolicy.WorthTheWalk), and it stays the pick until another is clearly nearer.
+    /// the path from where it stands to the teleporter. Of the chests worth the walk (AutopilotPolicy.WorthTheWalk)
+    /// the pick is the one with the least walking: to the chest, on from it to the teleporter, and the way to it
+    /// once more, so that a chest close by goes before one by the teleporter. It stays the pick until another is
+    /// clearly better. With no teleporter to go to it is simply the nearest by path.
     ///
-    /// Before, the pick was the nearest chest in a straight line, taken anew four times a second. On Aphelian
+    /// Until then the nearest by path went first, always. In 37 of 38 two-stage rounds that was once a chest 200 to
+    /// 730 m out of the way, and in half of those another that lay on the way had just been measured.
+    ///
+    /// At the very first the pick was the nearest in a straight line, taken anew four times a second. On Aphelian
     /// Sanctuary two chests swapped places as it walked and it went back and forth between them for three
     /// minutes (round 44), and chests 990 m out of the way by path counted as on the way (round 38).
     ///
@@ -49,7 +54,8 @@ namespace RunPilot.Core
         /// time, which is why a pick never changes on readings of different ages (SameTimeS).</summary>
         public const double FreshS = 4;
 
-        /// <summary>The chest it is on is kept until another is this much nearer by path.</summary>
+        /// <summary>The chest it is on is kept until another is this much better: metres to walk to it, or twice as
+        /// many of the whole way through it, which counts them twice.</summary>
         public const double KeepM = 15;
 
         /// <summary>Another chest only replaces the one it is on when the two readings were taken within this
@@ -83,11 +89,17 @@ namespace RunPilot.Core
             public double tpThen = double.NaN;
             public double toTp = double.NaN, toTpAt = double.NegativeInfinity;
             public int toTpKind;
+            /// <summary>What the last Pick made of it: the metres it is ranked by, and whether any other goes
+            /// first.</summary>
+            public double way;
+            public bool resort;
         }
 
         readonly Dictionary<string, Row> rows = new Dictionary<string, Row>(StringComparer.Ordinal);
         bool teleporter;
         double tpHere = double.NaN, tpAt = double.NegativeInfinity;
+        /// <summary>The last way to the teleporter that was a way.</summary>
+        double tpKnown;
         string recheck;
 
         /// <summary>The chest picked the last time, or null.</summary>
@@ -100,6 +112,7 @@ namespace RunPilot.Core
             teleporter = false;
             tpHere = double.NaN;
             tpAt = double.NegativeInfinity;
+            tpKnown = 0;
             recheck = null;
             Current = null;
         }
@@ -163,6 +176,7 @@ namespace RunPilot.Core
             {
                 tpHere = metres;
                 tpAt = now;
+                if (!double.IsInfinity(metres)) tpKnown = metres;
                 return;
             }
             Row r;
@@ -194,8 +208,9 @@ namespace RunPilot.Core
         /// <summary>The chest to go for now. teleporterWaits: there is an idle teleporter to go to instead, so
         /// a chest has to be worth the walk; without one every chest with a way to it counts. A chest with no
         /// path to it counts only when it is close by in a straight line: that is a ledge above it, and the
-        /// walker steps off those.</summary>
-        public ChestPick Pick(bool teleporterWaits, double stageSeconds)
+        /// walker steps off those. With less than full looting a chest has to be worth the walk either way.
+        /// bought: how many chests were bought on this stage, for the ones that are a last resort.</summary>
+        public ChestPick Pick(bool teleporterWaits, double stageSeconds, LootMode loot = LootMode.Full, int bought = 0)
         {
             var best = new ChestPick();
             var mine = new ChestPick();
@@ -209,22 +224,37 @@ namespace RunPilot.Core
                 var c = new ChestPick { id = r.id, dist = noPath ? r.line : r.here, kind = noPath ? RouteProgress.Line : r.hereKind, kept = isCurrent };
                 bool legs = !noPath && !double.IsNaN(r.tpThen) && !double.IsInfinity(r.tpThen) && !double.IsNaN(r.toTp) && !double.IsInfinity(r.toTp);
                 if (legs) c.detour = Math.Max(r.here + r.toTp - r.tpThen, 0.01);
-                if (teleporterWaits && !AutopilotPolicy.WorthTheWalk(stageSeconds, c.dist, c.detour, isCurrent)) continue;
+                if ((teleporterWaits || loot != LootMode.Full) && !AutopilotPolicy.WorthTheWalk(stageSeconds, c.dist, c.detour, isCurrent, loot)) continue;
+                r.resort = teleporterWaits && AutopilotPolicy.LastResort(c.dist, c.detour, isCurrent);
+                if (r.resort && bought >= AutopilotPolicy.FewChests) continue;
+                r.way = 2 * c.dist + (teleporterWaits ? WayOn(r) : 0);
                 if (isCurrent) { mine = c; mineRow = r; }
-                if (best.id == null || c.dist < best.dist) { best = c; bestRow = r; }
+                if (bestRow == null || (r.resort == bestRow.resort ? r.way < bestRow.way : bestRow.resort)) { best = c; bestRow = r; }
             }
             if (mineRow != null && bestRow != mineRow)
             {
-                if (best.dist >= mine.dist - KeepM) best = mine;
+                // Any chest is better than a last resort. The way on from one just seen comes with the next look:
+                // no change before that.
+                bool better = mineRow.resort != bestRow.resort || bestRow.way < mineRow.way - 2 * KeepM;
+                bool measured = !teleporterWaits || !(double.IsNaN(bestRow.toTp) || double.IsNaN(mineRow.toTp));
+                if (!better || !measured) best = mine;
                 else if (Math.Abs(bestRow.hereAt - mineRow.hereAt) > SameTimeS)
                 {
-                    // Nearer by enough, but on readings of different ages: the older one first.
+                    // Better by enough, but on readings of different ages: the older one first.
                     recheck = bestRow.hereAt < mineRow.hereAt ? bestRow.id : mineRow.id;
                     best = mine;
                 }
             }
             Current = best.id;
             return best;
+        }
+
+        /// <summary>Metres from a chest on to the teleporter. The way from here to the teleporter is the same for
+        /// every chest, so it plays no part in the order. With no way on, or none read yet, the chest counts as
+        /// far from the teleporter as the autopilot last was itself.</summary>
+        double WayOn(Row r)
+        {
+            return double.IsNaN(r.toTp) || double.IsInfinity(r.toTp) ? tpKnown : r.toTp;
         }
     }
 }

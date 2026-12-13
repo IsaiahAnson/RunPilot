@@ -73,11 +73,17 @@ namespace RunPilot
         }
     }
 
-    /// <summary>Yielded by a running command to set its job's progress (GET /v1/jobs shows it while the job runs).</summary>
+    /// <summary>Yielded by a running command to set its job's progress (GET /v1/jobs shows it while the job runs).
+    /// The command goes on next frame, or at once with goOn.</summary>
     public sealed class JobProgress
     {
         public readonly JsonValue Value;
+        public readonly bool GoOn;
 
-        public JobProgress(JsonValue value) { Value = value; }
+        public JobProgress(JsonValue value, bool goOn = false)
+        {
+            Value = value;
+            GoOn = goOn;
+        }
     }
 }

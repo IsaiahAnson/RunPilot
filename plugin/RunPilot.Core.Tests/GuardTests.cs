@@ -266,6 +266,12 @@ namespace RunPilot.Core.Tests
             T.Check("guard_finished_rewrite", fin.Count == 5 && fin["finished"] is JsonBool b && b.Value && fin["pid"] is JsonNumber p2 && p2.Value == 1234
                 && fin.Str("runId") == Path.GetFileName(run) && fin.Str("processStart") == claim.Str("processStart") && !File.Exists(Path.Combine(run, "guard.json.tmp")), done);
 
+            // The bridge reads guard.json while it waits for it. A reader that is in the way for a moment is waited out.
+            var reader = new FileStream(Path.Combine(run, "guard.json"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var gone = System.Threading.Tasks.Task.Run(() => { System.Threading.Thread.Sleep(300); reader.Dispose(); });
+            T.Check("guard_finish_waits_out_a_reader", !T.Throws<IOException>(() => GuardPatcher.MarkFinished(run)));
+            gone.Wait();
+
             // Exit files: the run folder once the claim passed, the lab profile (it has runpilot.profile.json) before, else nowhere.
             Func<string, bool> marker = p => p == Path.Combine("P", "runpilot.profile.json");
             T.Equal("guard_exit_path_run", Path.Combine("R", "exit.json"), Kill.ExitPath("R", "P", marker));

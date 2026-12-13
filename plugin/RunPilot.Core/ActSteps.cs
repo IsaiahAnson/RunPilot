@@ -32,6 +32,16 @@ namespace RunPilot.Core
         /// <summary>The step's object for look, move_to, interact, wait_for and wait: checked here, resolved by the runner.</summary>
         public JsonObject Look, MoveTo, Interact, WaitFor, Wait;
 
+        /// <summary>wait_for a condition instead of an event (then WaitFor is null).</summary>
+        public UntilSpec Until;
+
+        /// <summary>True when the next step may start in the frame this one ended in: it waited, and it left no press,
+        /// release or menu choice behind that the game still has to see on a frame of its own.</summary>
+        public bool EndsClean
+        {
+            get { return Kind == "wait" || Kind == "wait_for" || Kind == "look" || Kind == "move_to" || (Kind == "move" && ForS > 0); }
+        }
+
         /// <summary>choose: the option's index.</summary>
         public int Choose;
     }
@@ -173,6 +183,16 @@ namespace RunPilot.Core
 
                 case "wait_for":
                 {
+                    if (v is JsonObject until && UntilSpec.Is(until))
+                    {
+                        try { step.Until = UntilSpec.Parse(until); }
+                        catch (ApiException e)
+                        {
+                            string arg = (e.Data as JsonObject)?.Str("arg");
+                            throw Fail(i, e.Message, arg == null || arg == kind ? kind : kind + "." + arg);
+                        }
+                        break;
+                    }
                     var w = Fields(i, kind, v, "event", "match", "timeout_s");
                     NonEmpty(i, w, kind, "event");
                     if (w.Has("match") && !(w["match"] is JsonObject)) throw Fail(i, "wait_for.match must be an object", "wait_for.match");

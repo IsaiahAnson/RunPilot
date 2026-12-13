@@ -179,12 +179,38 @@ namespace RunPilot
         public static readonly GameMember PinWindowMode = M(R, "RoR2.SettingsConVars/WindowModeConVar", "SetString", Str, "pins: window_mode is Window");
         public static readonly GameMember PinResolution = M(R, "RoR2.SettingsConVars/ResolutionConVar", "SetString", Str, "pins: resolution is the session's size at 60 Hz");
         public static readonly GameMember PinFpsMax = M(R, "RoR2.SettingsConVars/FpsMaxConVar", "SetString", Str, "pins: fps_max is 60");
+        public static readonly GameMember PinVSync = M(R, "RoR2.SettingsConVars/VSyncCountConVar", "SetString", Str, "pins: vsync_count is 0, or Unity ignores fps_max");
         public static readonly GameMember PinVolume = M(R, "RoR2.AudioManager/VolumeConVar", "SetString", Str, "pins: volume_master is 0");
         public static readonly GameMember ConVarName = Fld("RoR2.ConVar.BaseConVar", "name", "pins: which VolumeConVar is volume_master");
         public static readonly GameMember PinAudioFocused = M(R, "RoR2.AudioManager/AudioFocusedOnlyConVar", "SetString", Str, "pins: audio_focused_only is 1");
-        public static readonly GameMember SplashStart = M(R, "RoR2.SplashScreenController", "Start", None, "pins: skip the splash screens");
-        public static readonly GameMember SplashFinish = M(R, "RoR2.SplashScreenController", "Finish", None, "pins: the splash skip calls it");
-        public static readonly GameMember IntroShouldSkip = Prop(R, "RoR2.IntroCutsceneController", "shouldSkip", "pins: skip the intro cutscene");
+
+        // Shortcuts: what only makes the start faster. These are not in All, so neither the guard nor the member check stops the
+        // lab when a game update takes one away: that part is left out and the game starts the slower way.
+        public static readonly GameMember SplashStart = M(R, "RoR2.SplashScreenController", "Start", None, "shortcuts: the splash stays up while the game loads");
+        public static readonly GameMember SplashFinish = M(R, "RoR2.SplashScreenController", "Finish", None, "shortcuts: its own clock doesn't end it");
+        public static readonly GameMember StartLoadScene = M(R, "LoadHelper", "StartLoadSceneAdditiveAsync", Str, "shortcuts: the intro's scene isn't loaded");
+        public static readonly GameMember IntroStart = M(R, "RoR2.IntroCutsceneController", "Start", None, "shortcuts: an intro that came up after all, to end it");
+        public static readonly GameMember IntroFinish = M(R, "RoR2.IntroCutsceneController", "Finish", None, "shortcuts: ends that intro");
+        public static readonly GameMember StartupSteps = M(R, "RoR2.InitDuringStartupPhaseAttribute", "Execute", new[] { "RoR2.GameInitPhase", "System.Int32" }, "shortcuts: the title waits for the steps after loading");
+        public static readonly GameMember LateStartupPhase = Fld("RoR2.GameInitPhase", "PostProgressBar", "shortcuts: which start-up steps run after loading");
+        // Not IsStaticDataReady: signing in builds the logbook twice, and the second call sets that flag while the first still works.
+        public static readonly GameMember Logbook = Fld("RoR2.UI.LogBook.LogBookController", "availability", "shortcuts: the title waits for the logbook");
+        public static readonly GameMember Available = Prop(R, "ResourceAvailability", "available", "shortcuts: whether the logbook is built");
+        public static readonly GameMember AssetLoads = Prop("LegacyResourcesAPI.dll", "RoR2.LegacyResourcesAPI", "ActiveCount", "shortcuts: ready waits for the assets the last steps asked for");
+        public static readonly GameMember PreloadSurvivors = M(R, "RoR2.Networking.NetworkPreloadManager", "PreloadSurvivors", new[] { "System.Boolean" }, "shortcuts: not every survivor is loaded ahead");
+        public static readonly GameMember PreloadSurvivor = M(R, "RoR2.SurvivorDef", "PreloadAssets", new[] { "System.Boolean" }, "shortcuts: run.start loads its own ahead");
+        const string LoadHelper = "RoR2.ContentManagement.AddressablesLoadHelper";
+        public static readonly GameMember LoadSteps = M(R, LoadHelper, "Coroutine", new[] { "System.IProgress`1<System.Single>" }, "shortcuts: each helper asks for all its assets at once");
+        public static readonly GameMember LoadsUnderWay = Fld(LoadHelper, "maxConcurrentOperations", "shortcuts: how many kinds of asset a helper asks for at a time");
+        public static readonly GameMember LoadErrors = Prop("Unity.ResourceManager.dll", "UnityEngine.ResourceManagement.ResourceManager", "ExceptionHandler", "shortcuts: the handler its loads swap ends as it began");
+        const string Pack = "RoR2BepInExPack.dll";
+        public static readonly GameMember AttributeScan = M(Pack, "RoR2BepInExPack.VanillaFixes.SaferSearchableAttribute", "SaferScanAssembly", new[] { "System.Reflection.Assembly" }, "shortcuts: the pack's search for attributes asks a type for its own members only");
+        public static readonly GameMember ConVarScan = M(Pack, "RoR2BepInExPack.VanillaFixes.FixConVar", "LoadAllConVars", None, "shortcuts: so does its search for console variables");
+        public static readonly GameMember[] Faster =
+        {
+            SplashStart, SplashFinish, StartLoadScene, IntroStart, IntroFinish, StartupSteps, LateStartupPhase, Logbook, Available, AssetLoads,
+            PreloadSurvivors, PreloadSurvivor, LoadSteps, LoadsUnderWay, LoadErrors, AttributeScan, ConVarScan,
+        };
 
         // prefs_block
         public static readonly GameMember PrefsSetInt = M(U, "UnityEngine.PlayerPrefs", "SetInt", new[] { "System.String", "System.Int32" }, "prefs_block: skipped");
@@ -360,6 +386,7 @@ namespace RunPilot
         const string Gem = "RoR2.GlobalEventManager", Tp = "RoR2.TeleporterInteraction", Inv = "RoR2.Inventory", Body = "RoR2.CharacterBody";
         static GameMember Ev(string type, string name, string why) { return new GameMember("event", R, type, name, null, why); }
         public static readonly GameMember HudShouldDisplay = new GameMember("event", R, "RoR2.UI.HUD", "shouldHudDisplay", null, "capture: hides the HUD for a HUD-off picture");
+        public static readonly GameMember FadeAmount = M(R, "RoR2.FadeToBlackManager", "GetFadeAmount", None, "capture: a saved picture waits for the fade to black");
         public static readonly GameMember CharacterDeathServer = Ev(Gem, "onCharacterDeathServer", "events: character.death");
         public static readonly GameMember ServerDamageDealt = Ev(Gem, "onServerDamageDealt", "events: damage.player and damage.summary");
         public static readonly GameMember CharacterLevelUp = Ev(Gem, "onCharacterLevelUp", "events: player.levelup");
@@ -399,6 +426,7 @@ namespace RunPilot
         // state.get and state.sample (Task 18)
         public static readonly GameMember ObjectiveTrackers = Fld("RoR2.UI.ObjectivePanelController", "objectiveTrackers", "state.get objectives: the panel's live tracker list (private)");
         public static readonly GameMember FindBuffIndex = M(R, "RoR2.BuffCatalog", "FindBuffIndex", Str, "state.sample: buffs.<name> resolves through the catalog");
+        public static readonly GameMember SoundPostEvent = M("AK.Wwise.Unity.API.dll", "AkSoundEngine", "PostEvent", null, "calls.watch: the sounds preset counts every overload");
 
         // run.start and the setup commands (Task 19)
         const string Master = "RoR2.CharacterMaster", Summon = "RoR2.MasterSummon", NetUser = "RoR2.NetworkUser";
@@ -425,6 +453,9 @@ namespace RunPilot
         public static readonly GameMember VoteSetVote = M(R, "RoR2.PreGameRuleVoteController", "SetVote", new[] { "System.Int32", "System.Int32" }, "run.start: one vote per rule");
         public static readonly GameMember ProfileCopyLoadout = M(R, "RoR2.UserProfile", "CopyLoadout", new[] { "RoR2.Loadout" }, "run.start loadout: edit a copy");
         public static readonly GameMember ProfileSetLoadout = M(R, "RoR2.UserProfile", "SetLoadout", new[] { "RoR2.Loadout" }, "run.start loadout: apply the copy");
+        public static readonly GameMember LoadoutCopy = M(R, "RoR2.Loadout", "Copy", new[] { "RoR2.Loadout" }, "run.start loadout: every run starts from the first one's");
+        public static readonly GameMember ProfileStats = Fld("RoR2.UserProfile", "statSheet", "run.start and run.end: the unlock count");
+        public static readonly GameMember StatsUnlockCount = M(R, "RoR2.Stats.StatSheet", "GetUnlockableCount", None, "run.start and run.end: the unlock count");
         public static readonly GameMember UserNetworkLoadout = Prop(R, NetUser, "networkLoadout", "run.start loadout: read back");
         public static readonly GameMember NetworkLoadoutCopy = M(R, "RoR2.Networking.NetworkLoadout", "CopyLoadout", new[] { "RoR2.Loadout" }, "run.start loadout: read back");
         public static readonly GameMember UserSetBodyPreference = M(R, NetUser, "CallCmdSetBodyPreference", new[] { "RoR2.BodyIndex" }, "run.start: the survivor");
@@ -436,8 +467,11 @@ namespace RunPilot
         public static readonly GameMember DirectorCombatDisable = Fld("RoR2.CombatDirector", "cvDirectorCombatDisable", "L1 and director.set combat");
         public static readonly GameMember PrePopulateScene = Ev("RoR2.SceneDirector", "onPrePopulateSceneServer", "L1 and director.set interactables");
         public static readonly GameMember InteractableCredit = Prop(R, "RoR2.SceneDirector", "interactableCredit", "L1 and director.set interactables: zeroed");
+        public static readonly GameMember ZoneFill = M(R, "RoR2.HoldoutZoneController", "FullyChargeHoldoutZone", None, "director.set charge after_boss: the teleporter's zone is full when its boss dies");
         public static readonly GameMember TeleportBody = M(R, "RoR2.TeleportHelper", "TeleportBody", new[] { "RoR2.CharacterBody", "UnityEngine.Vector3", "System.Boolean" }, "player.teleport");
         public static readonly GameMember RunStopwatchShouldUpdate = M(R, "RoR2.Run", "ShouldUpdateRunStopwatch", None, "L1: the stopwatch is pinned by a postfix");
+        public static readonly GameMember SetRunStopwatch = M(R, "RoR2.Run", "SetRunStopwatch", new[] { "System.Single" }, "stopwatch.set: the clock the difficulty follows");
+        public static readonly GameMember PauseOldTimeScale = Fld("RoR2.PauseStopController", "_oldTimeScale", "autopilot.start speed: the scale the pause control sets again after a pause, as the run is left and as a lobby opens (private)");
         public static readonly GameMember RunAdvanceStage = M(R, "RoR2.Run", "AdvanceStage", new[] { "RoR2.SceneDef" }, "stage.set");
         public static readonly GameMember FindSceneDef = M(R, "RoR2.SceneCatalog", "FindSceneDef", Str, "run.start and stage.set: scene names");
         public static readonly GameMember TeamSetLevel = M(R, "RoR2.TeamManager", "SetTeamLevel", new[] { "RoR2.TeamIndex", "System.UInt32" }, "level.set");
@@ -473,7 +507,7 @@ namespace RunPilot
         public static readonly GameMember[] All = Join(new[]
         {
             SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
-            PinProfileMain, PinWindowMode, PinResolution, PinFpsMax, PinVolume, ConVarName, PinAudioFocused, SplashStart, SplashFinish, IntroShouldSkip,
+            PinProfileMain, PinWindowMode, PinResolution, PinFpsMax, PinVSync, PinVolume, ConVarName, PinAudioFocused,
             PrefsSetInt, PrefsSetFloat, PrefsSetString,
             BadFileOutput, BadFileResults, BadFileName,
             PersistentDataPath,
@@ -490,16 +524,17 @@ namespace RunPilot
             ChatChanged, ChatLog, BuffFirstStackGained, BuffFinalStackLost, BodyStartGlobal, BossGroupStart, BossGroupDefeated,
             EquipmentActivated, PauseStart, PauseEnd,
             ProjectileStart, ProjectileCatalogIndex, FindProjectileIndex, StateMachineSetState, StateMachineCustomName,
-            ObjectiveTrackers, FindBuffIndex,
+            ObjectiveTrackers, FindBuffIndex, SoundPostEvent,
             MasterGodMode, MasterUpdateBodyGodMode, MasterAiComponents, MasterMoney, MasterLoadout, MasterRespawn,
             InventorySetEquipment, InventoryGivePermanent, InventoryRemovePermanent, InventoryCountEffective,
             SummonMasterPrefab, SummonPosition, SummonRotation, SummonTeam, SummonIgnoreLimit, SummonAmbientLevel, SummonPerform, FindMasterPrefab,
-            PreGameRunSeed, VoteFindForUser, VoteSetVote, ProfileCopyLoadout, ProfileSetLoadout, UserNetworkLoadout, NetworkLoadoutCopy,
+            PreGameRunSeed, VoteFindForUser, VoteSetVote, ProfileCopyLoadout, ProfileSetLoadout, LoadoutCopy, ProfileStats, StatsUnlockCount,
+            UserNetworkLoadout, NetworkLoadoutCopy,
             UserSetBodyPreference, UserBodyPreference, BodySkillSlots, SkillVariantIndex, LoadoutSetSkillVariant, LoadoutGetSkillVariant,
-            DirectorCombatDisable, PrePopulateScene, InteractableCredit, TeleportBody, RunStopwatchShouldUpdate, RunAdvanceStage, FindSceneDef,
+            DirectorCombatDisable, PrePopulateScene, InteractableCredit, ZoneFill, TeleportBody, RunStopwatchShouldUpdate, SetRunStopwatch, PauseOldTimeScale, RunAdvanceStage, FindSceneDef,
             TeamSetLevel, TakeDamage,
             PcmcPoll, PcmcUpdate, PlayerGetButton, PlayerGetAxis, ReInputReady, ReInputControllers, ControllerList, ControllerEnabled, LocalUserIsUIFocused, LocalUserPauseScreen, LocalUserRig,
-            CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay,
+            CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay, FadeAmount,
             CameraModeApplyLookInput, CameraModeCollectLookInput, TargetParamsPivot, TargetParamsCurrentData,
             NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, BodyLevel, SceneInfoInstance, SceneInfoGraph, GraphComputePath, GraphNodePosition, PathReqStart, PathReqEnd, PathReqHull, PathReqJump, PathReqSlope, PathReqSpeed, PathReqPath, PathTaskReachable, PathCtor, PathReqCtor, PathCount, PathItem, PathDispose, WaypointNode, BodyHull, AgentSlope, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,

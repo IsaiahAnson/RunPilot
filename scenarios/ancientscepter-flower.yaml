@@ -1,6 +1,7 @@
 name: ancientscepter-flower
 issue: IsaiahAnson/AncientScepterUnofficialPatch#3
 regression: [IsaiahAnson/AncientScepterUnofficialPatch#1]
+fresh: true        # the patch writes some of the lines it checks once per game
 profile:
   name: ancientscepter
   kind: minimal
@@ -30,7 +31,7 @@ phases:
     - assert_near: {of: last_projectile, targets: group-a, max_m: 12}   # else INCONCLUSIVE
     - wait: {ticks: 15}          # 0.25 s of game time at the 60 Hz fixed step: inside the flower's 1.0 s SpawnState
     - mark: respawn-a
-    - respawn: {}
+    - respawn: {wait_ready: false}   # the moment under test
     - sample: {targets: [group-a], fields: [hp, buffs.bdEntangle], every_s: 0.25, for_s: 4}
     - capture: {name: start-path}
     - wait: {seconds: 6}         # the flower lives about 9 s
@@ -41,7 +42,7 @@ phases:
     - wait_for: {event: state.entered, state: TreebotFlower2Projectile, timeout_s: 3}
     - wait: {seconds: 1.0}
     - mark: respawn-b
-    - respawn: {}
+    - respawn: {wait_ready: false}   # the moment under test
     - spawn: {as: group-b, master: LemurianMaster, count: 3, around: last_projectile, distance: 5,
               spread: 1, braindead: true, team: Monster}
     - sample: {targets: [group-b], fields: [hp, buffs.bdEntangle], every_s: 0.25, for_s: 4}

@@ -122,6 +122,8 @@ def _exit_reason(stop):
 
 
 def _diff_detail(stop):
+    if launcher.still_there(stop):
+        return launcher.still_there(stop)
     diff = (stop or {}).get("diff")
     if not isinstance(diff, dict):
         return "no save check"

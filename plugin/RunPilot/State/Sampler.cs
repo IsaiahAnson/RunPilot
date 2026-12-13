@@ -26,14 +26,14 @@ namespace RunPilot
             trace = new JsonlWriter(System.IO.Path.Combine(runDir, "trace.jsonl"), "trace.jsonl");
         }
 
-        sealed class Entity
+        internal sealed class Entity
         {
             public string Key;
             public bool Ended;
             public JsonObject Fields = new JsonObject();
         }
 
-        sealed class Target
+        internal sealed class Target
         {
             public string Name;
             public Func<IEnumerable<CharacterBody>> Bodies;
@@ -44,13 +44,8 @@ namespace RunPilot
         public static IEnumerator Sample(SampleSpec spec)
         {
             var buffs = new Dictionary<string, BuffIndex>(StringComparer.Ordinal);
-            foreach (var name in spec.BuffNames)
-            {
-                var idx = findBuff(name);
-                if (idx == BuffIndex.None) throw NameMatch.Unknown("fields", name, BuffNames());
-                buffs[name] = idx;
-            }
-            var targets = spec.Targets.Select(Resolve).ToArray();
+            foreach (var name in spec.BuffNames) buffs[name] = Buff("fields", name);
+            var targets = spec.Targets.Select(name => Resolve(name)).ToArray();
 
             double start = Events.T, end = start + spec.ForS, next = start, nextProgress = start + 1;
             long points = 0;
@@ -147,10 +142,7 @@ namespace RunPilot
                 case "barrier": return new JsonNumber(Math.Round(hc.barrier, 2));
                 case "alive": return JsonBool.True;
                 case "pos": return Vec(body.corePosition);
-                case "velocity":
-                    var v = body.characterMotor != null ? body.characterMotor.velocity
-                        : body.rigidbody != null ? body.rigidbody.velocity : Vector3.zero;
-                    return Vec(v);
+                case "velocity": return Vec(Velocity(body));
                 case "buffs":
                     var w = new JsonWriter();
                     Snapshot.Buffs(w, body);
@@ -158,6 +150,12 @@ namespace RunPilot
                 default:
                     return new JsonNumber(body.GetBuffCount(buffs[field.Substring(SampleSpec.BuffPrefix.Length)]));
             }
+        }
+
+        internal static Vector3 Velocity(CharacterBody body)
+        {
+            return body.characterMotor != null ? body.characterMotor.velocity
+                : body.rigidbody != null ? body.rigidbody.velocity : Vector3.zero;
         }
 
         static JsonValue Vec(Vector3 v)
@@ -175,7 +173,7 @@ namespace RunPilot
         }
 
         /// <summary>player, enemies, allies, a spawn group or a body catalog name (groups first).</summary>
-        static Target Resolve(string name)
+        internal static Target Resolve(string name, string arg = "targets")
         {
             var target = new Target { Name = name };
             switch (name)
@@ -184,7 +182,7 @@ namespace RunPilot
                     target.Bodies = () => { var b = GameReads.PlayerBody(); return b != null ? new[] { b } : new CharacterBody[0]; };
                     return target;
                 case "enemies":
-                    target.Bodies = () => TeamBodies(TeamIndex.Monster);
+                    target.Bodies = () => Director.EnemyTeams.SelectMany(TeamBodies);
                     return target;
                 case "allies":
                     target.Bodies = () => { var player = GameReads.PlayerBody(); return TeamBodies(TeamIndex.Player).Where(b => b != player); };
@@ -204,12 +202,20 @@ namespace RunPilot
             var candidates = new List<string> { "player", "enemies", "allies" };
             candidates.AddRange(SpawnGroups.Names);
             for (int i = 0; i < BodyCatalog.bodyCount; i++) candidates.Add(BodyCatalog.GetBodyName((BodyIndex)i));
-            throw NameMatch.Unknown("targets", name, candidates.Where(c => !string.IsNullOrEmpty(c)));
+            throw NameMatch.Unknown(arg, name, candidates.Where(c => !string.IsNullOrEmpty(c)));
         }
 
         static IEnumerable<CharacterBody> TeamBodies(TeamIndex team)
         {
             return TeamComponent.GetTeamMembers(team).Where(tc => tc != null && tc.body != null).Select(tc => tc.body).ToArray();
+        }
+
+        /// <summary>A buff by its catalog name; arg names the argument in the error.</summary>
+        internal static BuffIndex Buff(string arg, string name)
+        {
+            var idx = findBuff(name);
+            if (idx == BuffIndex.None) throw NameMatch.Unknown(arg, name, BuffNames());
+            return idx;
         }
 
         static IEnumerable<string> BuffNames()

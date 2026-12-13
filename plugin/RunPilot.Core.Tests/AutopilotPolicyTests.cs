@@ -9,6 +9,8 @@ namespace RunPilot.Core.Tests
             T.Check(name, got == want, "got " + got);
         }
 
+        static JsonObject Fields(string json) { return (JsonObject)Json.Parse(json); }
+
         public static void Run()
         {
             Eq("ap_retreat_low_hp", Goal.Retreat, new WorldView { hpFrac = 0.2, enemiesInRange = 3 });
@@ -348,6 +350,67 @@ namespace RunPilot.Core.Tests
             T.Check("until_stage", !new UntilClock(null, 2, null).Done(0, 1, null) && new UntilClock(null, 2, null).Done(0, 2, null));
             T.Check("until_event", !new UntilClock(null, null, "boss.defeated").Done(0, 1, "purchase") && new UntilClock(null, null, "boss.defeated").Done(0, 1, "boss.defeated"));
             T.Check("until_nothing_never_ends", !new UntilClock(null, null, null).Done(1e9, 99, "run.end"));
+            // An event kind alone is too coarse: teleporter.state comes three times on a stage.
+            var left = new UntilClock(null, null, "teleporter.state", Fields("{\"state\":\"finished\"}"));
+            T.Check("until_event_match", !left.Done(0, 1, "teleporter.state", Fields("{\"state\":\"charging\",\"charge\":0}"))
+                && left.Done(0, 1, "teleporter.state", Fields("{\"state\":\"finished\",\"charge\":1}")));
+            T.Check("until_event_match_needs_the_kind_and_the_data", !left.Done(0, 1, "teleporter.state")
+                && !left.Done(0, 1, "boss.defeated", Fields("{\"state\":\"finished\"}")));
+            T.Check("until_event_without_match_takes_any_data", new UntilClock(null, null, "boss.defeated").Done(0, 1, "boss.defeated", Fields("{\"name\":\"x\"}")));
+
+            // The same comparison as an act step's wait_for: every field asked for, compared as JSON.
+            var sent = Fields("{\"name\":\"Stone Titan\",\"n\":2,\"deep\":{\"a\":[1,2]}}");
+            T.Check("match_nothing_asked_takes_everything", EventMatch.Fields(sent, null) && EventMatch.Fields(null, null) && EventMatch.Fields(null, new JsonObject()));
+            T.Check("match_every_field_asked_for", EventMatch.Fields(sent, Fields("{\"name\":\"Stone Titan\",\"n\":2}")) && !EventMatch.Fields(sent, Fields("{\"name\":\"Stone Titan\",\"n\":3}")));
+            T.Check("match_a_field_the_event_lacks", !EventMatch.Fields(sent, Fields("{\"stage\":2}")) && !EventMatch.Fields(null, Fields("{\"stage\":2}")));
+            T.Check("match_compares_as_json", EventMatch.Fields(sent, Fields("{\"deep\":{\"a\":[1,2]}}")) && !EventMatch.Fields(sent, Fields("{\"n\":\"2\"}")));
+
+            // loot: how much of a round goes into chests and dropped items. full is the 0 of WorldView, so every line
+            // above is a round without the option.
+            T.Check("loot_full_is_the_default", new WorldView().loot == LootMode.Full);
+            var rich = new WorldView { hpFrac = 1, level = 1, tpState = TpState.Idle, tpDist = 100, pickupDist = 5, affordableChestDist = 20, saveUpChestDist = 10, stageSeconds = 20 };
+            var l = rich; l.loot = LootMode.None;
+            Eq("ap_loot_none_walks_past_items_and_chests", Goal.GoToTeleporter, l);
+            l.tpDist = 2;
+            Eq("ap_loot_none_starts_the_teleporter", Goal.StartTeleporter, l);
+            l.enemiesInRange = 1;
+            Eq("ap_loot_none_still_fights", Goal.Fight, l);
+            l = rich; l.loot = LootMode.None; l.tpState = TpState.Unknown; l.tpDist = 0;
+            Eq("ap_loot_none_without_a_teleporter_takes_nothing", Goal.Wander, l);
+            l = rich; l.loot = LootMode.Near;
+            Eq("ap_loot_near_takes_an_item_close_by", Goal.Pickup, l);
+            l.pickupDist = 0;
+            Eq("ap_loot_near_buys_a_chest_close_by", Goal.Loot, l);
+            l.affordableChestDist = 150; l.chestDetourM = 60;
+            Eq("ap_loot_near_buys_a_chest_on_the_way", Goal.Loot, l);
+            l.chestDetourM = 300;
+            Eq("ap_loot_near_has_no_free_time_for_far_chests", Goal.GoToTeleporter, l);
+            l.loot = LootMode.Full;
+            Eq("ap_loot_full_does", Goal.Loot, l);
+            l.affordableChestDist = 0;
+            Eq("ap_loot_full_saves_up", Goal.SaveUp, l);
+            l.loot = LootMode.Near;
+            Eq("ap_loot_near_never_saves_up", Goal.GoToTeleporter, l);
+            l.affordableChestDist = 200; l.chestDetourM = 0; l.tpState = TpState.Unknown; l.tpDist = 0;
+            Eq("ap_loot_near_without_a_teleporter_leaves_a_far_chest", Goal.Wander, l);
+            T.Check("loot_item_range", AutopilotPolicy.ItemRangeM(LootMode.Full) == 60 && AutopilotPolicy.ItemRangeM(LootMode.Near) == AutopilotPolicy.NearLootM
+                && AutopilotPolicy.ItemRangeM(LootMode.None) == 0);
+
+            // Once the teleporter has finished the stage is over in a few seconds. 98 of 436 recorded walks to a
+            // chest began after that, and none could end.
+            Eq("ap_no_chest_once_the_teleporter_has_finished", Goal.Wander, new WorldView { hpFrac = 1, tpState = TpState.Finished, tpDist = 5, affordableChestDist = 20 });
+            Eq("ap_it_still_fights_then", Goal.Fight, new WorldView { hpFrac = 1, tpState = TpState.Finished, enemiesInRange = 1, affordableChestDist = 20 });
+            T.Check("chests_count_until_the_teleporter_is_started", AutopilotPolicy.ChestsCount(TpState.Unknown) && AutopilotPolicy.ChestsCount(TpState.Idle)
+                && !AutopilotPolicy.ChestsCount(TpState.Charging) && !AutopilotPolicy.ChestsCount(TpState.Charged) && !AutopilotPolicy.ChestsCount(TpState.Finished));
+
+            // director.set charge: with after_boss the teleporter's zone is full the moment its own boss is dead. A
+            // two-stage round stood 72 and 60 s in the zone of a boss that was dead already.
+            T.Equal("charge_modes", "full,after_boss", string.Join(",", ChargeEnd.Modes));
+            T.Check("charge_after_boss_fills_the_teleporters_zone", ChargeEnd.FillsNow(ChargeEnd.AfterBoss, true, true, 0.2));
+            T.Check("charge_full_is_left_to_the_game", !ChargeEnd.FillsNow(ChargeEnd.Full, true, true, 0.2));
+            T.Check("charge_another_boss_group_fills_nothing", !ChargeEnd.FillsNow(ChargeEnd.AfterBoss, true, false, 0.2));
+            T.Check("charge_only_the_server_fills", !ChargeEnd.FillsNow(ChargeEnd.AfterBoss, false, true, 0.2));
+            T.Check("charge_a_full_zone_is_not_filled_again", !ChargeEnd.FillsNow(ChargeEnd.AfterBoss, true, true, 1));
         }
     }
 }

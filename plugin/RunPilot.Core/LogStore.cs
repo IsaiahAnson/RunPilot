@@ -61,16 +61,17 @@ namespace RunPilot.Core
             slots = new LogRecord[capacity];
         }
 
-        /// <summary>Stores r and returns it with its Seq set. A line with the last record's signature, at most 1 s
-        /// after that record began, is merged instead: the last record's Repeat goes up and it is returned. A startup
-        /// line never merges into a live one, nor a line stamped before the record it would join.</summary>
+        /// <summary>Stores r and returns it with its Seq set. A line with the last record's signature and text, at most
+        /// 1 s after that record began, is merged instead: the last record's Repeat goes up and it is returned. A line
+        /// that differs only in a number has the same signature, but its text would be lost, so it stays a record of
+        /// its own. A startup line never merges into a live one, nor a line stamped before the record it would join.</summary>
         public LogRecord Add(LogRecord r)
         {
             if (r == null) throw new ArgumentNullException(nameof(r));
             lock (gate)
             {
                 Count(r);
-                if (last != null && r.Sig != null && r.Sig == last.Sig && r.Startup == last.Startup
+                if (last != null && r.Sig != null && r.Sig == last.Sig && r.Text == last.Text && r.Startup == last.Startup
                     && r.T >= last.T && r.T - last.T <= 1.0)
                 {
                     last.Repeat++;

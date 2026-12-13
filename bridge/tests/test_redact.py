@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from runpilot import redact
 from tests import fixtures
@@ -62,6 +63,11 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(ctx.personas, ("Night Owl",))
         self.assertEqual(sorted(ctx.profiles), ["Fake Player", "Second Slot"])       # not RunPilot Test
         self.assertEqual(ctx.tokens, (TOKEN,))
+
+    def test_without_a_user_name_the_home_folder_has_it(self):
+        _, _, env, paths = make(self)
+        self.assertEqual(redact.Context.load(paths, dict(env, USERNAME="another.name")).user, "another.name")
+        self.assertEqual(redact.Context.load(paths, dict(env, USERNAME="")).user, USER)
 
     def test_context_drops_short_and_public_names(self):
         _, _, env, paths = make(self, persona="mentalize", profiles=("A", "ab", "Zed", "Fiver"))
@@ -171,6 +177,75 @@ class TextTests(unittest.TestCase):
         self.assertIn("com.x.Mod@1.2.3", out)
         self.assertIn("com.Other.Thing@0.10.0-beta", out)
         self.assertNotIn("example.com", out)
+
+
+class LazyTests(unittest.TestCase):
+    """Lazy gives text() what Context.load gives it, and reads the slow parts only when a text calls for them."""
+
+    def setUp(self):
+        _, self.home, self.env, self.paths = make(self, profiles=("Fake Player", "Second Slot", "commando"))
+        self.full = redact.Context.load(self.paths, self.env)
+        self.lazy = redact.Lazy(lambda: self.paths, self.env)
+
+    def test_it_cleans_the_same(self):
+        home = str(self.home)
+        for s in ("nothing here", "", "see %s\\x.log" % home, "ask %s" % USER, "Night Owl and Fake Player",
+                  "fake%20player, SECOND SLOT and a Commando", "Bearer " + TOKEN, "[U:1:%s] %s" % (ID3, ID64),
+                  "mail someone@example.com about NightOwl", "Night %s Owl" % ID3, "Fake %sPlayer" % ID64,
+                  TOKEN + " " + home.replace("\\", "/") + "/Night Owl/" + USER + " Fake Player"):
+            self.assertEqual(redact.text(s, self.lazy), redact.text(s, self.full), s)
+        self.assertNotIn("Fake Player", redact.text("Fake Player", self.lazy))
+        self.assertIn("Commando", redact.text("a Commando", self.lazy), "a word of the game stays")
+
+    def test_a_plain_line_reads_neither_the_tokens_nor_the_game_text(self):
+        with mock.patch.object(redact, "_tokens", side_effect=AssertionError("read")), \
+                mock.patch.object(redact, "_game_text", side_effect=AssertionError("read")):
+            self.assertEqual(redact.text("run 20261209-101500-smoke is ready at %s" % self.home, self.lazy),
+                             "run 20261209-101500-smoke is ready at %USERPROFILE%")
+
+    def test_without_a_set_up_the_home_and_the_user_still_go(self):
+        lazy = redact.Lazy(lambda: None, self.env)
+        self.assertEqual(redact.text("%s\\x by %s" % (self.home, USER), lazy), "%USERPROFILE%\\x by <user>")
+        long = "plain,  (text) and " + TOKEN
+        self.assertEqual(redact.text(long, redact.Lazy(lambda: None, {})), long, "nothing is known, and nothing breaks")
+
+
+class ValueTests(unittest.TestCase):
+    """value() cleans what was read from JSON, so it stays JSON."""
+
+    def setUp(self):
+        _, self.home, env, paths = make(self)
+        self.ctx = redact.Context.load(paths, env)
+        self.clean = lambda s: redact.text(s, self.ctx)
+
+    def test_every_string_in_it_is_cleaned(self):
+        got = redact.value({"text": "a line\nNight Owl wrote\nsomeone@example.com now", "at": [str(self.home) + "\\x", 4.5, None, True],
+                            "Fake Player": {"id": int(ID64), "n": 7}}, self.clean)
+        self.assertEqual(got, {"text": "a line\n<steam name> wrote\n now", "at": ["%USERPROFILE%\\x", 4.5, None, True],
+                               "<profile name>": {"id": None, "n": 7}})
+        json.loads(json.dumps(got))
+
+    def test_a_name_that_is_only_a_key_is_cleaned(self):
+        self.assertEqual(redact.value({"kills": {"Fake Player": 3}}, self.clean), {"kills": {"<profile name>": 3}})
+
+    def test_one_personal_value_is_enough_wherever_it_is(self):
+        """Nothing else in the value calls for a closer look."""
+        for v, want in (("Fake Player", "<profile name>"), ({"a": "Fake Player"}, {"a": "<profile name>"}),
+                        (["Fake Player"], ["<profile name>"]),
+                        ({"a": [{"b": ["x", "Fake Player"]}]}, {"a": [{"b": ["x", "<profile name>"]}]}),
+                        (int(ID64), None), ([int(ID3)], [None]), ({"a": {"b": int(ID64)}}, {"a": {"b": None}})):
+            with self.subTest(v=v):
+                self.assertEqual(redact.value(v, self.clean), want)
+
+    def test_a_value_with_nothing_personal_is_handed_back_as_it_is(self):
+        value = {"hp": [1, 2.5, {"name": "Lemurian"}], "ok": True, "none": None}
+        self.assertIs(redact.value(value, self.clean), value)
+
+    def test_a_name_after_an_escaped_line_end_is_found_in_json_text_too(self):
+        text = json.dumps({"stack": "at x\nNight Owl\tFake Player\u0001%s" % USER})
+        self.assertEqual(json.loads(redact.text(text, self.ctx)),
+                         {"stack": "at x\n<steam name>\t<profile name>\u0001<user>"})
+        self.assertEqual(redact.find(text, self.ctx), ["user name", "steam name", "profile name"])
 
 
 class CheckToolTests(unittest.TestCase):

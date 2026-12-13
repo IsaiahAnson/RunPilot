@@ -1,5 +1,7 @@
+using System;
 using System.Collections;
 using RunPilot.Core;
+using UnityEngine;
 
 namespace RunPilot
 {
@@ -14,28 +16,13 @@ namespace RunPilot
                 Summary = "plays the run by itself until a stage number, a number of game seconds or an event kind: fights, picks up, buys chests, starts the teleporter, holds its zone and leaves. A job; it ends cancelled when its lease or the input is taken",
                 Mutates = true,
                 Needs = Needs.Body,
-                Args = new[] { A("until", "object"), A("goals", "string[]"), A("seed", "number") },
+                Args = new[] { A("until", "object"), A("loot", "string", AutopilotOptions.LootModes), A("speed", "number") },
             }, args =>
             {
-                var until = args.Obj("until");
-                double? seconds = null;
-                int? stage = null;
-                string ev = null;
-                if (until != null)
-                {
-                    var u = new ArgReader(until, "autopilot.start until");
-                    if (u.Raw("seconds") != null) seconds = u.Num("seconds", min: 1, max: 7200);
-                    if (u.Raw("stage") != null) stage = (int)u.Int("stage", min: 1, max: 99);
-                    ev = u.Str("event");
-                    u.Done();
-                }
-                // goals and seed are accepted for the protocol's sake; v0.2 plays every goal and draws no random picks.
-                args.List("goals");
-                if (args.Raw("seed") != null) args.Int("seed");
-                args.Done();
+                var options = AutopilotOptions.Parse(args);
                 if (AutopilotRun.Current != null)
                     throw new ApiException(ErrorKind.Conflict, "the autopilot is already running; stop it first (autopilot.stop)");
-                return Autopilot.Start(new UntilClock(seconds, stage, ev));
+                return options.Speed is double speed ? AtSpeed(speed, Autopilot.Start(options)) : Autopilot.Start(options);
             }, drivesInput: true);
 
             CommandRegistry.Register(new CommandDescriptor
@@ -65,6 +52,22 @@ namespace RunPilot
             });
         }
 
+        /// <summary>The round at its speed. Setting the time scale is a setup command's business, so it sits here: the
+        /// autopilot itself only presses buttons.</summary>
+        static IEnumerator AtSpeed(double speed, IEnumerator round)
+        {
+            if (Time.timeScale == 0f)
+                throw new ApiException(ErrorKind.Conflict, "the game is paused, and a round with a speed would start the clock; resume it first (time.scale 1)");
+            var clock = new GameClock();        // first, because a speed that can't be taken back isn't set
+            clock.Scale = speed;
+            try { while (round.MoveNext()) yield return round.Current; }
+            finally
+            {
+                (round as IDisposable)?.Dispose();
+                RoundSpeed.Over(speed, clock);
+            }
+        }
+
         static IEnumerator Stop()
         {
             bool was = AutopilotRun.RequestStop();
@@ -78,9 +81,9 @@ namespace RunPilot
             yield return Autopilot.Status();
         }
 
-        static ArgSpec A(string name, string type, bool required = false)
+        static ArgSpec A(string name, string type, string[] choices = null)
         {
-            return new ArgSpec { Name = name, Type = type, Required = required };
+            return new ArgSpec { Name = name, Type = type, Enum = choices };
         }
     }
 }
