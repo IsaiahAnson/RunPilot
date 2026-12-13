@@ -116,6 +116,7 @@ class ClosingMarkTests(ScenarioTestCase):
 
             def mark(args):
                 if args["name"] == "variant-end":
+                    game.push_event("buff.added", {"buff": "late"})          # after the last step
                     raise fake_game.GameError("precondition_failed", 409, "the game isn't single player", True)
                 return real(args)
             game.on_call["harness.mark"] = mark
@@ -124,10 +125,13 @@ class ClosingMarkTests(ScenarioTestCase):
         self.assertIsNone(v["error"])
         self.assertEqual(v["phases"]["main"]["status"], "ok")
         self.assertEqual(self.closed(v), ["game.start"])
+        self.assertEqual([e["data"] for e in v["events"] if e["kind"] == "buff.added"], [{"buff": "late"}],
+                         "what happened since the last step is on record")
 
     def test_a_stuck_game_isnt_waited_for_a_second_time(self):
         def setup(game, variant):
             def stick(args):
+                game.push_event("buff.added", {"buff": "late"})
                 game.health["stalled"] = True
                 raise fake_game.GameError("internal", 500, "the command threw")
             game.on_call["player.teleport"] = stick
@@ -138,6 +142,8 @@ class ClosingMarkTests(ScenarioTestCase):
         self.assertIn("player.teleport failed", v["error"])
         self.assertLess(steps.time.monotonic() - started, 15)
         self.assertEqual(self.bodies(self.games[0], "harness.mark"), [])
+        self.assertEqual([e["data"] for e in v["events"] if e["kind"] == "buff.added"], [{"buff": "late"}],
+                         "a stuck game still tells what happened")
 
     def test_a_game_that_ended_gets_no_closing_mark(self):
         def setup(game, variant):
@@ -253,8 +259,9 @@ class DamageTests(unittest.TestCase):
         self.no_data(ev("damage", V(markers=MARKS, events=whole), hits={"min": 0}), "run's start")
         self.no_data(ev("damage", V(markers=MARKS[:2], events=whole), after="end"), "no marker named end")
         self.no_data(ev("damage", V(markers=MARKS, events=whole), after="later", before="fight"), "isn't after")
-        # The closing mark failed: what came after the last mark isn't known.
-        self.no_data(ev("damage", V(markers=MARKS, events=whole), after="fight"), "never closed")
+        # The closing mark failed: what came after the scenario's last mark, itself an event, isn't known.
+        marked = whole + [E("harness.mark", t=m["t"], name=m["name"]) for m in MARKS]
+        self.no_data(ev("damage", V(markers=MARKS, events=marked), after="fight"), "never closed")
         self.no_data(ev("damage", V(markers=MARKS, events=whole + [closed(130.0)]), after="fight"), "t=120")
 
     def test_god_master_hides_hits_on_the_player(self):
