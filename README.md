@@ -57,6 +57,10 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 
 `runs\<run id>\calls.jsonl` in the lab says what was asked of a game: a line for each call with the time, who made it (`rp`, `mcp`, or the step of a scenario or of `rp do`), the command, the names of its arguments, how it ended and how long it took.
 
+`rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
+
+`rp issues` says where the open issues that show only once in a while stand. Every finished round goes into a ledger in the lab (`issue-watch.jsonl`, which outlives the run folders), whatever the round was run for. Each watched issue gets one line: the rounds it showed in, the last of them, and its clean streak against its done-when. `rp scenario run` prints the same lines after a set with an autopilot round. It posts and closes nothing. The list of watched issues is `WATCHES` in `bridge/runpilot/issuewatch.py`; take an issue's line out when it closes.
+
 ### Looking into a game that plays
 
 Commands that only read work on any live run, also while a scenario plays it or after a run was held: `rp call` with `state.get`, `state.sample`, `state.wait`, `game.status` or `capture.save`, and `rp events`, `rp logs`, `rp job` and `rp status`. `capture.save` puts its picture into the run's `frames` folder. A command that changes the game waits for its turn: `rp call` takes the session lease for it, and fails when a scenario or another program has that.
@@ -92,10 +96,6 @@ The MCP tool `do` plays the same list as a job.
 - `--fields <a,b.c>` prints only these fields of what `call`, `job`, `do`, `events` and `logs` answer, in the shape they have: `rp call state.get --fields player.hp,enemies.name`. A line before the answer names a field that isn't there. Records with none of the fields are counted, not printed.
 
 So nothing has to go through another program to hide or shorten it, which would lose rp's exit code: 0 done, 1 failed or not a pass, 2 wrong arguments, 3 a run is held for a decision.
-
-`rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
-
-`rp issues` says where the open issues that show only once in a while stand. Every finished round goes into a ledger in the lab (`issue-watch.jsonl`, which outlives the run folders), whatever the round was run for. Each watched issue gets one line: the rounds it showed in, the last of them, and its clean streak against its done-when. `rp scenario run` prints the same lines after a set with an autopilot round. It posts and closes nothing. The list of watched issues is `WATCHES` in `bridge/runpilot/issuewatch.py`; take an issue's line out when it closes.
 
 ### Several runs in one game
 

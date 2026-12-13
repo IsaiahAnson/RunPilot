@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import uuid
@@ -63,9 +64,9 @@ class Out:
             self.kept.append(line)
 
     def close(self):
-        for line in self.kept or ():
-            self.stream.write(line + "\n")
-        self.stream.flush()
+        if self.kept:                            # the watcher has nothing to say, and maybe no stream to say it to
+            self.stream.write("".join(line + "\n" for line in self.kept))
+            self.stream.flush()
 
 
 def pick(value, names):
@@ -73,8 +74,7 @@ def pick(value, names):
     the way is cut item by item, and the shape stays as it was. A key may have dots itself, as a plugin's GUID does."""
     if isinstance(value, list):
         got = [pick(item, names) for item in value]
-        return ([cut for cut, missing in got if len(missing) < len(names)],
-                [n for n in names if got and all(n in missing for _, missing in got)])
+        return [cut for cut, _ in got], [n for n in names if got and all(n in missing for _, missing in got)]
     if not isinstance(value, dict):
         return value, list(names)
     cut, found = {}, set()
@@ -266,7 +266,13 @@ def entry():
         if stream is not None:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.excepthook = _crash
+    threading.excepthook = _thread_crash
     return main()
+
+
+def _thread_crash(args):
+    if args.exc_type is not SystemExit:          # a thread may end itself that way, and Python says nothing then either
+        _crash(args.exc_type, args.exc_value, args.exc_traceback)
 
 
 def _crash(kind, error, trace):
@@ -274,7 +280,8 @@ def _crash(kind, error, trace):
         text = cleaner("--raw" in sys.argv)("".join(traceback.format_exception(kind, error, trace)))
     except Exception:                            # with no values to look for, the text stays unsaid
         text = "%s: rp can't clean this error's text, so it isn't shown\n" % kind.__name__
-    sys.stderr.write(text)
+    if sys.stderr is not None:
+        sys.stderr.write(text)
 
 
 def main(argv=None, out=None, stdin=None, messages=None, progress=None):

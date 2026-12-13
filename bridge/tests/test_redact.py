@@ -219,6 +219,9 @@ class ValueTests(unittest.TestCase):
                                "<profile name>": {"id": None, "n": 7}})
         json.loads(json.dumps(got))
 
+    def test_a_name_that_is_only_a_key_is_cleaned(self):
+        self.assertEqual(redact.value({"kills": {"Fake Player": 3}}, self.clean), {"kills": {"<profile name>": 3}})
+
     def test_a_value_with_nothing_personal_is_handed_back_as_it_is(self):
         value = {"hp": [1, 2.5, {"name": "Lemurian"}], "ok": True, "none": None}
         self.assertIs(redact.value(value, self.clean), value)
