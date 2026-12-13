@@ -32,8 +32,9 @@ namespace RunPilot.Core
         }
     }
 
-    /// <summary>One damage report's numbers. Dealt is after armour and Raw before it. ToHealth is what the health bar
-    /// lost: it leaves out shield and barrier, and on a killing hit it counts the overkill.</summary>
+    /// <summary>One damage report's numbers. Raw is what the attack asked for, Dealt what came of it after crits, item and
+    /// buff bonuses and armour. ToHealth is what the hit took from the health bar: it leaves out shield and barrier, counts
+    /// the overkill of a killing hit, and leaves out what the game takes away after a hit that executes.</summary>
     public struct Hit
     {
         public float Dealt, Raw, ToHealth, Proc;
