@@ -569,6 +569,8 @@ class NamesTests(unittest.TestCase):
         [names] = re.findall(r"string\[\] Names = \{([^}]+)\}", text)
         self.assertEqual(tuple(consts[n.strip()] for n in names.split(",")), boots.SHORTCUTS)
         self.assertLessEqual({"survivors", "loads", "scans"}, set(boots.SHORTCUTS))
+        applied = re.findall(r"\bPart\(StartParts\.(\w+),", plugin_code("Boot/Shortcuts.cs"))
+        self.assertEqual(tuple(consts[n] for n in applied), boots.SHORTCUTS, "each is applied, and after what it needs")
 
     def test_the_protocol_explains_every_shortcut(self):
         text = (REPO / "docs" / "PROTOCOL.md").read_text(encoding="utf-8")
