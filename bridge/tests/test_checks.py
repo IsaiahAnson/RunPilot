@@ -2,9 +2,14 @@
 evidence, comparing two variants' manifests, and grading a whole result set."""
 
 import copy
+import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from PIL import Image
 
 from runpilot import checks, scenario
 
@@ -218,7 +223,65 @@ class StateAndScreenTests(unittest.TestCase):
         row = ev("screen", vr, frame="start-path")
         self.assertEqual(row.status, "LOOK")
         self.assertEqual(row.data["frame"], "frames/101500-start-path.jpg")
+        self.assertEqual(row.evidence, ["frame frames/101500-start-path.jpg", "game time 41.3"])
         self.assertEqual(ev("screen", vr, frame="other").status, "FAIL")
+
+
+class BlackPictureTests(unittest.TestCase):
+    """A picture with nothing on it is no evidence, whichever build took it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rp-checks-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def screen(self, **frame):
+        record = dict({"name": "after", "path": "frames/101500-after.jpg", "gameTime": 41.3}, **frame)
+        return ev("screen", V(frames=[record]), frame="after")
+
+    def flat(self, shade):
+        """The path of a one-colour JPEG. Its record has no brightness, as an older build left it."""
+        path = self.tmp / ("shade-%d.jpg" % shade)
+        Image.new("RGB", (64, 36), (shade, shade, shade)).save(path)
+        return str(path)
+
+    def test_a_black_frame_is_no_data(self):
+        row = self.screen(brightness=0.15, fade=0.982)
+        self.assertEqual(row.status, "FAIL")
+        self.assertEqual(row.evidence, ["no data: the picture is black: brightness 0.15 of 255, fade 0.982 left",
+                                        "frame frames/101500-after.jpg"])
+        look = self.screen(brightness=117.26, fade=0)
+        self.assertEqual(look.status, "LOOK")
+        self.assertEqual((row.name, row.expect), (look.name, look.expect), "one line for both variants in a report")
+
+    def test_only_a_mean_under_3_is_black(self):
+        for bright, status in ((0, "FAIL"), (2.99, "FAIL"), (3, "LOOK"), (3.01, "LOOK")):
+            self.assertEqual(self.screen(brightness=bright, fade=0).status, status, bright)
+
+    def test_a_fade_the_game_could_not_tell_is_left_out(self):
+        row = self.screen(brightness=0.1, fade=None)
+        self.assertEqual(row.evidence[0], "no data: the picture is black: brightness 0.1 of 255")
+
+    def test_an_older_builds_frame_is_judged_by_its_file(self):
+        row = self.screen(path=self.flat(0))
+        self.assertEqual(row.status, "FAIL")
+        self.assertEqual(row.evidence[0], "no data: the picture is black: brightness 0.0 of 255")
+        self.assertEqual(self.screen(path=self.flat(90)).status, "LOOK")
+
+    def test_an_older_builds_frame_without_its_file_is_looked_at(self):
+        self.assertEqual(self.screen(path=str(self.tmp / "gone.jpg")).status, "LOOK")
+
+    def test_a_file_that_is_no_picture_is_no_data(self):
+        broken = self.tmp / "broken.jpg"
+        broken.write_bytes(b"not a picture")
+        row = self.screen(path=str(broken))
+        self.assertEqual(row.status, "FAIL")
+        self.assertRegex(row.evidence[0], r"^no data: can't read the picture .*broken\.jpg")
+
+    def test_without_pillow_an_older_frame_is_looked_at_as_before(self):
+        black = self.flat(0)
+        with mock.patch.dict(sys.modules, {"PIL": None}):
+            self.assertEqual(self.screen(path=black).status, "LOOK")
+            self.assertEqual(self.screen(brightness=0.1).status, "FAIL", "a recorded brightness needs no Pillow")
 
 
 class BuiltInTests(unittest.TestCase):

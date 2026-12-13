@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from runpilot import baseline, config, jsonio, redact
+from runpilot import baseline, config, jsonio, picture, redact
 
 SET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 
@@ -368,7 +368,9 @@ def _page(paths, rs, ctx):
     for v in variants:
         for rec in v.get("frames") or []:
             any_frame = True
-            caption = "%s, %s, phase %s" % (v["variant"], rec.get("name"), rec.get("phase"))
+            black = picture.black(rec.get("brightness"), rec.get("fade"))
+            caption = "%s, %s, phase %s%s" % (v["variant"], rec.get("name"), rec.get("phase"),
+                                              "; " + black if black else "")
             f = None if rec.get("hud") else frame_file(paths, v.get("run_id"), rec)
             if f is not None:
                 uri = "data:image/jpeg;base64," + base64.b64encode(f.read_bytes()).decode("ascii")

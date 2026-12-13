@@ -138,6 +138,16 @@ class ReportTests(unittest.TestCase):
         self.assertIn("234202-with-hud.jpg", page)
         self.assertIn("HUD on, so it is named only", page)
 
+    def test_a_black_frame_is_called_black(self):
+        rs = make_rs(self.P, self.home)
+        rs["variants"][0]["frames"][0].update(brightness=0.12, fade=1.4)
+        rs["variants"][1]["frames"][0].update(brightness=117.26, fade=0)
+        _, page = report.write(self.P, rs, self.ctx)
+        captions = [line for line in page.read_text(encoding="utf-8").splitlines() if "<figcaption>" in line]
+        self.assertEqual(len(captions), 2)
+        self.assertIn("phase main; the picture is black: brightness 0.12 of 255, fade 1.4 left", captions[0])
+        self.assertNotIn("black", captions[1])
+
     def test_no_dmp_in_outputs(self):
         import base64
         _, md, page = self.build()

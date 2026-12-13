@@ -23,7 +23,7 @@ import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import baseline, cli, client, config, lab, launcher, procs, profiles, redact, report, scenario, steps
+from . import baseline, cli, client, config, lab, launcher, picture, procs, profiles, redact, report, scenario, steps
 
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
@@ -410,7 +410,8 @@ class Server:
                 lines.append("the frame wasn't saved: %s" % e.kind)
             shot = handle.client.capture_frame()
             data = shot.data
-            lines.append("image: frame %s, t=%s" % (shot.frame, shot.game_time))
+            black = picture.black(shot.brightness, shot.fade)
+            lines.append("image: frame %s, t=%s%s" % (shot.frame, shot.game_time, "; " + black if black else ""))
         lines.append(compact(handle.client.call("state.get", args)))
         return self.reply(lines, image=data)
 

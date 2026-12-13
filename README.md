@@ -25,7 +25,7 @@ Status: v0.1. The first end-to-end round on a real mod issue has run; the autopi
 
 ## Install
 
-Needs Windows, Steam with Risk of Rain 2, Thunderstore Mod Manager with a profile to build from, the .NET SDK and Python 3 with PyYAML and mcp. There is no venv and nothing to download: Python always runs as `python -B -I`.
+Needs Windows, Steam with Risk of Rain 2, Thunderstore Mod Manager with a profile to build from, the .NET SDK and Python 3 with PyYAML and mcp. Checks that open a picture file need Pillow too, and so do the tests; nothing else does. There is no venv and nothing to download: Python always runs as `python -B -I`.
 
 ```powershell
 cd "$env:USERPROFILE\Projects\RunPilot"
@@ -54,6 +54,8 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
 
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
+
+A `screen` check hands a captured frame to a person: its row says LOOK and names the file. A black frame (a mean brightness under 3 of 255) shows nothing, so its row fails with `no data`, the brightness, and how much of the game's fade to black was left.
 
 `rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
 

@@ -7,7 +7,7 @@ only by the toggle; grade() fills a result set's rows, verdicts, comparable and 
 import re
 from dataclasses import asdict, dataclass, field
 
-from . import launcher
+from . import launcher, picture
 from .steps import matches
 
 BLOCKING_GUARD = "OutputBadFileResults"       # the lab's own profile files were bad
@@ -270,15 +270,21 @@ def _state(args, vr):
 
 def _screen(args, vr):
     want = args.get("frame")
-    name = "screen: %s" % want
+    name, expect = "screen: %s" % want, "a reviewer looks at the frame"
     for frame in vr.get("frames") or []:
         if frame.get("name") == want:
             evidence = ["frame %s" % frame.get("path")]
+            try:
+                why = picture.black(picture.brightness(frame), frame.get("fade"))
+            except picture.NoPicture as e:
+                why = str(e)
+            if why:                              # nobody can see anything on it, so it isn't one to look at
+                return Row(name, "FAIL", expect, ["no data: %s" % why] + evidence, {"frame": frame.get("path")})
             if frame.get("gameTime") is not None:
                 evidence.append("game time %s" % frame["gameTime"])
-            return Row(name, "LOOK", "a reviewer looks at the frame", evidence,
+            return Row(name, "LOOK", expect, evidence,
                        {"frame": frame.get("path"), "gameTime": frame.get("gameTime")})
-    return _no_data(name, "a reviewer looks at the frame", "no captured frame named %s" % want)
+    return _no_data(name, expect, "no captured frame named %s" % want)
 
 
 # ---- built-ins -------------------------------------------------------------------------------------------

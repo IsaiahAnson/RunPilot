@@ -138,6 +138,14 @@ class ResultRuleTests(McpTestCase):
         self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
         _, text, _ = self.call("observe", {"image": True})
         self.assertIn("image: frame 100, t=41.3", text)
+        self.assertNotIn("black", text)
+
+    def test_a_black_image_says_so(self):
+        self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
+        self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
+        self.game.capture_headers.update({"X-Brightness": "0.12", "X-Fade": "1.4"})
+        _, text, _ = self.call("observe", {"image": True})
+        self.assertIn("image: frame 100, t=41.3; the picture is black: brightness 0.12 of 255, fade 1.4 left", text)
 
 
 class ErrorTests(McpTestCase):
