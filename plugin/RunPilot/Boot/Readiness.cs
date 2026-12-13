@@ -38,8 +38,9 @@ namespace RunPilot
             if (!RunPilotState.Armed) return "arming";
             if (RunPilotState.SteamInitFailed) return "steam init failed";
             if (!GameReads.LoadFinished()) return "loading";
-            if (!Layers.StartupSettled) return "start-up steps";
+            if (!Shortcuts.Settled) return "start-up steps";
             if (!GameReads.MainMenuInitialized()) return "main menu";
+            if (!Shortcuts.AssetsIn) return "asset loads";
             if (RunPilotState.TestProfileFileSystem != "lab") return "test profile not signed in";
             if (stage == "exiting") return "exiting";
             if (reachedTitle) return Dialog();   // scene loads between title, lobby and run pass through boot

@@ -24,6 +24,38 @@ namespace RunPilot.Core.Tests
             // The game goes to the title by itself when it fails to start, to show why.
             var there = new TitleOnce();
             T.Check("title_already_up", !there.Frame(1, true, true, true) && there.Settled && !there.Frame(2, true, true, false));
+
+            // A late step only asks for its assets: the fields they fill stay null until the loads are in.
+            var assets = new TitleOnce();
+            assets.Assets(1, 0);
+            T.Check("assets_not_before_the_late_steps", !assets.AssetsIn);
+            assets.Frame(2, true, true, false);
+            assets.Assets(2, 40);
+            assets.Assets(3, 12);
+            assets.Assets(4.9, 3);
+            T.Check("assets_wait_while_they_come_in", !assets.AssetsIn);
+            assets.Assets(5, 0);
+            T.Check("assets_in", assets.AssetsIn);
+            assets.Assets(6, 9);
+            T.Check("assets_stay_in", assets.AssetsIn);
+
+            // A load with a bad key never leaves the count, so one that stops falling is not waited for.
+            var bad = new TitleOnce();
+            bad.Frame(0, true, true, false);
+            bad.Assets(0, 30);
+            bad.Assets(1, 2);
+            bad.Assets(1 + TitleOnce.AssetsStuckS - 0.1, 2);
+            T.Check("assets_stuck_not_at_once", !bad.AssetsIn);
+            bad.Assets(1 + TitleOnce.AssetsStuckS, 2);
+            T.Check("assets_stuck_not_waited_for", bad.AssetsIn);
+
+            // New loads that keep coming don't hold a run back for ever.
+            var many = new TitleOnce();
+            many.Frame(0, true, true, false);
+            for (double t = 0; t < TitleOnce.LateLimitS; t += 0.5) many.Assets(t, 1000 - (int)(t * 2));
+            T.Check("assets_wait_to_the_limit", !many.AssetsIn);
+            many.Assets(TitleOnce.LateLimitS, 900);
+            T.Check("assets_limit", many.AssetsIn);
         }
     }
 }

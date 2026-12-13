@@ -135,11 +135,12 @@ The hello result:
 }
 ```
 - `guard.blocks` lists the guard's applied Cecil rows. Each `kind` is one of `skip`, `skip-false`, `end-always`, `end-if-write`, `end-unless-armed-load` and `end-unless-armed-save`, the wire names of the guard's `BlockKind` values `Skip`, `SkipFalse`, `KillAlways`, `KillIfWrite`, `KillUnlessArmedLoad` and `KillUnlessArmedSave`.
+- The lab's start-up leaves out the splash's clock, the intro and the first of the game's two titles. None of that guards anything, so when a game update takes away a member it needs, that part is left out, the `pins` layer's `detail` says "slower start" and why, and the game starts anyway. `rp doctor --members` names the same members.
 - `lobbyManager` is the type of `PlatformSystems.lobbyManager`: `steam` for `SteamworksLobbyManager`, or `eos` for `EOSLobbyManager` (crossplay on). It is null until the game creates its lobby manager, which happens after the plugin's Awake.
 
 `ready` turns true only when all of these hold:
 - `armed` is true, so every layer is `ok` (a failed layer ends the game, so a live hello never shows one);
-- loading has finished, and so have the game's last start-up steps, which run after it (asset references, the logbook); after 10 s without them it goes on and `harness.startup_unfinished` names what was missing;
+- loading has finished, and so have the game's last start-up steps, which run after it (asset references, the logbook); after 10 s without them it goes on and `harness.startup_unfinished` names what was missing. The assets those steps asked for are in too, or the number still loading hasn't fallen for 2 s (a load with a bad key never ends);
 - the first local user is signed in on the lab file system;
 - the title screen is up with no dialog open.
 

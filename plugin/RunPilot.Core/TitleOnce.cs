@@ -8,7 +8,13 @@ namespace RunPilot.Core
         /// <summary>How long the late steps get after loading. A mod can break the logbook for good.</summary>
         public const double LateLimitS = 10;
 
-        double? loadedS;
+        /// <summary>A count of asset loads that hasn't fallen for this long isn't going to: a load with a bad key
+        /// never ends.</summary>
+        public const double AssetsStuckS = 2;
+
+        double? loadedS, assetsS;
+        double fellS;
+        int fewest;
         bool asked;
 
         /// <summary>True once the late steps are done, or have had their time.</summary>
@@ -26,6 +32,23 @@ namespace RunPilot.Core
             Settled = lateDone || GaveUp;
             asked = Settled;
             return asked && !titleUp;
+        }
+
+        /// <summary>True once the assets the late steps asked for are in, or have had their time. A step only starts
+        /// its loads; the fields they fill are null until then.</summary>
+        public bool AssetsIn { get; private set; }
+
+        /// <summary>Call once a frame after Settled, with how many asset loads still run.</summary>
+        public void Assets(double nowS, int running)
+        {
+            if (AssetsIn || !Settled) return;
+            if (assetsS == null || running < fewest)
+            {
+                fewest = running;
+                fellS = nowS;
+            }
+            assetsS = assetsS ?? nowS;
+            AssetsIn = running <= 0 || nowS - fellS >= AssetsStuckS || nowS - assetsS.Value >= LateLimitS;
         }
     }
 }

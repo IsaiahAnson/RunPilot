@@ -78,6 +78,22 @@ namespace RunPilot
             return (Func<T>)dm.CreateDelegate(typeof(Func<T>));
         }
 
+        /// <summary>The same for a property of the struct a static field holds, read in place.</summary>
+        public static Func<T> StaticThen<T>(GameMember field, GameMember property)
+        {
+            var f = Field(field);
+            Expect(f.IsStatic, true, field);
+            var g = Property(property).GetGetMethod(true) ?? throw new LayerFailed("no getter " + property.Type + "." + property.Name);
+            if (!f.FieldType.IsValueType || g.DeclaringType != f.FieldType) throw new LayerFailed(property.Type + "." + property.Name + " isn't a property of " + field.Name);
+            var dm = new DynamicMethod("rp_read_" + field.Name, typeof(T), Type.EmptyTypes, typeof(Bind).Module, true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldsflda, f);
+            il.Emit(OpCodes.Call, g);
+            Convert(il, g.ReturnType, typeof(T), property);
+            il.Emit(OpCodes.Ret);
+            return (Func<T>)dm.CreateDelegate(typeof(Func<T>));
+        }
+
         /// <summary>The same for an instance field, property or method without parameters, called virtually, so an
         /// abstract property (LobbyManager.isInLobby) reads the override. The argument is cast to the declaring type.</summary>
         public static Func<TIn, T> Instance<TIn, T>(GameMember row)
@@ -308,14 +324,6 @@ namespace RunPilot
         // ---- pins -------------------------------------------------------------------------------------------
 
         static string resolution;
-        static MethodInfo introFinish;
-        static object intro;
-        static readonly TitleOnce title = new TitleOnce();
-        static Func<bool> logbookBuilt;
-        static bool lateStepsDone;
-
-        /// <summary>The intro cutscene's scene, as RoR2Application asks for it.</summary>
-        const string IntroScene = "330d792ae1727574e969e68ce8e966d2";
 
         static string Pins()
         {
@@ -328,15 +336,6 @@ namespace RunPilot
             harmony.Patch(Bind.Method(PluginRows.PinVolume), prefix: First(nameof(PinVolume)));
             harmony.Patch(Bind.Method(PluginRows.PinAudioFocused), prefix: First(nameof(PinAudioFocused)));
 
-            harmony.Patch(Bind.Method(PluginRows.SplashStart), prefix: First(nameof(HoldSplash)));
-            harmony.Patch(Bind.Method(PluginRows.SplashFinish), prefix: First(nameof(HoldSplash)));
-            harmony.Patch(Bind.Method(PluginRows.StartLoadScene), prefix: First(nameof(SkipIntroLoad)));
-            introFinish = (MethodInfo)Bind.Method(PluginRows.IntroFinish);
-            harmony.Patch(Bind.Method(PluginRows.IntroStart), postfix: new HarmonyMethod(typeof(Layers), nameof(IntroStarted)));
-            harmony.Patch(Bind.Method(PluginRows.StartupSteps), prefix: First(nameof(LateStepsFaster)),
-                postfix: new HarmonyMethod(typeof(Layers), nameof(LateStepsWatched)));
-            logbookBuilt = Bind.Static<bool>(PluginRows.LogbookBuilt);
-
             var pins = RunPilotState.Pins;
             lock (pins)
             {
@@ -347,7 +346,9 @@ namespace RunPilot
                 pins["resolution"] = resolution;
                 pins["fps_max"] = "60";
             }
-            return "6 ConVars pinned; no intro, and one title, after loading";
+            string slower = Shortcuts.Apply(harmony);
+            if (slower != null) RunPilotState.Log?.LogWarning("RunPilot: the game starts slower than it could: " + slower);
+            return "6 ConVars pinned; " + (slower == null ? "no intro, and one title, after loading" : "slower start: " + slower);
         }
 
         static void PinProfileMain(ref string newValue) { newValue = session.TestProfileGuid; }
@@ -364,63 +365,6 @@ namespace RunPilot
         }
 
         static void PinAudioFocused(ref string newValue) { newValue = "1"; }
-
-        /// <summary>The splash stays up until LoadTitle: its own clock (and splash_skip) would leave it for the intro
-        /// or for a title with nobody signed in, while the game still loads behind it.</summary>
-        static bool HoldSplash() { return false; }
-
-        /// <summary>A skipped load answers the default handle, which counts as done, so the start-up goes on.</summary>
-        static bool SkipIntroLoad(string __0) { return __0 != IntroScene; }
-
-        static void IntroStarted(object __instance) { intro = __instance; }
-
-        /// <summary>The steps after loading run one a frame; the game runs the earlier ones five a frame.</summary>
-        static void LateStepsFaster(RoR2.GameInitPhase __0, ref int __1)
-        {
-            if (__0 == RoR2.GameInitPhase.PostProgressBar && __1 < 5) __1 = 5;
-        }
-
-        static void LateStepsWatched(RoR2.GameInitPhase __0, ref IEnumerator __result)
-        {
-            if (__0 == RoR2.GameInitPhase.PostProgressBar) __result = ThenDone(__result);
-        }
-
-        static IEnumerator ThenDone(IEnumerator steps)
-        {
-            try
-            {
-                while (steps.MoveNext()) yield return steps.Current;
-            }
-            finally
-            {
-                lateStepsDone = true;
-            }
-        }
-
-        /// <summary>True once the game has nothing left to start up, or has had its time for it.</summary>
-        internal static bool StartupSettled { get { return title.Settled; } }
-
-        /// <summary>Called every frame by the pump: goes to the title once the game is ready for a run, as the end of
-        /// the intro would. An intro that came up after all (a game update can move its scene) is ended instead.</summary>
-        internal static void LoadTitle()
-        {
-            if (title.Settled) return;
-            bool loaded = GameReads.LoadFinished();
-            bool logbook = loaded && logbookBuilt();
-            bool go = title.Frame(Clock.Ms / 1000.0, loaded, lateStepsDone && logbook, GameReads.MainMenuInitialized());
-            if (title.GaveUp)
-                Events.Emit("harness.startup_unfinished", w =>
-                {
-                    w.Name("steps"); w.Value(lateStepsDone);
-                    w.Name("logbook"); w.Value(logbook);
-                    w.Name("waitedS"); w.Value(TitleOnce.LateLimitS);
-                });
-            if (!go) return;
-            if (Readiness.Alive(intro)) introFinish.Invoke(intro, null);
-            else ToTitle();
-        }
-
-        static void ToTitle() { RoR2.Console.instance.SubmitCmd(null, "set_scene title"); }
 
         // ---- prefs_block ------------------------------------------------------------------------------------
 

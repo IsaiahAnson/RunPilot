@@ -182,14 +182,24 @@ namespace RunPilot
         public static readonly GameMember PinVolume = M(R, "RoR2.AudioManager/VolumeConVar", "SetString", Str, "pins: volume_master is 0");
         public static readonly GameMember ConVarName = Fld("RoR2.ConVar.BaseConVar", "name", "pins: which VolumeConVar is volume_master");
         public static readonly GameMember PinAudioFocused = M(R, "RoR2.AudioManager/AudioFocusedOnlyConVar", "SetString", Str, "pins: audio_focused_only is 1");
-        public static readonly GameMember SplashStart = M(R, "RoR2.SplashScreenController", "Start", None, "pins: the splash stays up while the game loads");
-        public static readonly GameMember SplashFinish = M(R, "RoR2.SplashScreenController", "Finish", None, "pins: its own clock doesn't end it");
-        public static readonly GameMember StartLoadScene = M(R, "LoadHelper", "StartLoadSceneAdditiveAsync", Str, "pins: the intro's scene isn't loaded");
-        public static readonly GameMember IntroStart = M(R, "RoR2.IntroCutsceneController", "Start", None, "pins: an intro that came up after all, to end it");
-        public static readonly GameMember IntroFinish = M(R, "RoR2.IntroCutsceneController", "Finish", None, "pins: ends that intro");
-        public static readonly GameMember StartupSteps = M(R, "RoR2.InitDuringStartupPhaseAttribute", "Execute", new[] { "RoR2.GameInitPhase", "System.Int32" }, "pins: the title waits for the steps after loading");
-        public static readonly GameMember LateStartupPhase = Fld("RoR2.GameInitPhase", "PostProgressBar", "pins: which start-up steps run after loading");
-        public static readonly GameMember LogbookBuilt = Fld("RoR2.UI.LogBook.LogBookController", "IsStaticDataReady", "pins: the title waits for the logbook");
+
+        // Shortcuts: what only makes the start faster. These are not in All, so neither the guard nor the member check stops the
+        // lab when a game update takes one away: that part is left out and the game starts the slower way.
+        public static readonly GameMember SplashStart = M(R, "RoR2.SplashScreenController", "Start", None, "shortcuts: the splash stays up while the game loads");
+        public static readonly GameMember SplashFinish = M(R, "RoR2.SplashScreenController", "Finish", None, "shortcuts: its own clock doesn't end it");
+        public static readonly GameMember StartLoadScene = M(R, "LoadHelper", "StartLoadSceneAdditiveAsync", Str, "shortcuts: the intro's scene isn't loaded");
+        public static readonly GameMember IntroStart = M(R, "RoR2.IntroCutsceneController", "Start", None, "shortcuts: an intro that came up after all, to end it");
+        public static readonly GameMember IntroFinish = M(R, "RoR2.IntroCutsceneController", "Finish", None, "shortcuts: ends that intro");
+        public static readonly GameMember StartupSteps = M(R, "RoR2.InitDuringStartupPhaseAttribute", "Execute", new[] { "RoR2.GameInitPhase", "System.Int32" }, "shortcuts: the title waits for the steps after loading");
+        public static readonly GameMember LateStartupPhase = Fld("RoR2.GameInitPhase", "PostProgressBar", "shortcuts: which start-up steps run after loading");
+        // Not IsStaticDataReady: signing in builds the logbook twice, and the second call sets that flag while the first still works.
+        public static readonly GameMember Logbook = Fld("RoR2.UI.LogBook.LogBookController", "availability", "shortcuts: the title waits for the logbook");
+        public static readonly GameMember Available = Prop(R, "ResourceAvailability", "available", "shortcuts: whether the logbook is built");
+        public static readonly GameMember AssetLoads = Prop("LegacyResourcesAPI.dll", "RoR2.LegacyResourcesAPI", "ActiveCount", "shortcuts: ready waits for the assets the last steps asked for");
+        public static readonly GameMember[] Faster =
+        {
+            SplashStart, SplashFinish, StartLoadScene, IntroStart, IntroFinish, StartupSteps, LateStartupPhase, Logbook, Available, AssetLoads,
+        };
 
         // prefs_block
         public static readonly GameMember PrefsSetInt = M(U, "UnityEngine.PlayerPrefs", "SetInt", new[] { "System.String", "System.Int32" }, "prefs_block: skipped");
@@ -481,8 +491,7 @@ namespace RunPilot
         public static readonly GameMember[] All = Join(new[]
         {
             SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
-            PinProfileMain, PinWindowMode, PinResolution, PinFpsMax, PinVolume, ConVarName, PinAudioFocused, SplashStart, SplashFinish, StartLoadScene, IntroStart, IntroFinish,
-            StartupSteps, LateStartupPhase, LogbookBuilt,
+            PinProfileMain, PinWindowMode, PinResolution, PinFpsMax, PinVolume, ConVarName, PinAudioFocused,
             PrefsSetInt, PrefsSetFloat, PrefsSetString,
             BadFileOutput, BadFileResults, BadFileName,
             PersistentDataPath,

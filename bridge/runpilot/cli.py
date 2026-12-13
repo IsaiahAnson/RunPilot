@@ -253,12 +253,15 @@ def _members(paths, out):
     out.say("running the member check against this game build")
     script = paths.repo_root / "tools" / "run_tests.ps1"
     try:
-        procs.run_ps("& %s -Only members\nexit $LASTEXITCODE" % procs.ps_quote(str(script)), timeout=1800)
+        said = procs.run_ps("& %s -Only members\nexit $LASTEXITCODE" % procs.ps_quote(str(script)), timeout=1800)
     except procs.ProcError as e:
         for line in str(e).strip().splitlines()[-5:]:
             out.say(line)
         out.say("the member check failed")
         return False
+    for line in said.splitlines():
+        if line.startswith("NOTE "):
+            out.say("the game changed something RunPilot starts faster with: %s. Launches still work, more slowly" % line[5:])
     build = launcher.app_state(paths)["buildid"]
     launcher.record_members_checked(paths, build)
     out.say("members ok for build %s" % build)

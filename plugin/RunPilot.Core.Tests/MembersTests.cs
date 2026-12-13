@@ -28,6 +28,12 @@ namespace RunPilot.Core.Tests
             foreach (var m in GameMembers.All)
                 T.Check(RowName(m), Resolve(m) == null, Resolve(m));
 
+            // What only makes the start faster: a game update that takes one away slows the lab, and must not stop it.
+            foreach (var m in PluginRows.Faster)
+                T.Note(RowName(m), Resolve(m));
+            T.Check("members_faster_rows_stop_nothing", PluginRows.Faster.Length > 0 && !PluginRows.Faster.Any(m => GameMembers.All.Contains(m)),
+                string.Join(", ", PluginRows.Faster.Where(m => GameMembers.All.Contains(m)).Select(m => m.Name)));
+
             // Task 14's readiness, lobby watchdog, pump and console.run read these; each must be one of the rows above.
             var task14 = new[]
             {

@@ -22,6 +22,13 @@ namespace RunPilot.Core.Tests
             else { fail++; Console.WriteLine("FAIL " + name + ": " + (why ?? "the check was false")); }
         }
 
+        /// <summary>A row that can't fail: PASS when nothing is wrong, else NOTE with what is.</summary>
+        public static void Note(string name, string wrong)
+        {
+            if (wrong == null) Check(name, true);
+            else Console.WriteLine("NOTE " + name + ": " + wrong);
+        }
+
         public static void Equal<TV>(string name, TV expected, TV actual)
         {
             bool ok = EqualityComparer<TV>.Default.Equals(expected, actual);
