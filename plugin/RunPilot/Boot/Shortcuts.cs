@@ -1,6 +1,9 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using RunPilot.Core;
 
@@ -66,6 +69,16 @@ namespace RunPilot
                 loadErrors = new PutBack<Delegate>(() => (Delegate)handler.GetValue(null), h => handler.SetValue(null, h),
                     h => h?.Method.DeclaringType?.DeclaringType == helper);
                 harmony.Patch(Bind.Method(PluginRows.LoadSteps), postfix: new HarmonyMethod(typeof(Shortcuts), nameof(LoadAllAtOnce)));
+            });
+            Part(StartParts.Scans, () =>
+            {
+                var scans = new[]
+                {
+                    AsKnown(PluginRows.AttributeScan, OwnMembers.AttributeScan),
+                    AsKnown(PluginRows.ConVarScan, OwnMembers.ConVarScan),
+                };
+                var change = new HarmonyMethod(typeof(Shortcuts), nameof(ForOwnMembers));
+                foreach (var scan in scans) harmony.Patch(scan, transpiler: change);
             });
 
             // What was left out is still looked at, for the marks and so that the wait for the steps ends when they do.
@@ -151,6 +164,34 @@ namespace RunPilot
             if (GameReads.LoadFinished()) return;
             loadsUnderWay.SetValue(__instance, AllLoads);
             __result = loadErrors.Around(__result);
+        }
+
+        /// <summary>One of the pack's scans, if it asks types for their members as it is known to. This looks before anything
+        /// is changed: a transpiler that throws stays on its method, and fails the next mod's patch there too.</summary>
+        static MethodBase AsKnown(GameMember row, string expected)
+        {
+            var scan = Bind.Method(row);
+            var code = PatchProcessor.ReadMethodBody(scan).Select(step => new CodeInstruction(step.Key, step.Value));
+            string wrong = OwnMembers.Wrong(AsksForAll(code), expected);
+            if (wrong != null) throw new LayerFailed(row.Name + " " + wrong);
+            return scan;
+        }
+
+        static IEnumerable<CodeInstruction> ForOwnMembers(IEnumerable<CodeInstruction> instructions)
+        {
+            var list = instructions.ToList();
+            foreach (var ask in AsksForAll(list))
+            {
+                ask.Key.opcode = OpCodes.Ldc_I4;
+                ask.Key.operand = OwnMembers.Own;
+            }
+            return list;
+        }
+
+        static List<KeyValuePair<CodeInstruction, string>> AsksForAll(IEnumerable<CodeInstruction> code)
+        {
+            return OwnMembers.Asks(code, ins => ins.LoadsConstant(OwnMembers.All),
+                ins => ins.operand is MethodInfo called && called.DeclaringType == typeof(Type) ? called.Name : null);
         }
 
         /// <summary>The game loads every survivor with all its skins ahead of the lobby. Nothing needs that: whatever shows a

@@ -56,6 +56,7 @@ The bridge's watcher ends a game whose `guard.json` doesn't name its PID and sho
 - `assets`: `ready` waits until the assets the last steps asked for are in.
 - `survivors`: the game loads every survivor's look, with all its skins, before anything shows it: at the end of loading, on the title and in the lobby. With this it loads none of them, and `run.start` asks for its own survivor before it leaves the title.
 - `loads`: while the game starts, each content pack asks for all its assets at once, not for two kinds at a time. The handler for failed loads, which each of those loads swaps and puts back, ends as it began. A mod's own pack that counts on the game's order can come up short here; `--without loads` tells.
+- `scans`: RoR2BepInExPack goes through the members of every type twice, for attributes and for console variables. With this it asks each type only for what the type itself declares, not again for all it inherits, and finds the same in the same order. Two things come once now, not again for every type below: an attribute on an instance member (nothing in the game or the lab's mods has one), and the error about a console variable that isn't static. A version of the pack that asks in another way is left alone.
 
 `intro` needs `title`, and `splash` needs both: a splash held with nobody to end it, or over an intro the game has loaded but not shown, would stop the start for good. So leaving `title` out leaves all three out.
 
@@ -143,7 +144,7 @@ The hello result:
   "layers": [ { "name": "cloud_redirect", "state": "ok|failed", "detail": "..." } ],
   "pins": { "user_profile_main": "<testguid>", "volume_master": "0", "audio_focused_only": "1",
             "window_mode": "Window", "resolution": "1280x720x60", "fps_max": "60" },
-  "start": { "mode": "lab|game", "on": [ "title", "intro", "splash", "late-steps", "logbook", "assets", "survivors", "loads" ], "leftOut": [], "missing": [ { "name": "...", "why": "..." } ] },
+  "start": { "mode": "lab|game", "on": [ "title", "intro", "splash", "late-steps", "logbook", "assets", "survivors", "loads", "scans" ], "leftOut": [], "missing": [ { "name": "...", "why": "..." } ] },
   "window": { "cursorWritersPatched": 2, "wasForeground": false, "demoted": true, "monitor": 1 },
   "selftests": [ { "name": "input_shim", "ok": true, "detail": "PollInputToButtonBuffers 10/2, Update 4" } ],
   "plugins": [ { "guid": "...", "name": "...", "version": "...", "file": "plugins\\...\\x.dll" } ],

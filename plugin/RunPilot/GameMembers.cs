@@ -202,10 +202,13 @@ namespace RunPilot
         public static readonly GameMember LoadSteps = M(R, LoadHelper, "Coroutine", new[] { "System.IProgress`1<System.Single>" }, "shortcuts: each helper asks for all its assets at once");
         public static readonly GameMember LoadsUnderWay = Fld(LoadHelper, "maxConcurrentOperations", "shortcuts: how many kinds of asset a helper asks for at a time");
         public static readonly GameMember LoadErrors = Prop("Unity.ResourceManager.dll", "UnityEngine.ResourceManagement.ResourceManager", "ExceptionHandler", "shortcuts: the handler its loads swap ends as it began");
+        const string Pack = "RoR2BepInExPack.dll";
+        public static readonly GameMember AttributeScan = M(Pack, "RoR2BepInExPack.VanillaFixes.SaferSearchableAttribute", "SaferScanAssembly", new[] { "System.Reflection.Assembly" }, "shortcuts: the pack's search for attributes asks a type for its own members only");
+        public static readonly GameMember ConVarScan = M(Pack, "RoR2BepInExPack.VanillaFixes.FixConVar", "LoadAllConVars", None, "shortcuts: so does its search for console variables");
         public static readonly GameMember[] Faster =
         {
             SplashStart, SplashFinish, StartLoadScene, IntroStart, IntroFinish, StartupSteps, LateStartupPhase, Logbook, Available, AssetLoads,
-            PreloadSurvivors, PreloadSurvivor, LoadSteps, LoadsUnderWay, LoadErrors,
+            PreloadSurvivors, PreloadSurvivor, LoadSteps, LoadsUnderWay, LoadErrors, AttributeScan, ConVarScan,
         };
 
         // prefs_block

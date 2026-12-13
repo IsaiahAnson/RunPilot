@@ -521,7 +521,7 @@ class NamesTests(unittest.TestCase):
         consts = dict(re.findall(r'(\w+) = "([a-z-]+)"', text))
         [names] = re.findall(r"string\[\] Names = \{([^}]+)\}", text)
         self.assertEqual(tuple(consts[n.strip()] for n in names.split(",")), boots.SHORTCUTS)
-        self.assertLessEqual({"survivors", "loads"}, set(boots.SHORTCUTS))
+        self.assertLessEqual({"survivors", "loads", "scans"}, set(boots.SHORTCUTS))
 
     def test_the_protocol_explains_every_shortcut(self):
         text = (REPO / "docs" / "PROTOCOL.md").read_text(encoding="utf-8")

@@ -5,6 +5,8 @@
     <TargetFramework>net6.0</TargetFramework>
     <AssemblyName>RunPilot.Core.Tests</AssemblyName>
     <RootNamespace>RunPilot.Core.Tests</RootNamespace>
+    <!-- The mod manager's copies of RoR2BepInExPack, a folder for each version (read only). -->
+    <PackVersions Condition="'$(PackVersions)' == ''">$(APPDATA)\Thunderstore Mod Manager\DataFolder\RiskOfRain2\cache\RiskofThunder-RoR2BepInExPack</PackVersions>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,6 +29,10 @@
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>BepInExCore</_Parameter1>
       <_Parameter2>$(BepInExCore)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>PackVersions</_Parameter1>
+      <_Parameter2>$(PackVersions)</_Parameter2>
     </AssemblyAttribute>
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>PluginSource</_Parameter1>
