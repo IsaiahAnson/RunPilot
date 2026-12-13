@@ -45,6 +45,23 @@ class DraftTests(unittest.TestCase):
         self.assertIn("mod-off didn't run", c)
         self.assertNotIn("didn't reach the condition", c)
 
+    def test_a_result_nobody_can_read_is_not_explained_away(self):
+        rs = test_report.passing(self.RS)
+        rs["rows"]["mod-on"][0]["status"] = "DIM"
+        c = drafts.issue_comment(rs, 3)
+        self.assertIn("can't be read as a pass", c)
+        self.assertNotIn("didn't reach the condition", c)
+
+    def test_a_pass_that_never_looked_at_the_mod_says_so(self):
+        said = "no behaviour check: this shows the mod loads, not that it works"
+        rs = test_report.passing(self.RS)
+        for text in (drafts.testing_round(rs), drafts.issue_comment(rs, 3)):
+            self.assertNotIn(said, text)
+        for rows in rs["rows"].values():
+            rows[:] = [dict(rows[0], kind="saves_unchanged")]
+        for text in (drafts.testing_round(rs), drafts.issue_comment(rs, 3)):
+            self.assertIn(said, text)
+
     def test_round_layout(self):
         d = drafts.testing_round(self.RS).splitlines()
         self.assertEqual(d[0], "## 2026-12-09: RunPilot bot round (isolated profile) for v2.1.0")

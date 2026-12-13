@@ -7,7 +7,7 @@ import re
 import unittest
 from unittest import mock
 
-from runpilot import cli, jsonio, lab, launcher, rounds, scenario, steps
+from runpilot import checks, cli, jsonio, lab, launcher, rounds, scenario, steps
 from tests import fake_game, test_scenario
 
 ONE_PHASE, BASE = test_scenario.ONE_PHASE, test_scenario.BASE
@@ -520,6 +520,23 @@ class CliTests(RoundsTestCase):
     def test_fresh(self):
         self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on", "--times", "2", "--fresh")
         self.assertEqual(len(self.launches), 2)
+
+    def test_a_pass_that_never_looked_at_the_mod_says_so_at_the_end(self):
+        said = "no behaviour check: this shows the mod loads, not that it works"
+        _, text = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on")
+        self.assertNotIn(said, text)
+        bare = SHORT.replace("    - event: {kind: projectile.spawned, min: 1, max: 1}\n", "    - single_player: {}\n")
+        code, text = self.run_cli("scenario", "run", str(self.write(bare)), "--variant", "mod-on")
+        self.assertEqual(code, 0, text)
+        self.assertIn(said, text.splitlines()[-1])
+
+    def test_a_result_this_version_does_not_know_is_no_pass(self):
+        odd = lambda args, vr: checks.Row("event: a new kind of check", "DIM", "", ["too dark to tell"])
+        with mock.patch.dict(checks.EVALUATORS, {"event": odd}):
+            code, text = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on", "--times", "2")
+        self.assertEqual(code, 1, text)
+        self.assertIn("2 result sets: 2 INCONCLUSIVE", text)
+        self.assertIn("DIM event: a new kind of check: too dark to tell", text)
 
     def test_a_broken_start_is_the_first_thing_said(self):
         RecordTests.broken_start(self)

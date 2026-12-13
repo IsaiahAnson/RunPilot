@@ -104,6 +104,8 @@ def _seen(rs):
     for v in rs.get("variants") or []:
         ok, total = _tally(rs, v["variant"])
         parts.append("%s: %s, %d of %d checks pass" % (v["variant"], (rs.get("verdicts") or {}).get(v["variant"]), ok, total))
+    if report.overall(rs)[0] == "PASS" and checks.no_behaviour(rs):
+        parts.append(checks.NO_BEHAVIOUR)
     return "; ".join(parts) or "nothing ran"
 
 
@@ -159,8 +161,9 @@ def issue_comment(rs, issue, ctx=None):
     looks = sum(r.get("status") == "LOOK" for rows in (rs.get("rows") or {}).values() for r in rows)
     if word == "FAIL" and rs.get("comparable") is False and "FAIL" not in verdicts.values():
         result = "the variants differ in more than the toggle, so they can't be compared"
-    elif word == "INCONCLUSIVE" and skipped and "INCONCLUSIVE" not in verdicts.values():
-        result = "%s didn't run, so it is inconclusive" % ", ".join(skipped)
+    elif word == "INCONCLUSIVE" and "INCONCLUSIVE" not in verdicts.values():
+        result = "%s, so it is inconclusive" % ("%s didn't run" % ", ".join(skipped) if skipped else
+                                                "a result can't be read as a pass")
     elif word == "PASS" and looks:
         result = "every graded check passed and %d frame%s still need%s a look" % (
             looks, "" if looks == 1 else "s", "s" if looks == 1 else "")

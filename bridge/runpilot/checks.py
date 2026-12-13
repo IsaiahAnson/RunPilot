@@ -24,7 +24,10 @@ SERIES_EXPECT = ("never", "present_on_all", "dropped_on_all", "unchanged", "decr
 OPS = {"eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b,
        "gt": lambda a, b: a > b, "ge": lambda a, b: a >= b, "contains": lambda a, b: b in a,
        "in": lambda a, b: a in b}
+FINE = ("PASS", "LOOK")                       # the only words that make a pass; LOOK is a frame for a reviewer
 CAUSES = ("startup_threw", "mod_applied")     # how the game and the mod under test started: nothing after it means much
+AROUND = ("saves_unchanged", "single_player", "pc_untouched", "no_new_errors", "plugin_loaded") + CAUSES
+NO_BEHAVIOUR = "no behaviour check: this shows the mod loads, not that it works"       # when AROUND is all there was
 STARTS = "Awake|Start|OnEnable"
 # Such a method in a stack: Type.Start (), Type:Start(), the body of one that is a coroutine, or the detour a hook on it
 # leaves, which names the method between angle brackets.
@@ -580,6 +583,17 @@ def causes(rs):
     return [(name, row) for name, rows in (rs.get("rows") or {}).items() for row in rows if is_cause(row)]
 
 
+def stands_out(row):
+    """Whether a listing of what went wrong names this row: anything but a pass, or what was left out on purpose."""
+    return row.get("status") not in FINE + ("SKIP",)
+
+
+def no_behaviour(rs):
+    """Whether none of the checks that ran looked at what the mod does."""
+    kinds = [row.get("kind") for rows in (rs.get("rows") or {}).values() for row in rows if row.get("status") != "SKIP"]
+    return bool(kinds) and all(kind in AROUND for kind in kinds)
+
+
 def _graded(check, vr, cut=None):
     """The check's row, as a set holds it. While the game still runs (pending), what its stop answers is INCONCLUSIVE.
     cut says why part of the run wasn't played. What a check misses may lie in that part then, so no data is SKIP and
@@ -646,9 +660,9 @@ def _verdict(rows):
     statuses = [r["status"] for r in rows]
     if "FAIL" in statuses:
         return "FAIL"
-    if "INCONCLUSIVE" in statuses:
-        return "INCONCLUSIVE"
-    return "SKIP" if all(s == "SKIP" for s in statuses) else "PASS"     # no rows at all: nothing was checked
+    if all(s == "SKIP" for s in statuses):       # no rows at all: nothing was checked
+        return "SKIP"
+    return "PASS" if all(s in FINE for s in statuses) else "INCONCLUSIVE"
 
 
 def grade(sc, rs):

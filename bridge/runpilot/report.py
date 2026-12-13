@@ -101,7 +101,8 @@ def evidence_level(rs):
 
 
 def overall(rs):
-    """(word, sentence) for the whole set."""
+    """(word, sentence) for the whole set. PASS takes a verdict for every variant and no row that says anything but a
+    word known to be fine: a word from a newer check, or a set somebody edited, is INCONCLUSIVE."""
     held = rs.get("held")
     if held:
         changed = held.get("steam_changed")
@@ -125,7 +126,13 @@ def overall(rs):
     if skipped:
         return "INCONCLUSIVE", "INCONCLUSIVE: %s didn't run, so the variants aren't compared. %s" % (
             ", ".join(skipped), parts)
-    return "PASS", "PASS: %s" % parts
+    odd = ["%s %s" % (name, v) for name, v in verdicts.items() if v != "PASS"]
+    odd += ["%s: %s %s" % (name, row.get("status"), row.get("name")) for name, rows in (rs.get("rows") or {}).items()
+            for row in rows if row.get("status") not in checks.FINE]
+    if odd or not verdicts:
+        return "INCONCLUSIVE", "INCONCLUSIVE: %s" % ("not every result is a pass (%s). %s" % ("; ".join(odd[:3]), parts)
+                                                     if odd else "nothing was graded")
+    return "PASS", "PASS: %s%s" % (parts, "; " + checks.NO_BEHAVIOUR if checks.no_behaviour(rs) else "")
 
 
 def shared(rs):

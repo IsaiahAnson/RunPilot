@@ -424,6 +424,11 @@ class GradeTests(unittest.TestCase):
     def test_no_rows_is_not_a_pass(self):
         self.assertEqual(checks._verdict([]), "SKIP")
 
+    def test_only_words_that_mean_fine_make_a_pass(self):
+        for words, want in (("PASS", "PASS"), ("PASS LOOK", "PASS"), ("PASS DIM", "INCONCLUSIVE"), ("PASS SKIP", "INCONCLUSIVE"),
+                            ("SKIP SKIP", "SKIP"), ("DIM FAIL", "FAIL"), ("DIM", "INCONCLUSIVE")):
+            self.assertEqual(checks._verdict([{"status": w} for w in words.split()]), want, words)
+
     def test_log_evidence_keeps_the_whole_line(self):
         self.assertIn("the end", checks._log_line(L("y" * 400 + " the end")))
 

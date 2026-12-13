@@ -79,6 +79,12 @@ Three checks need no line in the file. They add a row only when they have someth
 
 A failed `startup_threw` or `mod_applied` comes first in the report, in the drafts and in what `rp scenario run` prints: nothing after a broken start means much. A scenario that shows a broken version says which plugin breaks, by GUID or name: `expect_startup_errors: <plugin>`, or a list. Its row then passes and still shows the error.
 
+### What PASS means
+
+A set is PASS only when every variant ran and every row says PASS or LOOK (a frame for a person to look at). Any other word, one from a newer check for example, makes it INCONCLUSIVE.
+
+A scenario whose own checks are only `saves_unchanged`, `single_player`, `pc_untouched`, `no_new_errors` and `plugin_loaded` never looked at what the mod does. Its set can still be PASS, and the report, the drafts and the last line of `rp scenario run` then say `no behaviour check: this shows the mod loads, not that it works`.
+
 ## MCP server
 
 `bridge/rp_mcp.py` serves 15 tools over stdio: `status`, `profile_create`, `profile_toggle`, `launch`, `quit`, `run_start`, `setup`, `act`, `autopilot`, `observe`, `events`, `logs`, `check`, `scenario_run` and `report`. Results are short, start with the run's state and end with the tools that make sense next.

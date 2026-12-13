@@ -477,8 +477,7 @@ class Server:
         rs = report.load(self.paths, set_id)
         word, sentence = report.overall(rs)
         lines = ["%s: %s" % (word, sentence)]
-        bad = [(name, r) for name, rows in (rs.get("rows") or {}).items() for r in rows
-               if r.get("status") in ("FAIL", "INCONCLUSIVE")]
+        bad = [(name, r) for name, rows in (rs.get("rows") or {}).items() for r in rows if checks.stands_out(r)]
         for name, r in sorted(bad, key=lambda x: not checks.is_cause(x[1])):
             lines.append("%s %s %s: %s" % (name, r["status"], r.get("name"), "; ".join((r.get("evidence") or [])[:1])))
         return self.reply(lines)

@@ -77,6 +77,15 @@ def make_rs(paths, home, held=False):
     return rs
 
 
+def passing(rs):
+    """The same set with every row and verdict a pass."""
+    for rows in rs["rows"].values():
+        for row in rows:
+            row["status"] = "PASS"
+    rs["verdicts"] = dict.fromkeys(rs["verdicts"], "PASS")
+    return rs
+
+
 class ReportTests(unittest.TestCase):
     def setUp(self):
         self.tmp, self.home, self.env, self.P = test_redact.make(self)
@@ -221,13 +230,50 @@ class ReportTests(unittest.TestCase):
     def test_verdict_words(self):
         rs = make_rs(self.P, self.home)
         self.assertEqual(report.overall(rs)[0], "FAIL")
-        rs["verdicts"] = {"mod-off": "PASS", "mod-on": "PASS"}
+        passing(rs)
         self.assertEqual(report.overall(rs), ("PASS", "PASS: mod-off PASS, mod-on PASS"))
         rs["comparable"], rs["diffs"] = False, ["seed 1 vs 2"]
         self.assertEqual(report.overall(rs)[0], "FAIL")
         self.assertIn("Not comparable", report.overall(rs)[1])
         rs["comparable"], rs["verdicts"] = True, {"mod-off": "PASS", "mod-on": "INCONCLUSIVE"}
         self.assertEqual(report.overall(rs)[0], "INCONCLUSIVE")
+
+    def test_a_word_nobody_knows_is_not_a_pass(self):
+        """A newer check, or a set somebody edited. Whatever it means, it isn't a pass."""
+        def set_row(rs, word):
+            rs["rows"]["mod-on"][1]["status"] = word
+        for what, change, named in (
+                ("a verdict", lambda rs: rs["verdicts"].update({"mod-on": "DIM"}), "mod-on DIM"),
+                ("a row", lambda rs: set_row(rs, "DIM"), "mod-on: DIM state: group-a rooted"),
+                ("a row that was skipped", lambda rs: set_row(rs, "SKIP"), "mod-on: SKIP state: group-a rooted"),
+                ("a row that failed under a pass", lambda rs: set_row(rs, "FAIL"), "mod-on: FAIL state: group-a rooted"),
+                ("no verdict at all", lambda rs: rs.update(verdicts={}), "nothing was graded")):
+            with self.subTest(what):
+                rs = passing(make_rs(self.P, self.home))
+                change(rs)
+                word, sentence = report.overall(rs)
+                self.assertEqual(word, "INCONCLUSIVE")
+                self.assertIn(named, sentence)
+        rs = passing(make_rs(self.P, self.home))
+        set_row(rs, "LOOK")
+        self.assertEqual(report.overall(rs)[0], "PASS", "a frame to look at")
+
+    def test_a_pass_that_never_looked_at_the_mod_says_so(self):
+        said = "no behaviour check: this shows the mod loads, not that it works"
+        rs = passing(make_rs(self.P, self.home))
+        self.assertNotIn(said, report.overall(rs)[1])
+        around = ("saves_unchanged", "single_player", "pc_untouched", "no_new_errors", "plugin_loaded", "startup_threw",
+                  "mod_applied")
+        for rows in rs["rows"].values():
+            rows[:] = [dict(rows[0], name=kind, kind=kind) for kind in around]
+        self.assertEqual(report.overall(rs), ("PASS", "PASS: mod-off PASS, mod-on PASS; " + said))
+        for path in report.write(self.P, rs, redact.Context.load(self.P, self.env)):
+            self.assertIn(said, path.read_text(encoding="utf-8"))
+        rs["rows"]["mod-on"].append(dict(rs["rows"]["mod-on"][0], name="log: x", kind="log"))
+        self.assertNotIn(said, report.overall(rs)[1])
+        rs["rows"]["mod-on"].pop()
+        rs["verdicts"]["mod-on"] = rs["rows"]["mod-on"][0]["status"] = "FAIL"
+        self.assertNotIn(said, report.overall(rs)[1], "it doesn't even show that")
 
     def test_a_variant_that_did_not_run_is_not_a_pass(self):
         rs = make_rs(self.P, self.home)

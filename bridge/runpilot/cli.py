@@ -519,7 +519,8 @@ def _word(job):
     if job.rs["held"]:
         return "held"
     got = [job.rs["verdicts"].get(name) for name in job.variants]
-    return next((word for word in ("FAIL", "INCONCLUSIVE", "SKIP") if word in got), "PASS")
+    return next((word for word in ("FAIL", "INCONCLUSIVE", "SKIP") if word in got),
+                "PASS" if all(word == "PASS" for word in got) else "INCONCLUSIVE")
 
 
 def _say_set(job, out):
@@ -554,7 +555,7 @@ def _say_set(job, out):
         rows = rs["rows"][name]
         out.say("%s: %s (%d of %d rows pass)" % (name, verdict, sum(r["status"] == "PASS" for r in rows), len(rows)))
         for r in rows:
-            if r["status"] in ("FAIL", "INCONCLUSIVE") and not checks.is_cause(r):
+            if checks.stands_out(r) and not checks.is_cause(r):
                 out.say("  %s %s: %s" % (r["status"], r["name"], "; ".join(r["evidence"][:2])))
     if rs["comparable"] is not None:
         out.say("comparable: %s" % ("yes" if rs["comparable"] else "no (%s)" % "; ".join(rs["diffs"][:3])))
@@ -569,9 +570,12 @@ def _say_set(job, out):
         out.say("nothing was checked for %s, so this set is not a pass" % ", ".join(unchecked))
     bad = any(v["error"] for v in rs["variants"]) or rs["comparable"] is False or bool(unchecked)
     # With --phase the row that says so is INCONCLUSIVE; on its own it is what was asked for, not a problem.
-    wrong = [r for rows in rs["rows"].values() for r in rows
-             if r["status"] in ("FAIL", "INCONCLUSIVE") and r["name"] != checks.PARTIAL]
-    return 1 if bad or wrong else 0
+    wrong = [r for rows in rs["rows"].values() for r in rows if checks.stands_out(r) and r["name"] != checks.PARTIAL]
+    if bad or wrong or (_word(job) != "PASS" and not job.partial):
+        return 1
+    if checks.no_behaviour(rs) and not job.partial:
+        out.say(checks.NO_BEHAVIOUR)
+    return 0
 
 
 def cmd_report(ns, out, stdin):
