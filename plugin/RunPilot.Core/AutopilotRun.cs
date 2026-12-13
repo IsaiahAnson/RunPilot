@@ -38,8 +38,10 @@ namespace RunPilot.Core
             double? seconds = u.Raw("seconds") != null ? u.Num("seconds", min: 1, max: 7200) : (double?)null;
             int? stage = u.Raw("stage") != null ? (int)u.Int("stage", min: 1, max: 99) : (int?)null;
             string ev = u.Str("event");
+            var match = u.Obj("match");
             u.Done();
-            return new UntilClock(seconds, stage, ev);
+            if (match != null && ev == null) throw ArgReader.Invalid("match", "given with an event", "match compares the fields of the event until waits for");
+            return new UntilClock(seconds, stage, ev, match);
         }
     }
 
@@ -139,15 +141,15 @@ namespace RunPilot.Core
             return team == "Monster" || team == "Lunar" || team == "Void";
         }
 
-        /// <summary>Every frame. Losing the input owner (a person or a lapsed lease took it) cancels; then a stop
+        /// <summary>Every frame and for every event, then with the event's data. Losing the input owner (a person or a lapsed lease took it) cancels; then a stop
         /// request; then the until clock; then the run being over.</summary>
-        public ApEnd Check(bool ownerIsAutopilot, double gameTime, int stage, string lastEvent)
+        public ApEnd Check(bool ownerIsAutopilot, double gameTime, int stage, string lastEvent, JsonValue data = null)
         {
             if (!ownerIsAutopilot) return ApEnd.Cancelled;
             bool stopping;
             lock (gate) stopping = stop;
             if (stopping) return ApEnd.Stopped;
-            if (until.Done(gameTime, stage, lastEvent)) return ApEnd.Done;
+            if (until.Done(gameTime, stage, lastEvent, data)) return ApEnd.Done;
             // The run ended under it (the player died for good, or the run was closed): nothing left to play.
             return lastEvent == "run.gameover" || lastEvent == "run.end" ? ApEnd.RunOver : ApEnd.None;
         }

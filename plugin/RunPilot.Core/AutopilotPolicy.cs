@@ -447,28 +447,45 @@ namespace RunPilot.Core
         }
     }
 
-    /// <summary>When an autopilot job is done: after seconds of game time, at a stage number, or on an event kind.
-    /// With none of the three it never ends by itself.</summary>
+    /// <summary>The match of an act step's wait_for and of autopilot.start's until.</summary>
+    public static class EventMatch
+    {
+        /// <summary>True when every member of match equals the event's member of that name (compared as JSON).</summary>
+        public static bool Fields(JsonObject data, JsonObject match)
+        {
+            if (match == null) return true;
+            if (data == null) return match.Count == 0;
+            foreach (string key in match.Keys)
+                if (!data.Has(key) || Json.Write(data[key]) != Json.Write(match[key])) return false;
+            return true;
+        }
+    }
+
+    /// <summary>When an autopilot job is done: after seconds of game time, at a stage number, or on an event kind,
+    /// with a match only when the event's fields say so too. With none of the three it never ends by itself.</summary>
     public sealed class UntilClock
     {
         readonly double? seconds;
         readonly int? stage;
         readonly string eventKind;
+        readonly JsonObject match;
         double? start;
 
-        public UntilClock(double? seconds, int? stage, string eventKind)
+        public UntilClock(double? seconds, int? stage, string eventKind, JsonObject match = null)
         {
             this.seconds = seconds;
             this.stage = stage;
             this.eventKind = eventKind;
+            this.match = match;
         }
 
-        public bool Done(double gameTime, int stageIndex, string lastEvent)
+        /// <summary>data: the fields of lastEvent. Without them an event never meets a match.</summary>
+        public bool Done(double gameTime, int stageIndex, string lastEvent, JsonValue data = null)
         {
             if (start == null) start = gameTime;
             if (seconds != null && gameTime - start.Value >= seconds.Value) return true;
             if (stage != null && stageIndex >= stage.Value) return true;
-            return eventKind != null && string.Equals(eventKind, lastEvent, StringComparison.Ordinal);
+            return eventKind != null && string.Equals(eventKind, lastEvent, StringComparison.Ordinal) && EventMatch.Fields(data as JsonObject, match);
         }
     }
 }

@@ -69,7 +69,7 @@ Register it for this repo folder only. Run this from the repo folder in PowerShe
 claude mcp add -s local runpilot -- "$env:LOCALAPPDATA\Python\bin\python.exe" -B -I "$env:USERPROFILE\Projects\RunPilot\bridge\rp_mcp.py"
 ```
 
-The `autopilot` tool starts a job that plays by itself: it fights what it can see, picks up items, buys chests it can pay for, starts the teleporter, stays in its zone, and leaves. It only walks, aims and presses buttons, like a player. `until` ends it at a stage number, after a number of game seconds, or on an event; `stop` ends it early. `loot` says how much of the round goes into chests and items: `full` (the default), `near` (only what lies close by or on the way) or `none`. In a scenario it is the `autopilot` step (`scenarios/autopilot-stage1.yaml`).
+The `autopilot` tool starts a job that plays by itself: it fights what it can see, picks up items, buys chests it can pay for, starts the teleporter, stays in its zone, and leaves. It only walks, aims and presses buttons, like a player. `until` ends it at a stage number, after a number of game seconds, or on an event, which `match` can narrow down by the event's fields; `stop` ends it early. `loot` says how much of the round goes into chests and items: `full` (the default), `near` (only what lies close by or on the way) or `none`. In a scenario it is the `autopilot` step (`scenarios/autopilot-stage1.yaml`).
 
 See `docs/superpowers/specs/2026-12-08-runpilot-design.md` for the design. `docs/PROTOCOL.md` is the game API, and `docs/gotchas.md` is the running list of things that went wrong and their fixes.
 

@@ -9,6 +9,8 @@ namespace RunPilot.Core.Tests
             T.Check(name, got == want, "got " + got);
         }
 
+        static JsonObject Fields(string json) { return (JsonObject)Json.Parse(json); }
+
         public static void Run()
         {
             Eq("ap_retreat_low_hp", Goal.Retreat, new WorldView { hpFrac = 0.2, enemiesInRange = 3 });
@@ -348,6 +350,20 @@ namespace RunPilot.Core.Tests
             T.Check("until_stage", !new UntilClock(null, 2, null).Done(0, 1, null) && new UntilClock(null, 2, null).Done(0, 2, null));
             T.Check("until_event", !new UntilClock(null, null, "boss.defeated").Done(0, 1, "purchase") && new UntilClock(null, null, "boss.defeated").Done(0, 1, "boss.defeated"));
             T.Check("until_nothing_never_ends", !new UntilClock(null, null, null).Done(1e9, 99, "run.end"));
+            // An event kind alone is too coarse: teleporter.state comes three times on a stage.
+            var left = new UntilClock(null, null, "teleporter.state", Fields("{\"state\":\"finished\"}"));
+            T.Check("until_event_match", !left.Done(0, 1, "teleporter.state", Fields("{\"state\":\"charging\",\"charge\":0}"))
+                && left.Done(0, 1, "teleporter.state", Fields("{\"state\":\"finished\",\"charge\":1}")));
+            T.Check("until_event_match_needs_the_kind_and_the_data", !left.Done(0, 1, "teleporter.state")
+                && !left.Done(0, 1, "boss.defeated", Fields("{\"state\":\"finished\"}")));
+            T.Check("until_event_without_match_takes_any_data", new UntilClock(null, null, "boss.defeated").Done(0, 1, "boss.defeated", Fields("{\"name\":\"x\"}")));
+
+            // The same comparison as an act step's wait_for: every field asked for, compared as JSON.
+            var sent = Fields("{\"name\":\"Stone Titan\",\"n\":2,\"deep\":{\"a\":[1,2]}}");
+            T.Check("match_nothing_asked_takes_everything", EventMatch.Fields(sent, null) && EventMatch.Fields(null, null) && EventMatch.Fields(null, new JsonObject()));
+            T.Check("match_every_field_asked_for", EventMatch.Fields(sent, Fields("{\"name\":\"Stone Titan\",\"n\":2}")) && !EventMatch.Fields(sent, Fields("{\"name\":\"Stone Titan\",\"n\":3}")));
+            T.Check("match_a_field_the_event_lacks", !EventMatch.Fields(sent, Fields("{\"stage\":2}")) && !EventMatch.Fields(null, Fields("{\"stage\":2}")));
+            T.Check("match_compares_as_json", EventMatch.Fields(sent, Fields("{\"deep\":{\"a\":[1,2]}}")) && !EventMatch.Fields(sent, Fields("{\"n\":\"2\"}")));
 
             // loot: how much of a round goes into chests and dropped items. full is the 0 of WorldView, so every line
             // above is a round without the option.

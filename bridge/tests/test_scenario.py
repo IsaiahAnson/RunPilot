@@ -282,12 +282,16 @@ class LoadTests(ScenarioTestCase):
     def test_an_autopilot_option_it_does_not_know_is_found_at_load(self):
         # goals and seed were dropped without a word, so a scenario could think it had asked for something.
         for bad, why in (("{goals: [Loot], timeout_s: 9}", "goals"), ("{seed: 7, timeout_s: 9}", "seed"),
-                         ("{loot: some, timeout_s: 9}", "full, near, none"), ("{until: {stage: 2}}", "timeout_s")):
+                         ("{loot: some, timeout_s: 9}", "full, near, none"), ("{until: {stage: 2}}", "timeout_s"),
+                         ("{until: {evnt: boss.defeated}, timeout_s: 9}", "evnt"), ("{until: 3, timeout_s: 9}", "until"),
+                         ("{until: {stage: 2, match: {state: finished}}, timeout_s: 9}", "match"),
+                         ("{until: {event: teleporter.state, match: finished}, timeout_s: 9}", "match")):
             with self.assertRaises(scenario.ScenarioError, msg=bad) as cm:
                 self.load(BASE + "steps:\n  - autopilot: %s\n" % bad)
             self.assertIn(why, str(cm.exception), bad)
         for good in ("full", "near", "none"):
             self.load(BASE + "steps:\n  - autopilot: {loot: %s, timeout_s: 9}\n" % good)
+        self.load(BASE + "steps:\n  - autopilot: {until: {event: teleporter.state, match: {state: finished}}, timeout_s: 9}\n")
 
     def test_the_autopilots_options_are_the_games(self):
         source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "AutopilotRun.cs").read_text(
@@ -299,6 +303,9 @@ class LoadTests(ScenarioTestCase):
         taken = re.search(r'"autopilot\.start".*?Args = new\[\] \{(.*?)\},\s*\}', commands.read_text(encoding="utf-8"), re.S)
         self.assertIsNotNone(taken, "AutopilotCommands.cs has no args for autopilot.start")
         self.assertEqual(re.findall(r'A\("(\w+)"', taken.group(1)) + ["timeout_s"], list(steps.AUTOPILOT_KEYS))
+        until = re.search(r"static UntilClock ParseUntil.*?\n        }", source, re.S)
+        self.assertIsNotNone(until, "AutopilotRun.cs has no ParseUntil")
+        self.assertEqual(set(re.findall(r'u\.\w+\("(\w+)"', until.group(0))), set(steps.AUTOPILOT_UNTIL))
 
     def test_phases_keep_file_order_and_exclude_top_level_steps(self):
         sc = self.load(BASE + "phases:\n  zeta:\n    - tap: jump\n  alpha:\n    - tap: primary\n")

@@ -30,6 +30,11 @@ namespace RunPilot.Core.Tests
             var third = AutopilotRun.Begin(new UntilClock(null, null, "boss.defeated"), 0);
             T.Check("ap_event_ends_it", third.Check(true, 1, 1, "purchase") == ApEnd.None && third.Check(true, 2, 1, "boss.defeated") == ApEnd.Done);
             third.End();
+            var boss2 = AutopilotRun.Begin(Parse("{\"until\":{\"event\":\"boss.defeated\",\"match\":{\"name\":\"Lynx Totem\"}}}"), 0);
+            T.Check("ap_event_with_a_match_ends_it", boss2.Check(true, 1, 1, "boss.defeated", Json.Parse("{\"name\":\"Stone Titan\"}")) == ApEnd.None
+                && boss2.Check(true, 2, 2, "boss.defeated") == ApEnd.None
+                && boss2.Check(true, 2, 2, "boss.defeated", Json.Parse("{\"name\":\"Lynx Totem\"}")) == ApEnd.Done);
+            boss2.End();
 
             var fourth = AutopilotRun.Begin(new UntilClock(null, null, null), 0);
             AutopilotRun.RequestStop();
@@ -114,6 +119,10 @@ namespace RunPilot.Core.Tests
             T.Check("options_until_event", Parse("{\"until\":{\"event\":\"boss.defeated\"}}").Until.Done(0, 1, "boss.defeated"));
             var secs = Parse("{\"until\":{\"seconds\":5}}").Until;
             T.Check("options_until_seconds", !secs.Done(100, 1, null) && secs.Done(105, 1, null));
+            var left = Parse("{\"until\":{\"event\":\"teleporter.state\",\"match\":{\"state\":\"finished\"}}}").Until;
+            T.Check("options_until_match", !left.Done(0, 1, "teleporter.state", Json.Parse("{\"state\":\"charged\"}")) && left.Done(0, 1, "teleporter.state", Json.Parse("{\"state\":\"finished\"}")));
+            T.Check("options_until_match_goes_with_an_event", T.Throws<ApiException>(() => Parse("{\"until\":{\"stage\":2,\"match\":{\"state\":\"finished\"}}}"), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("event"))
+                && T.Throws<ApiException>(() => Parse("{\"until\":{\"event\":\"boss.defeated\",\"match\":\"x\"}}"), e => e.Kind == ErrorKind.InvalidRequest && e.Message.Contains("match")));
             T.Check("options_until_refuses_what_it_doesnt_know", T.Throws<ApiException>(() => Parse("{\"until\":{\"boss\":1}}"), e => e.Message.Contains("boss"))
                 && T.Throws<ApiException>(() => Parse("{\"until\":{\"seconds\":0}}"), e => e.Kind == ErrorKind.InvalidRequest)
                 && T.Throws<ApiException>(() => Parse("{\"until\":{\"stage\":1.5}}"), e => e.Kind == ErrorKind.InvalidRequest));
