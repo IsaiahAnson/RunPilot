@@ -561,9 +561,12 @@ class NamesTests(unittest.TestCase):
 
     def test_the_plugin_tells_every_stage_this_side_knows(self):
         text = (REPO / "plugin" / "RunPilot.Core" / "BootMoments.cs").read_text(encoding="utf-8")
-        told = set(re.findall(r'= "([a-z-]+)"', text))
-        self.assertEqual(told, {name for name, _ in START_MARKS + RUN_MARKS})
-        self.assertEqual(told, set(boots.MARKS))
+        names = dict(re.findall(r'(\w+) = "([a-z-]+)"', text))
+        self.assertEqual(set(names.values()), {name for name, _ in START_MARKS + RUN_MARKS})
+        code = "".join(plugin_code(path) for path in (REPO / "plugin" / "RunPilot").rglob("*.cs"))
+        told = re.findall(r"\b(?:moments\.Once|BootMarks\.Now)\(BootMoments\.(\w+)", code)
+        self.assertEqual(sorted(names[n] for n in told), sorted(boots.MARKS), "each is told, and in one place")
+        self.assertEqual(code.count("BootMarks.Frame();"), 1, "the pump asks for the start's own every frame")
 
     def test_the_last_start_up_steps_are_told_only_when_every_one_ran(self):
         """The game goes on when one of them throws, without the ones after it."""
