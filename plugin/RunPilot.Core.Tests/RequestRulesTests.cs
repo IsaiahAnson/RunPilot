@@ -153,6 +153,12 @@ namespace RunPilot.Core.Tests
                 Throws<ApiException>(() => Args("{\"steps\":{\"tap\":\"jump\"}}").Arr("steps"), e => ((JsonObject)e.Data).Str("arg") == "steps")
                 && Throws<ApiException>(() => Args("{\"rules\":[1]}").Obj("rules"), e => ((JsonObject)e.Data).Str("arg") == "rules")
                 && Throws<ApiException>(() => Args("{}").Raw("around", required: true), e => ((JsonObject)e.Data).Str("arg") == "around"));
+
+            // A command whose own parser checks every name takes the whole object, so Done refuses none of them.
+            var taken = Args("{\"vulnerable\":true,\"for_s\":0.5}");
+            T.Check("args_taken_whole_are_known", taken.All.Has("vulnerable") && !Throws<Exception>(() => taken.Done()));
+            T.Check("args_nobody_read_are_refused",
+                Throws<ApiException>(() => Args("{\"x\":1}").Done(), e => e.Message == "unknown arg 'x' for spawn; it takes no args"));
         }
 
         static ArgReader Args(string json) => new ArgReader(json == null ? null : (JsonObject)Json.Parse(json), "spawn");
