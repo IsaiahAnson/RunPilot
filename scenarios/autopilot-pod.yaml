@@ -1,0 +1,22 @@
+name: autopilot-pod
+# Proves that the autopilot gets out of the drop pod by itself, with no mod under test. It can share a game with the
+# other smoke scenarios.
+profile:
+  name: smoke
+  kind: minimal
+  source: Default
+  packages: [bbepis-BepInExPack]
+run: {survivor: CommandoBody, seed: 7, stage: golemplains, pod: true, difficulty: Easy, level: L0}
+steps:
+  - wait_for: {riding: true, ready: true, timeout_s: 5}
+  - mark: plays
+  - autopilot: {until: {seconds: 12}, timeout_s: 60}
+  - wait_for: {riding: false, timeout_s: 1}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - state: {path: manifest.pod, op: eq, value: true}
+    - event: {kind: interact, match: {object: SurvivorPod, player: true}, after: plays, within_s: 2, min: 1, max: 1}
+    - event: {kind: autopilot.goal, after: plays, min: 1}

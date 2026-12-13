@@ -2,19 +2,21 @@
 watcher and the fake game while time passes, and a lab with one profile. Nothing here starts a real process
 or touches the real game, Steam or mod-manager folders."""
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from runpilot import jsonio, lab
+from runpilot import boots, jsonio, lab
 from runpilot import procs as real_procs
 from tests import fake_game, fixtures
 
@@ -42,6 +44,7 @@ class FakeClock:
         self.runners = []
         self.errors = []
         self._stepping = False
+        self._moving = threading.Lock()          # a fake game on this clock moves it from its own threads
 
     def time(self):
         return self.now
@@ -56,12 +59,37 @@ class FakeClock:
         if fn in self.runners:
             self.runners.remove(fn)
 
+    def after(self, s, fn):
+        """Runs fn once, as soon as s seconds have passed."""
+        at = self.mono + s
+
+        def step():
+            if self.mono >= at - 1e-9:
+                self.remove(step)
+                fn()
+        self.add(step)
+
+    def datetimes(self):
+        """datetime, with this clock's time as its now()."""
+        clock = self
+
+        class Clocked(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.fromtimestamp(clock.time(), tz)
+        return Clocked
+
+    def tick(self, s):
+        """Moves time on, and nothing else happens."""
+        with self._moving:
+            self.now += s
+            self.mono += s
+
     def sleep(self, s):
         left = max(0.0, float(s))
         while True:
             dt = min(0.25, left)
-            self.now += dt
-            self.mono += dt
+            self.tick(dt)
             left -= dt
             self._step()
             if left <= 1e-9:
@@ -84,10 +112,21 @@ class FakeClock:
             self._stepping = False
 
 
+def fake_time(test, *modules):
+    """A FakeClock that these modules take for time until the test ends: their waits cost no real time."""
+    clock = FakeClock()
+    for module in modules:
+        patcher = mock.patch.object(module, "time", clock)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+    return clock
+
+
 class FakeProc:
     def __init__(self, pid, exe, image, cmdline="", ppid=1, created=1, alive=True):
         self.pid, self.exe, self.image, self.cmdline = pid, exe, str(image), cmdline
         self.ppid, self.created, self.alive, self.code = ppid, created, alive, None if alive else 0
+        self.closing = False              # it has ended itself and is still giving its memory back
 
 
 class FakeHandle:
@@ -142,6 +181,8 @@ class FakeHandle:
         if not self.proc.alive:
             return False
         self._check(expect)
+        if self.proc.closing:
+            raise real_procs.ProcError("can't end process %d: access is denied" % self.pid)
         self.proc.alive, self.proc.code = False, code
         self.fake.terminated.append(self.pid)
         self.fake.terminate_expects.append(expect)
@@ -166,6 +207,7 @@ class FakeProcs:
         self.notification = 5
         self.steam = True
         self.on_create = None
+        self.shell_open = False          # inside stay_open(), where scripts don't start a PowerShell each
         self._next = 5000
         for p in procs:
             self.add(p)
@@ -197,9 +239,18 @@ class FakeProcs:
         proc = self.table.get(pid)
         return proc is not None and proc.alive and proc.created == created
 
+    @contextlib.contextmanager
+    def stay_open(self):
+        self.shell_open = True
+        try:
+            yield
+        finally:
+            self.shell_open = False
+
     def wmi_create(self, argv, cwd, hidden=True):
         argv = [os.fspath(a) for a in argv]
-        self.created.append({"argv": argv, "line": subprocess.list2cmdline(argv), "cwd": str(cwd), "hidden": hidden})
+        self.created.append({"argv": argv, "line": subprocess.list2cmdline(argv), "cwd": str(cwd), "hidden": hidden,
+                             "shell_open": self.shell_open})
         pid = self.on_create(argv, cwd, hidden) if self.on_create is not None else None
         if pid is None:
             pid = self.spawn(Path(argv[0]).name, argv[0], subprocess.list2cmdline(argv), alive=False).pid
@@ -319,6 +370,15 @@ def game_cmdline(paths, args):
     return subprocess.list2cmdline([str(paths.game_exe)] + list(args))
 
 
+def start_block(asked):
+    """hello's start object, as the plugin answers what the session asked for."""
+    left = set(boots.SHORTCUTS if asked == "game" else asked["without"] if asked else ())
+    if left & {"title", "intro", "splash"}:
+        left |= {"intro", "splash"}               # neither goes without the title, nor without the other
+    return {"mode": "game" if asked == "game" else "lab", "on": [n for n in boots.SHORTCUTS if n not in left],
+            "leftOut": [n for n in boots.SHORTCUTS if n in left], "missing": []}
+
+
 class GameScript:
     """The fake game's part: after Steam starts it, it rewrites LogOutput.log, writes guard.json and hello.json
     at the given seconds, and exits through LabExit when the fake API is asked to quit."""
@@ -330,7 +390,8 @@ class GameScript:
         self.hello_at, self.hello, self.listener, self.quit_exit_s = hello_at, dict(hello or {}), listener, quit_exit_s
         self.proc = self.run_dir = None
         self.done = set()
-        self.quit_at = None
+        self.quit_at = self.gone_at = None
+        self.close_s = 0                  # seconds the process stays after its exit record (a busy PC, issue 73)
         self.log_later = None             # (seconds, text): the log is rewritten again, e.g. with HookGenerator's Done.
 
     def start(self, proc, run_dir):
@@ -364,7 +425,8 @@ class GameScript:
             jsonio.write_atomic(self.run_dir / "guard.json", record)
         if self.once("hello", self.hello_at):
             hello = {"protocol": 1, "runId": self.run_dir.name, "pid": self.proc.pid, "armed": True,
-                     "ready": True, "why": None, "stage": "title", "port": self.api.port if self.api else 17630}
+                     "ready": True, "why": None, "stage": "title", "port": self.api.port if self.api else 17630,
+                     "start": start_block(jsonio.read(self.run_dir / "session.json").get("start"))}
             hello.update(self.hello)
             jsonio.write_atomic(self.run_dir / "hello.json", hello)
             if self.api is not None:
@@ -372,13 +434,21 @@ class GameScript:
             self.fake.listener[hello["port"]] = self.listener if self.listener is not None else self.proc.pid
         if self.api is not None and self.api.quit_requested and self.quit_at is None:
             self.quit_at = self.clock.time() + self.quit_exit_s
+        if self.gone_at is not None:
+            if self.clock.time() >= self.gone_at:
+                self.proc.alive = False
+            return
         if self.quit_at is not None and self.clock.time() >= self.quit_at:
             self.exit("quit-requested")
 
     def exit(self, reason="quit-requested", code=0):
         jsonio.write_atomic(self.run_dir / "exit.json", {"reason": reason, "code": code, "frame": 10,
                                                          "utc": "2026-12-09T15:00:00.000Z"})
-        self.proc.alive, self.proc.code = False, code
+        self.proc.code = code
+        if self.close_s:
+            self.proc.closing, self.gone_at = True, self.clock.time() + self.close_s
+        else:
+            self.proc.alive = False
 
 
 def install_host(test, paths, fake, clock, script=None, watcher=True):
@@ -410,8 +480,9 @@ def install_host(test, paths, fake, clock, script=None, watcher=True):
 
 class HostTestCase(unittest.TestCase):
     """A ready lab on a fake host: launcher and watch see FakeProcs and FakeClock, registry snapshots are
-    faked, profile verify passes, baseline.verify is wrapped so calls can be counted, and the fake game's
-    API runs on a real port of 127.0.0.1."""
+    faked, profile verify passes, baseline.verify is wrapped so calls can be counted, a new run folder is put on
+    self.private instead of through icacls (test_lab does that for real), and the fake game's API runs on a real
+    port of 127.0.0.1."""
 
     profile = "smoke"
 
@@ -423,6 +494,7 @@ class HostTestCase(unittest.TestCase):
         self.P = make_lab(self.root, self.profile)
         self.clock = FakeClock()
         self.fake = FakeProcs(clock=self.clock)
+        self.limits = fake_game.patient(self)
         self.api = fake_game.FakeGame("not-yet")
         self.addCleanup(self.api.stop)
         self.reg_values = {}
@@ -437,6 +509,8 @@ class HostTestCase(unittest.TestCase):
                                                                                list(self.profile_problems)))
         self.verify = mock.MagicMock(wraps=baseline.verify)
         self._patch(baseline, "verify", self.verify)
+        self.private = []                 # the run folders made owner-only, each with what was in it by then
+        self._patch(lab, "_owner_only", lambda folder: self.private.append((folder, os.listdir(folder))))
         self.script = GameScript(self.fake, self.clock, self.P, api=self.api, profile=self.profile)
         install_host(self, self.P, self.fake, self.clock, self.script)
 

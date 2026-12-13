@@ -29,12 +29,14 @@ namespace RunPilot.Core
         Lease current;          // the latest lease; it may have lapsed. Null after a release.
         bool currentReported;   // CheckExpired has reported current's lapse
         long lastId;
+        long freeSinceMs;       // when the last release ended its lease; until then, when this began
 
         public LeaseManager(int ttlMs, Func<long> clockMs)
         {
             if (ttlMs <= 0) throw new ArgumentOutOfRangeException(nameof(ttlMs));
             this.ttlMs = ttlMs;
             clock = clockMs ?? throw new ArgumentNullException(nameof(clockMs));
+            freeSinceMs = clock();
         }
 
         public int TtlMs => ttlMs;
@@ -43,6 +45,18 @@ namespace RunPilot.Core
         public Lease Current
         {
             get { lock (gate) return Live(clock()) ? current : null; }
+        }
+
+        /// <summary>True when nobody has had the lease for longer than ms, counted from the end of the last one (a
+        /// release or a lapse), or from the start. Whatever changes the game needs the lease, so this says that nobody
+        /// drives it any more, however often somebody reads.</summary>
+        public bool FreeFor(long ms)
+        {
+            lock (gate)
+            {
+                long now = clock();
+                return now - (current == null ? freeSinceMs : Math.Min(now, current.ExpiresMs)) > ms;
+            }
         }
 
         /// <summary>Throws ApiException(Conflict) while any lease is live, whoever holds it. A lapsed lease this
@@ -83,7 +97,9 @@ namespace RunPilot.Core
             lock (gate)
             {
                 if (id == null || current == null || current.Id != id) return;
-                if (!Live(clock()) && !currentReported) lapsedUnreported.Enqueue(current);   // it lapsed before the release
+                long now = clock();
+                if (!Live(now) && !currentReported) lapsedUnreported.Enqueue(current);   // it lapsed before the release
+                freeSinceMs = Math.Min(now, current.ExpiresMs);
                 current = null;
                 currentReported = false;
             }

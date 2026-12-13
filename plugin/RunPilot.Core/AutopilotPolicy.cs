@@ -8,6 +8,10 @@ namespace RunPilot.Core
 
     public enum TpState { Unknown, Idle, Charging, Charged, Finished }
 
+    /// <summary>How much of a round goes into chests and dropped items (autopilot.start loot). Full is what it always
+    /// did. Near takes only what lies close by or on the way and never saves up. None walks past everything.</summary>
+    public enum LootMode { Full, Near, None }
+
     /// <summary>What the autopilot sees this tick. A distance of 0 means there is none.</summary>
     public struct WorldView
     {
@@ -39,6 +43,24 @@ namespace RunPilot.Core
         public double saveUpChestDist;
         /// <summary>The goal it is on now is SaveUp.</summary>
         public bool saving;
+        /// <summary>What autopilot.start's loot said: how much of the round goes into chests and items.</summary>
+        public LootMode loot;
+    }
+
+    /// <summary>What ends a teleporter's charge (director.set charge): the zone's own clock, or the death of the
+    /// teleporter's own boss. Over 38 rounds the boss was dead after 18 s of a 90 s charge on stage 1 and after 35 s
+    /// on stage 2; the rest was standing in the zone.</summary>
+    public static class ChargeEnd
+    {
+        public const string Full = "full", AfterBoss = "after_boss";
+        public static readonly string[] Modes = { Full, AfterBoss };
+
+        /// <summary>A boss group was defeated: whether the harness fills a teleporter's zone now. onTeleporter: the
+        /// group sits on the teleporter itself, which a shrine's or a stage event's group doesn't. charge: 0 to 1.</summary>
+        public static bool FillsNow(string mode, bool server, bool onTeleporter, double charge)
+        {
+            return mode == AfterBoss && server && onTeleporter && charge < 1;
+        }
     }
 
     /// <summary>Whether it is walking back to the middle of the charging teleporter's zone: from when it is outside
@@ -111,6 +133,13 @@ namespace RunPilot.Core
         /// chest at the spawn looked 70 m out of the way that was 990 (round 38, issue 46).</summary>
         public const double DetourM = 100, KeepDetourM = 15;
 
+        /// <summary>A chest this far out of the way is a last resort: it waits until no other chest counts, and once
+        /// FewChests were bought on the stage it is left. Three is what the stage 1 fights of issue 44 went well
+        /// with; with fewer the walk is still better than a boss too early. In 38 two-stage rounds such walks came
+        /// to 480 m each, and in half of them a chest on the way had just been measured.</summary>
+        public const double LongDetourM = 250;
+        public const int FewChests = 3;
+
         /// <summary>The first two minutes of a stage it loots freely. With the detour rule from the first second it
         /// reached the first boss 73 s in with one item and died (rounds 13 and 15).</summary>
         public const double FreeLootS = 120;
@@ -136,6 +165,21 @@ namespace RunPilot.Core
         /// back up, and the charge took 156 s for 90 (issue 49).</summary>
         public const double ZoneLeaveFrac = 0.9, ZoneBackFrac = 0.5;
 
+        /// <summary>A dropped item comes into question within this many metres in a straight line; ItemErrand then
+        /// decides by path. 0: none does.</summary>
+        public static double ItemRangeM(LootMode loot)
+        {
+            return loot == LootMode.Full ? 60 : loot == LootMode.Near ? NearLootM : 0;
+        }
+
+        /// <summary>Whether a chest is worth anything at this point of the stage: not while the teleporter charges or
+        /// waits to be left, and not once it has finished, when the stage is over in seconds. 98 of 436 recorded
+        /// walks to a chest began after that.</summary>
+        public static bool ChestsCount(TpState teleporter)
+        {
+            return teleporter == TpState.Unknown || teleporter == TpState.Idle;
+        }
+
         public static Goal Choose(in WorldView v)
         {
             if (v.noBody) return Goal.Wait;
@@ -146,25 +190,36 @@ namespace RunPilot.Core
             if (v.tpState == TpState.Charging)
                 return !v.inZone || v.zoneFrac > ZoneLeaveFrac || v.returning || !enemies ? Goal.HoldZone : Goal.Fight;
             if (enemies) return Goal.Fight;
-            if (v.pickupDist > 0) return Goal.Pickup;
+            bool full = v.loot == LootMode.Full;
+            if (v.pickupDist > 0 && v.loot != LootMode.None) return Goal.Pickup;
             if (v.tpState == TpState.Charged) return Goal.Leave;
             bool teleporterWaits = v.tpState == TpState.Idle && v.tpDist > 0;
-            if (v.affordableChestDist > 0 && (!teleporterWaits || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting))) return Goal.Loot;
+            bool anyChest = full && !teleporterWaits;
+            if (v.affordableChestDist > 0 && ChestsCount(v.tpState) && (anyChest || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting, v.loot))) return Goal.Loot;
             // Not ready for the boss yet: the money for the next chest comes from what it fights by that chest.
-            if (teleporterWaits && v.saveUpChestDist > 0 && v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalkByLine(v, v.saveUpChestDist, v.saving)) return Goal.SaveUp;
+            if (full && teleporterWaits && v.saveUpChestDist > 0 && v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalkByLine(v, v.saveUpChestDist, v.saving)) return Goal.SaveUp;
             if (teleporterWaits) return v.tpDist <= StartRangeM ? Goal.StartTeleporter : Goal.GoToTeleporter;
             return Goal.Wander;
         }
 
         /// <summary>With an idle teleporter to go to, is a chest still worth walking to? chestDist: metres to it.
         /// detour: how much longer the way to the teleporter is through it, 0 when nobody measured. onIt: it is
-        /// already on its way there, which keeps it a little past each line so the goal doesn't flip.</summary>
-        public static bool WorthTheWalk(double stageSeconds, double chestDist, double detour, bool onIt)
+        /// already on its way there, which keeps it a little past each line so the goal doesn't flip. The free time
+        /// at the start of a stage is for a round that loots in full.</summary>
+        public static bool WorthTheWalk(double stageSeconds, double chestDist, double detour, bool onIt, LootMode loot = LootMode.Full)
         {
+            if (loot == LootMode.None) return false;
             bool near = chestDist <= (onIt ? KeepLootM : NearLootM);
-            bool early = stageSeconds + chestDist / WalkMps < FreeLootS + (onIt ? KeepFreeS : 0);
+            bool early = loot == LootMode.Full && stageSeconds + chestDist / WalkMps < FreeLootS + (onIt ? KeepFreeS : 0);
             bool onTheWay = stageSeconds < LootBudgetS && detour > 0 && detour <= DetourM + (onIt ? KeepDetourM : 0);
             return near || early || onTheWay;
+        }
+
+        /// <summary>A chest so far out of the way that any other goes first (LongDetourM). One close by never is,
+        /// and neither is one whose detour nobody measured.</summary>
+        public static bool LastResort(double chestDist, double detour, bool onIt)
+        {
+            return chestDist > (onIt ? KeepLootM : NearLootM) && detour > LongDetourM + (onIt ? KeepDetourM : 0);
         }
 
         /// <summary>The same question for the chest it saves up for, which is still measured in straight lines:
@@ -392,28 +447,48 @@ namespace RunPilot.Core
         }
     }
 
-    /// <summary>When an autopilot job is done: after seconds of game time, at a stage number, or on an event kind.
-    /// With none of the three it never ends by itself.</summary>
+    /// <summary>The match of an act step's wait_for and of autopilot.start's until.</summary>
+    public static class EventMatch
+    {
+        /// <summary>True when every member of match equals the event's member of that name (compared as JSON).</summary>
+        public static bool Fields(JsonObject data, JsonObject match)
+        {
+            if (match == null) return true;
+            if (data == null) return match.Count == 0;
+            foreach (string key in match.Keys)
+                if (!data.Has(key) || Json.Write(data[key]) != Json.Write(match[key])) return false;
+            return true;
+        }
+    }
+
+    /// <summary>When an autopilot job is done: after seconds of game time, at a stage number, or on an event kind,
+    /// with a match only when the event's fields say so too. With none of the three it never ends by itself.</summary>
     public sealed class UntilClock
     {
         readonly double? seconds;
         readonly int? stage;
         readonly string eventKind;
+        readonly JsonObject match;
         double? start;
 
-        public UntilClock(double? seconds, int? stage, string eventKind)
+        public UntilClock(double? seconds, int? stage, string eventKind, JsonObject match = null)
         {
             this.seconds = seconds;
             this.stage = stage;
             this.eventKind = eventKind;
+            this.match = match;
         }
 
-        public bool Done(double gameTime, int stageIndex, string lastEvent)
+        /// <summary>It ends by itself after a number of seconds, whatever happens.</summary>
+        public bool Timed { get { return seconds != null; } }
+
+        /// <summary>data: the fields of lastEvent. Without them an event never meets a match.</summary>
+        public bool Done(double gameTime, int stageIndex, string lastEvent, JsonValue data = null)
         {
             if (start == null) start = gameTime;
             if (seconds != null && gameTime - start.Value >= seconds.Value) return true;
             if (stage != null && stageIndex >= stage.Value) return true;
-            return eventKind != null && string.Equals(eventKind, lastEvent, StringComparison.Ordinal);
+            return eventKind != null && string.Equals(eventKind, lastEvent, StringComparison.Ordinal) && EventMatch.Fields(data as JsonObject, match);
         }
     }
 }

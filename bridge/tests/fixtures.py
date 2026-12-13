@@ -63,7 +63,8 @@ def make_world(root, **extra):
 
 
 def put(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.parent.is_dir():              # it mostly is, and a mkdir that finds it there takes four times as long
+        path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
 

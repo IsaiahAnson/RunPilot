@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from runpilot import baseline, config, jsonio, redact
+from runpilot import baseline, checks, config, jsonio, launcher, picture, redact
 
 SET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 
@@ -23,6 +23,8 @@ MAX_LOGS = 40
 KEY_EVENT_PREFIXES = ("harness.", "run.", "stage.", "character.death", "projectile.", "state.")
 ROUND = "RunPilot bot round (isolated profile)"
 EVIDENCE_CHARS = 400            # how much of one evidence line a report shows
+SETTINGS_CHARS = 1000           # and of the list of settings
+SETTING_CHARS = 60              # and of one name or value in it
 EVIDENCE = {"minimal": "Isolated: minimal lab profile", "mirror": "Seen: mirror of the full profile"}
 
 CSS = """
@@ -73,6 +75,7 @@ figcaption{color:var(--dim);font-size:.9rem;margin-block-start:.25rem}
 ol.events{padding-inline-start:0;list-style:none}
 ol.events li{display:flex;gap:.75rem;border-block-start:1px solid var(--line);padding-block:.2rem}
 ol.events time{flex:none;color:var(--dim);font-variant-numeric:tabular-nums}
+code{overflow-wrap:anywhere}
 """
 
 
@@ -101,7 +104,8 @@ def evidence_level(rs):
 
 
 def overall(rs):
-    """(word, sentence) for the whole set."""
+    """(word, sentence) for the whole set. PASS takes a verdict for every variant and no row that says anything but a
+    word known to be fine: a word from a newer check, or a set somebody edited, is INCONCLUSIVE."""
     held = rs.get("held")
     if held:
         changed = held.get("steam_changed")
@@ -125,7 +129,79 @@ def overall(rs):
     if skipped:
         return "INCONCLUSIVE", "INCONCLUSIVE: %s didn't run, so the variants aren't compared. %s" % (
             ", ".join(skipped), parts)
-    return "PASS", "PASS: %s" % parts
+    odd = ["%s %s" % (name, v) for name, v in verdicts.items() if v != "PASS"]
+    odd += ["%s: %s %s" % (name, row.get("status"), row.get("name")) for name, rows in (rs.get("rows") or {}).items()
+            for row in rows if row.get("status") not in checks.FINE]
+    if odd or not verdicts:
+        return "INCONCLUSIVE", "INCONCLUSIVE: %s" % ("not every result is a pass (%s). %s" % ("; ".join(odd[:3]), parts)
+                                                     if odd else "nothing was graded")
+    return "PASS", "PASS: %s%s" % (parts, "; " + checks.NO_BEHAVIOUR if checks.no_behaviour(rs) else "")
+
+
+def shared(rs):
+    """What to know about the games the runs were played in: which runs weren't the first in theirs, and which games
+    didn't start the lab's usual way. "" when that is all as usual."""
+    variants, said, starts = rs.get("variants") or [], [], {}
+    later = [(v["game"]["nth"], v["variant"]) for v in variants if (v.get("game") or {}).get("nth", 1) > 1]
+    if later:
+        said.append("%s. A run in a game of its own (--fresh) is the final proof." % "; ".join(
+            "%s %d in its game: %s" % ("run" if i else "Run", nth, name) for i, (nth, name) in enumerate(later)))
+    for v in variants:
+        if v.get("start"):
+            starts.setdefault(v["start"], []).append(v["variant"])
+    return " ".join(said + ["%s: %s." % (start, ", ".join(names)) for start, names in starts.items()])
+
+
+def settings(rs, clean, room=SETTINGS_CHARS):
+    """"2 settings differ from this build's defaults: [Horn] Mode = Free (default Hold), ..." for what was
+    side-loaded, or "" when none does. Variants that had different ones are told apart. clean redacts, and what it
+    returns is cut, never the other way round."""
+    groups = settings_groups(rs)
+    said = []
+    for found, read, names in groups:
+        text = _differing(found, clean, room // len(groups)) if found \
+            else "no setting differs" if read else "settings not on record"
+        said.append(text if len(groups) == 1 else "%s: %s" % (clean(", ".join(names)), text))
+    return "; ".join(said)
+
+
+def settings_groups(rs):
+    """[(the settings that differ from their defaults, whether any could be read, variants)], the variants with the same
+    ones together, or [] when nothing differs in any. A variant with nothing side-loaded on isn't in it: it has none
+    to compare."""
+    groups = {}
+    for v in rs.get("variants") or []:
+        found, read = v.get("settings") or [], bool(v.get("settings") or _read(v))
+        if read or v.get("settings_unread"):
+            groups.setdefault(json.dumps([found, read]), []).append(v["variant"])
+    groups = [(*json.loads(key), names) for key, names in groups.items()]
+    return groups if any(found for found, _, _ in groups) else []
+
+
+def _differing(found, clean, room):
+    def short(value):
+        value = clean(value) or "empty"
+        return value if len(value) <= SETTING_CHARS else value[:SETTING_CHARS] + "..."
+    shown = []
+    for s in found:
+        item = "%s = %s (default %s)" % (short(s["key"]), short(s["saved"]), short(s["default"]))
+        room -= len(item)
+        if shown and room < 0:
+            shown.append("and %d more" % (len(found) - len(shown)))
+            break
+        shown.append(item)
+    what = "1 setting differs from this build's default" if len(found) == 1 \
+        else "%d settings differ from this build's defaults" % len(found)
+    return "%s: %s" % (what, ", ".join(shown))
+
+
+def scenario_file(rs):
+    """The file the set was played from, {name, sha256, text}, or None: older sets don't hold it. The sha256 is that of
+    the file, the text has personal values masked."""
+    f = rs.get("scenario_file")
+    if not isinstance(f, dict) or not all(isinstance(f.get(k), str) for k in ("name", "sha256", "text")):
+        return None
+    return dict(f, text=f["text"].replace("\r\n", "\n"))
 
 
 def frame_file(paths, run_id, record):
@@ -148,6 +224,8 @@ def safety(v):
         return "No stop record: the save check didn't run for this variant."
     if stop.get("held"):
         return "Held: the stop found Steam changes and left the decision to you."
+    if launcher.still_there(stop):
+        return launcher.still_there(stop) + "."
     try:
         return baseline.describe(stop["diff"], v.get("run_id"))
     except (KeyError, TypeError):
@@ -240,7 +318,12 @@ def _markdown(rs, ctx):
     variants = [v["variant"] for v in rs.get("variants") or []]
     word, sentence = overall(rs)
     out = ["# RunPilot: %s" % r(rs.get("scenario")), "", r(sentence), "",
-           "%s. Evidence level: %s. Ran %s." % (ROUND, evidence_level(rs), day(rs.get("created"))), ""]
+           "%s. Evidence level: %s. Ran %s.%s" % (ROUND, evidence_level(rs), day(rs.get("created")),
+                                                  " " + r(shared(rs)) if shared(rs) else ""), ""]
+    out += _settings_note(rs, r) + _prepared_note(rs, cut)
+    played = scenario_file(rs)
+    out += ["Scenario file: %s." % ("[`%s`](#scenario-as-played), sha256 `%s`" % (r(played["name"]), r(played["sha256"]))
+                                    if played else "not on record"), ""]
     names = _row_names(rs, variants)
     if names:
         out += ["| Check | Expectation | " + " | ".join(r(v) for v in variants) + " |",
@@ -259,7 +342,46 @@ def _markdown(rs, ctx):
         out.append("- %s: %s" % (r(v["variant"]), r(safety(v))))
         for what, plugin, n in guard_blocks(v):
             out.append("  - blocked %s from %s (%d)" % (r(what), r(plugin), n))
+    if played:
+        text = redact.text(played["text"], ctx).rstrip("\n")
+        fence = "`" * max([3] + [len(run) + 1 for run in re.findall("`{3,}", text)])
+        out += ["", "## Scenario as played", "", fence + "yaml", text, fence]
     return "\n".join(out) + "\n"
+
+
+def _settings_note(rs, clean):
+    """The line on the settings of what was side-loaded, and the empty one after it. A set that side-loaded no DLL, or
+    is from before they were on record, has none. A DLL that was off in every game has none on record either, which
+    isn't the same as none that differs."""
+    variants = [v for v in rs.get("variants") or [] if "settings" in v]
+    said = list(filter(None, [settings(rs, clean)]))
+    read = set().union(*map(_read, variants))
+    unread = [to for v in variants for to in [*v["settings_unread"], *_dlls(v)]
+              if to not in read or to in v["settings_unread"]]
+    if unread:
+        names = dict.fromkeys(to.rsplit("/", 1)[-1] for to in unread)
+        said.append("Settings not on record: %s" % clean(", ".join(names)))
+    elif read and not said:
+        said.append("No setting of what was side-loaded differs from this build's defaults")
+    return [". ".join(said) + ".", ""] if said else []
+
+
+def _dlls(v):
+    """{place: whether it was on} for the side-loaded DLLs of a variant. Sets from before that was on record say on."""
+    loads = (v.get("build") or {}).get("sideloads") or []
+    return {s["to"]: s.get("on", True) for s in loads if s["to"].casefold().endswith(".dll")}
+
+
+def _read(v):
+    """The side-loaded DLLs whose settings a variant has on record."""
+    return {to for to, on in _dlls(v).items() if on} - set(v.get("settings_unread") or [])
+
+
+def _prepared_note(rs, clean):
+    """What was done to the lab before the set's first launch. A rebuild can have taken in other versions of the mods,
+    and nothing else in a report shows that."""
+    said = ["- " + clean(line) for line in rs.get("prepared") or []]
+    return ["Before the first launch:", ""] + said + [""] if said else []
 
 
 def _cut(s):
@@ -268,12 +390,14 @@ def _cut(s):
 
 
 def _row_names(rs, variants):
+    """Every check once, in the variants' order. One that says what broke at the start is first, in whichever variant."""
     names = []
     for variant in variants:
         for row in (rs.get("rows") or {}).get(variant) or []:
             if row["name"] not in names:
                 names.append(row["name"])
-    return names
+    broke = {row["name"] for variant, row in checks.causes(rs) if variant in variants}
+    return sorted(names, key=lambda name: name not in broke)
 
 
 def _row(rs, variant, name):
@@ -302,7 +426,12 @@ def _page(paths, rs, ctx):
          '<section class="verdict" aria-label="Verdict">',
          '<p><strong><span class="chip %s">%s</span></strong> %s</p>' % (
              word, "Held for your decision" if word == "HELD" else word, e(sentence)),
-         "<p>%s. Evidence level: %s</p>" % (e(ROUND), e(evidence_level(rs))), "</section>"]
+         "<p>%s. Evidence level: %s%s</p>" % (e(ROUND), e(evidence_level(rs)),
+                                              ". " + e(shared(rs)) if shared(rs) else "")]
+    played = scenario_file(rs)
+    b.append("<p>Scenario file: %s.</p>" % ('<a href="#scenario-text">%s</a>, sha256 <code>%s</code>'
+                                            % (e(played["name"]), e(played["sha256"])) if played else "not on record"))
+    b.append("</section>")
 
     b.append('<h2 id="checks">Checks</h2>')
     rows = _row_names(rs, names)
@@ -344,7 +473,8 @@ def _page(paths, rs, ctx):
             for ev in events:
                 data = json.dumps(ev.get("data") or {}, ensure_ascii=False, sort_keys=True)
                 b.append("<li><time>%s</time><span>%s %s</span></li>" % (
-                    e(clock(ev.get("wall"))), e(ev.get("kind")), e(data if data != "{}" else "")))
+                    e(clock(ev.get("wall"))), e(ev.get("kind")),
+                    e(((data if data != "{}" else "") + (" (while the game started)" if ev.get("boot") else "")).strip())))
             b.append("</ol>%s</details>" % ("<p class=\"dim\">%d more in events.jsonl.</p>" % more if more else ""))
 
     b.append('<h2 id="logs">Log excerpts</h2>')
@@ -358,8 +488,9 @@ def _page(paths, rs, ctx):
             b.append("<details><summary>%s &times;%d: %s</summary><pre>%s</pre><p class=\"dim\">%s</p></details>" % (
                 e(str(rec.get("level", "")).lower()), count, e(redact.text(rec.get("text") or "", ctx)[:160]),
                 e("%s\n%s" % (rec.get("text") or "", stack)),
-                e("plugin %s, source %s, signature %s" % (rec.get("plugin") or "unknown", rec.get("source") or "unknown",
-                                                         rec.get("sig") or "none"))))
+                e("plugin %s, source %s, signature %s%s" % (
+                    rec.get("plugin") or "unknown", rec.get("source") or "unknown", rec.get("sig") or "none",
+                    ", first logged while the game started" if rec.get("startup") or rec.get("boot") else ""))))
         if more:
             b.append('<p class="dim">%d more signatures in logs.jsonl.</p>' % more)
 
@@ -368,7 +499,9 @@ def _page(paths, rs, ctx):
     for v in variants:
         for rec in v.get("frames") or []:
             any_frame = True
-            caption = "%s, %s, phase %s" % (v["variant"], rec.get("name"), rec.get("phase"))
+            black = picture.black(rec.get("brightness"), rec.get("fade"))
+            caption = "%s, %s, phase %s%s" % (v["variant"], rec.get("name"), rec.get("phase"),
+                                              "; " + black if black else "")
             f = None if rec.get("hud") else frame_file(paths, v.get("run_id"), rec)
             if f is not None:
                 uri = "data:image/jpeg;base64," + base64.b64encode(f.read_bytes()).decode("ascii")
@@ -405,5 +538,10 @@ def _page(paths, rs, ctx):
             b.append('<p>%s: <span class="chip %s">%s</span> %s</p>' % (
                 e("Didn't take your PC"), e(pc["status"]), e(pc["status"]),
                 e("; ".join(str(x) for x in pc.get("evidence") or []))))
+
+    if played:                             # a link to something inside a closed details opens it
+        b.append('<h2 id="scenario">Scenario as played</h2>')
+        b.append('<details><summary>%s, %d lines</summary><pre id="scenario-text"><code>%s</code></pre></details>' % (
+            e(played["name"]), len(played["text"].splitlines()), e(played["text"])))
     b += ["</main>", "</body>", "</html>"]
     return "\n".join(b) + "\n"

@@ -15,9 +15,10 @@ namespace RunPilot.Core.Tests
 
         /// <summary>A survey with a teleporter hereToTp metres of path away and these chests, four values each:
         /// id, straight line, path from here, path from the chest to the teleporter.</summary>
-        static ChestSurvey Make(double hereToTp, params object[] chests)
+        static ChestSurvey Make(double hereToTp, params object[] chests) { return Fill(new ChestSurvey(), hereToTp, chests); }
+
+        static ChestSurvey Fill(ChestSurvey s, double hereToTp, params object[] chests)
         {
-            var s = new ChestSurvey();
             s.Begin(true);
             for (int i = 0; i < chests.Length; i += 4) s.Offer((string)chests[i], System.Convert.ToDouble(chests[i + 1]));
             s.Put(Tp(), hereToTp, Careful, 0);
@@ -141,9 +142,12 @@ namespace RunPilot.Core.Tests
             justPast.Put(ToTp("c"), 500 - 150 + AutopilotPolicy.DetourM + AutopilotPolicy.KeepDetourM + 1, Careful, 1);
             T.Check("pick_past_the_kept_detour_it_is_dropped", justPast.Pick(true, mid).id == null && justPast.Current == null);
 
-            // The nearer chest lies behind, a further one lies on the way: the one on the way is the pick.
+            // The nearer chest lies behind, a further one lies on the way: the one on the way is the pick, early
+            // in a stage too. The free time decides which chests count, not which of them goes first.
             T.Check("pick_the_chest_on_the_way_over_a_nearer_one_behind", Make(500, "behind", 40, 90, 600, "ahead", 150, 180, 330).Pick(true, mid).id == "ahead");
-            T.Check("pick_early_the_nearer_one", Make(500, "behind", 40, 90, 600, "ahead", 150, 180, 330).Pick(true, early).id == "behind");
+            T.Check("pick_early_the_chest_on_the_way_too", Make(500, "behind", 40, 90, 600, "ahead", 150, 180, 330).Pick(true, early).id == "ahead");
+            T.Check("pick_without_a_waiting_teleporter_the_nearer_one", Make(500, "behind", 40, 90, 600, "ahead", 150, 180, 330).Pick(false, early).id == "behind");
+            Order(early, late);
 
             // A chest close by is always bought, whatever the detour and the time.
             var near = Make(500, "n", 20, AutopilotPolicy.NearLootM - 1, 900);
@@ -298,6 +302,17 @@ namespace RunPilot.Core.Tests
             s2.Offer("b", 30);
             Asks("survey_a_new_chest_asks_for_the_teleporter_reading_first", s2, ChestSurvey.PairS, SurveyLeg.HereToTeleporter, null);
 
+            // loot: near leaves out the free first two minutes, with or without a teleporter to go to instead; none
+            // leaves out every chest. Without the option nothing changes.
+            T.Check("pick_loot_near_leaves_a_far_chest_early", Make(500, "c", 120, 150, 900).Pick(true, early).id == "c"
+                && Make(500, "c", 120, 150, 900).Pick(true, early, LootMode.Near).id == null);
+            T.Check("pick_loot_near_takes_a_chest_close_by", Make(500, "c", 20, 25, 900).Pick(true, early, LootMode.Near).id == "c");
+            T.Check("pick_loot_near_takes_a_chest_on_the_way", Make(500, "c", 120, 150, 400).Pick(true, early, LootMode.Near).id == "c");
+            T.Check("pick_loot_near_without_a_teleporter", Make(500, "c", 120, 150, 900).Pick(false, early, LootMode.Near).id == null
+                && Make(500, "c", 20, 25, 900).Pick(false, early, LootMode.Near).id == "c");
+            T.Check("pick_loot_none_takes_no_chest", Make(500, "c", 20, 25, 500).Pick(true, early, LootMode.None).id == null
+                && Make(500, "c", 20, 25, 500).Pick(false, early, LootMode.None).id == null);
+
             // A reading for a chest that was never offered is ignored, not a crash.
             var odd = new ChestSurvey();
             odd.Begin(true);
@@ -306,6 +321,70 @@ namespace RunPilot.Core.Tests
             odd.Put(new SurveyAsk { leg = SurveyLeg.None }, 10, Careful, 0);
             odd.Offer(null, 5);
             T.Check("survey_ignores_readings_for_unknown_chests", odd.Pick(true, early).id == null);
+        }
+
+        /// <summary>Which chest goes first while a teleporter waits: the walk to it plus what it adds to the way
+        /// there. Taking the nearest cost a two-stage round 480 m: in 37 of 38 rounds it walked 200 to 730 m out
+        /// of the way for a chest, mostly with another one just measured that lay on the way.</summary>
+        static void Order(double early, double late)
+        {
+            // Set 20261212-051347: 218 m away and 422 m out of the way, with one of 322 m only 41 m out of it.
+            T.Check("pick_the_shorter_way_through_not_the_nearer_chest", Make(500, "behind", 100, 218, 704, "ahead", 300, 322, 219).Pick(true, early).id == "ahead");
+            // The detour alone would send it to the far end first and leave the chest next to it behind.
+            T.Check("pick_the_near_chest_before_one_by_the_teleporter", Make(500, "near", 50, 60, 520, "by-the-teleporter", 470, 480, 20).Pick(true, early).id == "near");
+
+            // The chest it is on is kept until the other way is clearly shorter: KeepM of walking there, twice.
+            var way = Make(600, "a", 80, 100, 600);
+            T.Check("pick_order_starts_on_a", way.Pick(true, early).id == "a");
+            way.Offer("b", 90);
+            way.Put(Here("b"), 100, Careful, 0);
+            way.Put(ToTp("b"), 600 - 2 * ChestSurvey.KeepM + 1, Careful, 0);
+            T.Check("pick_keeps_its_chest_over_a_way_a_little_shorter", way.Pick(true, early).id == "a");
+            way.Put(ToTp("b"), 600 - 2 * ChestSurvey.KeepM - 1, Careful, 0);
+            T.Check("pick_changes_to_a_way_clearly_shorter", way.Pick(true, early).id == "b");
+
+            // A chest just seen has its way on to the teleporter measured a look later. It doesn't take over on half
+            // a measurement, or the goal would flip there and back.
+            var seen = Make(500, "a", 300, 322, 219);
+            seen.Pick(true, early);
+            seen.Offer("b", 80);
+            seen.Put(Here("b"), 120, Careful, 0);
+            T.Check("pick_a_chest_half_measured_does_not_take_over", seen.Pick(true, early).id == "a");
+            seen.Put(ToTp("b"), 1100, Careful, 0);
+            T.Check("pick_and_measured_it_is_the_longer_way", seen.Pick(true, early).id == "a");
+            // No way on from a chest: it counts as far from the teleporter as the autopilot stands itself.
+            T.Check("pick_a_near_chest_without_a_way_on", Make(500, "a", 300, 322, 219, "b", 80, 100, Inf).Pick(true, early).id == "b");
+            T.Check("pick_not_a_far_chest_without_a_way_on", Make(500, "a", 300, 322, 219, "b", 280, 300, Inf).Pick(true, early).id == "a");
+            // That is the last way there that was one: a reading taken in the air has none, and the last stage's doesn't count.
+            var air = Make(500, "a", 300, 322, 219, "b", 80, 100, Inf);
+            air.Put(Tp(), Inf, Careful, 0);
+            T.Check("pick_a_near_chest_without_a_way_on_after_a_reading_in_the_air", air.Pick(true, early).id == "b");
+            var next = Make(900, "old", 20, 25, 900);
+            next.Reset();
+            T.Check("survey_reset_forgets_how_far_the_teleporter_was", Fill(next, Inf, "a", 300, 322, 219, "b", 80, 100, Inf).Pick(true, early).id == "b");
+
+            // A detour past LongDetourM is a last resort: not while another chest counts, however near it is, and
+            // once FewChests were bought on the stage not at all.
+            const int few = AutopilotPolicy.FewChests;
+            T.Check("pick_a_long_detour_comes_last", Make(500, "down-there", 50, 60, 700, "ahead", 250, 300, 290).Pick(true, early).id == "ahead");
+            T.Check("pick_a_long_detour_when_nothing_else_counts", Make(500, "down-there", 50, 60, 700).Pick(true, early, LootMode.Full, few - 1).id == "down-there");
+            T.Check("pick_no_long_detour_with_enough_bought", Make(500, "down-there", 50, 60, 700).Pick(true, early, LootMode.Full, few).id == null);
+            T.Check("pick_enough_bought_still_takes_the_rest", Make(500, "c", 200, 240, 500).Pick(true, early, LootMode.Full, few).id == "c");
+            T.Check("pick_a_chest_close_by_is_bought_whatever_the_detour", Make(500, "n", 20, 25, 900).Pick(true, late, LootMode.Full, few).id == "n");
+            T.Check("pick_without_a_waiting_teleporter_no_detour_counts", Make(455, "at-the-spawn", 230, 455, 990).Pick(false, early, LootMode.Full, few).id == "at-the-spawn");
+            var resort = Make(500, "down-there", 50, 60, 740);
+            T.Check("pick_starts_on_a_last_resort", resort.Pick(true, early).id == "down-there");
+            resort.Offer("ahead", 250);
+            resort.Put(Here("ahead"), 300, Careful, 0);
+            resort.Put(ToTp("ahead"), 290, Careful, 0);
+            T.Check("pick_leaves_a_last_resort_for_any_other_chest", resort.Pick(true, early).id == "ahead");
+            // The line doesn't flip the goal either: the chest it is on may be KeepDetourM past it.
+            var line = Make(500, "c", 150, 200, 300 + AutopilotPolicy.LongDetourM - 1);
+            T.Check("pick_a_chest_up_to_the_long_detour", line.Pick(true, early, LootMode.Full, few).id == "c");
+            line.Put(ToTp("c"), 300 + AutopilotPolicy.LongDetourM + AutopilotPolicy.KeepDetourM - 1, Careful, 0);
+            T.Check("pick_keeps_it_a_little_past_the_long_detour", line.Pick(true, early, LootMode.Full, few).id == "c");
+            line.Put(ToTp("c"), 300 + AutopilotPolicy.LongDetourM + AutopilotPolicy.KeepDetourM + 1, Careful, 0);
+            T.Check("pick_then_lets_it_go", line.Pick(true, early, LootMode.Full, few).id == null);
         }
     }
 }

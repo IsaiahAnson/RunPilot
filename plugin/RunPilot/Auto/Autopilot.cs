@@ -72,7 +72,7 @@ namespace RunPilot
             return f;
         }
 
-        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, PickupRangeM = 60f, LookAtWithinM = 12f;
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, LookAtWithinM = 12f;
         const double TargetPatienceS = 30;
         /// <summary>Saving up, it stands this close to the chest: near enough to buy at once, with room to fight.</summary>
         const double SaveUpWithinM = 4;
@@ -105,16 +105,17 @@ namespace RunPilot
             public List<SceneTargets.Found> Loot = new List<SceneTargets.Found>();
         }
 
-        public static IEnumerator Start(UntilClock until)
+        public static IEnumerator Start(AutopilotOptions options)
         {
-            return Run(until);
+            return Run(options);
         }
 
-        static IEnumerator Run(UntilClock until)
+        static IEnumerator Run(AutopilotOptions options)
         {
             // Take first: when input control is off it throws, and no run may be left behind to block the next start.
             VirtualInput.Take();
-            var run = AutopilotRun.Begin(until, Time.time);
+            var run = AutopilotRun.Begin(options, Time.time);
+            run.Speed = Math.Round(Time.timeScale, 2);
             var nav = new Navigator();
             var mover = new FightMover();
             var skip = new SkipList();
@@ -136,16 +137,26 @@ namespace RunPilot
             object aimed = null;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
             string usingId = null;
-            long cursor = Events.Ring.LastSeq;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
             int stage = Stage();
+            run.OnStage(stage, Time.time);
             float stageBegan = Time.time;
             ApEnd end = ApEnd.None;
+            var still = new Standstill(Time.time, options.Until.Timed);
+            string hopeless = null;
             string lastTarget = null;
             VirtualInput.Owner = InputOwner.Autopilot;
             VirtualInput.Hold();
             try
             {
+                Events.Emit("autopilot.begin", w =>
+                {
+                    w.Name("stage"); w.Value(stage);
+                    options.Write(w);
+                    w.Name("speed"); w.Value(run.Speed);
+                    w.Name("charge"); w.Value(Director.Charge);
+                });
+                long cursor = Events.Ring.LastSeq;
                 while (true)
                 {
                     string lastEvent = null;
@@ -153,23 +164,41 @@ namespace RunPilot
                     {
                         cursor = e.Seq;
                         run.Count(e.Kind, e.Data);
-                        if (e.Kind == "stage.start") { stage = Stage(); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; leftSaid.Clear(); }
+                        still.Note(e.Kind, e.Data, Time.time);
+                        if (e.Kind == "stage.start") { stage = Stage(); run.OnStage(stage, Time.time); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; leftSaid.Clear(); }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
-                        end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind);
+                        end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind, e.Data);
                         if (end != ApEnd.None) break;
                     }
                     if (end == ApEnd.None) end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, lastEvent);
                     if (end == ApEnd.None && RoR2.Run.instance == null) end = ApEnd.RunOver;
+                    if (end == ApEnd.None && (hopeless = still.Why(Time.time, Clock.Ms / 1000.0, GameSpeed.PausedByOthers())) != null)
+                    {
+                        end = ApEnd.Hopeless;
+                        Events.Emit("autopilot.hopeless", w => { w.Name("goal"); w.Value(run.Goal.ToString()); w.Name("stage"); w.Value(stage); w.Name("why"); w.Value(hopeless); });
+                    }
                     if (end != ApEnd.None) break;
 
                     var body = GameReads.PlayerBody();
                     if (body == null) { nav.Release(); mover.Release(); }
                     float now = Time.time;
                     if (Time.timeScale == 0f) { yield return null; continue; }
+                    // A run that starts in the drop pod (run.start pod): until it is out, nothing else it could do works.
+                    var pod = Conditions.Pod(body);
+                    if (pod)
+                    {
+                        if (pod.exitAllowed && now >= nextTap && !VirtualInput.Buttons.Pending(Btn.Interact))
+                        {
+                            VirtualInput.Buttons.Tap(Btn.Interact);
+                            nextTap = now + TapEveryS;
+                        }
+                        yield return null;
+                        continue;
+                    }
                     if (now >= sight.NextSense)
                     {
                         sight.NextSense = now + SenseEveryS;
-                        Sense(body, sight, skip, now, nav, survey, items, StageSeconds(now - stageBegan));
+                        Sense(body, sight, skip, now, nav, survey, items, StageSeconds(now - stageBegan), options.Loot, run.StageChests);
                         foreach (var kv in sight.Left)
                         {
                             if (!leftSaid.Add(kv.Key)) continue;        // once per pickup and stage
@@ -491,13 +520,15 @@ namespace RunPilot
                         nextWhere = now + WhereEveryS;
                         Vector3 at = body.footPosition;
                         double hp = Math.Round(sight.View.hpFrac, 2);
-                        double zoneFrac = sight.View.tpState == TpState.Charging ? Math.Round(sight.View.zoneFrac, 2) : 0;
+                        bool charging = sight.View.tpState == TpState.Charging && sight.Teleporter;
+                        double zoneFrac = charging ? Math.Round(sight.View.zoneFrac, 2) : 0, charge = charging ? Math.Round(sight.Teleporter.chargeFraction, 2) : 0;
                         bool walking = walkTo != null, reach = nav.LastReachable, boldPlan = nav.Bold;
                         double? pathLeft = walking ? nav.PathLeftTo(walkTo.Value) : null;
                         Events.Emit("autopilot.where", w =>
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
                             if (zoneFrac > 0) { w.Name("zone"); w.Value(zoneFrac); }
+                            if (charging) { w.Name("charge"); w.Value(charge); }
                             if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); if (pathLeft != null) { w.Name("pathLeft"); w.Value(Math.Round(pathLeft.Value)); } }
                         });
                     }
@@ -528,6 +559,12 @@ namespace RunPilot
                 LastSummary = Summary(run, sight, "cancelled");
                 throw new ApiException(ErrorKind.Cancelled, "the autopilot lost the input (a person or a lapsed lease took it)");
             }
+            if (end == ApEnd.Hopeless)
+            {
+                LastSummary = Summary(run, sight, "hopeless");
+                LastSummary["why"] = new JsonString(hopeless);
+                throw new ApiException(ErrorKind.Timeout, "the round got nowhere any more (" + run.Goal + " on stage " + stage + "): " + hopeless, data: LastSummary);
+            }
             LastSummary = Summary(run, sight, end == ApEnd.Stopped ? "stopped" : end == ApEnd.RunOver ? "run over" : "done");
             yield return LastSummary;
         }
@@ -555,6 +592,8 @@ namespace RunPilot
             if (ended != null) o["ended"] = new JsonString(ended);
             o["goal"] = new JsonString(run.Goal.ToString());
             o["stage"] = new JsonNumber(Stage());
+            o["loot"] = new JsonString(run.Options.LootName);
+            o["speed"] = new JsonNumber(run.Speed);
             o["kills"] = new JsonNumber(run.Kills);
             o["items"] = new JsonNumber(run.Items);
             o["purchases"] = new JsonNumber(run.Purchases);
@@ -562,6 +601,7 @@ namespace RunPilot
             o["goalChanges"] = new JsonNumber(run.GoalChanges);
             o["seconds"] = new JsonNumber(Math.Round(Time.time - run.Began, 1));
             if (sight != null) o["money"] = new JsonNumber(sight.View.money);
+            if (ended != null) o["stages"] = run.Stages(Time.time);
             return o;
         }
 
@@ -586,9 +626,10 @@ namespace RunPilot
             LookController.Aim(new LookTarget { Label = label, Point = point });
         }
 
-        static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds)
+        static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds, LootMode loot, int bought)
         {
-            var v = new WorldView();
+            var v = new WorldView { loot = loot };
+            double itemRange = AutopilotPolicy.ItemRangeM(loot);
             s.Enemy = null;
             var savingFor = s.SaveChest != null ? s.SaveChest.Object : null;
             s.Chest = s.Pickup = s.SaveChest = null;
@@ -663,9 +704,9 @@ namespace RunPilot
                 double d = Vector3.Distance(foot, f.Object.transform.position);
                 if (f.Info.Kind == "pickup")
                 {
-                    // An item comes into question within PickupRangeM; the one it has set out for stays in
+                    // An item comes into question within itemRange; the one it has set out for stays in
                     // question wherever the way to it leads. While the teleporter charges none is fetched.
-                    if (v.tpState != TpState.Charging && (d <= PickupRangeM || f.Info.Id == items.Current))
+                    if (itemRange > 0 && v.tpState != TpState.Charging && (d <= itemRange || f.Info.Id == items.Current))
                     {
                         // One the game only gives for the interact button is not the autopilot's to fetch: it
                         // would stand on it, get nothing and give up. A lunar coin would also change the profile.
@@ -687,13 +728,14 @@ namespace RunPilot
                     if (p == null || !p.available) continue;
                     if (p.cost > v.money)
                     {
+                        if (loot != LootMode.Full) continue;        // only full looting saves up
                         s.Short.Add(f);
                         s.ShortCosts.Add(p.cost);
                         s.ShortDists.Add(d);
                         continue;
                     }
-                    // While the teleporter charges or waits to be left no chest is bought: nothing to measure.
-                    if (v.tpState == TpState.Charging || v.tpState == TpState.Charged) continue;
+                    // Once the teleporter is started no chest is bought on this stage: nothing to measure.
+                    if (loot == LootMode.None || !AutopilotPolicy.ChestsCount(v.tpState)) continue;
                     survey.Offer(f.Info.Id, d);
                     s.Offers[f.Info.Id] = f;
                 }
@@ -732,8 +774,8 @@ namespace RunPilot
                 v.pickupDist = Math.Max(fetch.dist, 0.01);
             }
 
-            // The chest to buy is the survey's pick: nearest by path and worth the walk, not nearest in a straight
-            // line. It gets a few runs of the path finder per look, never one per chest per frame.
+            // The chest to buy is the survey's pick: worth the walk and the least of it, by path and not in a
+            // straight line. It gets a few runs of the path finder per look, never one per chest per frame.
             for (int i = legs; i < LegsPerLook && s.Offers.Count > 0; i++)
             {
                 var ask = survey.Next(now);
@@ -761,7 +803,7 @@ namespace RunPilot
                 // nothing walks the whole graph: that is enough path finding for one frame.
                 if (canMeasure && (kind == RouteProgress.Bold || double.IsInfinity(metres))) break;
             }
-            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds);
+            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought);
             SceneTargets.Found picked;
             if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))
             {

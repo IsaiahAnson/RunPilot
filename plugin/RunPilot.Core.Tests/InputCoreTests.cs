@@ -287,6 +287,18 @@ namespace RunPilot.Core.Tests
                 && every[5].Look.Num("yaw") == 90 && every[6].Interact.Str("target") == "teleporter" && every[6].TimeoutS == 10
                 && every[7].Choose == 0 && every[8].Wait.Int("ticks") == 15 && every[9].WaitFor.Str("event") == "projectile.spawned"
                 && every[10].Cycle == -1);
+            var until = TrySteps("[{\"wait_for\":{\"riding\":true,\"still\":true,\"for_s\":0.5,\"timeout_s\":8}}]");
+            Check("act_wait_for_a_condition", until != null && until[0].Kind == "wait_for" && until[0].WaitFor == null && until[0].Until.Terms.Length == 2
+                && until[0].Until.ForS == 0.5 && until[0].Until.TimeoutS == 8);
+            Check("act_wait_for_an_event_has_no_condition", every != null && every[9].Until == null);
+            Check("act_bad_condition_names_its_step", Throws<ApiException>(() => Steps("[{\"tap\":\"jump\"},{\"wait_for\":{\"ridin\":true}}]"),
+                e => e.Kind == ErrorKind.InvalidRequest && e.Message.StartsWith("step 1: ") && e.Message.Contains("riding")
+                    && e.Data is JsonObject d && d.Num("step", -1) == 1 && d.Str("field") == "wait_for.ridin"));
+            // A hold's release and the press after it must not land in one frame, or the game sees one long press.
+            var ends = TrySteps("[{\"wait\":{\"s\":1}},{\"wait_for\":{\"riding\":true}},{\"look\":{\"yaw\":1}},{\"move_to\":{\"target\":\"teleporter\"}},"
+                + "{\"move\":{\"y\":1},\"for_s\":1},{\"move\":{\"y\":1}},{\"hold\":\"jump\",\"for_s\":1},{\"hold\":\"jump\"},{\"release\":\"jump\"},{\"tap\":\"jump\"},"
+                + "{\"interact\":{\"target\":\"teleporter\"}},{\"choose\":{\"index\":0}},{\"key_item_cycle\":1}]");
+            Equal("act_ends_clean", "wait,wait_for,look,move_to,move", ends == null ? "refused" : string.Join(",", ends.Where(s => s.EndsClean).Select(s => s.Kind)));
             Check("act_hold_keeps_holding", TrySteps("[{\"hold\":\"primary\"}]")?[0].ForS == 0);
             Check("act_empty", TrySteps("[]")?.Count == 0);
             Check("act_look_forms", TrySteps("[{\"look\":{\"point\":[1,2,3],\"track\":true}},{\"look\":{\"target\":\"group-a.center\"}},{\"look\":{\"pitch\":-20}}]")?.Count == 3);
@@ -323,7 +335,10 @@ namespace RunPilot.Core.Tests
                 "[{\"interact\":{\"target\":\"teleporter\"},\"timeout_s\":0}]",
                 "[{\"choose\":{\"index\":-1}}]",
                 "[{\"choose\":{\"index\":1.5}}]",
-                "[{\"wait_for\":{\"match\":{}}}]",                               // wait_for needs an event
+                "[{\"wait_for\":{}}]",                                           // wait_for needs an event or a condition
+                "[{\"wait_for\":{\"match\":{}}}]",
+                "[{\"wait_for\":7}]",
+                "[{\"wait_for\":{\"event\":\"chat\",\"riding\":true}}]",          // one or the other
                 "[{\"wait_for\":{\"event\":\"\"}}]",
                 "[{\"wait_for\":{\"event\":\"chat\",\"match\":[]}}]",
                 "[{\"wait_for\":{\"event\":\"chat\",\"timeout_s\":0}}]",

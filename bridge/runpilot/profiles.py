@@ -20,8 +20,10 @@ import re
 import shutil
 import stat
 import struct
+import threading
 import uuid
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 
@@ -42,6 +44,10 @@ ROOT_FILES = ("winhttp.dll", "doorstop_config.ini", ".doorstop_version")
 PACKAGE_ROOTS = ("plugins", "patchers", "monomod")
 SIDELOAD_ROOTS = (("OneDrive", "Desktop", "RoR2 Mod Watcher"), ("Projects",))
 GUI_EXE = "bepinex_gui.exe"
+MMHOOK_FILE = "BepInEx/plugins/MMHOOK/MMHOOK_RoR2.dll"       # HookGenPatcher generates it for the game's RoR2.dll
+READERS = 8                    # threads that read files: a cold file costs its open, about a tenth of a second each
+READ_CHUNK = 1 << 18
+READ_CLOSE_S = 1               # leaving a read_ahead waits this long at most for the reads under way to close
 LAB_CONFIG = (       # (file in BepInEx\config, section, key, value), applied in this order
     ("BepInEx.cfg", "Logging.Console", "Enabled", "false"),
     ("BepInEx.cfg", "Logging", "UnityLogListening", "true"),
@@ -56,9 +62,11 @@ ARROW = "→"
 _RESERVED = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]")
 _PACKAGE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.]*-[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _VERSIONED_RE = re.compile(r"(.+)-\d+\.\d+\.\d+")
+MD5_RE = re.compile(r"[0-9A-Fa-f]{32}")
 _BAD_PART_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 _SECTION_RE = re.compile(r"\s*\[([^\]]*)\]\s*")
 _KEY_RE = re.compile(r"(\s*)([^=#\[\s][^=]*?)\s*=\s*(.*?)\s*")
+_DEFAULT_RE = re.compile(r"# Default value:(.*)")
 _BOM = b"\xef\xbb\xbf"
 
 Mod = namedtuple("Mod", "name version enabled deps")
@@ -69,6 +77,20 @@ _Load = namedtuple("_Load", "data parts name shown md5 sha256")
 
 class ProfileError(Exception):
     """A profile that can't be made, changed or checked as asked. A failed create or toggle has changed nothing."""
+
+
+@contextlib.contextmanager
+def _file_errors(what):
+    """Turns an OSError in here, or in the function this decorates, into a ProfileError that says what went wrong and
+    names the file, without its path: that holds the user's name."""
+    try:
+        yield
+    except OSError as e:
+        name = Path(str(e.filename or "")).name
+        why = e.strerror or type(e).__name__
+        if isinstance(e, PermissionError):
+            why += "; does another program have it open?"
+        raise ProfileError("%s: %s%s" % (what, name and name + ": ", why)) from None
 
 
 # ---- names and mods.yml --------------------------------------------------------------------------------
@@ -161,12 +183,14 @@ def _is_excluded(name):
 
 # ---- creating a profile ----------------------------------------------------------------------------------
 
-def create(paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None):
+@_file_errors("couldn't build the profile")
+def create(paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None, check_only=False):
     r"""Builds lab profile `name` from the mod-manager profile `source` and returns its marker.
 
     kind "minimal" copies `packages` and their closure; "mirror" copies every enabled package (and takes no
     package list). Sideloads add local builds. With replace an existing profile is swapped for the new one
-    once the new one is complete; without it an existing profile is an error.
+    once the new one is complete; without it an existing profile is an error. With check_only nothing is made:
+    it refuses what it would refuse before the first copy, and returns None.
     """
     check_name(name)
     if kind not in ("minimal", "mirror"):
@@ -200,6 +224,8 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
     if old:
         _collect(final, [], [])               # a link or junction anywhere in it stops the replace here
     config.assert_writable(paths, root)
+    if check_only:
+        return None
     root.mkdir(parents=True, exist_ok=True)
     temp = root / (".%s.%s.new" % (name, uuid.uuid4().hex[:8]))
     try:
@@ -334,6 +360,7 @@ def _plan_tree(folder, rel, out, gui):
             _plan_file(Path(entry.path), child, out)
 
 
+@_file_errors("can't read RunPilot's build")
 def _build_files(paths, build_dir):
     """{key: (root, file name, bytes)} for RunPilot's three DLLs; ProfileError names a missing one."""
     build = Path(build_dir) if build_dir is not None else Path(paths.repo_root) / "plugin" / "out"
@@ -342,14 +369,20 @@ def _build_files(paths, build_dir):
         path = build / file_name
         if not plain_file(path):
             raise ProfileError("the RunPilot build has no %s; run tools/build.ps1" % file_name)
-        found[key] = (root, file_name, path.read_bytes())
+        found[key] = (root, file_name, retrying(path.read_bytes))         # a build that is finishing still holds it
     return found
+
+
+def build_shas(paths, build_dir=None):
+    """{key: sha256} for RunPilot's current build, as a marker's runpilot has them."""
+    return {key: hashlib.sha256(data).hexdigest() for key, (_, _, data) in _build_files(paths, build_dir).items()}
 
 
 def _home(paths):
     return paths.locallow.parents[3]          # <home>\AppData\LocalLow\Hopoo Games, LLC\Risk of Rain 2
 
 
+@_file_errors("can't read the sideload")
 def _check_sideloads(paths, sideloads):
     home = Path(os.path.realpath(_home(paths)))
     roots = [os.path.realpath(home.joinpath(*parts)) for parts in SIDELOAD_ROOTS]
@@ -373,7 +406,7 @@ def _check_sideloads(paths, sideloads):
             raise ProfileError("a sideload goes into a package folder under plugins, patchers or monomod, "
                                "not %r" % (item.dest_rel,))
         parts = [parts[0].casefold()] + parts[1:]
-        data = Path(real).read_bytes()
+        data = retrying(Path(real).read_bytes)
         md5 = hashlib.md5(data).hexdigest()
         if item.md5 is not None and md5 != str(item.md5).lower():
             raise ProfileError("sideload %s has md5 %s, not %s" % (shown, md5, item.md5))
@@ -384,6 +417,18 @@ def _check_sideloads(paths, sideloads):
         loads.append(_Load(data, parts, Path(real).name, "~/" + Path(os.path.relpath(real, home)).as_posix(),
                            md5, hashlib.sha256(data).hexdigest()))
     return loads
+
+
+def sideload_dest(item):
+    """The place of a Sideload as a marker names it: its folder under BepInEx and its file name."""
+    return "/".join(_rel_parts(item.dest_rel) + [Path(os.path.realpath(item.src)).name])
+
+
+def asked_sideload(paths, item):
+    """(dest, item) for a Sideload that is asked for: its place, and its md5 filled in. One without an md5 asks for
+    the file as it is now, which is read under create's rules."""
+    md5 = item.md5 if item.md5 is not None else _check_sideloads(paths, [item])[0].md5
+    return sideload_dest(item), item._replace(md5=md5.lower())
 
 
 def _rel_parts(rel):
@@ -417,7 +462,7 @@ def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, exclu
     for src, rel, hashed in copies:
         dest = temp.joinpath(*rel.split("/"))
         _prepare(paths, dest, real_temp, made)
-        shutil.copyfile(src, dest)
+        retrying(shutil.copyfile, src, dest)
         if hashed:
             files[rel] = _sha256(dest)
     bx = temp / "BepInEx"
@@ -444,11 +489,15 @@ def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, exclu
     wanted = {n.casefold() for n in requested}
     toggles = {}
     for writer in writers:
-        if writer["why"] == "persist" and not writer["before"]:
-            continue                       # RunPilot loads first and redirects its writes
+        if not _stays_off(writer):
+            continue
+        refused = "%s may write outside the profile (%s) and would have to stay off, so " % (writer["package"],
+                                                                                             writer["why"])
         if writer["package"].casefold() in wanted:
-            raise ProfileError("%s may write outside the profile (%s) and would have to stay off, so it can't be "
-                               "one of the packages asked for" % (writer["package"], writer["why"]))
+            raise ProfileError(refused + "it can't be one of the packages asked for")
+        for load in loads:
+            if load.parts[1].casefold() == writer["package"].casefold() and load.name.casefold().endswith(".dll"):
+                raise ProfileError(refused + "%s can't be side-loaded into it" % load.name)
         for root in PACKAGE_ROOTS + ("core",):
             folder = bx / root / writer["package"]
             if plain_dir(folder):
@@ -507,8 +556,21 @@ def _swap(paths, temp, final, name, old):
                 os.rename(aside, final)
         raise ProfileError("couldn't put profile %s in place" % name) from None
     if aside is not None:
+        _keep_hooks(paths, aside, final)
         with contextlib.suppress(OSError, ProfileError):
             _remove_tree(paths, aside, name)
+
+
+def _keep_hooks(paths, old, new):
+    """Moves the generated MMHOOK file from the old profile into the new one; making it again takes the next boot 5 to
+    21 s. It stays out of the marker, since no package brought it. One made for another RoR2.dll does no harm:
+    HookGenPatcher sees that and replaces it. Without it a boot only takes longer, so a failure is ignored."""
+    src, dst = (folder.joinpath(*MMHOOK_FILE.split("/")) for folder in (old, new))
+    with contextlib.suppress(Exception):
+        if plain_file(src) and not os.path.lexists(dst):
+            config.assert_writable(paths, dst)
+            dst.parent.mkdir(exist_ok=True)
+            retrying(os.rename, src, dst)
 
 
 def _remove_tree(paths, target, name):
@@ -594,6 +656,11 @@ def _outside_writers(bx):
         writers.append({"package": package["name"], "guids": sorted(package["guids"], key=str.casefold),
                         "why": why, "before": before})
     return writers
+
+
+def _stays_off(writer):
+    """Whether a lab profile has this outside writer off. RunPilot redirects the writes of one that loads after it."""
+    return writer["why"] != "persist" or writer["before"]
 
 
 def load_order(plugins):
@@ -998,24 +1065,69 @@ def _rel(prof, path):
 
 # ---- verify and refresh ----------------------------------------------------------------------------------
 
+def hash_files(files):
+    """{path: sha256} for files, None for one that can't be read. READERS threads read them side by side: on a cold
+    start nearly all the time goes into opening one file after the other."""
+    files = [*dict.fromkeys(files)]
+    with ThreadPoolExecutor(READERS) as pool:
+        return dict(zip(files, pool.map(_sha_or_none, files)))
+
+
+@contextlib.contextmanager
+def read_ahead(paths, name):
+    """While this is open, threads of its own read the files that a boot of lab profile name opens first and no check
+    reads, so a cold boot finds them in Windows' file cache. It decides nothing and nothing waits for it: an error
+    ends that one read, and on the way out the reads under way stop, close their files, and no other begins. An
+    open file would keep HookGenPatcher from replacing it."""
+    stop, pool, reads = threading.Event(), None, []
+    with contextlib.suppress(Exception):
+        pool = ThreadPoolExecutor(READERS)
+        for path in _boot_files(paths, name) if name else ():
+            reads.append(pool.submit(_read_through, path, stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+            wait([r for r in reads if not r.cancelled()], READ_CLOSE_S)      # wait never counts a cancelled one as done
+
+
+def _boot_files(paths, name):
+    """The profile's generated MMHOOK file (28 MB, so it goes first) and the game's Managed DLLs, every one of which
+    BepInEx opens before the first patcher runs."""
+    hooks = (paths.lab_root / "profiles" / name).joinpath(*MMHOOK_FILE.split("/"))
+    return [hooks] + sorted(paths.managed_dir.glob("*.dll"))
+
+
+def _read_through(path, stop):
+    with open(path, "rb") as f:
+        while not stop.is_set() and f.read(READ_CHUNK):
+            pass
+
+
 def verify(paths, name, build_dir=None):
     """(ok, problems) for lab profile name: its files against the marker (toggled DLLs under their current
     names), RunPilot's files against the marker and the build, the sideloads and their sources, the lab config,
-    a BepInEx GUI exe, and the source profile against the packages and files it gave."""
+    a BepInEx GUI exe, and the source profile against the packages and files it gave. Every file is hashed, all in
+    one go; the problems come in the marker's order."""
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
-    toggles = [(k.casefold(), state) for k, state in marker.get("toggles", {}).items()]
-    problems = []
-    for rel, digest in marker.get("files", {}).items():
-        found = _sha_or_none(_current(prof, rel, toggles))
-        if found != digest:
-            problems.append(("file missing: " if found is None else "file changed: ") + rel)
+    toggles = _toggles(marker)
+    own = [(rel, _current(prof, rel, toggles), digest) for rel, digest in marker.get("files", {}).items()]
     for key, root, file_name in BUILD_FILES:
         rel = "BepInEx/%s/%s/%s" % (root, RUNPILOT_FOLDER, file_name)
-        found = _sha_or_none(prof / rel)
-        if found != marker.get("runpilot", {}).get(key):
-            problems.append(("file missing: " if found is None else "file changed: ") + rel)
+        own.append((rel, prof / rel, marker.get("runpilot", {}).get(key)))
+    loads = [(record, _current(prof, "BepInEx/" + record["dest"], toggles), source_of(paths, record))
+             for record in marker.get("sideloads", [])]
+    source_problems, given = _source_drift(paths, marker)
+    sha = hash_files([path for _, path, _ in own + given]
+                     + [path for _, copy, source in loads for path in (copy, source) if path is not None])
+    problems = []
+    for rel, path, digest in own:
+        if sha[path] != digest:
+            problems.append(("file missing: " if sha[path] is None else "file changed: ") + rel)
     try:
         build = _build_files(paths, build_dir)
     except ProfileError as e:
@@ -1024,31 +1136,109 @@ def verify(paths, name, build_dir=None):
         if any(hashlib.sha256(data).hexdigest() != marker.get("runpilot", {}).get(key)
                for key, (_, _, data) in build.items()):
             problems.append("RunPilot build changed; run rp profile refresh %s" % name)
-    home = _home(paths)
-    for record in marker.get("sideloads", []):
-        found = _sha_or_none(_current(prof, "BepInEx/" + record["dest"], toggles))
-        if found != record["sha256"]:
-            problems.append(("sideload missing: " if found is None else "sideload changed: ") + record["dest"])
-        source = home.joinpath(*record["src"][2:].split("/")) if record["src"].startswith("~/") else None
-        if source is None or _sha_or_none(source) != record["sha256"]:
+    for record, copy, source in loads:
+        if sha[copy] != record["sha256"]:
+            problems.append(("sideload missing: " if sha[copy] is None else "sideload changed: ") + record["dest"])
+        if source is None or sha[source] != record["sha256"]:
             problems.append("sideload source changed: " + record["dest"])
     if any(p.name.casefold() == GUI_EXE for p in _all_files(prof)):
         problems.append("bepinex_gui.exe is in the profile")
     problems.extend("lab config changed: " + key for key in _lab_config_drift(prof))
-    problems.extend(_source_drift(paths, marker))
+    problems.extend(source_problems)
+    for rel, path, digest in given:
+        if sha[path] is None:
+            problems.append("source profile changed: %s (removed)" % rel)
+        elif sha[path] != digest:
+            problems.append("source profile changed: %s" % rel)
     return not problems, problems
 
 
+def is_on(marker, dest):
+    """False for a DLL that a toggle has off, so that it doesn't load. dest is its place under BepInEx."""
+    return _off_by("BepInEx/" + dest, _toggles(marker)) is None
+
+
+def left_off(marker, named):
+    """{toggle: path to turn on} for what is off in a profile although nothing says it should be. Two things may say
+    so: the paths named, which a scenario's variants set before each launch, and create, which has outside writers
+    off, with all that is in their folders. For a toggle inside a named path that whole path is turned on: the variants
+    look at no toggle but their own."""
+    toggles, kept = _toggles(marker), _kept_off(marker)
+    named = {"/".join(_rel_parts(rel)).casefold(): rel for rel in named}
+    found = {}
+    for rel in _dlls(marker):
+        toggle = _off_by(rel, toggles)
+        if toggle is None or toggle.casefold() in named:
+            continue
+        around = next((named[path] for path in named if toggle.casefold().startswith(path + "/")), None)
+        if around or not any(_covers(path, rel) for path in kept):
+            found[toggle] = around or toggle
+    return found
+
+
+def not_as_toggled(marker, wanted):
+    """{place: whether it is on} for the DLLs of a profile that wanted, {path: on}, would have the other way round. One
+    that is in none of its paths should be on, but create may have it off. Where two of them cover a DLL, either will
+    do."""
+    toggles, kept = _toggles(marker), _kept_off(marker)
+    wanted = [("/".join(_rel_parts(rel)).casefold(), on) for rel, on in wanted.items()]
+    found = {}
+    for rel in sorted(_dlls(marker), key=str.casefold):
+        on = _off_by(rel, toggles) is None
+        should = {state for path, state in wanted if _covers(path, rel)}
+        if on not in should and (should or not on and not any(_covers(path, rel) for path in kept)):
+            found[rel[len("BepInEx/"):]] = on
+    return found
+
+
+def _dlls(marker):
+    """The DLLs of a profile that a toggle can reach, as its marker calls them."""
+    every = [*marker.get("files", {}), *("BepInEx/" + record["dest"] for record in marker.get("sideloads", []))]
+    return [rel for rel in every if rel.startswith("BepInEx/") and rel.casefold().endswith(".dll")]
+
+
+def _kept_off(marker):
+    """The folders under BepInEx, casefolded, that create turned off because of an outside writer."""
+    return {"%s/%s" % (root, writer["package"].casefold()) for root in PACKAGE_ROOTS + ("core",)
+            for writer in marker.get("outsideWriters") or [] if _stays_off(writer)}
+
+
+def _toggles(marker):
+    """[(casefolded path, state, path as the marker has it)]"""
+    return [(key.casefold(), state, key) for key, state in marker.get("toggles", {}).items()]
+
+
+def _off_by(rel, toggles):
+    """The toggle that has the file the marker calls rel off, or None. Only a DLL can be off, and its most specific
+    toggle decides."""
+    if not rel.casefold().endswith(".dll") or not rel.startswith("BepInEx/"):
+        return None
+    hits = [(len(path), state, key) for path, state, key in toggles if _covers(path, rel)]
+    return max(hits)[2] if hits and max(hits)[1] == "off" else None
+
+
+def _covers(path, rel):
+    """Whether path, casefolded and under BepInEx, is the file the marker calls rel or a folder around it."""
+    inner = rel[len("BepInEx/"):].casefold()
+    return inner == path or inner.startswith(path + "/")
+
+
 def _current(prof, rel, toggles):
-    """Where the file the marker calls rel is now: a DLL whose most specific toggle (casefolded key, state)
-    is off has .old on its name."""
+    """Where the file the marker calls rel is now: one that is off has .old on its name."""
     path = prof.joinpath(*rel.split("/"))
-    if rel.casefold().endswith(".dll") and rel.startswith("BepInEx/"):
-        inner = rel[len("BepInEx/"):].casefold()
-        hits = [(len(key), state) for key, state in toggles if inner == key or inner.startswith(key + "/")]
-        if hits and max(hits)[1] == "off":
-            return path.with_name(path.name + ".old")
-    return path
+    return path.with_name(path.name + ".old") if _off_by(rel, toggles) is not None else path
+
+
+def source_of(paths, record):
+    """The file a sideload record came from (its src is ~/<path under the home folder>), or None without one."""
+    src = record["src"]
+    return _home(paths).joinpath(*src[2:].split("/")) if src.startswith("~/") else None
+
+
+def source_holds(paths, record):
+    """True while the file a sideload record came from still holds what the profile got from it."""
+    source = source_of(paths, record)
+    return source is not None and _sha_or_none(source) == record["sha256"]
 
 
 def _all_files(folder):
@@ -1058,14 +1248,16 @@ def _all_files(folder):
 
 
 def _source_drift(paths, marker):
+    """(problems, files): what changed in the source profile's packages since, and the files it gave that have to be
+    the same still, as (rel, path, sha256). A changed package's own files are covered by its line."""
     source = marker.get("source")
     src = paths.tmm_profiles / str(source)
     if not isinstance(source, str) or not plain_dir(src):
-        return ["source profile missing: %s" % source]
+        return ["source profile missing: %s" % source], []
     try:
         mods = read_mods(src)
     except ProfileError as e:
-        return ["source profile unreadable: %s" % e]
+        return ["source profile unreadable: %s" % e], []
     now = {m.name: m for m in mods}
     out, changed = [], set()
     for package, old in marker.get("packages", {}).items():
@@ -1085,17 +1277,18 @@ def _source_drift(paths, marker):
         for mod in mods:
             if mod.enabled and not _is_excluded(mod.name) and mod.name.casefold() not in known:
                 out.append("source profile changed: %s (none) %s %s" % (mod.name, ARROW, mod.version))
+    files = []
     for rel, digest in marker.get("files", {}).items():
-        parts = rel.split("/")
-        package = parts[2] if len(parts) >= 4 and parts[0] == "BepInEx" else None
-        if package is not None and package.casefold() in changed:
-            continue
-        found = _sha_or_none(src.joinpath(*parts))
-        if found is None:
-            out.append("source profile changed: %s (removed)" % rel)
-        elif found != digest:
-            out.append("source profile changed: %s" % rel)
-    return out
+        package = package_of(rel)
+        if package is None or package.casefold() not in changed:
+            files.append((rel, src.joinpath(*rel.split("/")), digest))
+    return out, files
+
+
+def package_of(rel):
+    """The package folder that rel, a file as a marker names it, is in, or None for one of BepInEx's own files."""
+    parts = rel.split("/")
+    return parts[2] if len(parts) >= 4 and parts[0] == "BepInEx" else None
 
 
 def refresh_runpilot(paths, name, build_dir=None):
@@ -1215,6 +1408,54 @@ def _lab_config_drift(prof):
     return drift
 
 
+# ---- the tested mod's settings ---------------------------------------------------------------------------
+
+def sideload_settings(paths, name):
+    r"""(changed, unread) for the sideloaded DLLs of lab profile name that are on. changed has {file, key, default,
+    saved} for every plugin setting among them whose saved value isn't its default. A plugin that loads writes both
+    into config\<GUID>.cfg, so ask once the game is up: before that the file can be from another build. unread names
+    the DLLs whose settings can't be found: a patcher has no GUID, and a plugin without that file has no settings or
+    keeps them in one with another name."""
+    prof = _profile_dir(paths, name)
+    marker = _read_marker(prof, name)
+    toggles = _toggles(marker)
+    changed, unread = [], []
+    for record in marker.get("sideloads", []):
+        path = _current(prof, "BepInEx/" + record["dest"], toggles)
+        if path.suffix.casefold() != ".dll":                 # it is off, or no DLL
+            continue
+        try:
+            guids = sorted(scan_dll(path).plugins)
+            for guid in guids:
+                changed += _changed_settings(prof.joinpath("BepInEx", *_rel_parts("config/%s.cfg" % guid)))
+        except (ProfileError, OSError):
+            guids = []
+        if not guids:
+            unread.append(record["dest"])
+    return changed, unread
+
+
+def _changed_settings(path):
+    """The keys of a plugin's config file whose value isn't the one in the "# Default value:" line above it. A key
+    without that line is left over from a build that had it."""
+    lines = path.read_bytes().decode("utf-8", "replace").lstrip("\ufeff").splitlines()
+    changed = []
+    for i, (section, key, saved, _) in _keys(lines):
+        default = _default_above(lines, i)
+        if default is not None and default != saved:
+            changed.append({"file": path.name, "key": "[%s] %s" % (section, key), "default": default, "saved": saved})
+    return changed
+
+
+def _default_above(lines, i):
+    while i > 0 and lines[i - 1].startswith("#"):
+        i -= 1
+        m = _DEFAULT_RE.fullmatch(lines[i])
+        if m:
+            return m.group(1).strip()
+    return None
+
+
 # ---- the marker, files and listing -----------------------------------------------------------------------
 
 def _profile_dir(paths, name):
@@ -1222,6 +1463,13 @@ def _profile_dir(paths, name):
     if not plain_dir(prof):
         raise ProfileError("no lab profile named %s" % name)
     return prof
+
+
+def marker_of(paths, name):
+    """Lab profile name's marker, or None when there is no such profile."""
+    check_name(name)
+    prof = paths.lab_root / "profiles" / name
+    return _read_marker(prof, name) if plain_dir(prof) else None
 
 
 def _read_marker(prof, name):

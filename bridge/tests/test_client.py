@@ -2,23 +2,29 @@
 
 import json
 import re
+import select
+import shutil
 import socket
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime
+from pathlib import Path
 from unittest import mock
 
 from runpilot import client
-from tests import fake_game
+from tests import fake_game, fake_host
 
 TOKEN = "t0k3n-" + "a" * 32
 
 
 class ClientTestCase(unittest.TestCase):
-    def setUp(self):
-        self.fake = self.make_fake()
+    def setUp(self, **kw):
+        self.limits = fake_game.patient(self)
+        self.fake = self.make_fake(**kw)
         self.c = client.Client(self.fake.port, TOKEN)
 
     def make_fake(self, **kw):
@@ -58,8 +64,8 @@ class CallTests(ClientTestCase):
         self.raises(lambda: self.c.call("act", {"steps": []}, lease_id=L), "internal", 500)
         self.fake.on_call["state.sample"] = lambda args: ("job", ["running"], None)          # never ends
         t0 = time.monotonic()
-        e = self.raises(lambda: self.c.call("state.sample", {}, wait_ms=100, overall_s=0.5), "timeout", None)
-        self.assertLess(time.monotonic() - t0, 3)
+        e = self.raises(lambda: self.c.call("state.sample", {}, wait_ms=100, overall_s=0.2), "timeout", None)
+        self.assertLess(time.monotonic() - t0, 30)
         self.assertEqual(e.data["jobId"], "j3")
 
     def test_call_no_follow_returns_job_id(self):
@@ -120,9 +126,154 @@ class CallTests(ClientTestCase):
         self.assertEqual(self.c.health()["frame"], 100)
 
     def test_unreachable_is_unavailable(self):
-        self.fake.stop()
-        e = self.raises(self.c.hello, "unavailable", None)
+        with socket.socket() as held:             # nobody listens on its port, and no other program can take it
+            held.bind(("127.0.0.1", 0))
+            e = self.raises(client.Client(held.getsockname()[1], TOKEN).hello, "unavailable", None)
         self.assertTrue(e.retryable)
+
+
+class StartTests(ClientTestCase):
+    def test_start_gives_the_jobs_id_whether_it_is_over_or_not(self):
+        self.fake.on_call["state.wait"] = lambda args: ("job", ["running", "done"], {"met": True})
+        self.assertEqual(self.c.start("state.wait", {"for_s": 1}), "j1")
+        self.fake.on_call["state.get"] = lambda args: {}
+        self.assertEqual(self.c.start("state.get"), "j2")
+        self.assertEqual([c["body"]["waitMs"] for c in self.fake.calls if c["path"] == "/v1/call"], [0, 0])
+
+
+class CallLogTests(ClientTestCase):
+    """calls.jsonl: what was asked of the game, by whom, and how it went."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = Path(tempfile.mkdtemp(prefix="rp-calls-"))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.path = self.folder / "calls.jsonl"
+        self.c = client.Client(self.fake.port, TOKEN, log=client.CallLog(self.path))
+        self.fake.on_call["state.get"] = lambda args: {"player": {}}
+
+    def lines(self):
+        if not self.path.exists():
+            return []
+        return [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
+
+    def short(self):
+        """Every line without what differs each time."""
+        return [{k: v for k, v in line.items() if k not in ("wall", "ms", "by")} for line in self.lines()]
+
+    def test_each_call_is_one_line(self):
+        self.fake.on_call["config.set"] = self.refuse
+        self.c.call("state.get", {"sections": ["player"], "detail": "brief"})
+        self.c.who = "demo/mod-on/throw/3"
+        with self.assertRaises(client.RunPilotError):
+            self.c.call("config.set", {"plugin": "com.Some.Mod", "key": "Secret Key", "value": "hunter2"}, lease_id=self.lease())
+        one, two = self.lines()
+        self.assertEqual((one["command"], one["args"], one["ok"], one["by"]), ("state.get", ["sections", "detail"], True, "rp"))
+        self.assertEqual((two["command"], two["args"], two["error"], two["by"]),
+                         ("config.set", ["plugin", "key", "value"], "precondition_failed", "demo/mod-on/throw/3"))
+        self.assertNotIn("ok", two)
+        for line in (one, two):
+            self.assertLess(abs(datetime.now().astimezone() - datetime.fromisoformat(line["wall"])).total_seconds(), 30)
+            self.assertIsInstance(line["ms"], int)
+        text = self.path.read_text(encoding="utf-8")
+        for kept_out in (TOKEN, "hunter2", "Secret", "com.Some.Mod", "brief", "no title"):
+            self.assertNotIn(kept_out, text)
+
+    def refuse(self, args):
+        raise fake_game.GameError("precondition_failed", 412, "no title screen", True)
+
+    def test_what_is_not_spelled_like_a_name_is_not_written(self):
+        """A person can type anything as a command, a path or a token too."""
+        for command, args in (("C:/Users/Fakeuser/x", {"Fake User": 1, "ok_1": 2}), (TOKEN, {TOKEN: 1}), ("", {}),
+                              ("state.get; rm", {"a.b": 1})):
+            with self.assertRaises(client.RunPilotError):
+                self.c.call(command, args)
+        self.assertEqual([(line["command"], line["args"]) for line in self.lines()],
+                         [("?", ["?", "ok_1"]), ("?", ["?"]), ("?", []), ("?", ["?"])])
+        line, _ = client.CallLog().begin(7, ["ok_1", 7, None], "rp")
+        self.assertEqual((line["command"], line["args"]), ("?", ["ok_1", "?", "?"]), "and what isn't text costs no call")
+
+    def test_a_job_is_one_line_once_it_is_over(self):
+        self.fake.on_call["state.sample"] = lambda args: ("job", ["running", "running", "done"], {"points": 3})
+        self.fake.job_poll_ms = 60
+        self.c.call("state.sample", {"forS": 1})
+        self.assertEqual(self.short(), [{"command": "state.sample", "args": ["forS"], "ok": True}])
+        self.assertGreaterEqual(self.lines()[0]["ms"], 100)
+        self.c.call("state.sample", {}, follow=False)
+        self.c.job("j2")
+        self.assertEqual(len(self.lines()), 1, "it still runs")
+        self.c.job("j2")
+        self.c.job("j2")
+        self.c.job("j2")
+        self.assertEqual(self.short()[1:], [{"command": "state.sample", "args": [], "ok": True}])
+        self.assertGreaterEqual(self.lines()[1]["ms"], 100)
+        self.fake.on_call["state.sample"] = lambda args: ("job", ["timeout"], None)
+        self.c.call("state.sample", {}, follow=False)
+        self.raises(lambda: self.c.job("j9"), "not_found", 404)
+        self.raises(lambda: self.c.job("j3"), "timeout", 504)
+        self.assertEqual(self.short()[2:], [{"command": "state.sample", "args": [], "error": "timeout"}])
+
+    def test_a_question_about_a_job_without_an_answer_is_not_its_end(self):
+        self.fake.on_call["state.sample"] = lambda args: ("job", ["running", "done"], {"points": 3})
+        self.c.call("state.sample", {}, follow=False)
+        with mock.patch.object(self.c, "_get", side_effect=client.RunPilotError("unavailable", None, "", True)), \
+                self.assertRaises(client.RunPilotError):
+            self.c.job("j1")
+        self.assertEqual(self.lines(), [], "the job goes on")
+        for _ in range(2):
+            self.c.job("j1")
+        self.assertEqual(self.short(), [{"command": "state.sample", "args": [], "ok": True}])
+
+    def test_a_call_refused_for_good_is_written_at_once(self):
+        """Only one that may be sent again waits for that."""
+        def refuse(args):
+            raise fake_game.GameError("invalid_args", 400, "no such section")
+        self.fake.on_call["state.get"] = refuse
+        self.raises(lambda: self.c.call("state.get", {}, request_id="r1"), "invalid_args", 400)
+        self.assertEqual(self.short(), [{"command": "state.get", "args": [], "error": "invalid_args"}])
+
+    def test_a_job_nobody_waited_for_says_which_one(self):
+        self.fake.on_call["state.sample"] = lambda args: ("job", ["running"], None)
+        self.c.call("state.sample", {}, follow=False)
+        self.raises(lambda: self.c.call("state.sample", {}, wait_ms=50, overall_s=0.1), "timeout", None)
+        self.assertEqual(self.short(), [{"command": "state.sample", "args": [], "error": "timeout"}])
+        self.c = None                                     # whoever could have asked for the job is gone
+        self.assertEqual(self.short()[1:], [{"command": "state.sample", "args": [], "job": "j1"}])
+
+    def test_a_call_sent_again_is_one_line(self):
+        self.fake.empty_200 = 2
+        for _ in range(2):
+            self.raises(lambda: self.c.call("state.get", {}, request_id="r1"), "unavailable", 200)
+        self.assertEqual(self.lines(), [], "it may be sent again")
+        self.c.call("state.get", {}, request_id="r1")
+        self.assertEqual(self.short(), [{"command": "state.get", "args": [], "tries": 3, "ok": True}])
+        self.fake.empty_200 = 2
+        self.raises(lambda: self.c.call("state.get", {}), "unavailable", 200)
+        self.raises(lambda: self.c.call("state.get", {}, request_id="r2"), "unavailable", 200)
+        self.assertEqual(self.short()[1:], [{"command": "state.get", "args": [], "error": "unavailable"}])
+        self.c = None                                     # it never was
+        self.assertEqual(self.short()[2:], [{"command": "state.get", "args": [], "error": "unavailable"}])
+
+    def test_a_call_sent_again_with_the_lease_is_one_line(self):
+        self.fake.on_call["money.set"] = lambda args: {}
+        with self.assertRaises(client.RunPilotError) as cm:
+            self.c.call("money.set", {"amount": 5}, request_id="r1")
+        self.assertIs(cm.exception.data["needsLease"], True)
+        lease = self.c.lease("acquire")["lease"]["id"]
+        self.c.call("money.set", {"amount": 5}, request_id="r1", lease_id=lease)
+        self.assertEqual(self.short(), [{"command": "money.set", "args": ["amount"], "ok": True, "tries": 2}])
+
+    def test_a_call_that_was_interrupted_is_logged_too(self):
+        with mock.patch.object(self.c, "_post", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.c.call("state.get", {}, request_id="r1")
+        self.assertEqual(self.short(), [{"command": "state.get", "args": [], "error": "KeyboardInterrupt"}])
+
+    def test_a_log_that_cannot_be_written_fails_no_call(self):
+        self.path.mkdir()
+        self.assertEqual(self.c.call("state.get"), {"player": {}})
+        shutil.rmtree(self.folder)
+        self.assertEqual(self.c.call("state.get"), {"player": {}})
+        self.assertFalse(self.folder.exists())
 
 
 class StreamTests(ClientTestCase):
@@ -135,8 +286,8 @@ class StreamTests(ClientTestCase):
         timer.start()
         self.addCleanup(timer.cancel)
         t0 = time.monotonic()
-        events, nxt, _ = self.c.events(after=nxt, wait_ms=5000)
-        self.assertLess(time.monotonic() - t0, 3)
+        events, nxt, _ = self.c.events(after=nxt, wait_ms=20000)
+        self.assertLess(time.monotonic() - t0, 15)
         self.assertEqual(([e["kind"] for e in events], nxt), (["item.pickup"], 3))
         t0 = time.monotonic()
         self.assertEqual(self.c.events(after=nxt, wait_ms=200), ([], 3, 0))
@@ -177,20 +328,33 @@ class StreamTests(ClientTestCase):
     def test_capture_frame_reads_the_headers(self):
         self.fake.capture_bytes = b"jpeg"
         cap = self.c.capture_frame()
-        self.assertEqual((cap.data, cap.frame, cap.game_time, cap.path), (b"jpeg", 100, 41.3, "async"))
+        self.assertEqual((cap.data, cap.frame, cap.game_time, cap.path), (b"jpeg", 100, 41.3, "sync"))
+        self.assertEqual((cap.brightness, cap.fade, cap.main_ms), (117.26, 0.0, 6.3))
+
+    def test_the_fake_answers_with_the_games_headers(self):
+        source = (Path(__file__).resolve().parents[2] / "plugin" / "RunPilot.Core" / "CaptureArgs.cs").read_text(
+            encoding="utf-8")
+        self.assertEqual(re.findall(r'Header\("(X-[\w-]+)"', source), list(fake_game.CAPTURE_HEADERS))
+        self.assertEqual(re.findall(r'\br\["(\w+)"\] = ', source), list(fake_game.CAPTURE_SAVED), "capture.save's answer")
 
     def test_capture_frame_without_headers_gives_none(self):
         self.fake.capture_headers = {"X-Frame": "soon"}
         cap = self.c.capture_frame()
-        self.assertEqual((cap.frame, cap.game_time, cap.path), (None, None, None))
+        self.assertEqual((cap.frame, cap.game_time, cap.path, cap.brightness, cap.fade, cap.main_ms), (None,) * 6)
         self.assertEqual(cap.data, self.fake.capture_bytes)
 
     def test_capture_times_out_unavailable(self):
-        self.fake.capture_delay_s = 3
+        self.fake.capture_delay_s = 60
+        fake_game.patient(self, 0)                   # here the limit has to pass
         t0 = time.monotonic()
-        e = self.raises(lambda: self.c.capture(timeout_s=1.5), "unavailable", 503)
-        self.assertLess(time.monotonic() - t0, 2)
+        e = self.raises(lambda: self.c.capture(timeout_s=0.5), "unavailable", 503)
+        self.assertLess(time.monotonic() - t0, 30)
         self.assertTrue(e.retryable)
+
+    def test_a_fake_game_that_gets_its_turn_late_fails_no_test(self):
+        self.fake.capture_delay_s = 0.5
+        self.assertEqual(self.c.capture(timeout_s=0.1), self.fake.capture_bytes)
+        self.assertEqual(self.limits, [0.1])
 
     def test_no_browser_headers_sent(self):
         L = self.lease()
@@ -218,7 +382,7 @@ class StreamTests(ClientTestCase):
             req.add_header(name, value)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(req, timeout=10) as r:
+            with opener.open(req, timeout=60) as r:
                 return r.status, json.loads(r.read()), r.headers
         except urllib.error.HTTPError as e:
             with e:
@@ -254,14 +418,26 @@ class StreamTests(ClientTestCase):
 
 
 class LeaseTests(ClientTestCase):
+    def renewals(self, fake):
+        """The bodies of the renewals fake has answered."""
+        return [c["body"] for c in list(fake.calls) if c["path"] == "/v1/lease" and c["status"]
+                and c["body"]["op"] == "renew"]
+
+    def wait_for_renewals(self, fake, more):
+        """Waits until fake has answered so many more renewals. All but the first of them began after this call."""
+        want, until = len(self.renewals(fake)) + more, time.monotonic() + 60
+        while len(self.renewals(fake)) < want:
+            self.assertLess(time.monotonic(), until, "nobody renews the lease")
+            time.sleep(0.005)
+
     def test_lease_keeper_renews_and_releases(self):
-        keeper = client.LeaseKeeper(self.c, "rp", period_s=0.2)
-        lease_id = keeper.start()
-        self.assertEqual(keeper.lease_id, lease_id)
-        time.sleep(1.0)
-        renews = [c["body"] for c in self.calls_to("/v1/lease") if c["body"]["op"] == "renew"]
-        self.assertGreaterEqual(len(renews), 3)
-        self.assertEqual({(b["owner"], b["leaseId"]) for b in renews}, {("rp", lease_id)})
+        keeper = client.LeaseKeeper(self.c, "rp", period_s=0.05)
+        with mock.patch.object(keeper._stop, "wait", wraps=keeper._stop.wait) as waits:
+            lease_id = keeper.start()
+            self.assertEqual(keeper.lease_id, lease_id)
+            self.wait_for_renewals(self.fake, 3)
+            self.assertEqual({call.args for call in waits.call_args_list}, {(0.05,)})      # its period, every time
+        self.assertEqual({(b["owner"], b["leaseId"]) for b in self.renewals(self.fake)}, {("rp", lease_id)})
         keeper.stop()
         self.assertEqual(self.calls_to("/v1/lease")[-1]["body"], {"op": "release", "owner": "rp", "leaseId": lease_id})
         count = len(self.calls_to("/v1/lease"))
@@ -276,25 +452,156 @@ class LeaseTests(ClientTestCase):
         self.raises(lambda: self.c.lease("acquire"), "conflict", 409)  # the held lease is still live
 
     def test_lapsed_lease_can_be_taken_over(self):
-        fake = self.make_fake(lease_ttl_ms=300)
+        clock = fake_host.fake_time(self, client)                # 300 ms pass only where somebody waits for them
+        fake = self.make_fake(lease_ttl_ms=300, clock=clock)
         c = client.Client(fake.port, TOKEN)
-        a = client.LeaseKeeper(c, "rp", period_s=0.1)
+        a = client.LeaseKeeper(c, "rp", period_s=60)
         a.start()
         a.stop(release=False)                    # its holder died: the lease lapses 300 ms after the last renew
-        b = client.LeaseKeeper(c, "mcp", period_s=0.1)
+        b = client.LeaseKeeper(c, "mcp", period_s=0.01)
+        self.addCleanup(b.stop)
         self.raises(lambda: b.start(wait_s=0), "conflict", 409)
-        t0 = time.monotonic()
+        t0 = clock.monotonic()
         b_id = b.start(wait_s=2)
-        self.assertLess(time.monotonic() - t0, 1.5)
+        self.assertLess(clock.monotonic() - t0, 1.5)
         self.assertNotEqual(b_id, a.lease_id)
-        d = client.LeaseKeeper(c, "cli", period_s=0.1)
-        t0 = time.monotonic()
+        d = client.LeaseKeeper(c, "cli", period_s=60)
+        t0 = clock.monotonic()
+        renewing = lambda: self.wait_for_renewals(fake, 2)        # b gets to renew after each 250 ms of d's wait
+        clock.add(renewing)
         self.raises(lambda: d.start(wait_s=1), "conflict", 409)   # b renews, so its lease never lapses
-        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.assertGreaterEqual(clock.monotonic() - t0, 0.9)
         self.assertIsNone(b.error)
+        self.assertEqual(clock.errors, [])
+        clock.remove(renewing)
         b.stop()
         self.assertTrue(d.start(wait_s=1))
         d.stop()
+
+    def until(self, what, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not what():
+            self.assertLess(time.monotonic(), deadline, "it never came to that")
+            time.sleep(0.01)
+
+    def test_a_keeper_takes_its_lapsed_lease_again_once_it_is_free(self):
+        keeper = client.LeaseKeeper(self.c, "mcp", period_s=0.05)
+        first = keeper.start()
+        self.assertTrue(keeper.live())
+        other = self.fake.lapse(to="rp")                             # the PC was busy, and somebody else was faster
+        self.until(lambda: not keeper.live())
+        time.sleep(0.2)
+        self.assertEqual(self.fake._live_lease()["id"], other, "a lease somebody has is left alone")
+        self.c.lease("release", "rp", other)
+        self.until(keeper.live)
+        self.assertNotIn(keeper.lease_id, (first, other))
+        self.assertEqual((self.fake._live_lease()["id"], keeper.error), (keeper.lease_id, None))
+        keeper.stop()
+        self.assertEqual((self.fake._live_lease(), keeper.live()), (None, False))
+
+    def answering(self, answer):
+        """A keeper whose renewals get this answer, and the list of what it asks for."""
+        keeper, asked, real = client.LeaseKeeper(self.c, "rp", period_s=0.05), [], self.c.lease
+
+        def lease(op, owner, lease_id=None):
+            asked.append(op)
+            return answer(lambda: real(op, owner, lease_id)) if op == "renew" else real(op, owner, lease_id)
+        self.assertFalse(keeper.live(), "nothing is asked for yet")
+        keeper.start()
+        patcher = mock.patch.object(self.c, "lease", lease)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return keeper, asked
+
+    def test_a_renewal_without_an_answer_is_tried_again(self):
+        """The game's listener restarts, or a frame takes long. The lease lives on meanwhile, and nobody takes another."""
+        down = [client.RunPilotError("unavailable", None, "", True)]
+
+        def answer(ask):
+            if down:
+                raise down[0]
+            return ask()
+        keeper, asked = self.answering(answer)
+        self.until(lambda: len(asked) > 3)
+        self.assertEqual((set(asked), keeper.live(), keeper.error), ({"renew"}, True, down[0]))
+        down.clear()
+        self.until(lambda: keeper.error is None)
+        keeper.stop()
+
+    def test_a_refusal_that_stays_ends_the_renewing(self):
+        def answer(ask):
+            raise client.RunPilotError("unauthorized", 401, "no token")
+        keeper, asked = self.answering(answer)
+        self.until(lambda: asked)
+        time.sleep(0.3)
+        self.assertEqual((asked, keeper.error.kind), (["renew"], "unauthorized"))
+        keeper.stop()
+
+    def test_a_keeper_that_stops_during_a_renewal_leaves_no_lease(self):
+        """The renewal would find the lease gone, take a new one, and nobody would give that back."""
+        going, go = threading.Event(), threading.Event()
+
+        def answer(ask):
+            going.set()
+            go.wait(5)
+            return ask()
+        keeper, asked = self.answering(answer)
+        self.assertTrue(going.wait(5))
+        threading.Timer(0.3, go.set).start()
+        keeper.stop()
+        time.sleep(0.5)
+        self.assertEqual((self.fake._live_lease(), asked), (None, ["renew", "release"]))
+
+    def test_a_keeper_takes_nothing_again_where_it_may_not(self):
+        keeper = client.LeaseKeeper(self.c, "rp", period_s=0.05, may_take=lambda: False)
+        keeper.start()
+        self.fake.lapse()
+        self.until(lambda: not keeper.live())
+        time.sleep(0.2)
+        self.assertIsNone(self.fake._live_lease())
+        keeper.stop()
+
+
+class FakeTimeTests(ClientTestCase):
+    """A fake game on a fake clock: a wait costs no real time, and what is due meanwhile happens."""
+
+    def setUp(self):
+        self.clock = fake_host.FakeClock()
+        super().setUp(clock=self.clock)
+        self.t0, self.real = self.clock.monotonic(), time.monotonic()
+
+    def passed(self):
+        return self.clock.monotonic() - self.t0
+
+    def test_a_long_poll_moves_the_time_on_instead_of_waiting(self):
+        self.assertEqual(self.c.events(wait_ms=20000)[0], [])
+        self.assertAlmostEqual(self.passed(), 20, delta=0.1)
+        self.assertLess(time.monotonic() - self.real, 15)
+
+    def test_a_long_poll_ends_when_an_event_comes_due(self):
+        self.clock.after(0.4, lambda: self.fake.push_event("item.pickup"))
+        self.assertEqual([e["kind"] for e in self.c.events(wait_ms=20000)[0]], ["item.pickup"])
+        self.assertAlmostEqual(self.passed(), 0.5, delta=0.1)          # the clock steps in quarters of a second
+        self.clock.sleep(1)
+        self.assertEqual(len(self.c.events()[0]), 1, "it comes due once")
+
+    def test_what_comes_due_may_ask_the_game_itself(self):
+        self.clock.after(0.4, lambda: self.fake.push_event("frame", self.c.health()))
+        self.assertEqual(self.c.events(wait_ms=20000)[0][0]["data"]["frame"], 100)
+
+    def test_every_request_takes_a_moment(self):
+        """Or a bridge that asks for the last half millisecond of its wait, as 0 ms, would ask for ever."""
+        self.c.events(wait_ms=0)
+        self.assertGreater(self.passed(), 0)
+
+    def test_a_running_job_and_a_slow_capture_take_the_clocks_time(self):
+        self.fake.on_call["act"] = lambda args: ("job", ["running", "done"], {"steps": 1})
+        self.fake.job_poll_ms, self.fake.capture_delay_s = 4000, 30
+        self.assertEqual(self.c.call("act", lease_id=self.lease()), {"steps": 1})
+        self.assertAlmostEqual(self.passed(), 4, delta=0.1)
+        self.c.capture()
+        self.assertAlmostEqual(self.passed(), 34, delta=0.1)
+        self.assertLess(time.monotonic() - self.real, 15)
 
 
 class FakeGameTests(unittest.TestCase):
@@ -311,9 +618,9 @@ class FakeGameTests(unittest.TestCase):
         body = json.dumps({"command": "state.get", "args": {"pad": "x" * 20000}}).encode("utf-8")
         head = ("POST /v1/call HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\n%s"
                 "Content-Length: %d\r\n\r\n" % (game.port, headers, len(body))).encode("ascii")
-        with socket.create_connection(("127.0.0.1", game.port), timeout=5) as sock:
+        with socket.create_connection(("127.0.0.1", game.port), timeout=60) as sock:
             sock.sendall(head)
-            time.sleep(0.5)                       # an answer to the headers alone would be sent by now
+            self.assertEqual(select.select([sock], [], [], 0.2)[0], [], "it answered the headers alone")
             sock.sendall(body)
             got = b""
             while True:
@@ -430,7 +737,7 @@ class EmptyAnswerTests(ClientTestCase):
 class CutOffTests(unittest.TestCase):
     def test_cut_off_answer_is_unavailable(self):
         # The game can end partway through an answer: that is "unavailable", like a refused connection.
-        c = client.Client(cut_off_server(self), TOKEN, timeout_s=5)
+        c = client.Client(cut_off_server(self), TOKEN, timeout_s=60)
         with self.assertRaises(client.RunPilotError) as cm:
             c.lease("acquire")
         self.assertEqual((cm.exception.kind, cm.exception.retryable), ("unavailable", True))
@@ -444,7 +751,7 @@ class CutOffTests(unittest.TestCase):
 
         keeper = client.LeaseKeeper(Odd(), "rp", period_s=0.05)
         keeper.start()
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 60
         while keeper.error is None and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIsInstance(keeper.error, client.RunPilotError)

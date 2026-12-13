@@ -1,19 +1,20 @@
 """Scenarios: a YAML file that names a profile, its variants, how to start the run, the steps to play and the
-checks to grade. run() plays every variant in its own launch and writes one result set; the checks module grades
-it. Nothing here grades."""
+checks to grade. This module loads them, readies the profile and launches; rounds.py plays them, and checks.py grades
+what was played."""
 
-import json
 import os
 import time
-from datetime import datetime
 from pathlib import Path
 
 import yaml
 
-from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, steps
+from . import boots, lab, launcher, picture, profiles, sight, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
-               "no_new_errors", "plugin_loaded")
+               "no_new_errors", "plugin_loaded", "damage", "calls", "startup_threw", "mod_applied")
+# The arguments of a check that are a list of texts.
+TEXTS = {"log": ("contains_any", "none_of"), "no_new_errors": ("except",), "startup_threw": ("expected",),
+         "mod_applied": ("except",)}
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
@@ -21,8 +22,9 @@ WATCH_S = 30                  # events.watch lists state types in about 1 s (it 
 BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-screen app to leave the front
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
-KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "phases", "steps",
-        "checks"}
+KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "fresh", "start",
+        "phases", "steps", "checks", "expect_startup_errors"}
+PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload"}
 
 
 class ScenarioError(Exception):
@@ -47,13 +49,28 @@ def _on(value, where):
     raise ScenarioError("%s must be on or off, not %r" % (where, value))
 
 
+def _texts(value, what):
+    """One text or a list of them, as a list: a text read as a list would be its letters, and an empty one is in every
+    line."""
+    texts = [value] if isinstance(value, str) else value
+    _need(isinstance(texts, list) and all(isinstance(t, str) and t for t in texts),
+          "%s is a text or a list of texts, not %r" % (what, value))
+    return texts
+
+
 class Scenario:
     """A loaded, checked scenario. phases keeps file order; a file with top-level steps has one phase, main."""
 
-    def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, phases, checks, path):
+    def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, fresh, phases, needs,
+                 checks, path, start=None, expect_startup_errors=(), text=""):
         self.name, self.issue, self.regression, self.profile = name, issue, regression, profile
         self.variants, self.run, self.watch, self.console_allow = variants, run, watch, console_allow
+        self.fresh = fresh                     # every run needs its own launch
+        self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
+        self.start = start                     # the start it asks for (boots.choice); None is the lab's usual one
+        self.expect_startup_errors = dict(expect_startup_errors)      # variant or all -> plugins that break at its start
+        self.text = text                       # the file as it was loaded, to the byte
 
     @property
     def check_count(self):
@@ -63,12 +80,32 @@ class Scenario:
     def variant_names(self):
         return list(self.variants) or [DEFAULT_VARIANT]
 
+    @property
+    def missing_pictures(self):
+        """A line for each reference picture that isn't there. It's no error: the next run may be the one that
+        takes the picture."""
+        wanted = [c["args"]["matches"] for rows in self.checks.values() for c in rows
+                  if c["kind"] == "screen" and "matches" in c["args"]]
+        return ["there is no reference picture at %s yet, so its check would fail" % p
+                for p in wanted if not os.path.isfile(p)]
+
+    def mods(self, variant=None):
+        """The side-loads that can say whether they applied, in a variant only those it has on: the DLLs, without the ones
+        that write no log. A mod's pictures and data go in as side-loads too."""
+        off = tuple(_key(rel) + "/" for rel, on in self.variants.get(variant, {}).get("toggle", {}).items() if not on)
+        return [load for load in self.profile["sideload"] if load["from"].casefold().endswith(".dll")
+                and load.get("log") is not False
+                and not (_key("%s/%s" % (load["to"], Path(load["from"]).name)) + "/").startswith(off)]
+
     @staticmethod
     def load(path):
         try:
-            raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+            text = Path(path).read_bytes().decode("utf-8")
+            raw = yaml.safe_load(text)
         except OSError as e:
             raise ScenarioError("can't read the scenario: %s" % e.strerror) from None
+        except UnicodeDecodeError:
+            raise ScenarioError("the scenario isn't UTF-8 text") from None
         except yaml.YAMLError as e:
             raise ScenarioError("the scenario isn't valid YAML: %s" % str(e).replace("\n", " ")) from None
         _need(isinstance(raw, dict), "a scenario is a mapping")
@@ -98,29 +135,52 @@ class Scenario:
         run = raw.get("run")
         _need(isinstance(run, dict), "a scenario needs run: the run.start args")
         watch = raw.get("watch") or {}
-        _need(isinstance(watch, dict) and set(watch) <= {"projectiles", "states"},
-              "watch takes projectiles and states")
+        _need(isinstance(watch, dict) and set(watch) <= {"projectiles", "states", "calls"},
+              "watch takes projectiles, states and calls")
+        _need(sight.wrong_watch(watch) is None, sight.wrong_watch(watch))
         console_allow = raw.get("console_allow") or []
         _need(isinstance(console_allow, list) and all(isinstance(c, str) for c in console_allow),
               "console_allow is a list of commands")
+        try:
+            start = boots.choice(raw.get("start"))
+        except ValueError as e:
+            raise ScenarioError(str(e)) from None
+        broken = _broken(raw.get("expect_startup_errors", {}), variants)
 
         _need(("phases" in raw) != ("steps" in raw), "a scenario has either phases or top-level steps")
         raw_phases = raw["phases"] if "phases" in raw else {"main": raw["steps"]}
         _need(isinstance(raw_phases, dict) and raw_phases, "phases is a mapping of name to steps")
-        phases = {}
+        phases, needs = {}, {}
         for pname, plist in raw_phases.items():
             _name(pname, "a phase's name")
+            if isinstance(plist, dict):
+                _need(set(plist) <= {"needs", "steps"}, "phase %s is a list of steps or {needs: [...], steps: [...]}" % pname)
+                needs[pname], plist = plist.get("needs") or [], plist.get("steps")
+                _need(isinstance(needs[pname], list) and all(n in phases for n in needs[pname]),
+                      "phase %s needs phases that come before it: %s" % (pname, ", ".join(phases) or "there are none"))
             _need(isinstance(plist, list) and plist, "phase %s needs a list of steps" % pname)
             try:
                 phases[pname] = [steps.parse(s, "phase %s step %d" % (pname, i + 1)) for i, s in enumerate(plist)]
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
+        # A console command can leave something switched on that nothing here knows how to put back (DebugToolkit keeps its
+        # toggles to itself), so a scenario that sends or allows any gets its own launches unless it says it leaves the
+        # game as it found it.
+        sends = any(s["kind"] == "console" or (s["kind"] == "call" and s["arg"]["command"] == "console.run")
+                    for plist in phases.values() for s in plist)
+        fresh = raw.get("fresh", bool(console_allow) or sends)
+        _need(isinstance(fresh, bool), "fresh is true or false")
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
-                        list(console_allow), phases, _checks(raw.get("checks") or {}, variants), str(path))
+                        list(console_allow), fresh, phases, needs,
+                        _checks(raw.get("checks") or {}, variants, phases, Path(path).parent, watch), str(path), start,
+                        broken, text)
 
 
 def _profile(profile):
     _need(isinstance(profile, dict), "a scenario needs a profile")
+    unknown = sorted(set(profile) - PROFILE_KEYS, key=str)
+    _need(not unknown, "unknown profile keys: %s; it takes %s"
+          % (", ".join(map(str, unknown)), ", ".join(sorted(PROFILE_KEYS))))
     _name(profile.get("name"), "the profile's name")
     _need(profile.get("kind") in ("minimal", "mirror"), "profile.kind is minimal or mirror")
     _need(isinstance(profile.get("source"), str), "profile.source names the mod-manager profile to copy from")
@@ -130,15 +190,36 @@ def _profile(profile):
     home = os.environ.get("USERPROFILE", "")
     sideload = []
     for i, item in enumerate(profile.get("sideload") or []):
-        _need(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ("from", "to", "md5")),
-              "profile.sideload %d needs from, to and md5" % (i + 1))
+        _need(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ("from", "to"))
+              and set(item) <= {"from", "to", "md5", "log"}, "profile.sideload %d is {from, to} and maybe md5 and log" % (i + 1))
+        md5 = "auto" if item.get("md5") is None else item["md5"]         # auto: the file as it is at the run
+        pinned = isinstance(md5, str) and profiles.MD5_RE.fullmatch(md5)
+        _need(pinned or (isinstance(md5, str) and md5.lower() == "auto"),
+              "profile.sideload %d: md5 is the file's md5, in quotes when it is all digits, or auto" % (i + 1))
         sideload.append({"from": str(Path(item["from"].replace("%USERPROFILE%", home))), "to": item["to"],
-                         "md5": item["md5"]})
+                         "md5": md5 if pinned else None})
+        if "log" in item:
+            _need(item["log"] is False or item["log"] and isinstance(item["log"], str),
+                  "profile.sideload %d: log is the name it logs under, or false when it writes nothing" % (i + 1))
+            sideload[-1]["log"] = item["log"]
     return {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
             "packages": list(packages), "sideload": sideload}
 
 
-def _checks(raw_checks, variants):
+def _broken(raw, variants):
+    """expect_startup_errors as {a variant or all: the plugins, by GUID or name}. With several variants the file has to
+    say which: the error that shows the broken version in one is what the patch has to stop in the other."""
+    if not isinstance(raw, dict):
+        _need(len(variants) < 2, "expect_startup_errors says which variant breaks: {%s: <plugin>}, or {all: <plugin>} for "
+              "every one" % next(iter(variants), ""))
+        raw = {"all": raw}
+    for group in raw:
+        _need(group == "all" or group in variants, "expect_startup_errors.%s names no variant; the scenario has all, %s"
+              % (group, ", ".join(variants) or "(no variants)"))
+    return {group: _texts(names, "expect_startup_errors.%s" % group) for group, names in raw.items()}
+
+
+def _checks(raw_checks, variants, phases, folder, watch):
     _need(isinstance(raw_checks, dict), "checks is a mapping of all or a variant's name to a list of checks")
     checks = {}
     for group, rows in raw_checks.items():
@@ -154,34 +235,33 @@ def _checks(raw_checks, variants):
             _need(kind in CHECK_KINDS,
                   "%s: unknown check %r; a check is one of %s" % (where, kind, ", ".join(CHECK_KINDS)))
             _need(args is None or isinstance(args, dict), "%s: a %s check's value is a mapping" % (where, kind))
-            parsed.append({"kind": kind, "args": args or {}})
+            args = dict(args or {})
+            args.update((key, _texts(args[key], "%s: %s" % (where, key))) for key in TEXTS.get(kind, ()) if key in args)
+            if kind == "screen":
+                try:
+                    args = picture.parse(args, phases, folder)
+                except ValueError as e:
+                    raise ScenarioError("%s: %s" % (where, e)) from None
+            wrong = sight.wrong_args(kind, args, phases, watch)
+            _need(wrong is None, "%s (%s): %s" % (where, kind, wrong))
+            parsed.append({"kind": kind, "args": args})
         checks[group] = parsed
     return checks
 
 
 # ---- running ---------------------------------------------------------------------------------------------
 
-def _blank(variant, attempt, phases):
-    return {"variant": variant, "run_id": None, "attempt": attempt, "manifest": None, "hello": None, "events": [],
-            "logs": [], "startup_logs": [], "samples": [], "frames": [], "markers": [], "results": {},
-            "toggles": {}, "toggled_plugins": [],
-            "phases": {p: {"status": "not_run", "why": None} for p in phases},
-            "exit": None, "registry": None, "steam": None, "focus": [], "stop": None, "error": None}
+def toggles(sc, variant):
+    """Every file any variant turns on or off, for this one: its own state, or on when it doesn't name the file."""
+    wanted = {rel: True for v in sc.variants.values() for rel in v["toggle"]}
+    wanted.update(sc.variants.get(variant, {}).get("toggle", {}))
+    return wanted
 
 
 def _ensure_profile(paths, sc, variant):
     p = sc.profile
-    if p["name"] not in [entry.get("name") for entry in profiles.list(paths)]:
-        loads = [profiles.Sideload(Path(s["from"]), s["to"], s["md5"]) for s in p["sideload"]]
-        profiles.create(paths, p["name"], p["kind"], p["source"], p["packages"], sideloads=loads)
-    else:
-        ok, problems = profiles.verify(paths, p["name"])
-        if not ok:
-            raise profiles.ProfileError("profile %s doesn't verify: %s" % (p["name"], "; ".join(problems[:5])))
-    # Every file any variant toggles is set for this one: its own state, or on when it doesn't name the file.
-    wanted = {rel: True for v in sc.variants.values() for rel in v["toggle"]}
-    wanted.update(sc.variants.get(variant, {}).get("toggle", {}))
-    now = {}
+    # The launch's pre-flight verifies the profile after this, in the state that boots.
+    wanted, now = toggles(sc, variant), {}
     for entry in profiles.list(paths):
         if entry.get("name") == p["name"]:
             now = {_key(k): state for k, state in (entry.get("toggles") or {}).items()}
@@ -214,58 +294,7 @@ def _toggled_plugins(paths, profile, rels):
     return sorted(guids)
 
 
-def _wall(rec):
-    try:
-        return datetime.fromisoformat(rec.get("wall")).timestamp()
-    except (TypeError, ValueError):
-        return float("inf")
-
-
-def _watch_events(run_dir):
-    out = []
-    try:
-        lines = (Path(run_dir) / "watch.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return out
-    for line in lines:
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(rec, dict) and rec.get("kind") in WATCH_KINDS:
-            out.append(dict(rec, source="watch"))
-    return out
-
-
-def _play(sc, runner, v, attempt):
-    """Starts the run and plays the phases into v. True when a phase was inconclusive."""
-    inconclusive = False
-    v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=RUN_START_S)
-    runner.settle()
-    if sc.watch:
-        runner.call("events.watch", dict(sc.watch), timeout_s=WATCH_S)
-        runner.settle()
-    for pname, plist in sc.phases.items():
-        status = v["phases"][pname]
-        try:
-            for i, step in enumerate(plist):
-                try:
-                    runner.run(step, pname, i + 1)
-                except steps.StepFailed as e:
-                    raise steps.StepFailed("phase %s step %d (%s): %s" % (pname, i + 1, step["kind"], e)) from None
-            status["status"] = "ok"
-        except steps.Inconclusive as e:
-            status.update(status="inconclusive", why=str(e), evidence=e.evidence)
-            inconclusive = True
-            if attempt == 1:
-                break                          # the variant runs once more from a fresh launch
-        except steps.StepFailed as e:
-            status.update(status="error", why=str(e))
-            raise
-    return inconclusive
-
-
-def _launch_when_free(paths, sc, variant):
+def _launch_when_free(paths, sc, variant, allow):
     """launcher.launch, asked again while the only thing in the way is a full-screen app in front. The check
     itself is the launcher's and isn't relaxed: the scenario just waits for him to be done."""
     started = time.monotonic()
@@ -273,9 +302,10 @@ def _launch_when_free(paths, sc, variant):
         try:
             return launcher.launch(paths, sc.profile["name"], label=variant,
                                    reason="scenario %s variant %s" % (sc.name, variant),
-                                   scenario={"consoleAllow": list(sc.console_allow), "l1": sc.run.get("level") == "L1"})
+                                   scenario={"consoleAllow": list(allow), "l1": sc.run.get("level") == "L1",
+                                             "start": sc.start})
         except launcher.LaunchError as e:
-            if launcher.BUSY_PROBLEM not in str(e):
+            if launcher.BUSY_PROBLEM not in str(e) or e.stop is not None:       # a game it ended has to be read first
                 raise
             waited = time.monotonic() - started
             if waited >= BUSY_WAIT_S:
@@ -283,91 +313,13 @@ def _launch_when_free(paths, sc, variant):
             time.sleep(BUSY_POLL_S)
 
 
-def _run_variant(paths, sc, variant, attempt):
-    """(VariantResult, inconclusive, held) for one launch of one variant."""
-    v = _blank(variant, attempt, sc.phases)
-    try:
-        v["toggles"] = _ensure_profile(paths, sc, variant)
-        v["toggled_plugins"] = _toggled_plugins(paths, sc.profile["name"], v["toggles"])
-        handle = _launch_when_free(paths, sc, variant)
-    except (launcher.LaunchError, profiles.ProfileError, lab.LabError, baseline.BaselineError,
-            client.RunPilotError, procs.ProcError, config.ConfigError, config.UnsafePathError) as e:
-        v["error"] = "the launch failed: %s" % e
-        return v, False, None
-    v["run_id"] = handle.run_id
-    runner = steps.Runner(handle)
-    inconclusive, died = False, False
-    try:
-        try:
-            v["hello"] = handle.client._get("/v1/hello")["result"]
-        except client.RunPilotError:
-            pass
-        inconclusive = _play(sc, runner, v, attempt)
-        runner.pull()
-    except steps.StepFailed as e:
-        v["error"] = str(e)
-        try:
-            runner.pull()
-        except (steps.StepFailed, steps.Died):
-            pass
-    except steps.Died as e:
-        died = True
-        v["error"] = "%s during the run" % e
-    v["logs"] = [r for r in runner.logs if not r.get("startup")]
-    v["startup_logs"] = [r for r in runner.logs if r.get("startup")]
-    v["samples"], v["frames"], v["markers"] = runner.samples, runner.frames, runner.markers
-    v["results"] = runner.results
-
-    held = None
-    if died or handle.proc.wait(0):
-        handle.close(release=False)
-        result = launcher.collect(paths, handle.run_id)
-        v["error"] = v["error"] or "the game ended during the run"
-    else:
-        result = launcher.stop(paths, handle)
-    v["stop"] = result
-    if result.get("held"):
-        held = {"variant": variant, "run_id": handle.run_id, "steam_changed": result.get("steam_changed"),
-                "paused": bool(result.get("paused"))}
-    else:
-        v["exit"], v["registry"], v["steam"] = result.get("exit"), result.get("registry"), result.get("steam")
-        v["focus"] = result.get("focus") or []
-    v["events"] = sorted(runner.events + _watch_events(handle.run_dir), key=_wall)   # stable: seq order in a tie
-    return v, inconclusive, held
-
-
-def run(paths, sc, variants=None):
+def run(paths, sc, variants=None, say=None, prepare=True):
     """Plays the scenario's variants (all, or those named) and returns the result set, also written to
-    lab/results/<setId>/results.json. A held run ends the set there. Each finished run goes into the issue
-    watch's ledger; when that fails the set says so in watch_error."""
-    names = sc.variant_names if not variants else list(variants)
-    unknown = [n for n in names if n not in sc.variant_names]
-    if unknown:
-        raise ScenarioError("no variant named %s; the scenario has %s"
-                            % (", ".join(unknown), ", ".join(sc.variant_names)))
-    now = datetime.now().astimezone()
-    rs = {"set_id": "%s-%s" % (now.strftime("%Y%m%d-%H%M%S"), sc.name), "scenario": sc.name, "issue": sc.issue,
-          "regression": sc.regression, "created": now.isoformat(timespec="seconds"), "variants": [], "rows": {},
-          "comparable": None, "diffs": [], "held": None, "profile_kind": sc.profile.get("kind"),
-          "sideload_md5": [s["md5"] for s in sc.profile.get("sideload") or []]}
-    for name in names:
-        v, inconclusive, held = _run_variant(paths, sc, name, 1)
-        if inconclusive and held is None and v["error"] is None:
-            v, _, held = _run_variant(paths, sc, name, 2)
-        rs["variants"].append(v)
-        if held is not None:
-            rs["held"] = held
-            break
-    checks.grade(sc, rs)
-    out = paths.lab_root / "results" / rs["set_id"] / "results.json"
-    config.assert_writable(paths, out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    jsonio.write_atomic(out, rs)
-    try:                                   # every round is evidence for the issues that show only now and then
-        for v in rs["variants"]:
-            if v["run_id"]:
-                issuewatch.record(paths, v["run_id"])
-    except Exception as e:                 # whatever it is, the set is on disk and stands; rp issues reads the
-        rs["watch_error"] = "the issue watch couldn't record this set: %s" % e     # run folders again
-        jsonio.write_atomic(out, rs)
-    return rs
+    lab/results/<setId>/results.json. A ProfileError says why the lab can't be made ready for it (ready.make, which takes
+    say and prepare). rounds.play plays several sets."""
+    from . import rounds
+    job = rounds.Job(sc, variants)
+    rounds.play(paths, [job], say=say, prepare=prepare)
+    if job.refused:
+        raise profiles.ProfileError(job.refused)
+    return job.rs

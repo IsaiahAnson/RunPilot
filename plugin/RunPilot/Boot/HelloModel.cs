@@ -67,6 +67,8 @@ namespace RunPilot
                 }
             w.EndObject();
 
+            w.Name("start"); RunPilotState.Start.Write(w);
+
             var win = RunPilotState.Window;
             w.Name("window");
             w.BeginObject();

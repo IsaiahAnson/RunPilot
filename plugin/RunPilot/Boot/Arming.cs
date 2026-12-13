@@ -73,6 +73,7 @@ namespace RunPilot
             if (session.Nonce != nonce || !SamePath(session.RunDir, runDir))
                 throw new InvalidOperationException("session.json doesn't match the guard's session");
             RunPilotState.Session = session;
+            RunPilotState.Start = StartParts.Parse(json);
             RunPilotState.WriteAtomic(path, SessionFile.WithoutToken(json));
             using (var self = Process.GetCurrentProcess()) RunPilotState.Pid = self.Id;
             RunPilotState.GameVersion = Application.version;
@@ -130,7 +131,9 @@ namespace RunPilot
             GameCommands.Register();
             HarnessCommands.Register();
             StateCommands.Register();
+            SightCommands.Register();
             RunStart.Register();
+            RunEnd.Register();
             SetupCommands.Register();
             InputCommands.Register();
             AutopilotCommands.Register();

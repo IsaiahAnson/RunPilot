@@ -131,6 +131,16 @@ class VerifyTests(BaselineTestCase):
         with self.assertRaisesRegex(baseline.BaselineError, "no pre-launch baseline"):
             baseline.verify(self.P, self.new_run("20261209-101501-y"))
 
+    def test_a_missing_registry_check_alone_isnt_called_a_change(self):
+        """Issue 73: the line said the saves had changed when the only thing wrong was a check not made yet."""
+        baseline.capture(self.P, self.run, "pre")
+        for registry, why in ((None, "The registry check is missing"), ({"error": "access denied"}, "access denied")):
+            text = baseline.describe(dict(baseline.verify(self.P, self.run), registry=registry), run=RUN)
+            self.assertTrue(text.startswith("Your saves and settings couldn't be fully checked:"), text)
+            self.assertIn(why, text)
+            self.assertNotIn("changed:", text)
+            self.assertNotIn(baseline.UNCHANGED, text)
+
     def test_verify_missing_optional_ok(self):
         shutil.rmtree(self.P.locallow)
         manifest = baseline.capture(self.P, self.run, "pre")

@@ -35,6 +35,13 @@ namespace RunPilot.Core
             return Throw(arg, query, "unknown", Rank(query, all, f => new[] { f, Short(f) }, 5));
         }
 
+        /// <summary>ResolveType against a short list that is at hand; only a name it can't settle costs the full one.</summary>
+        public static string ResolveType(string arg, string query, IEnumerable<string> quick, Func<IEnumerable<string>> full)
+        {
+            try { return ResolveType(arg, query, quick); }
+            catch (ApiException) { return ResolveType(arg, query, full()); }
+        }
+
         static string Throw(string arg, string query, string why, string[] closest)
         {
             throw Fail(arg, query, why, closest);

@@ -97,6 +97,15 @@ namespace RunPilot
             yield return Json.Parse(w.ToString());
         }
 
+        /// <summary>Nothing watched, as at the start of the game.</summary>
+        public static void Clear()
+        {
+            anyProjectile = anyState = false;
+            projectiles = ProjectileSet.Empty;
+            states = new HashSet<Type>();
+            LastProjectile = null;
+        }
+
         static ProjectileSet ResolveProjectiles(string[] names)
         {
             if (projectileHook != null) throw new ApiException(ErrorKind.Unavailable, "projectile watching isn't available: " + projectileHook);
@@ -137,15 +146,31 @@ namespace RunPilot
         static HashSet<Type> ResolveStates(string[] names)
         {
             if (stateHook != null) throw new ApiException(ErrorKind.Unavailable, "state watching isn't available: " + stateHook);
-            var types = StateTypes();
+            var registered = RegisteredStates();
             var set = new HashSet<Type>();
             foreach (var name in names)
-                set.Add(types[NameMatch.ResolveType("states", name, types.Keys)]);
+            {
+                string full = NameMatch.ResolveType("states", name, registered.Keys, () => StateTypes().Keys);
+                set.Add(registered.TryGetValue(full, out var type) ? type : StateTypes()[full]);
+            }
             return set;
         }
 
-        /// <summary>Every concrete EntityState type in the loaded assemblies, by full name; built again once more
-        /// assemblies have loaded.</summary>
+        /// <summary>The states the game's catalog holds, its own and every mod's, by full name. Reading it costs
+        /// nothing; StateTypes() loads every type of every assembly and froze large profiles for seconds.</summary>
+        static Dictionary<string, Type> RegisteredStates()
+        {
+            var map = new Dictionary<string, Type>(StringComparer.Ordinal);
+            for (int i = 0; i < EntityStateCatalog.entityStateCount; i++)
+            {
+                var type = EntityStateCatalog.GetStateType((EntityStateIndex)i);
+                if (type != null && type.FullName != null) map[type.FullName] = type;
+            }
+            return map;
+        }
+
+        /// <summary>Every concrete EntityState type in the loaded assemblies, by full name, for a name the catalog
+        /// can't settle; built again once more assemblies have loaded.</summary>
         static Dictionary<string, Type> StateTypes()
         {
             var assemblies = AppDomain.CurrentDomain.GetAssemblies();

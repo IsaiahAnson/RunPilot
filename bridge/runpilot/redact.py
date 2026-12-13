@@ -2,13 +2,15 @@
 
 Context.load reads the values at the time of use and stores nothing in the lab: his home folder and Windows
 user name, his Steam ids and persona, his game profile names, and each run's token. text() replaces them in a
-string; find() names the kinds present, for tools/redact_check.py. Neither prints or returns a matched value.
+string and value() in what was read from JSON; Lazy is the context for what a short command prints. find() names
+the kinds present, for tools/redact_check.py. None of them prints or returns a matched value.
 """
 
 import json
 import os
 import re
 from dataclasses import dataclass
+from functools import cached_property
 
 from runpilot import lab
 
@@ -16,6 +18,8 @@ GUID_AUTHOR = "Mentalize"          # com.Mentalize.RunPilot: public by construct
 STEAM64_BASE = 76561197960265728
 MIN_NAME = 4
 KINDS = ("home path", "user name", "steam id", "steam name", "profile name", "run token")
+# A run's token is 43 of these characters (launcher.launch). Lazy looks for tokens only in a text with that many.
+TOKENLIKE = re.compile(r"[A-Za-z0-9_-]{40,}")
 # The last label must be letters: a plugin entry reads guid@1.2.3 and has to stay in reports.
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![A-Za-z0-9-])(?!\.[A-Za-z0-9-])")
 
@@ -41,9 +45,11 @@ def _spelled(value):
 
 
 def _word(value):
-    """value as a whole word or path component, in any case, plain or URL-encoded. A percent escape before it
-    (%5C in a URL-encoded path) is a boundary too, though it ends in a letter or digit."""
-    return re.compile(r"(?:(?<![A-Za-z0-9_])|(?<=%%[0-9A-Fa-f]{2}))%s(?![A-Za-z0-9_])" % _spelled(value), re.I)
+    """value as a whole word or path component, in any case, plain or URL-encoded. An escape before it is a boundary
+    too, though it ends in a letter or digit: a percent one (%5C in a URL-encoded path), or one of JSON text (\\n
+    before the first word of a line)."""
+    return re.compile(r"(?:(?<![A-Za-z0-9_])|(?<=%%[0-9A-Fa-f]{2})|(?<=\\[bfnrt])|(?<=\\u[0-9A-Fa-f]{4}))%s(?![A-Za-z0-9_])"
+                      % _spelled(value), re.I)
 
 
 def _sub(pattern, repl, s):
@@ -72,23 +78,88 @@ class Context:
 
     @classmethod
     def load(cls, paths, env=None):
-        env = os.environ if env is None else env
-        home = str(paths.locallow.parents[3])          # <home>\AppData\LocalLow\Hopoo Games, LLC\Risk of Rain 2
-        user = env.get("USERNAME") or os.path.basename(home)
-        id3 = str(paths.steam_id3)
-        id64 = str(int(id3) + STEAM64_BASE)
+        home, user, ids = _own(paths, os.environ if env is None else env)
         game_text = _game_text(paths)
-        personas = _kept(_personas(paths, id64), game_text, public=(GUID_AUTHOR,))
-        profiles = _kept(_profile_names(paths), game_text)
-        return cls(home=home, user=user, ids=(id3, id64), personas=personas, profiles=profiles,
-                   tokens=_tokens(paths))
+        return cls(home=home, user=user, ids=ids, personas=_kept(_personas(paths, ids[1]), game_text),
+                   profiles=_kept(_profile_names(paths), game_text), tokens=_tokens(paths))
+
+    # What text() asks for, with the text as it is by then.
+    def tokens_in(self, s):
+        return self.tokens
+
+    def personas_in(self, s):
+        return self.personas
+
+    def profiles_in(self, s):
+        return self.profiles
+
+
+class Lazy:
+    """A context for what a short command prints. text() gives the same with it as with Context.load, which takes 0.2 s,
+    nearly all of it to look for each name in the game's English text. This one reads that text only for a name that
+    turns up, and the run tokens only for a text that is long enough in one piece to hold one; before the first text
+    it reads nothing. load gives the paths, or None on a PC that isn't set up: then only the home folder and the user
+    name are known."""
+
+    def __init__(self, load, env=None):
+        self._load, self._env = load, os.environ if env is None else env
+
+    home = property(lambda self: self._own[0])
+    user = property(lambda self: self._own[1])
+    ids = property(lambda self: self._own[2])
+
+    def tokens_in(self, s):
+        return self._tokens if TOKENLIKE.search(s) else ()
+
+    def personas_in(self, s):
+        return self._real(self._personas, s)
+
+    def profiles_in(self, s):
+        return self._real(self._profiles, s)
+
+    def _real(self, names, s):
+        here = [name for name in names if _word(name).search(s)]
+        return _kept(here, self._game_text) if here else ()
+
+    @cached_property
+    def _paths(self):
+        return self._load()
+
+    @cached_property
+    def _own(self):
+        if self._paths is None:
+            return self._env.get("USERPROFILE") or "", self._env.get("USERNAME") or "", ()
+        return _own(self._paths, self._env)
+
+    @cached_property
+    def _tokens(self):
+        return _tokens(self._paths) if self._paths is not None else ()
+
+    @cached_property
+    def _personas(self):
+        return _personas(self._paths, self.ids[1]) if self._paths is not None else ()
+
+    @cached_property
+    def _profiles(self):
+        return _profile_names(self._paths) if self._paths is not None else ()
+
+    @cached_property
+    def _game_text(self):
+        return _game_text(self._paths)
+
+
+def _own(paths, env):
+    """(home folder, user name, both forms of the Steam id)"""
+    home = str(paths.locallow.parents[3])              # <home>\AppData\LocalLow\Hopoo Games, LLC\Risk of Rain 2
+    id3 = str(paths.steam_id3)
+    return home, env.get("USERNAME") or os.path.basename(home), (id3, str(int(id3) + STEAM64_BASE))
 
 
 def _personas(paths, id64):
     text = _read(paths.loginusers)
     m = re.search(r'"%s"\s*\{(.*?)\}' % re.escape(id64), text, re.S)
     name = re.search(r'"PersonaName"\s*"([^"]*)"', m.group(1)) if m else None
-    return [name.group(1)] if name else []
+    return _names([name.group(1)] if name else [], public=(GUID_AUTHOR,))
 
 
 def _profile_names(paths):
@@ -98,7 +169,7 @@ def _profile_names(paths):
         m = re.search(r"<name>([^<]*)</name>", _read(xml))
         if m and m.group(1) != lab.TEST_PROFILE_NAME:
             names.append(m.group(1))
-    return names
+    return _names(names)
 
 
 def _tokens(paths):
@@ -119,17 +190,16 @@ def _game_text(paths):
     return "\n".join(_read(p) for p in sorted(folder.rglob("*.json"))) if folder.is_dir() else ""
 
 
-def _kept(names, game_text, public=()):
-    """Drops names under 4 characters, whole words of the game's English text, and public ones."""
-    out = []
-    for name in names:
-        name = name.strip()
-        if len(name) < MIN_NAME or name.casefold() in {p.casefold() for p in public} or name in out:
-            continue
-        if _word(name).search(game_text):
-            continue
-        out.append(name)
-    return tuple(out)
+def _names(found, public=()):
+    """Drops names under 4 characters, public ones and repeats."""
+    public = {p.casefold() for p in public}
+    names = (name.strip() for name in found)
+    return tuple(dict.fromkeys(n for n in names if len(n) >= MIN_NAME and n.casefold() not in public))
+
+
+def _kept(names, game_text):
+    """Drops whole words of the game's English text."""
+    return tuple(name for name in names if not _word(name).search(game_text))
 
 
 def _home_re(ctx):
@@ -142,21 +212,61 @@ def _id_re(value):
     return re.compile(r"(?<!\d)%s(?!\d)" % re.escape(value))
 
 
+def tokens(s, ctx):
+    """s with every run token replaced, and nothing else: no output shows one, whoever it is for."""
+    s = str(s)
+    for token in ctx.tokens_in(s):
+        s = s.replace(token, "<token>")
+    return s
+
+
 def text(s, ctx):
     """s with every personal value replaced or dropped."""
-    s = str(s)
-    for token in ctx.tokens:
-        s = s.replace(token, "<token>")
-    s = _sub(_home_re(ctx), "%USERPROFILE%", s)
-    s = _sub(_word(ctx.user), "<user>", s)
-    for value in ctx.ids:
-        s = _id_re(value).sub("", s)
+    s = tokens(s, ctx)
+    if ctx.home:
+        s = _sub(_home_re(ctx), "%USERPROFILE%", s)
+    if ctx.user:
+        s = _sub(_word(ctx.user), "<user>", s)
+    for own_id in ctx.ids:
+        s = _id_re(own_id).sub("", s)
     s = _EMAIL.sub("", s)
-    for name in ctx.personas:
+    for name in ctx.personas_in(s):
         s = _sub(_word(name), "<steam name>", s)
-    for name in ctx.profiles:
+    for name in ctx.profiles_in(s):
         s = _sub(_word(name), "<profile name>", s)
     return s
+
+
+def value(v, clean):
+    """v, as it was read from JSON, with every string in it through clean (text with its context); a whole number that
+    clean would change, a Steam id, becomes None. Cleaning the JSON text instead could cut an escape in two, and then
+    it isn't JSON any more."""
+    found = "\n".join(_strings(v))
+    return v if clean(found) == found else _cleaned(v, clean)
+
+
+def _strings(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for key, inner in v.items():
+            yield key
+            yield from _strings(inner)
+    elif isinstance(v, list):
+        for inner in v:
+            yield from _strings(inner)
+    elif isinstance(v, int) and not isinstance(v, bool):
+        yield str(v)
+
+
+def _cleaned(v, clean):
+    if isinstance(v, str):
+        return clean(v)
+    if isinstance(v, dict):
+        return {clean(key): _cleaned(inner, clean) for key, inner in v.items()}
+    if isinstance(v, list):
+        return [_cleaned(inner, clean) for inner in v]
+    return None if isinstance(v, int) and not isinstance(v, bool) and clean(str(v)) != str(v) else v
 
 
 def find(s, ctx, allow=()):
