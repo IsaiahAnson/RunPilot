@@ -406,6 +406,22 @@ class ScreenGradeTests(unittest.TestCase):
         self.assertEqual(ev("screen", V(frames=[dict(after, fade=0.4)]), frame="after").status, "LOOK",
                          "a person can judge a dim picture")
 
+    def test_a_picture_that_says_nothing_about_the_fade_is_no_data(self):
+        # A plugin from an older build answers no fade, and null is a game that couldn't tell. The same view half under
+        # the fade differs all over, so nobody could say what changed it.
+        before, dim = self.shot("before"), self.shot("after")
+        Image.new("RGB", (1280, 720), (45, 55, 65)).save(dim["path"])
+        del dim["fade"]
+        for after in (dim, dict(dim, fade=None)):
+            row = self.grade(before, after, differs_from="before")
+            self.no_data(row, "the game didn't say how much of its fade lies over the picture")
+            self.assertEqual(row.evidence[1], "frame " + dim["path"])
+            row = self.grade(dict(after, name="before"), dict(before, name="after"), differs_from="before")
+            self.no_data(row, "the game didn't say how much of its fade")
+            self.assertEqual(row.evidence[1], "frame " + dim["path"], "the one that says nothing")
+            self.no_data(self.grade(after, matches=dim["path"]), "the game didn't say how much of its fade")
+            self.assertEqual(ev("screen", V(frames=[after]), frame="after").status, "LOOK", "a person can still judge it")
+
     def test_a_hud_on_one_picture_only_is_no_data(self):
         row = self.grade(self.shot("before"), self.shot("after", lines=72, hud=True), differs_from="before")
         self.no_data(row, "only one of the two pictures shows the HUD")

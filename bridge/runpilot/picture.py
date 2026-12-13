@@ -144,10 +144,15 @@ def _shows(frame):
 
 
 def _comparable(*frames):
-    """Raises NoPicture when captured frames would differ all over for a reason outside the game's world."""
+    """Raises NoPicture when captured frames would differ all over for a reason outside the game's world, or when
+    nobody knows whether they would."""
     for frame in frames:
-        if _number(frame.get("fade")) and frame["fade"] > CLEAR:
-            raise NoPicture("the game's fade still lies over the picture: %s left" % frame["fade"], frame.get("path"))
+        fade = frame.get("fade")
+        if not _number(fade):
+            raise NoPicture("the game didn't say how much of its fade lies over the picture; a plugin from an older build "
+                            "never does", frame.get("path"))
+        if fade > CLEAR:
+            raise NoPicture("the game's fade still lies over the picture: %s left" % fade, frame.get("path"))
     if len({bool(frame.get("hud")) for frame in frames}) > 1:
         raise NoPicture("only one of the two pictures shows the HUD", frames[0].get("path"))
 
