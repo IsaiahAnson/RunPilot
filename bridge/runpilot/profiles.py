@@ -79,6 +79,20 @@ class ProfileError(Exception):
     """A profile that can't be made, changed or checked as asked. A failed create or toggle has changed nothing."""
 
 
+@contextlib.contextmanager
+def _file_errors(what):
+    """Turns an OSError in here, or in the function this decorates, into a ProfileError that says what went wrong and
+    names the file, without its path: that holds the user's name."""
+    try:
+        yield
+    except OSError as e:
+        name = Path(str(e.filename or "")).name
+        why = e.strerror or type(e).__name__
+        if isinstance(e, PermissionError):
+            why += "; does another program have it open?"
+        raise ProfileError("%s: %s%s" % (what, name and name + ": ", why)) from None
+
+
 # ---- names and mods.yml --------------------------------------------------------------------------------
 
 def check_name(name):
@@ -169,6 +183,7 @@ def _is_excluded(name):
 
 # ---- creating a profile ----------------------------------------------------------------------------------
 
+@_file_errors("couldn't build the profile")
 def create(paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None):
     r"""Builds lab profile `name` from the mod-manager profile `source` and returns its marker.
 
@@ -342,6 +357,7 @@ def _plan_tree(folder, rel, out, gui):
             _plan_file(Path(entry.path), child, out)
 
 
+@_file_errors("can't read RunPilot's build")
 def _build_files(paths, build_dir):
     """{key: (root, file name, bytes)} for RunPilot's three DLLs; ProfileError names a missing one."""
     build = Path(build_dir) if build_dir is not None else Path(paths.repo_root) / "plugin" / "out"
@@ -350,7 +366,7 @@ def _build_files(paths, build_dir):
         path = build / file_name
         if not plain_file(path):
             raise ProfileError("the RunPilot build has no %s; run tools/build.ps1" % file_name)
-        found[key] = (root, file_name, path.read_bytes())
+        found[key] = (root, file_name, retrying(path.read_bytes))         # a build that is finishing still holds it
     return found
 
 
@@ -363,6 +379,7 @@ def _home(paths):
     return paths.locallow.parents[3]          # <home>\AppData\LocalLow\Hopoo Games, LLC\Risk of Rain 2
 
 
+@_file_errors("can't read the sideload")
 def _check_sideloads(paths, sideloads):
     home = Path(os.path.realpath(_home(paths)))
     roots = [os.path.realpath(home.joinpath(*parts)) for parts in SIDELOAD_ROOTS]
@@ -386,7 +403,7 @@ def _check_sideloads(paths, sideloads):
             raise ProfileError("a sideload goes into a package folder under plugins, patchers or monomod, "
                                "not %r" % (item.dest_rel,))
         parts = [parts[0].casefold()] + parts[1:]
-        data = Path(real).read_bytes()
+        data = retrying(Path(real).read_bytes)
         md5 = hashlib.md5(data).hexdigest()
         if item.md5 is not None and md5 != str(item.md5).lower():
             raise ProfileError("sideload %s has md5 %s, not %s" % (shown, md5, item.md5))
@@ -442,7 +459,7 @@ def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, exclu
     for src, rel, hashed in copies:
         dest = temp.joinpath(*rel.split("/"))
         _prepare(paths, dest, real_temp, made)
-        shutil.copyfile(src, dest)
+        retrying(shutil.copyfile, src, dest)
         if hashed:
             files[rel] = _sha256(dest)
     bx = temp / "BepInEx"
