@@ -543,6 +543,11 @@ VANILLA = ("RoR2.Glyphs.GetGlyphString (RoR2.UI.MPEventSystem eventSystem) (at <
            "RoR2.UI.MainMenu.MainMenuController:DMD<RoR2.UI.MainMenu.MainMenuController::Start>(MainMenuController)\n"
            "MonoMod.Utils.DynamicMethodDefinition:Trampoline<RoR2.UI.MainMenu.MainMenuController::Start>?1509877246(MainMenuController)\n"
            "Some.Library.VanillaFixes.FixExtraGameModesMenu:FixIt(Action`1, MainMenuController)")
+# A plugin whose hook type the game no longer has: its Awake never ran, so no frame and no owner is its own.
+GONE = ("TypeLoadException: Could not load type of field 'Some.Mod.Hooks:_origRun' (4) due to: Could not resolve type "
+        "with token 01000084 from typeref (expected class 'orig_Run' in assembly '')")
+BY_LOADER = ("Stack trace:\nUnityEngine.GameObject:AddComponent(Type)\nBepInEx.Bootstrap.Chainloader:Start()\n"
+             "RoR2.Console:.cctor()")
 HELLO = {"plugins": [{"guid": "com.Some.Mod", "name": "Some Mod", "version": "1.1.38", "file": "plugins\\Me-SomeMod\\SomeMod.dll"},
                      {"guid": "com.Other.Mod", "name": "Other", "version": "2.0.0", "file": "plugins\\You-Other\\Other.dll"}]}
 PATCH = {"from": "C:/Projects/x/bin/SomePatch.dll", "to": "patchers/Me-Some_Unofficial_Patch", "md5": "0" * 32}
@@ -557,6 +562,11 @@ def started(*logs, **kw):
 
 def threw(stack=THREW, **kw):
     return L(NULL, **dict(dict(t=72.7, level="error", plugin="com.Some.Mod", stack=stack), **kw))
+
+
+def loading(mod="Some Mod 1.1.38", **kw):
+    """BepInEx's line before it starts a plugin."""
+    return L("Loading [%s]" % mod, **dict(dict(source="BepInEx", t=1.0), **kw))
 
 
 class StartupTests(unittest.TestCase):
@@ -581,6 +591,50 @@ class StartupTests(unittest.TestCase):
         early = threw(startup=True, t=0)
         self.assertEqual(ev("startup_threw", started(startup_logs=[early])).status, "FAIL")
 
+    def test_a_mod_that_could_not_start_at_all(self):
+        """The record names nobody; the loader's line before it does."""
+        gone = L(GONE, level="error", stack=BY_LOADER, t=1.0)
+        in_library = dict(gone, plugin="com.Other.Mod", stack="Other.Need ()\nSome.Mod.SomePlugin:.ctor()\n" + BY_LOADER)
+        for what, logs in (
+                ("right after", [loading(), gone]),
+                ("not the one before", [loading("Other 2.0.0"), loading(), gone]),
+                ("with lines between", [loading(), L("a config was read", source="Other"), gone]),
+                ("a hooked loader", [loading(), dict(gone, stack="DMD<BepInEx.Bootstrap.Chainloader::Start>()")]),
+                ("its constructor called a library", [loading(), in_library])):
+            for when, vr in (("before RunPilot", started(startup_logs=[dict(r, startup=True, t=0) for r in logs])),
+                             ("after it", started(*logs))):
+                with self.subTest(what, when=when):
+                    row = ev("startup_threw", vr)
+                    self.assertEqual(row.status, "FAIL")
+                    self.assertIn("Some Mod 1.1.38 couldn't start: ", row.evidence[0])
+                    self.assertIn(GONE, row.evidence[0])
+        unknown = started(gone, startup_logs=[L("x", startup=True)])
+        self.assertEqual(ev("startup_threw", unknown).status, "FAIL", "whoever it was")
+        games = started(loading(), dict(gone, stack="RoR2.Console:.cctor()"))
+        self.assertEqual(ev("startup_threw", games).status, "PASS", "an error of the game's")
+        for hello, name in ((HELLO, "com.some.mod"), (HELLO, "some mod"), (None, "some mod"), (None, "Some Mod 1.1.38")):
+            row = ev("startup_threw", started(loading(), gone, hello=hello), expected=[name])
+            self.assertEqual(row.status, "PASS", name)
+
+    def test_what_the_loader_itself_could_not_start(self):
+        """Its own errors are about nothing else: a plugin it couldn't load, or a patcher that threw."""
+        def says(text, level):
+            return ev("startup_threw", started(startup_logs=[L(text, level=level, source="BepInEx", startup=True)], hello=None))
+        for who, text in (
+                ("Some Mod 1.1.38", "Could not load [Some Mod 1.1.38] because it has missing dependencies: com.Gone.Lib"),
+                ("Some Mod 1.1.38", "Could not load [Some Mod 1.1.38] because it is incompatible with: com.Other.Mod"),
+                ("Some Mod 1.1.38", "Error loading [Some Mod 1.1.38] : Could not load file or assembly 'Gone'"),
+                ("SomePatch.Patcher", "Failed to load patcher [SomePatch.Patcher]: An item with the same key is there"),
+                ("SomePatch.Patcher", "Failed to run [SomePatch.Patcher] when patching [RoR2]. This assembly will not be patched."),
+                ("a mod", "Failed to run Initializer of SomePatch.Patcher: System.Exception: x")):
+            with self.subTest(text):
+                row = says(text, "error")
+                self.assertEqual(row.status, "FAIL")
+                self.assertIn("%s couldn't start: [error] BepInEx: %s" % (who, text), row.evidence[0])
+        for text in ("Skipping [Some Mod 1.1.38] because a newer version exists (Some Mod 1.2.0)",
+                     "Plugin [Some Mod 1.1.38] targets a wrong version of BepInEx (5.4.23.2) and might not work"):
+            self.assertEqual(says(text, "warning").status, "PASS", text)
+
     def test_what_is_a_mods_own_start(self):
         for frame, its in (
                 ("Some.Mod.SomePlugin.Awake () (at <08513dc8>:IL_0000)", True),
@@ -597,7 +651,6 @@ class StartupTests(unittest.TestCase):
                 ("UnityEngine.UI.Graphic.OnEnable () (at <431094b8>:IL_003A)", False),
                 ("TMPro.TextMeshProUGUI.OnEnable () (at <431094b8>:IL_003A)", False),
                 ("Rewired.InputManager_Base.Awake () (at <431094b8>:IL_003A)", False),
-                ("BepInEx.Bootstrap.Chainloader:Start()", False),
                 ("Some.Mod.Module.SetupAll_PluginStart () (at <08513dc8>:IL_0000)", False),
                 ("Some.Mod.Hooks.MainMenuController_Start (On.RoR2.UI.MainMenu.MainMenuController+orig_Start orig)", False),
                 ("Some.Mod.SomePlugin.StartRound ()", False),

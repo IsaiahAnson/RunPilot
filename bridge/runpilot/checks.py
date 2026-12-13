@@ -39,6 +39,8 @@ START_FRAME = re.compile(
 # owns the record, and a scenario can say that it expects the error.
 NOT_A_MODS = frozenset(("RoR2", "EntityStates", "HG", "ThreeEyedGames", "VultureHunter", "KinematicCharacterController", "AK",
                         "Tayx", "UnityEngine", "Unity", "TMPro", "Rewired", "BepInEx"))
+LOADING = re.compile(r"Loading \[(.+)\]$")                                   # the loader's line before it starts a plugin
+BY_LOADER = re.compile(r"BepInEx\.Bootstrap\.Chainloader(?:\.|::?)Start\b")      # and its frame while it does
 NOT_APPLIED = ("not applied", "was skipped")
 
 
@@ -445,28 +447,45 @@ def _own_start(stack):
     return None
 
 
+def _broken_starts(pool):
+    """(record, mod, what it did) for every error that broke a mod's start. mod is its GUID, or the name and version the
+    loader writes: when a type that a plugin needs is gone, its Awake never runs, and no frame and no owner is its own.
+    The loader is in that stack, and its line before the error says which plugin it was starting."""
+    loading = None
+    for rec in pool:
+        text, stack = str(rec.get("text") or ""), str(rec.get("stack") or "")
+        loader = _same(rec.get("source"), "BepInEx")
+        begins = LOADING.match(text) if loader else None
+        loading = begins.group(1) if begins else loading
+        if str(rec.get("level")).casefold() not in ERROR_LEVELS:
+            continue
+        mod, where = rec.get("plugin"), _own_start(stack)
+        if loader:                                  # its own errors are about what it couldn't load or run
+            named = re.search(r"\[(.+?)\]", text)
+            yield rec, named.group(1) if named else "a mod", "couldn't start"
+        elif mod and where:
+            yield rec, mod, "%s in %s" % ("threw" if rec.get("exception") else "had an error", where)
+        elif BY_LOADER.search(stack):
+            yield rec, loading or mod or "a mod", "couldn't start"      # the owner may be a library that the mod called
+
+
 def _startup_threw(args, vr):
     """args: expected, the plugins (GUID or name) whose error the scenario counts on."""
     name = "the mods started without errors"
-    expect = "no error from a mod's own Awake, Start or OnEnable before the first run"
-    named = {str(p.get("guid")).casefold(): p for p in _plugins(vr)}
+    expect = "every mod loads, and none has an error in its own Awake, Start or OnEnable before the first run"
+    known = {str(key).casefold(): p for p in _plugins(vr)
+             for key in (p.get("guid"), "%s %s" % (p.get("name"), p.get("version")))}
     expected = {str(x).casefold(): x for x in args.get("expected") or []}
     pool, found = list(vr.get("startup_logs") or []) + list(boot_logs(vr)), {}
-    for rec in pool:
-        guid = rec.get("plugin")
-        if not guid or str(rec.get("level")).casefold() not in ERROR_LEVELS:
-            continue
-        where = _own_start(rec.get("stack"))
-        if where is not None:
-            same = found.setdefault((guid, rec.get("sig") or rec.get("text")), {"rec": rec, "where": where, "count": 0})
-            same["count"] += rec.get("repeat") or 1
+    for rec, mod, did in _broken_starts(pool):
+        same = found.setdefault((mod, rec.get("sig") or rec.get("text")), {"rec": rec, "did": did, "count": 0})
+        same["count"] += rec.get("repeat") or 1
     bad, good, came, count = [], [], set(), 0
-    for (guid, _), hit in found.items():
-        p = named.get(str(guid).casefold()) or {}
-        mod = "%s %s" % (p["name"], p.get("version")) if p.get("name") else guid
-        line = "%s %s in %s: %s" % (mod, "threw" if hit["rec"].get("exception") else "had an error", hit["where"],
-                                    _log_line(dict(hit["rec"], repeat=hit["count"])))
-        names = {str(guid).casefold(), str(p.get("name")).casefold()}
+    for (mod, _), hit in found.items():
+        p = known.get(mod.casefold()) or {}
+        line = "%s %s: %s" % ("%s %s" % (p["name"], p.get("version")) if p.get("name") else mod, hit["did"],
+                              _log_line(dict(hit["rec"], repeat=hit["count"])))
+        names = {str(x).casefold() for x in (mod, mod.rpartition(" ")[0], p.get("guid"), p.get("name")) if x}
         if names & set(expected):
             good.append("expected: %s" % line)
             came |= names
