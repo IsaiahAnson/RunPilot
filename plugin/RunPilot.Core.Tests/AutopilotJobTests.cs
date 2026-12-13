@@ -115,32 +115,85 @@ namespace RunPilot.Core.Tests
             T.Equal("ap_asking_twice_changes_nothing", Json.Write(run.Stages(129.04)), Json.Write(run.Stages(129.04)));
             run.OnStage(2, 130.04);
             T.Equal("ap_the_same_stage_goes_on", 2, run.Stages(131.04).Count);
+            // until: {stage: 3} ends the round as stage 3 starts. It played none of that one.
+            run.OnStage(3, 131.04);
+            T.Equal("ap_a_stage_it_only_reached_isnt_listed", 2, run.Stages(131.06).Count);
             run.End();
         }
 
-        /// <summary>Who puts the time scale back after a fast round: the round, unless the scale isn't its own any more.</summary>
+        /// <summary>Who puts the time scale back after a fast round: the round, wherever the game still has the round's own.
+        /// Each row is the scale as the round is over (or later, when the row goes on) and the one the next run in the same
+        /// game has.</summary>
         static void Speed()
         {
-            T.Check("speed_goes_back_to_one", new RoundSpeed().Over(2, 2) && new RoundSpeed().Over(1.1, 1.1f));
-            T.Check("speed_of_a_plain_round_is_left_alone", !new RoundSpeed().Over(1, 1) && !new RoundSpeed().Over(1, 2));
-            T.Check("speed_somebody_chose_meanwhile_stays", !new RoundSpeed().Over(2, 1) && !new RoundSpeed().Over(2, 3));
-            T.Check("speed_a_paused_game_stays_paused", !new RoundSpeed().Over(2, 0));
+            Func<double, Action<Game>, Game> after = (speed, play) =>
+            {
+                var game = new Game();
+                game.Scale = speed;
+                play(game);
+                RoundSpeed.Over(speed, game);
+                return game;
+            };
+            Func<Game, string> now = game => game.Scale.ToString("0.##") + ", next run " + game.NextRun().ToString("0.##");
 
-            // The pause screen brings back the scale from before it, which is the finished round's.
-            var paused = new RoundSpeed();
-            paused.Over(2, 0);
-            T.Check("speed_goes_back_when_the_pause_ends", paused.Resumed(2) && !paused.Resumed(2));
-            T.Check("speed_no_round_left_it", !new RoundSpeed().Resumed(2));
-            var running = new RoundSpeed();
-            running.Over(2, 2);
-            T.Check("speed_a_round_that_put_it_back_owes_nothing", !running.Resumed(2));
-            var chosen = new RoundSpeed();
-            chosen.Over(2, 0);
-            chosen.Chosen();
-            T.Check("speed_chosen_after_the_round_stays", !chosen.Resumed(2));
-            var other = new RoundSpeed();
-            other.Over(2, 0);
-            T.Check("speed_of_the_pause_is_another_one", !other.Resumed(1));
+            T.Equal("speed_goes_back_to_one", "1, next run 1", now(after(2, g => { })));
+            T.Equal("speed_goes_back_though_the_game_keeps_floats", "1, next run 1", now(after(1.1, g => { })));
+            T.Equal("speed_somebody_chose_in_a_round_at_one_stays", "3, next run 1", now(after(1, g => g.Scale = 3)));
+            T.Equal("speed_a_round_at_one_has_nothing_to_put_back", 1, after(1, g => { }).Sets);
+            T.Equal("speed_somebody_chose_meanwhile_stays", "3, next run 1", now(after(2, g => g.Scale = 3)));
+            T.Equal("speed_a_held_game_stays_held", "0, next run 1", now(after(2, g => g.Scale = 0)));
+
+            // The pause control keeps the scale from before a pause, and sets it again long after the pause is over.
+            T.Equal("speed_a_pause_in_the_round_doesnt_bring_it_back", "1, next run 1", now(after(2, g => { g.Pause(); g.Unpause(); })));
+            T.Equal("speed_a_pause_before_somebody_chose_doesnt_either", "3, next run 1", now(after(2, g => { g.Pause(); g.Unpause(); g.Scale = 3; })));
+            T.Equal("speed_a_paused_game_stays_paused", "0, next run 1", now(after(2, g => g.Pause())));
+            var paused = after(2, g => g.Pause());
+            paused.Unpause();
+            T.Equal("speed_goes_back_when_the_pause_ends", "1, next run 1", now(paused));
+            foreach (double value in new[] { 0.0, 1.0 })
+            {
+                var told = after(2, g => g.Pause());
+                told.Scale = value;
+                told.Unpause();
+                T.Equal("speed_time_scale_" + value + "_in_the_pause_doesnt_bring_it_back", "1, next run 1", now(told));
+            }
+            var behind = after(2, g => { g.Pause(); g.Scale = 1; });
+            behind.Unpause();
+            T.Equal("speed_a_round_that_went_on_behind_the_pause_screen", "1, next run 1", now(behind));
+            var other = after(2, g => { g.Scale = 3; g.Pause(); });
+            other.Unpause();
+            T.Check("speed_the_pause_brings_back_somebody_elses", other.Scale == 3);
+            T.Equal("speed_the_run_was_left_in_the_round", "1, next run 1", now(after(2, g => { g.Pause(); g.Unpause(); g.Leave(); })));
+        }
+
+        /// <summary>The game's clock and its pause control, the way RoR2.PauseStopController works (the members_pause_ rows):
+        /// it keeps the scale it finds as it is made and as a pause begins, and sets that one as a pause ends, as the run is
+        /// left and as a lobby opens, whether the game was paused or not.</summary>
+        sealed class Game : IGameClock
+        {
+            float scale = 1, kept = 1;
+
+            /// <summary>How often the clock was set: each time is an event for whoever reads them.</summary>
+            public int Sets;
+
+            public double Scale { get { return scale; } set { scale = (float)value; Sets++; } }
+
+            public double AfterPause { get { return kept; } set { kept = (float)value; } }
+
+            public void Pause() { kept = scale; scale = 0; }
+
+            public void Unpause() { scale = kept; }
+
+            /// <summary>The control goes with the run.</summary>
+            public void Leave() { scale = kept; kept = float.NaN; }
+
+            /// <summary>Leaves the run when there still is one, opens the next lobby and says the scale it starts with.</summary>
+            public double NextRun()
+            {
+                if (!float.IsNaN(kept)) Leave();
+                kept = scale;
+                return scale;
+            }
         }
 
         static AutopilotOptions Parse(string json)
@@ -163,7 +216,8 @@ namespace RunPilot.Core.Tests
                     && e.Message.Contains("near") && e.Message.Contains("none")));
             T.Check("options_unknown_names_say_what_it_takes", T.Throws<ApiException>(() => Parse("{\"policy\":\"greedy\"}"), e => e.Kind == ErrorKind.InvalidRequest
                 && e.Message.Contains("until, loot, speed") && !e.Message.Contains("goals")));
-            T.Check("options_speed", plain.Speed == 1 && Parse("{\"speed\":1}").Speed == 1 && Parse("{\"speed\":2.5}").Speed == 2.5 && Parse("{\"speed\":3}").Speed == 3);
+            T.Check("options_speed", Parse("{\"speed\":1}").Speed == 1 && Parse("{\"speed\":2.5}").Speed == 2.5 && Parse("{\"speed\":3}").Speed == 3);
+            T.Check("options_a_speed_of_one_is_a_speed", plain.Speed != Parse("{\"speed\":1}").Speed && plain.Speed == Parse("{\"speed\":null}").Speed);
             foreach (string bad in new[] { "0", "0.5", "3.1", "\"2\"", "true" })
                 T.Check("options_speed_" + bad + "_is_refused", T.Throws<ApiException>(() => Parse("{\"speed\":" + bad + "}"), e => e.Kind == ErrorKind.InvalidRequest
                     && e.Message.Contains("speed") && e.Message.Contains("1") && e.Message.Contains("3")));

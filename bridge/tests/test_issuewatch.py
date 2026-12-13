@@ -32,6 +32,10 @@ def begin(gt=2.0, **over):
     return ev("autopilot.begin", gt, **dict(asked, **over))
 
 
+def scale(gt, value):
+    return ev("time.scale", gt, value=value)
+
+
 def row(run="r1", **over):
     return dict(issuewatch.facts(run, two_stages()), **over)
 
@@ -154,12 +158,23 @@ class FactsTests(unittest.TestCase):
         f = issuewatch.facts("r1", two_stages(extra=[begin(loot="near", speed=3), second]))
         self.assertEqual((f["loot"], f["speed"], f["charge"], f["from"]), ("near", 3, "after_boss", 1))
 
-    def test_the_speed_is_the_fastest_it_ran_while_the_autopilot_played(self):
-        scale = lambda gt, v: ev("time.scale", gt, value=v)
-        during = [begin(), scale(50.0, 2.5), scale(60.0, 1)]
-        self.assertEqual(issuewatch.facts("r1", two_stages(extra=during))["speed"], 2.5)
-        after = [begin(), ev("input.owner", 420.0, owner="Claude"), scale(430.0, 4)]
-        self.assertEqual(issuewatch.facts("r1", two_stages(extra=after))["speed"], 1)
+    def test_the_speed_is_the_fastest_the_game_ran_in_the_run(self):
+        handed_back = ev("input.owner", 420.0, owner="Claude")
+        for when, extra, speed in (("never", [begin()], 1),
+                                   ("while the autopilot played", [begin(), scale(50.0, 2.5), scale(60.0, 1)], 2.5),
+                                   ("before it began", [scale(1.0, 3), scale(1.5, 1), begin()], 3),
+                                   ("after it handed back", [begin(), handed_back, scale(430.0, 4)], 4)):
+            with self.subTest(when=when):
+                self.assertEqual(issuewatch.facts("r1", two_stages(extra=extra))["speed"], speed)
+        alone = [ev("stage.start", 0.0), scale(5.0, 4), scale(9.0, 1)]
+        self.assertEqual(issuewatch.facts("r1", alone)["speed"], 4)
+
+    def test_a_pause_is_no_speed(self):
+        paused = [ev("pause.changed", 1.5, paused=True), begin(speed=0), ev("pause.changed", 4.0, paused=False)]
+        self.assertIsNone(issuewatch.facts("r1", two_stages(extra=paused))["speed"])
+        self.assertIsNone(issuewatch.facts("r1", [ev("stage.start", 0.0), scale(5.0, 0)])["speed"])
+        # The autopilot began in a pause, and the pause screen then brought back the speed from before it.
+        self.assertEqual(issuewatch.facts("r1", two_stages(extra=[scale(1.0, 3)] + paused))["speed"], 3)
 
     def test_a_filled_zone_is_a_charge_that_ended_with_the_boss(self):
         # director.set can come after the autopilot's start, which then said full.
@@ -258,6 +273,19 @@ class ReportTests(unittest.TestCase):
             self.assertIn("in 0 of 2 rounds; 2 clean in a row", self.line(rows, watch.issue))
         self.assertEqual(issuewatch.report(rows)[0], "issue watch: 3 rounds on file, r1 to r3; 1 ran faster than 1x and "
                                                      "counts for no issue")
+
+    def test_a_round_counts_for_no_issue_whoever_played_it_fast(self):
+        rebuilt = [{"text": "RunPilot: the listener failed two self-probes; rebuilding it"}]
+        handed_back = ev("input.owner", 420.0, owner="Claude")
+        rounds = (("nobody", [ev("stage.start", 0.0), scale(5.0, 4)]),
+                  ("after the autopilot", two_stages(extra=[begin(), handed_back, scale(430.0, 4)])),
+                  ("from before a pause", two_stages(extra=[scale(1.0, 3), ev("pause.changed", 1.5, paused=True), begin(speed=0)])))
+        for who, events in rounds:
+            rows = [issuewatch.facts("r1", events, rebuilt), row("r2")]
+            with self.subTest(who=who):
+                for watch in issuewatch.WATCHES:
+                    self.assertIn("in 0 of 1 rounds; 1 clean in a row", self.line(rows, watch.issue))
+                self.assertIn("; 1 ran faster than 1x and counts for no issue", issuewatch.report(rows)[0])
 
     def test_a_charge_that_ended_with_the_boss_says_nothing_of_issue_49(self):
         rows = [row("r1"), row("r2", charge="after_boss", charge2S=35.0), row("r3", charge="full")]

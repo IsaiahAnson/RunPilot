@@ -22,7 +22,7 @@ namespace RunPilot
                 var options = AutopilotOptions.Parse(args);
                 if (AutopilotRun.Current != null)
                     throw new ApiException(ErrorKind.Conflict, "the autopilot is already running; stop it first (autopilot.stop)");
-                return options.Speed == 1 ? Autopilot.Start(options) : AtSpeed(options.Speed, Autopilot.Start(options));
+                return options.Speed is double speed ? AtSpeed(speed, Autopilot.Start(options)) : Autopilot.Start(options);
             }, drivesInput: true);
 
             CommandRegistry.Register(new CommandDescriptor
@@ -58,12 +58,13 @@ namespace RunPilot
         {
             if (Time.timeScale == 0f)
                 throw new ApiException(ErrorKind.Conflict, "the game is paused, and a round with a speed would start the clock; resume it first (time.scale 1)");
-            GameSpeed.Set(speed);
+            var clock = new GameClock();        // first, because a speed that can't be taken back isn't set
+            clock.Scale = speed;
             try { while (round.MoveNext()) yield return round.Current; }
             finally
             {
                 (round as IDisposable)?.Dispose();
-                GameSpeed.RoundOver(speed);
+                RoundSpeed.Over(speed, clock);
             }
         }
 

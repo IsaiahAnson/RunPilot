@@ -125,6 +125,19 @@ namespace RunPilot.Core.Tests
             T.Equal("members_difficulty_follows_the_stopwatch", 1, CallCount("RoR2.dll", "RoR2.Run", "RecalculateDifficultyCoefficentInternal", "System.Single RoR2.Run::GetEffectiveRunStopwatch()"));
             T.Equal("members_effective_stopwatch_is_the_stopwatch", 1, CallCount("RoR2.dll", "RoR2.Run", "GetEffectiveRunStopwatch", "System.Single RoR2.Run::GetRunStopwatch()"));
 
+            // A round with a speed puts 1 back where the pause control keeps the scale, too. That control reads the clock
+            // as a pause begins and sets it twice, for the pause and for its end, and the end also comes when the run is
+            // left and when a lobby opens. AutopilotJobTests plays its rounds against a model of it.
+            const string pause = "RoR2.PauseStopController", pauseStop = "System.Void RoR2.PauseStopController::ClientPauseStop(System.Boolean)";
+            T.Check("members_pause_scale_row", PluginRows.PauseOldTimeScale != null && GameMembers.All.Contains(PluginRows.PauseOldTimeScale));
+            T.Equal("members_pause_scale_is_a_float", "System.Single", MemberType(PluginRows.PauseOldTimeScale));
+            T.Equal("members_pause_reads_the_clock_once_and_sets_it_twice", "1,2",
+                CallCount("RoR2.dll", pause, "ClientPauseStop", "System.Single UnityEngine.Time::get_timeScale()") + ","
+                + CallCount("RoR2.dll", pause, "ClientPauseStop", "System.Void UnityEngine.Time::set_timeScale(System.Single)"));
+            T.Equal("members_pause_ends_with_the_run_and_with_a_lobby", "1,1,1", CallCount("RoR2.dll", pause, "OnDestroy", pauseStop) + ","
+                + CallCount("RoR2.dll", pause, "ForceClientUnpause", pauseStop) + ","
+                + CallCount("RoR2.dll", "RoR2.PreGameController", "OnStartClient", "System.Void RoR2.PauseStopController::ForceClientUnpause()"));
+
             // The vsync_count pin: with VSync on Unity ignores fps_max, and this setting is where the game turns it on.
             T.Check("members_vsync_pin_row", PluginRows.PinVSync != null && GameMembers.All.Contains(PluginRows.PinVSync));
             T.Equal("members_vsync_pin_is_where_the_game_sets_it", 1, CallCount("RoR2.dll", "RoR2.SettingsConVars/VSyncCountConVar", "SetString",

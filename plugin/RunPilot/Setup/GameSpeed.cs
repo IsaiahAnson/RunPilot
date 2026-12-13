@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Reflection;
+using RoR2;
 using RunPilot.Core;
 using UnityEngine;
 
@@ -7,7 +9,6 @@ namespace RunPilot
     /// <summary>The game's time scale, set through its own timescale ConVar.</summary>
     internal static class GameSpeed
     {
-        static readonly RoundSpeed round = new RoundSpeed();
         static bool pauseAsked;
 
         public static void Set(double value)
@@ -17,7 +18,6 @@ namespace RunPilot
             if (cv == null) throw new ApiException(ErrorKind.Internal, "the timescale ConVar isn't there");
             cv.SetString(value.ToString("R", CultureInfo.InvariantCulture));
             pauseAsked = value == 0;
-            round.Chosen();
             Events.Emit("time.scale", w => { w.Name("value"); w.Value(value); });
         }
 
@@ -34,12 +34,6 @@ namespace RunPilot
             if (Time.timeScale > 0f) Normal();
         }
 
-        /// <summary>An autopilot round that was asked to run at speed is over.</summary>
-        public static void RoundOver(double speed) { if (round.Over(speed, Time.timeScale)) Set(1); }
-
-        /// <summary>The pause screen closed. The game has set the scale from before it by now.</summary>
-        public static void Resumed() { if (round.Resumed(Time.timeScale)) Set(1); }
-
         /// <summary>The game stands still and time.scale didn't ask for it: somebody opened the pause screen, or a mod
         /// stopped the clock. Asked every frame, so that a pause of ours that is long over doesn't cover for the
         /// next one.</summary>
@@ -47,6 +41,21 @@ namespace RunPilot
         {
             if (Time.timeScale != 0f) pauseAsked = false;
             return Time.timeScale == 0f && !pauseAsked;
+        }
+    }
+
+    /// <summary>The time scale and the one the game's pause control keeps, in a private field. Where a game build has no
+    /// such field, making one of these fails.</summary>
+    internal sealed class GameClock : IGameClock
+    {
+        readonly FieldInfo kept = Bind.Field(PluginRows.PauseOldTimeScale);
+
+        public double Scale { get { return Time.timeScale; } set { GameSpeed.Set(value); } }
+
+        public double AfterPause
+        {
+            get { return Readiness.Alive(PauseStopController.instance) ? (float)kept.GetValue(PauseStopController.instance) : double.NaN; }
+            set { kept.SetValue(PauseStopController.instance, (float)value); }
         }
     }
 }

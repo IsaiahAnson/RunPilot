@@ -330,7 +330,7 @@ class LoadTests(ScenarioTestCase):
         found = re.search(r"LootModes = \{(.*?)\};", source)
         self.assertIsNotNone(found, "AutopilotRun.cs has no LootModes")
         self.assertEqual(re.findall(r'"(\w+)"', found.group(1)), list(steps.AUTOPILOT_LOOT))
-        speed = re.search(r'Num\("speed", def: 1, min: (\d+), max: RoundSpeed\.Max\)', source)
+        speed = re.search(r'Num\("speed", min: (\d+), max: RoundSpeed\.Max\)', source)
         self.assertIsNotNone(speed, "AutopilotRun.cs doesn't read a speed")
         self.assertEqual((int(speed.group(1)), re.search(r"double Max = (\d+);", source).group(1)),
                          (steps.AUTOPILOT_SPEED[0], str(steps.AUTOPILOT_SPEED[1])))
