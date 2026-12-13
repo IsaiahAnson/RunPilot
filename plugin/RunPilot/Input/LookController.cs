@@ -22,6 +22,15 @@ namespace RunPilot
         public static double Yaw { get; private set; }
         public static double Pitch { get; private set; }
 
+        /// <summary>How far the target moved, seen from the camera, between the controller's last two runs. The ray
+        /// is the one last drawn, so it trails a moving target by this much (LookSettle).</summary>
+        public static double StepDeg { get; private set; }
+
+        /// <summary>True while the rig blends between two views: the picture then trails the aim.</summary>
+        public static bool Blending { get; private set; }
+
+        static Vector3 lastTo;
+
         /// <summary>How many frames the controller has turned the camera for the current target.</summary>
         public static int Frames { get; private set; }
 
@@ -84,7 +93,7 @@ namespace RunPilot
             VirtualInput.Look = target;
             Frames = 0;
             Lost = null;
-            ErrorDeg = double.NaN;
+            ErrorDeg = StepDeg = double.NaN;
         }
 
         public static void Stop()
@@ -115,7 +124,7 @@ namespace RunPilot
                 Yaw = now.yaw;
                 Pitch = now.pitch;
 
-                double dYaw, dPitch, error;
+                double dYaw, dPitch, error, step = 0;
                 if (target.Point != null)
                 {
                     Vector3? point = target.Point();
@@ -125,6 +134,9 @@ namespace RunPilot
                         VirtualInput.Look = null;
                         return;
                     }
+                    Vector3 to = point.Value - ray.origin;
+                    step = Frames == 0 ? double.NaN : AimMath.Angle(V(lastTo), V(to));
+                    lastTo = to;
                     Vector3 pivot = Pivot(__instance, ray);
                     var angles = ___cameraModeContext.targetInfo.networkedViewAngles;
                     if (___lerpCameraTime < 1f && angles && angles.hasEffectiveAuthority)
@@ -151,6 +163,8 @@ namespace RunPilot
                     error = turn.errorDeg;
                 }
                 ErrorDeg = error;
+                StepDeg = step;
+                Blending = ___lerpCameraTime < 1f;
                 Frames++;
                 if (Math.Abs(dYaw) < 0.001 && Math.Abs(dPitch) < 0.001) return;
 

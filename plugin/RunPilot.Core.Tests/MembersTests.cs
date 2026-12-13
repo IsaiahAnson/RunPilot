@@ -28,6 +28,15 @@ namespace RunPilot.Core.Tests
             foreach (var m in GameMembers.All)
                 T.Check(RowName(m), Resolve(m) == null, Resolve(m));
 
+            // What only makes the start faster: a game update that takes one away slows the lab, and must not stop it.
+            foreach (var m in PluginRows.Faster)
+                T.Note(RowName(m), Resolve(m));
+            T.Check("members_faster_rows_stop_nothing", PluginRows.Faster.Length > 0 && !PluginRows.Faster.Any(m => GameMembers.All.Contains(m)),
+                string.Join(", ", PluginRows.Faster.Where(m => GameMembers.All.Contains(m)).Select(m => m.Name)));
+            T.Note("members_load_handlers_are_the_helpers", LoadHandlersWrong());
+            T.Note("members_attribute_scan_asks_as_known", ScanWrong(PluginRows.AttributeScan, OwnMembers.AttributeScan));
+            T.Note("members_convar_scan_asks_as_known", ScanWrong(PluginRows.ConVarScan, OwnMembers.ConVarScan));
+
             // Task 14's readiness, lobby watchdog, pump and console.run read these; each must be one of the rows above.
             var task14 = new[]
             {
@@ -105,6 +114,38 @@ namespace RunPilot.Core.Tests
             T.Equal("members_prepopulate_event_type", "System.Action`1<RoR2.SceneDirector>", MemberType(PluginRows.PrePopulateScene));
             T.Check("members_teleport_three_args", PluginRows.TeleportBody.Params.SequenceEqual(new[] { "RoR2.CharacterBody", "UnityEngine.Vector3", "System.Boolean" }));
 
+            // director.set charge after_boss fills the teleporter's zone the way Prismatic Trials does it, through the
+            // zone's own public method, when the game says a boss group was defeated.
+            var charge = new[] { PluginRows.BossGroupDefeated, PluginRows.TpZone, PluginRows.ZoneFill, PluginRows.RunStartGlobal };
+            T.Check("members_charge_rows", charge.All(m => m != null && GameMembers.All.Contains(m)),
+                string.Join(", ", charge.Where(m => m == null || !GameMembers.All.Contains(m)).Select(m => m == null ? "null" : m.Name)));
+            T.Equal("members_boss_defeated_event_type", "System.Action`1<RoR2.BossGroup>", MemberType(PluginRows.BossGroupDefeated));
+            T.Equal("members_prismatic_trials_fills_the_same_zone", 1, CallCount("RoR2.dll", "RoR2.WeeklyRun", "OnServerBossDefeated",
+                "System.Void " + PluginRows.ZoneFill.Type + "::" + PluginRows.ZoneFill.Name + "()"));
+
+            // stopwatch.set: the difficulty is worked out from the clock it sets, not from a timer of its own.
+            T.Check("members_stopwatch_set_row", PluginRows.SetRunStopwatch != null && GameMembers.All.Contains(PluginRows.SetRunStopwatch));
+            T.Equal("members_difficulty_follows_the_stopwatch", 1, CallCount("RoR2.dll", "RoR2.Run", "RecalculateDifficultyCoefficentInternal", "System.Single RoR2.Run::GetEffectiveRunStopwatch()"));
+            T.Equal("members_effective_stopwatch_is_the_stopwatch", 1, CallCount("RoR2.dll", "RoR2.Run", "GetEffectiveRunStopwatch", "System.Single RoR2.Run::GetRunStopwatch()"));
+
+            // A round with a speed puts 1 back where the pause control keeps the scale, too. That control reads the clock
+            // as a pause begins and sets it twice, for the pause and for its end, and the end also comes when the run is
+            // left and when a lobby opens. AutopilotJobTests plays its rounds against a model of it.
+            const string pause = "RoR2.PauseStopController", pauseStop = "System.Void RoR2.PauseStopController::ClientPauseStop(System.Boolean)";
+            T.Check("members_pause_scale_row", PluginRows.PauseOldTimeScale != null && GameMembers.All.Contains(PluginRows.PauseOldTimeScale));
+            T.Equal("members_pause_scale_is_a_float", "System.Single", MemberType(PluginRows.PauseOldTimeScale));
+            T.Equal("members_pause_reads_the_clock_once_and_sets_it_twice", "1,2",
+                CallCount("RoR2.dll", pause, "ClientPauseStop", "System.Single UnityEngine.Time::get_timeScale()") + ","
+                + CallCount("RoR2.dll", pause, "ClientPauseStop", "System.Void UnityEngine.Time::set_timeScale(System.Single)"));
+            T.Equal("members_pause_ends_with_the_run_and_with_a_lobby", "1,1,1", CallCount("RoR2.dll", pause, "OnDestroy", pauseStop) + ","
+                + CallCount("RoR2.dll", pause, "ForceClientUnpause", pauseStop) + ","
+                + CallCount("RoR2.dll", "RoR2.PreGameController", "OnStartClient", "System.Void RoR2.PauseStopController::ForceClientUnpause()"));
+
+            // The vsync_count pin: with VSync on Unity ignores fps_max, and this setting is where the game turns it on.
+            T.Check("members_vsync_pin_row", PluginRows.PinVSync != null && GameMembers.All.Contains(PluginRows.PinVSync));
+            T.Equal("members_vsync_pin_is_where_the_game_sets_it", 1, CallCount("RoR2.dll", "RoR2.SettingsConVars/VSyncCountConVar", "SetString",
+                "System.Void UnityEngine.QualitySettings::set_vSyncCount(System.Int32)"));
+
             ConsoleChecks();
 
             // The cursor layer's transpiler replaces exactly one Cursor.lockState write in each method.
@@ -139,9 +180,37 @@ namespace RunPilot.Core.Tests
             T.Equal("members_camera_params_ref_return", "RoR2.CharacterCameraParamsData&", MemberType(PluginRows.TargetParamsCurrentData));
             T.Equal("members_rig_mode_context_type", "RoR2.CameraModes.CameraModeBase/CameraModeContext", MemberType(PluginRows.CameraRigModeContext));
             T.Equal("members_hud_event_type", "RoR2.UI.HUD/ShouldHudDisplayDelegate", MemberType(PluginRows.HudShouldDisplay));
+            // What a picture needs: the HUD's event and the game's fade to black.
+            var capture = new[] { PluginRows.HudShouldDisplay, PluginRows.FadeAmount };
+            T.Check("members_capture_rows", capture.All(m => m != null && GameMembers.All.Contains(m)),
+                string.Join(", ", capture.Where(m => m == null || !GameMembers.All.Contains(m)).Select(m => m == null ? "null" : m.Name)));
             T.Equal("members_rig_lerp_time_type", "System.Single", MemberType(PluginRows.CameraRigLerpTime));
             T.Check("members_early_update_private", PluginRows.CameraRigEarlyUpdate.Params.Length == 0 && PluginRows.CameraRigEarlyUpdate.Name == "EarlyUpdate"
                 && PluginRows.PlayerGetButton.Assembly == "Rewired_Core.dll");
+        }
+
+        /// <summary>Null when every handler the game's load helper installs sits in a closure of the helper itself. That is
+        /// how the loads part tells one of those, left behind, from one a mod set.</summary>
+        static string LoadHandlersWrong()
+        {
+            string helper = PluginRows.LoadSteps.Type;
+            var type = Load(PluginRows.LoadSteps.Assembly)?.MainModule.GetType(helper);
+            if (type == null) return "no type " + helper;
+            var homes = AllTypes(new[] { type }).SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                .Where(i => i.OpCode.Code == Code.Ldftn && i.Next?.Next?.Operand is MethodReference next && next.Name == "set_ExceptionHandler")
+                .Select(i => ((MethodReference)i.Operand).DeclaringType.GetElementType().DeclaringType?.FullName ?? "no type").ToList();
+            return homes.Count > 0 && homes.All(h => h == helper) ? null : homes.Count + " handlers, in " + string.Join(", ", homes);
+        }
+
+        /// <summary>Null when the scans part would change this method of the newest RoR2BepInExPack the mod manager has.</summary>
+        static string ScanWrong(GameMember row, string expected)
+        {
+            string gone = Resolve(row);
+            if (gone != null) return gone;
+            var code = Load(row.Assembly).MainModule.GetType(row.Type).Methods.Single(m => m.Name == row.Name).Body.Instructions;
+            var asks = OwnMembers.Asks(code, i => i.Operand is sbyte small && small == OwnMembers.All || i.Operand is int number && number == OwnMembers.All,
+                i => i.Operand is MethodReference called && called.DeclaringType.FullName == "System.Type" ? called.Name : null);
+            return OwnMembers.Wrong(asks, expected);
         }
 
         /// <summary>The opcode name of each call to the callee in type::method, in order.</summary>
@@ -366,10 +435,19 @@ namespace RunPilot.Core.Tests
             return count;
         }
 
-        /// <summary>The game's Managed folder, then BepInEx core: the paths Directory.Build.props
-        /// gave the build, read from this assembly's metadata.</summary>
-        static readonly string[] Folders = new[] { Meta("Managed"), Meta("BepInExCore") }
+        /// <summary>The game's Managed folder, then BepInEx core and the newest RoR2BepInExPack the mod manager has: the
+        /// paths the build was given, read from this assembly's metadata.</summary>
+        static readonly string[] Folders = new[] { Meta("Managed"), Meta("BepInExCore"), NewestPack(Meta("PackVersions")) }
             .Where(d => !string.IsNullOrEmpty(d)).ToArray();
+
+        /// <summary>The DLL's folder in the highest version there is, or null.</summary>
+        static string NewestPack(string versions)
+        {
+            if (!Directory.Exists(versions)) return null;
+            string newest = Directory.GetDirectories(versions).Where(d => Version.TryParse(Path.GetFileName(d), out _))
+                .OrderBy(d => Version.Parse(Path.GetFileName(d))).LastOrDefault();
+            return newest == null ? null : Path.Combine(newest, "plugins", "RoR2BepInExPack");
+        }
 
         static readonly Dictionary<string, AssemblyDefinition> Loaded = new Dictionary<string, AssemblyDefinition>(StringComparer.OrdinalIgnoreCase);
 

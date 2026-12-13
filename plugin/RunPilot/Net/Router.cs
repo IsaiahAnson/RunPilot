@@ -84,7 +84,6 @@ namespace RunPilot
             if (miss != null) throw new ApiException(miss.Value, Refusal(miss.Value));
 
             bool helloOrHealth = id == RouteId.Hello || id == RouteId.Health;
-            if (!helloOrHealth) Watchdog.Authed();
             // PROTOCOL section 2: the body is checked (400) before stalled or quitting answers 503, so a request
             // that can never work isn't told to try again. Reading it needs no main thread.
             var body = info.Method == "POST" ? ReadBody(req, info.ContentLength) : null;
@@ -132,7 +131,7 @@ namespace RunPilot
                 throw new ApiException(ErrorKind.InvalidRequest, "requestId must be 1 to " + RequestId.MaxLength + " letters, digits, - or _");
 
             var entry = CommandRegistry.Get(command) ?? throw new ApiException(ErrorKind.NotFound, "unknown command: " + command);
-            if (CommandRules.NeedsLease(RouteId.Call, entry.Descriptor)) RequireLease(leaseId);
+            if (CommandRules.NeedsLease(RouteId.Call, entry.Descriptor)) RequireLease(leaseId, entry.DrivesInput);
             Job job;
             lock (RequestGate)
             {
@@ -323,9 +322,9 @@ namespace RunPilot
             });
         }
 
-        static void RequireLease(string leaseId)
+        static void RequireLease(string leaseId, bool endsWithLease = false)
         {
-            if (leaseId == null) throw new ApiException(ErrorKind.Conflict, "this call needs the session lease (leaseId)");
+            if (leaseId == null) throw CommandRules.NoLease(endsWithLease);
             if (!RunPilotState.Leases.IsValid(leaseId)) throw new ApiException(ErrorKind.Conflict, "lease " + leaseId + " isn't the live session lease");
         }
 
@@ -486,9 +485,7 @@ namespace RunPilot
                 res.ContentType = "image/jpeg";
                 res.AddHeader("Cache-Control", "no-store");
                 res.AddHeader("X-Content-Type-Options", "nosniff");
-                res.AddHeader("X-Frame", p.Info.Frame.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                res.AddHeader("X-Game-Time", p.Info.GameTime.HasValue ? p.Info.GameTime.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "");
-                res.AddHeader("X-Capture-Path", p.Info.Path);
+                foreach (var h in p.Info.Headers()) res.AddHeader(h.Key, h.Value);
                 res.ContentLength64 = p.Jpg.Length;
                 res.OutputStream.Write(p.Jpg, 0, p.Jpg.Length);
             }

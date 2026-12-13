@@ -50,6 +50,17 @@ namespace RunPilot.Core.Tests
                 e => Names(e, "states", "Idle") && Closest(e).Contains("EntityStates.Idle") && Closest(e).Contains("EntityStates.Foo.Idle")));
             Check("namematch_resolve_unknown", Throws<ApiException>(() => NameMatch.ResolveType("states", "FireFlower3", types),
                 e => Names(e, "states", "FireFlower3") && Closest(e).FirstOrDefault() == "EntityStates.Treebot.Weapon.FireFlower2"));
+
+            // The game's own list of registered states is at hand; listing every assembly's types freezes the game, so
+            // that happens only for a name the short list can't settle.
+            int scans = 0;
+            Func<System.Collections.Generic.IEnumerable<string>> scan = () => { scans++; return types; };
+            var registered = new[] { "EntityStates.Idle", "EntityStates.Treebot.Weapon.FireFlower2" };
+            Equal("namematch_quick_list_settles_it", "EntityStates.Treebot.Weapon.FireFlower2 EntityStates.Idle 0",
+                NameMatch.ResolveType("states", "FireFlower2", registered, scan) + " " + NameMatch.ResolveType("states", "Idle", registered, scan) + " " + scans);
+            Equal("namematch_full_list_when_needed", "EntityStates.Bar+Inner 1", NameMatch.ResolveType("states", "Inner", registered, scan) + " " + scans);
+            Check("namematch_both_lists_fail", Throws<ApiException>(() => NameMatch.ResolveType("states", "Innr", registered, scan),
+                e => Names(e, "states", "Innr") && Closest(e).FirstOrDefault() == "EntityStates.Bar+Inner"));
         }
 
         static void FrameRows()

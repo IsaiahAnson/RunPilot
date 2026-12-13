@@ -20,6 +20,16 @@ namespace RunPilot.Core
             this.command = command ?? "";
         }
 
+        /// <summary>The whole args object, to look at. A name in it still counts as unknown until a getter reads it.</summary>
+        public JsonObject All { get { return args; } }
+
+        /// <summary>The whole args object, for a command whose own parser checks every name in it.</summary>
+        public JsonObject TakeAll()
+        {
+            known.AddRange(args.Keys.Where(k => !known.Contains(k)).ToArray());
+            return args;
+        }
+
         public string Str(string name, bool required = false, string def = null)
         {
             const string want = "a string";

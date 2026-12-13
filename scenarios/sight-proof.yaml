@@ -1,0 +1,95 @@
+name: sight-proof
+# Checks what RunPilot says about a fight against numbers the unmodded game fixes: a Stone Golem has 480 health and no
+# armour, and each of the Commando's bullets deals 12, or 24 on a crit. Ten bullets don't kill it.
+profile:
+  name: smoke
+  kind: minimal
+  source: Default
+  packages: []
+run: {survivor: CommandoBody, seed: 7, stage: golemplains, pod: false, difficulty: Easy, level: L1, god: buddha}
+watch:
+  calls:
+    - {as: shot, type: EntityStates.Commando.CommandoWeapon.FirePistol2, method: OnEnter}
+    - {as: barrage, type: EntityStates.Commando.CommandoWeapon.FireBarrage, method: OnEnter}
+    - sounds
+phases:
+  fight:            # ten taps are ten bullets: a bullet takes 0.15 s
+    - teleport: {pos: [-5.8, -142.3, 95.4], yaw: 0}
+    - spawn: {as: beast, master: GolemMaster, count: 1, distance: 9, braindead: true, team: Monster}
+    - wait_for: {skill_ready: primary, timeout_s: 15}
+    - wait: {seconds: 4}        # the golem climbs out of the ground
+    - look: {at: beast.center}
+    - mark: fight
+    - sample: {targets: [beast], fields: [hp], every_s: 0.1, for_s: 0.5}
+    - act: [&shot {tap: primary}, &gap {wait: {s: 0.4}}, *shot, *gap, *shot, *gap, *shot, *gap, *shot, *gap,
+            *shot, *gap, *shot, *gap, *shot, *gap, *shot, *gap, *shot, *gap]
+    - sample: {targets: [beast], fields: [hp], every_s: 0.1, for_s: 0.5}
+    - mark: done
+    - capture: {name: after-ten-shots}
+  look-inside:      # what the commands answer while the game runs
+    - call: {command: combat.read}
+      id: ledger
+    - call: {command: calls.read}
+      id: counted
+    - call: {command: state.peek, args: {of: player, path: 'EntityStateMachine[Weapon].state'}}
+      id: weapon
+    - call: {command: state.peek, args: {of: player, path: 'SkillLocator.allSkills[0]'}}
+      id: first-skill
+    - call: {command: state.peek, args: {of: player, path: ModelLocator._modelTransform.CharacterModel.baseRendererInfos}}
+      id: renderers
+    - call: {command: state.peek, args: {of: beast, path: HealthComponent.health}}
+      id: beast-health
+    - call: {command: state.peek, args: {of: EntityStates.Commando.CommandoWeapon.FirePistol2, path: firePistolSoundString}}
+      id: pistol-sound
+    - call: {command: state.peek, args: {of: player, path: CharacterBody.corePosition}}
+      id: computed
+    - call: {command: state.peek, args: {of: player, path: CharacterBody._masterObject.PlayerCharacterMasterController.resolvedNetworkUserInstance.id}}
+      id: account
+  unwatched:        # an empty list takes the counters off, and the method they were on still fires
+    - call: {command: calls.watch, args: {methods: []}}
+      id: cleared
+    - call: {command: calls.read}
+      id: not-counted
+    - look: {at: beast.center}
+    - mark: unwatched
+    - tap: primary
+    - wait: {seconds: 1}
+    - mark: quiet
+    - wait: {seconds: 1}
+  fall:             # god: buddha keeps the player alive and lets the game report the hit
+    - mark: fall
+    - teleport: {pos: [-5.8, -112.3, 95.4], yaw: 0}        # 30 m up
+    - wait: {seconds: 4}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    # every hit, in a window of its own: ten from the player, as much as the samples lose, and no other
+    - event: {kind: damage.window, match: {window: fight}, min: 1, max: 1}
+    - damage: {after: fight, before: done, attacker: player, victim: GolemBody, skill: primary, inflictor: CommandoBody,
+               hits: {min: 10, max: 10}, each: {min: 12, max: 24}, proc: {min: 10, max: 10}, health_lost_by: beast}
+    - damage: {after: fight, before: done, hits: {min: 10, max: 10}}
+    - damage: {after: quiet, before: fall, hits: {max: 0}}
+    - damage: {after: fall, attacker: none, victim: player, hits: {min: 1}}
+    - state: {path: results.ledger.open.window, op: eq, value: done}
+    - state: {path: results.ledger.open.rows, op: eq, value: []}
+    # the samples, as numbers
+    - series: {of: beast.hp, after: fight, before: done, min: 240, max: 480, first: {min: 480, max: 480},
+               last: {max: 360}, change: {min: -240, max: -120}}
+    # the calls and the sounds
+    - calls: {of: shot, after: fight, before: done, min: 10, max: 10}
+    - calls: {of: barrage, after: fight, before: done, max: 0}
+    - calls: {of: sounds.Play_commando_R, after: fight, before: done, min: 10, max: 10}
+    - state: {path: results.counted.on, op: eq, value: true}
+    - state: {path: results.cleared.failed, op: eq, value: []}
+    - state: {path: results.not-counted.on, op: eq, value: false}
+    - damage: {after: unwatched, before: quiet, attacker: player, victim: GolemBody, hits: {min: 1, max: 1}}
+    # single fields, and what is never read
+    - state: {path: results.weapon.type, op: eq, value: EntityStates.Idle}
+    - state: {path: results.first-skill.type, op: eq, value: RoR2.GenericSkill}
+    - state: {path: results.renderers.count, op: ge, value: 1}
+    - state: {path: results.beast-health.rows.0.value, op: le, value: 360}
+    - state: {path: results.pistol-sound.value, op: eq, value: Play_commando_R}
+    - state: {path: results.computed.why, op: contains, value: "computed, not read"}
+    - state: {path: results.account.why, op: contains, value: "off limits"}

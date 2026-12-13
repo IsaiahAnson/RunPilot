@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -13,6 +12,7 @@ using BepInEx.Configuration;
 using RoR2;
 using RunPilot.Core;
 using UnityEngine;
+using UnityEngine.Networking;
 
 namespace RunPilot
 {
@@ -21,6 +21,11 @@ namespace RunPilot
     internal static class SetupCommands
     {
         public static readonly string[] Slots = RunSpec.Slots;
+
+        /// <summary>How long a new body may take to spawn in and the frames to steady before the answer says it isn't
+        /// ready. The spawn itself takes 1.5 s.</summary>
+        const double ReadyWaitS = 20;
+
         static readonly string[] OnOff = { "on", "off" };
 
         static ArgSpec A(string name, string type, bool required = false, string[] choices = null)
@@ -90,19 +95,22 @@ namespace RunPilot
                     var spec = SpawnSpec.Parse(args);
                     return Later(() => Spawner.Spawn(spec));
                 });
-            Add("enemies.kill_all", "kills every living monster, lunar and void team body", true, Needs.Run, new ArgSpec[0],
+            Add("enemies.kill_all", "kills every living monster, lunar and void team body; force also kills those in god mode. left counts the ones still standing", true, Needs.Run,
+                new[] { A("force", "bool") },
                 args =>
                 {
+                    bool force = args.Bool("force");
                     args.Done();
-                    return KillAll();
+                    return KillAll(force);
                 });
-            Add("director.set", "turns combat (with the spawn gate) and interactable spawns on or off; interactables apply at the next populate", true, Needs.Run,
-                new[] { A("combat", "string", false, OnOff), A("interactables", "string", false, OnOff) },
+            Add("director.set", "turns combat (with the spawn gate) and interactable spawns on or off; interactables apply at the next populate. charge after_boss fills the teleporter's zone when its own boss dies", true, Needs.Run,
+                new[] { A("combat", "string", false, OnOff), A("interactables", "string", false, OnOff), A("charge", "string", false, ChargeEnd.Modes) },
                 args =>
                 {
                     string combat = args.Enum("combat", OnOff), interactables = args.Enum("interactables", OnOff);
+                    string charge = args.Enum("charge", ChargeEnd.Modes);
                     args.Done();
-                    return DirectorSet(combat, interactables);
+                    return DirectorSet(combat, interactables, charge);
                 });
             Add("player.god", "off, master (CharacterMaster god mode) or buddha (no lethal damage)", true, Needs.Run,
                 new[] { A("mode", "string", true, God.Modes) },
@@ -112,14 +120,15 @@ namespace RunPilot
                     args.Done();
                     return Later(() => Obj(w => { w.Name("mode"); w.Value(God.Set(mode)); }));
                 });
-            Add("player.respawn", "respawns the player at the current or a given foot position with a fixed yaw; the camera keeps its yaw", true, Needs.Run,
-                new[] { A("at", "number[3]"), A("yaw", "number") },
+            Add("player.respawn", "respawns the player at the current or a given foot position with a fixed yaw; the camera keeps its yaw. Answers once the new body reads input, or at once with wait_ready false", true, Needs.Run,
+                new[] { A("at", "number[3]"), A("yaw", "number"), A("wait_ready", "bool") },
                 args =>
                 {
                     double[] at = args.Vec3("at");
                     double? yaw = Yaw(args);
+                    bool waitReady = args.Bool("wait_ready", def: true);
                     args.Done();
-                    return Respawn(at, yaw);
+                    return Respawn(at, yaw, waitReady);
                 });
             Add("player.teleport", "moves the player's body to a point, the teleporter or a spawn group's center", true, Needs.Body,
                 new[] { A("to", "number[3]"), A("target", "string"), A("yaw", "number") },
@@ -132,7 +141,7 @@ namespace RunPilot
                     if ((to == null) == (target == null)) throw ArgReader.Invalid("to", "[x, y, z] or target, exactly one of them");
                     return Teleport(to, target, yaw);
                 });
-            Add("skills.ready", "waits up to wait_s for a skill to have a stock; never restocks", false, Needs.Body,
+            Add("skills.ready", "waits up to wait_s for a skill to have a stock and the body to have spawned in; never restocks", false, Needs.Body,
                 new[] { A("skill", "string", true, Slots), A("wait_s", "number") },
                 args =>
                 {
@@ -141,7 +150,7 @@ namespace RunPilot
                     args.Done();
                     return SkillReady(slot, waitS);
                 });
-            Add("stage.set", "advances the run to a scene and waits for its stage to start", true, Needs.Run,
+            Add("stage.set", "advances the run to a scene and waits until the player's new body there reads input", true, Needs.Run,
                 new[] { A("scene", "string", true) },
                 args =>
                 {
@@ -156,6 +165,14 @@ namespace RunPilot
                     double value = args.Num("value", required: true, min: 0, max: 4);
                     args.Done();
                     return TimeScale(value);
+                });
+            Add("stopwatch.set", "sets the run's clock in seconds; the difficulty follows it. A clock that level L1 pins stays pinned at the new value", true, Needs.Run,
+                new[] { A("seconds", "number", true) },
+                args =>
+                {
+                    double seconds = args.Num("seconds", required: true, min: 0, max: 86400);
+                    args.Done();
+                    return Later(() => Stopwatch((float)seconds));
                 });
             Add("config.get", "reads one BepInEx config entry of a loaded plugin", false, Needs.None,
                 new[] { A("file", "string"), A("guid", "string"), A("section", "string", true), A("key", "string", true) },
@@ -252,23 +269,31 @@ namespace RunPilot
 
         // --- enemies and the director ---
 
-        static IEnumerator KillAll()
+        static IEnumerator KillAll(bool force)
         {
-            int killed = 0;
+            var hit = new List<HealthComponent>();
             foreach (var body in new List<CharacterBody>(CharacterBody.readOnlyInstancesList))
             {
                 if (!Readiness.Alive(body) || !Readiness.Alive(body.teamComponent) || !Director.IsEnemyTeam(body.teamComponent.teamIndex)) continue;
                 var health = body.healthComponent;
                 if (!Readiness.Alive(health) || !health.alive) continue;
+                if (force) health.godMode = false;
                 health.Suicide();
-                killed++;
+                hit.Add(health);
             }
             yield return Wait.Frames(1);
-            yield return Obj(w => { w.Name("killed"); w.Value((long)killed); });
+            // Suicide does nothing to a body in god mode, so the count is what the game says a frame later.
+            int left = hit.Count(h => Readiness.Alive(h) && h.alive);
+            yield return Obj(w =>
+            {
+                w.Name("killed"); w.Value((long)(hit.Count - left));
+                w.Name("left"); w.Value((long)left);
+            });
         }
 
-        static IEnumerator DirectorSet(string combat, string interactables)
+        static IEnumerator DirectorSet(string combat, string interactables, string charge)
         {
+            if (charge != null) Director.SetCharge(charge);
             int swept = Director.Set(combat == null ? (bool?)null : combat == "on", interactables == null ? (bool?)null : interactables == "on");
             yield return Wait.Frames(1);
             var w = new JsonWriter();
@@ -280,7 +305,7 @@ namespace RunPilot
 
         // --- player ---
 
-        static IEnumerator Respawn(double[] at, double? yaw)
+        static IEnumerator Respawn(double[] at, double? yaw, bool waitReady)
         {
             var master = Master();
             var old = GameReads.PlayerBody();
@@ -305,12 +330,18 @@ namespace RunPilot
                 w.Name("position"); EventHooks.Vec(w, pos);
                 w.Name("by"); w.Value("player.respawn");
             });
-            yield return Obj(w =>
+            var result = (JsonObject)Obj(w =>
             {
                 w.Name("body"); w.Value(newName);
                 w.Name("position"); EventHooks.Vec(w, pos);
                 w.Name("yaw"); w.Value(Math.Round(newYaw, 2));
             });
+            if (waitReady)
+            {
+                var ready = Conditions.PlayerReady(result, ReadyWaitS);
+                while (ready.MoveNext()) yield return ready.Current;
+            }
+            yield return result;
         }
 
         static IEnumerator Teleport(double[] to, string target, double? yaw)
@@ -366,18 +397,21 @@ namespace RunPilot
         {
             long deadline = Clock.Ms + (long)(waitS * 1000);
             GenericSkill skill;
+            string spawning;
             while (true)
             {
                 var body = Body();
                 skill = Slot(body, slot);
                 if (!Readiness.Alive(skill)) throw new ApiException(ErrorKind.PreconditionFailed, "the player's body has no " + slot + " skill");
-                if (skill.stock > 0 || Clock.Ms >= deadline) break;
+                spawning = Conditions.Spawning(body);
+                if ((skill.stock > 0 && spawning == null) || Clock.Ms >= deadline) break;
                 yield return Wait.Frames(1);
             }
             var s = skill;
             yield return Obj(w =>
             {
-                w.Name("ready"); w.Value(s.stock > 0);
+                w.Name("ready"); w.Value(s.stock > 0 && spawning == null);
+                if (spawning != null) { w.Name("notReady"); w.Value(spawning); }
                 w.Name("stock"); w.Value((long)s.stock);
                 w.Name("cooldown"); w.Value(Math.Round(s.cooldownRemaining, 3));
                 w.Name("skill"); if (s.skillDef) w.Value(s.skillDef.skillName); else w.Null();
@@ -392,20 +426,46 @@ namespace RunPilot
             if (!def) throw NameMatch.Unknown("scene", scene, SceneCatalog.allSceneDefs.Where(d => d).Select(d => d.cachedName));
             var run = Run.instance;
             var before = Stage.instance;
+            var oldBody = GameReads.PlayerBody();
             run.AdvanceStage(def);
-            yield return Wait.Until(() => Readiness.Alive(Stage.instance) && !ReferenceEquals(Stage.instance, before), 120, "stage " + scene + " to start");
+            yield return Wait.Until(() => Readiness.Alive(Stage.instance) && !ReferenceEquals(Stage.instance, before) && Stage.instance.sceneDef,
+                120, "stage " + scene + " to start");
             var now = Stage.instance.sceneDef;
-            yield return Obj(w => { w.Name("scene"); if (now) w.Value(now.cachedName); else w.Null(); });
+            var result = new JsonObject();
+            result["scene"] = new JsonString(now.cachedName);
+            if (!now.suppressPlayerEntry)
+            {
+                // The stage exists a moment before it starts and puts the player on it.
+                yield return Wait.Until(() =>
+                {
+                    var body = GameReads.PlayerBody();
+                    return Readiness.Alive(body) && !ReferenceEquals(body, oldBody);
+                }, 60, "the player's body on " + scene);
+                var ready = Conditions.PlayerReady(result, ReadyWaitS);
+                while (ready.MoveNext()) yield return ready.Current;
+            }
+            yield return result;
         }
 
         static IEnumerator TimeScale(double value)
         {
-            var console = GameReads.ConsoleInstance();
-            var cv = Readiness.Alive(console) ? console.FindConVar("timescale") : null;
-            if (cv == null) throw new ApiException(ErrorKind.Internal, "the timescale ConVar isn't there");
-            cv.SetString(value.ToString("R", CultureInfo.InvariantCulture));
+            GameSpeed.Set(value);
             yield return Wait.Frames(1);
             yield return Obj(w => { w.Name("timeScale"); w.Value(Math.Round(Time.timeScale, 4)); });
+        }
+
+        /// <summary>Through the game's own method, which leaves a paused clock paused. Level L1 pins it that way, and
+        /// some stages (the bazaar) have no running clock.</summary>
+        static JsonValue Stopwatch(float seconds)
+        {
+            if (!NetworkServer.active) throw new ApiException(ErrorKind.PreconditionFailed, "only the host of a run can set its clock");
+            var run = Run.instance;
+            run.SetRunStopwatch(seconds);
+            return Obj(w =>
+            {
+                w.Name("seconds"); w.Value(Math.Round(run.GetRunStopwatch(), 2));
+                w.Name("stopwatch"); w.Value(Director.Pinned ? "pinned" : run.isRunStopwatchPaused ? "paused" : "running");
+            });
         }
 
         // --- config ---
@@ -472,7 +532,9 @@ namespace RunPilot
         }
 
         /// <summary>BepInEx.cfg (ConfigFile.CoreConfig, internal in BepInEx 5.4), then every loaded plugin's config.</summary>
-        static IEnumerable<ConfigFile> Owners()
+        /// <summary>The config files of BepInEx and of every loaded plugin. What config.set takes from here, run.end puts
+        /// back.</summary>
+        internal static IEnumerable<ConfigFile> Owners()
         {
             var core = typeof(ConfigFile).GetProperty("CoreConfig", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
             if (core?.GetValue(null) is ConfigFile coreConfig) yield return coreConfig;

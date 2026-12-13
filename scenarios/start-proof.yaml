@@ -1,0 +1,65 @@
+name: start-proof
+# Proves what every other scenario stands on, with no mod under test: a start with one title and no intro, a press that
+# counts as soon as run.start, a teleport or a respawn answers, the waits, double speed, and the next run in the same
+# game starting clean. Play it three times in one game:
+#   rp scenario run scenarios/start-proof.yaml --times 3
+profile:
+  name: smoke
+  kind: minimal
+  source: Default
+  packages: [bbepis-BepInExPack]
+run: {survivor: CommandoBody, seed: 7, stage: golemplains, pod: false, difficulty: Easy, level: L1, god: "off"}
+watch: {states: [EntityStates.Commando.CommandoWeapon.FirePistol2]}
+phases:
+  first-press:              # run.start answers once the body reads its input
+    - mark: pressed-first
+    - tap: primary
+    - wait_for: {event: state.entered, state: FirePistol2, timeout_s: 3}
+  moved-press:              # three moves, each followed at once by a press
+    - teleport: {pos: [-5.8, -142.3, 95.4], yaw: 0}
+    - mark: pressed-moved-1
+    - tap: primary
+    - wait_for: {event: state.entered, state: FirePistol2, timeout_s: 3}
+    - teleport: {pos: [6.2, -140.3, 95.4], yaw: 90}
+    - mark: pressed-moved-2
+    - tap: primary
+    - wait_for: {event: state.entered, state: FirePistol2, timeout_s: 3}
+    - teleport: {pos: [-5.8, -142.3, 95.4], yaw: 180}
+    - mark: pressed-moved-3
+    - tap: primary
+    - wait_for: {event: state.entered, state: FirePistol2, timeout_s: 3}
+  new-body:                 # respawn answers once the new body reads its input
+    - respawn: {}
+    - mark: pressed-respawned
+    - tap: primary
+    - wait_for: {event: state.entered, state: FirePistol2, timeout_s: 3}
+  conditions:               # each wait ends when the game says so, not after a guessed time
+    - wait_for: {vulnerable: true, timeout_s: 10}
+    - spawn: {as: pack, master: LemurianMaster, count: 3, distance: 12, spread: 3, braindead: true}
+    - wait_for: {who: pack, count: 3, still: true, for_s: 0.5, timeout_s: 10}
+    - wait_for: {who: pack, near: {to: player, m: 40}, timeout_s: 5}
+    - wait_for: {near: {to: pack, m: 40}, can_cast: primary, timeout_s: 5}
+    - wait_for: {near: {to: pack.center, m: 40}, timeout_s: 5}
+    - mark: killed
+    - call: {command: enemies.kill_all}
+    - wait_for: {who: pack, count: 0, timeout_s: 8}
+  double-speed:             # run.end puts the speed back, or the next run would start at double speed
+    - call: {command: time.scale, args: {value: 2}}
+    - mark: fast
+    - wait: {seconds: 4}
+    - mark: fast-end
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - log: {contains: "Loaded scene intro", max: 0}
+    - log: {text: "Loaded scene title loadSceneMode=Single", max: 1}     # none in a later run of the same game
+    - event: {kind: harness.startup_unfinished, max: 0}
+    - state: {path: manifest.ready, op: eq, value: true}
+    - event: {kind: state.entered, match: {state: FirePistol2}, after: pressed-first, within_s: 1, min: 1}
+    - event: {kind: state.entered, match: {state: FirePistol2}, after: pressed-moved-1, within_s: 1, min: 1}
+    - event: {kind: state.entered, match: {state: FirePistol2}, after: pressed-moved-2, within_s: 1, min: 1}
+    - event: {kind: state.entered, match: {state: FirePistol2}, after: pressed-moved-3, within_s: 1, min: 1}
+    - event: {kind: state.entered, match: {state: FirePistol2}, after: pressed-respawned, within_s: 1, min: 1}
+    - event: {kind: character.death, match: {victim: LemurianBody}, after: killed, min: 3, max: 3}

@@ -17,6 +17,7 @@ NAME_WANT = "a name of 1 to 40 lowercase letters, digits and hyphens, not starti
 POLL_MS = 1000                                            # no long-poll outlives a look at the game's handle
 JOB_POLL_MS = 5000
 CALL_S = 30
+STAGE_SET_S = 230          # stage.set waits up to 120 s for the stage, 60 s for the new body and 20 s until it can act
 WALK_TIMEOUT_S = 120       # a move_to or interact step's timeout_s when it gives none (ActSteps.DefaultWalkTimeoutS)
 STALL_WAIT_S = 60          # how long a call waits for frames to come back (a stage load freezes the game)
 STALL_POLL_S = 0.25
@@ -24,6 +25,20 @@ SETTLE_S = 180              # how long a fresh stage may take to draw steady fra
 SETTLE_STEADY_S = 2.0       # frames count as steady after this long with every look under SETTLE_FRAME_MS
 SETTLE_FRAME_MS = 250
 WAIT_KEYS = {"seconds": "s", "ticks": "ticks", "frames": "frames"}
+# What wait_for can ask the game about a body (UntilSpec.Conditions and Others; a test compares them). The game
+# checks the values.
+UNTIL_CONDITIONS = ("alive", "ready", "riding", "grounded", "still", "vulnerable", "count", "can_cast", "buff",
+                    "no_buff", "hp_below", "hp_above", "near")
+UNTIL_OTHERS = ("who", "any", "for_s", "timeout_s", "optional")
+UNTIL_TIMEOUT_S = 30       # a condition's timeout_s when it gives none (UntilSpec.DefaultTimeoutS)
+AUTOPILOT_KEYS = ("until", "loot", "speed", "timeout_s")    # autopilot.start's args, and the job's deadline
+AUTOPILOT_LOOT = ("full", "near", "none")
+AUTOPILOT_SPEED = (1, 3)
+AUTOPILOT_UNTIL = ("seconds", "stage", "event", "match")
+# One piece of a console line, as the game cuts it: a comment, a quoted text, the end of a command, or a word.
+CONSOLE_TOKEN = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|(?P<quoted>"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)|(?P<end>[;\n])"""
+                           r"""|(?P<word>[\w.:-]+)""", re.DOTALL)
+LOG_POLL_S = 0.25          # the game holds no request open for a log line, so wait_for asks again this often
 MAPPING_KINDS = ("teleport", "spawn", "look", "hold", "move", "wait", "wait_for", "assert_near", "respawn", "sample",
                  "capture", "give", "call", "autopilot")
 
@@ -114,9 +129,7 @@ def _check(kind, a):
         _need(len(d) == 1 and next(iter(d)) in WAIT_KEYS and _num(next(iter(d.values()))),
               "it needs exactly one of seconds, ticks, frames")
     elif kind == "wait_for":
-        _need(_num(d.get("timeout_s")) and d["timeout_s"] > 0, "it needs timeout_s")
-        _need(isinstance(d.get("event"), str) != isinstance(d.get("skill_ready"), str),
-              "it needs event or skill_ready")
+        _check_wait_for(d)
     elif kind == "assert_near":
         _need(d.get("of") == "last_projectile", "of is last_projectile")
         _need(isinstance(d.get("targets"), str) and _num(d.get("max_m")), "it needs targets: <group> and max_m")
@@ -137,6 +150,32 @@ def _check(kind, a):
         _need(isinstance(d.get("args", {}), dict), "args is a mapping")
     elif kind == "autopilot":
         _need(_num(d.get("timeout_s")), "it needs timeout_s")
+        unknown = [str(k) for k in d if k not in AUTOPILOT_KEYS]
+        _need(not unknown, "it doesn't know %s; it takes %s" % (", ".join(unknown), ", ".join(AUTOPILOT_KEYS)))
+        _need(d.get("loot", "full") in AUTOPILOT_LOOT, "loot is one of %s" % ", ".join(AUTOPILOT_LOOT))
+        speed, (low, high) = d.get("speed", 1), AUTOPILOT_SPEED
+        _need(_num(speed) and low <= speed <= high, "speed is a number from %d to %d" % (low, high))
+        until = d.get("until", {})
+        _need(isinstance(until, dict) and all(k in AUTOPILOT_UNTIL for k in until),
+              "until takes %s, not %s" % (", ".join(AUTOPILOT_UNTIL), until))
+        _need("match" not in until or (isinstance(until["match"], dict) and "event" in until),
+              "until's match is a mapping of the event's fields, next to event")
+
+
+def _check_wait_for(d):
+    named = [k for k in ("event", "skill_ready", "log") if k in d]
+    _need(len(named) < 2, "it takes only one of event, skill_ready and log")
+    known = {"event": None, "skill_ready": ("skill_ready", "timeout_s"),          # an event matches any other key
+             "log": ("log", "source", "level", "timeout_s")}[named[0]] if named else UNTIL_CONDITIONS + UNTIL_OTHERS
+    unknown = [str(k) for k in d if known is not None and k not in known]
+    _need(not unknown, "it doesn't know %s; it takes %s" % (", ".join(unknown), ", ".join(known or ())))
+    if named:
+        _need(isinstance(d[named[0]], str) and d[named[0]], "%s is text" % named[0])
+        _need("timeout_s" in d, "it needs timeout_s")
+    else:
+        _need(any(k in UNTIL_CONDITIONS for k in d),
+              "it needs event, skill_ready, log, or a condition: %s" % ", ".join(UNTIL_CONDITIONS))
+    _need("timeout_s" not in d or (_num(d["timeout_s"]) and d["timeout_s"] > 0), "timeout_s is seconds above 0")
 
 
 def matches(value, want):
@@ -144,6 +183,19 @@ def matches(value, want):
     if isinstance(want, str) and isinstance(value, str):
         return value == want or value.rsplit(".", 1)[-1] == want
     return value == want
+
+
+def console_commands(line):
+    """The names of the commands on a console line, in small letters: the game takes several with ; between them, and
+    a name's capitals don't count."""
+    names, first = [], True
+    for token in CONSOLE_TOKEN.finditer(line):
+        if token["end"]:
+            first = True
+        elif first and (token["quoted"] or token["word"]):
+            names.append((token["word"] or token["quoted"].strip("\"'")).casefold())
+            first = False
+    return names
 
 
 def walk_seconds(act_steps):
@@ -157,6 +209,21 @@ def walk_seconds(act_steps):
     return total
 
 
+def act_seconds(act_steps):
+    """The longest an act list may take. A wait or a hold counts game seconds, which pass slower than real ones on a
+    busy PC, so it gets three times its length; a condition's limit and a walk's are real seconds in the game."""
+    total, real = 0, 0
+    for s in act_steps:
+        if not isinstance(s, dict):
+            continue
+        wait, wait_for = ([s[k] if isinstance(s.get(k), dict) else {} for k in ("wait", "wait_for")])
+        if wait_for and "event" not in wait_for:
+            real += wait_for["timeout_s"] if _num(wait_for.get("timeout_s")) else UNTIL_TIMEOUT_S
+            wait_for = {}
+        total += sum(value for value in (s.get("for_s"), wait.get("s"), wait_for.get("timeout_s")) if _num(value))
+    return 3 * total + real + walk_seconds(act_steps)
+
+
 def _restarting(e):
     """True for the empty 200 a rebuilding listener gives (client._request)."""
     return e.status == 200 and e.kind == "unavailable" and e.retryable
@@ -165,16 +232,22 @@ def _restarting(e):
 class Runner:
     """Runs steps against one attached run. handle is the launcher's RunHandle (lease held)."""
 
-    def __init__(self, handle):
-        self.handle, self.api = handle, handle.client
+    def __init__(self, handle, after=None, borrowed=()):
+        """after is the runner of the run before this one in the same game: this one reads on where that one stopped.
+        borrowed are the console commands that game allows for other scenarios only, in small letters."""
+        self.handle, self.api, self.borrowed = handle, handle.client, borrowed
         self._dedupe = None
         self.lease = handle.keeper.lease_id if handle.keeper is not None else None
         self.events, self.logs = [], []
-        self.event_cursor = self.log_cursor = 0
+        self.event_cursor = after.event_cursor if after is not None else 0
+        self.log_cursor = after.log_cursor if after is not None else 0
+        self.log_at = after.log_at if after is not None else (0, 0)    # the newest line read: (its record, its repeat)
         self.markers, self.samples, self.frames = [], [], []
         self.groups = {}                       # spawn `as` -> the bodies that call returned
-        self.results = {}                      # a call step's id -> what its command answered
-        self._prev_cursor = 0                  # the event cursor when the step before this one began
+        self.results = {}                      # a step's id -> the answer of its call, act, console, condition or round
+        self.steps = []                        # one record a step: where it was and how long it took
+        self._prev_cursor = self.event_cursor  # the event cursor when the step before this one began
+        self._prev_log = self.log_at           # and the newest log line
 
     # --- talking to the game ---
 
@@ -224,6 +297,9 @@ class Runner:
     def call(self, command, args=None, timeout_s=CALL_S):
         """The command's result. A job is followed in 5 s looks, with the game's handle checked between them."""
         self.alive()
+        if command == "run.start":
+            self.pull()
+            self._prev_log = self.log_at       # a first wait for a log line isn't met by what the boot wrote
         try:
             waited_from, lost = None, None
             request_id = client.new_request_id()             # the same for every try, so the game runs it once
@@ -277,8 +353,18 @@ class Runner:
                 if done:
                     break
             while True:
-                got, nxt, _, _ = self.api.logs(after=self.log_cursor, limit=500)
-                self.logs += got
+                # The newest record is read again: the same line within a second only counts up its repeat.
+                got, nxt, _, _ = self.api.logs(after=max(0, self.log_cursor - 1), limit=500)
+                new, again = got, self.log_at
+                if got:
+                    self.log_at = (got[-1]["seq"], got[-1].get("repeat") or 1)
+                if got and got[0]["seq"] == self.log_cursor:
+                    if self.logs:
+                        self.logs[-1].update(got[0])
+                        new = got[1:]
+                    elif (got[0]["seq"], got[0].get("repeat") or 1) <= again:
+                        new = got[1:]              # the run before this one read it, and it hasn't come again since
+                self.logs += new
                 done = nxt == self.log_cursor or len(got) < 500
                 self.log_cursor = max(self.log_cursor, nxt)
                 if done:
@@ -294,11 +380,18 @@ class Runner:
         """Runs one step. Raises StepFailed, Inconclusive or Died."""
         self.pull()
         before = self._prev_cursor
+        self._log_before, self._prev_log = self._prev_log, self.log_at
         self._prev_cursor = self.event_cursor
         self.markers.append({"id": step["id"], "phase": phase, "step": index, "kind": step["kind"],
                              "eventCursor": self.event_cursor, "logCursor": self.log_cursor,
                              "t": round(_clock().time(), 3)})
-        getattr(self, "_" + step["kind"])(step["arg"], step, phase, before)
+        started, ok, missed = time.monotonic(), False, None
+        try:
+            missed = getattr(self, "_" + step["kind"])(step["arg"], step, phase, before)
+            ok = True
+        finally:
+            self.steps.append(dict({"phase": phase, "step": index, "id": step["id"], "kind": step["kind"], "ok": ok,
+                                    "s": round(time.monotonic() - started, 2)}, **missed or {}))
 
     def _teleport(self, a, *_):
         args = {"to": a["pos"]} if "pos" in a else {"target": a["target"]}
@@ -314,15 +407,10 @@ class Runner:
     def _look(self, a, *_):
         self.call("look.at", {"target": a["at"]} if isinstance(a["at"], str) else {"point": a["at"]})
 
-    def _act(self, a, *_):
-        total = 0
-        for s in a:
-            for value in (s.get("for_s"), (s.get("wait") or {}).get("s") if isinstance(s.get("wait"), dict) else None,
-                          (s.get("wait_for") or {}).get("timeout_s") if isinstance(s.get("wait_for"), dict) else None):
-                if _num(value):
-                    total += value
-        # A walk step's own timeout_s (move_to, interact) is real seconds, so it isn't tripled.
-        self.call("act", {"steps": a}, timeout_s=3 * total + walk_seconds(a) + CALL_S)
+    def _act(self, a, step=None, *_):
+        r = self.call("act", {"steps": a}, timeout_s=act_seconds(a) + CALL_S)
+        if step is not None:
+            self.results[step["id"]] = r
 
     def _tap(self, a, *_):
         self._act([{"tap": a}])
@@ -338,12 +426,20 @@ class Runner:
         self._act([{"wait": {WAIT_KEYS[key]: value}}])
 
     def _wait_for(self, a, step, phase, before):
+        """Returns what the step's record says beyond ok: notMet, for an optional condition that never came true."""
         if "skill_ready" in a:
             r = self.call("skills.ready", {"skill": a["skill_ready"], "wait_s": a["timeout_s"]},
                           timeout_s=a["timeout_s"] + CALL_S)
             if isinstance(r, dict) and r.get("ready") is False:
-                raise StepFailed("skill %s wasn't ready within %s s" % (a["skill_ready"], a["timeout_s"]))
+                raise StepFailed("skill %s wasn't ready within %s s%s" % (
+                    a["skill_ready"], a["timeout_s"], ": %s" % r["notReady"] if r.get("notReady") else ""))
             return
+        if "log" in a:
+            return self._wait_for_log(a)
+        if "event" not in a:
+            r = self.call("state.wait", dict(a), timeout_s=a.get("timeout_s", UNTIL_TIMEOUT_S) + CALL_S)
+            self.results[step["id"]] = r
+            return {"notMet": r.get("notMet")} if isinstance(r, dict) and r.get("met") is False else None
         kind = a["event"]
         want = {k: v for k, v in a.items() if k not in ("event", "timeout_s")}
         # From the step before this one: the event may come while that step (the tap) is still answering.
@@ -370,6 +466,30 @@ class Runner:
                     kind, (" with " + ", ".join("%s %s" % kv for kv in want.items())) if want else "",
                     a["timeout_s"]))
 
+    def _wait_for_log(self, a):
+        """Waits for a log line that contains the text (and has the source and level, when given), from the step
+        before this one on: the line may come while that step is still answering. A line that came again in the
+        record it was counted in before is a new line."""
+        deadline = _clock().monotonic() + a["timeout_s"]
+        seq, repeat = self._log_before
+        at = sum(1 for r in self.logs if r["seq"] < seq)
+        while True:
+            self.pull()
+            for rec in self.logs[at:]:
+                if rec["seq"] == seq and (rec.get("repeat") or 1) <= repeat:
+                    continue
+                if a["log"] in "%s\n%s" % (rec.get("text") or "", rec.get("stack") or "") and all(
+                        key not in a or str(rec.get(key)).casefold() == str(a[key]).casefold()
+                        for key in ("source", "level")):
+                    # A second wait_for needs a second line, also one that was there before this wait began.
+                    self._prev_log = (rec["seq"], repeat + 1 if rec["seq"] == seq else 1)
+                    return
+            at = max(0, len(self.logs) - 1)
+            if _clock().monotonic() >= deadline:
+                raise StepFailed("no log line with %r%s within %s s" % (
+                    a["log"], "".join(" and %s %s" % (k, a[k]) for k in ("source", "level") if k in a), a["timeout_s"]))
+            time.sleep(LOG_POLL_S)
+
     def _assert_near(self, a, *_):
         self.pull()
         shots = [e for e in self.events if e.get("kind") == "projectile.spawned"
@@ -394,23 +514,31 @@ class Runner:
                              "eventCursor": r.get("seq"), "logCursor": self.log_cursor})
 
     def _respawn(self, a, *_):
-        self.call("player.respawn", {k: a[k] for k in ("at", "yaw") if k in a})
+        self.call("player.respawn", {k: a[k] for k in ("at", "yaw", "wait_ready") if k in a})
 
     def _sample(self, a, step, phase, *_):
         targets = [a["targets"]] if isinstance(a["targets"], str) else list(a["targets"])
         args = {"targets": targets, "fields": a["fields"], "everyS": a["every_s"], "forS": a["for_s"]}
         if "as" in a:
             args["as"] = a["as"]
+        after = self.events[-1].get("t") if self.events else None       # a sample of nobody has no time of its own
         result = self.call("state.sample", args, timeout_s=3 * a["for_s"] + CALL_S)
         self.samples.append({"id": step["id"], "phase": phase, "targets": targets, "fields": a["fields"],
-                             "result": result})
+                             "afterT": after, "result": result})
 
     def _capture(self, a, step, phase, *_):
         r = self.call("capture.save", {k: a[k] for k in ("name", "size", "hud") if k in a})
         self.frames.append(dict(r if isinstance(r, dict) else {}, name=a["name"], phase=phase))
 
-    def _console(self, a, *_):
-        self.call("console.run", {"line": a})
+    def _console(self, a, step, *_):
+        self._own_commands(a)
+        self.results[step["id"]] = self.call("console.run", {"line": a})
+
+    def _own_commands(self, line):
+        """Fails a console line that the game runs only because another scenario in it asked for the command."""
+        for command in console_commands(str(line)):
+            if command in self.borrowed:
+                raise StepFailed("%s isn't in this scenario's console_allow" % command)
 
     def _give(self, a, *_):
         self.call("items.give", {k: a[k] for k in ("item", "count") if k in a})
@@ -419,10 +547,13 @@ class Runner:
         self.call("player.god", {"mode": a})
 
     def _call(self, a, step, *_):
-        self.results[step["id"]] = self.call(a["command"], a.get("args") or {}, timeout_s=a.get("timeout_s", CALL_S))
+        if a["command"] == "console.run":
+            self._own_commands((a.get("args") or {}).get("line"))
+        usual = STAGE_SET_S if a["command"] == "stage.set" else CALL_S
+        self.results[step["id"]] = self.call(a["command"], a.get("args") or {}, timeout_s=a.get("timeout_s", usual))
 
     def _autopilot(self, a, step, *_):
         """Waits for the autopilot job; its summary is kept under the step's id. A cancelled or failed job fails
         the step with the job's message."""
-        self.results[step["id"]] = self.call("autopilot.start", {k: a[k] for k in ("until", "goals", "seed") if k in a},
+        self.results[step["id"]] = self.call("autopilot.start", {k: v for k, v in a.items() if k != "timeout_s"},
                                              timeout_s=a["timeout_s"])

@@ -1,4 +1,4 @@
-"""RunPilot's MCP server (design section 10): 15 coarse tools over stdio.
+"""RunPilot's MCP server (design section 10): 16 coarse tools over stdio.
 
 Every result is at most 2,000 characters of text, starts with a one-line state and ends with `next:` and the
 tools that make sense now. Every string passes through redact.text, which also replaces a run's token. An error
@@ -10,6 +10,7 @@ held for Mentalize's decision is attached without the lease: the tools only repo
 
 import atexit
 import base64
+import collections
 import dataclasses
 import functools
 import io
@@ -17,29 +18,31 @@ import json
 import re
 import threading
 import time
-from typing import Optional
+from typing import Optional, Union
 
 import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import baseline, cli, client, config, lab, launcher, procs, profiles, redact, report, scenario, steps
+from . import (baseline, checks, cli, client, config, do, lab, launcher, picture, procs, profiles, redact, report, rounds,
+               scenario, steps)
 
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
 ACT_S = 600                      # an act list's own deadline in the game
 AUTOPILOT_S = 1800               # an autopilot run's deadline unless options.timeout_s says otherwise
+PROGRESS_LINES = 6               # how many of a long job's latest stage lines status shows
 LIST_CHARS = 1400                # how much of a result an event or log listing may fill
 NAMES = ("status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
-         "observe", "events", "logs", "check", "scenario_run", "report")
+         "do", "observe", "events", "logs", "check", "scenario_run", "report")
 NEXT_NONE = ("launch", "profile_create", "profile_toggle", "scenario_run", "check", "report", "status")
-NEXT_RUN = ("run_start", "setup", "act", "observe", "events", "logs", "quit")
+NEXT_RUN = ("run_start", "setup", "act", "do", "observe", "events", "logs", "quit")
 NEXT_HELD = ("status", "observe", "events", "logs")
 # What `setup` may send: the run-setup commands of PROTOCOL section 4. Control, console and debug commands have
 # their own tools or none.
 SETUP = frozenset(("items.give", "items.remove", "equipment.give", "money.set", "level.set", "spawn",
                    "enemies.kill_all", "director.set", "player.god", "player.respawn", "player.teleport",
-                   "stage.set", "time.scale", "config.get", "config.set", "harness.mark", "events.watch",
+                   "stage.set", "time.scale", "stopwatch.set", "config.get", "config.set", "harness.mark", "events.watch",
                    "state.sample", "skills.ready"))
 HELD_TEXT = "held for your decision"
 OWNING_JOBS = ("launch", "scenario_run")       # jobs that start games themselves
@@ -73,6 +76,8 @@ def setup_deadline(command, args):
         return 3 * number("forS") + steps.CALL_S
     if command == "skills.ready":
         return number("wait_s") + steps.CALL_S
+    if command == "stage.set":
+        return steps.STAGE_SET_S
     return steps.CALL_S
 
 
@@ -101,6 +106,10 @@ class Job:
     def __init__(self, job_id, kind):
         self.id, self.kind, self.started = job_id, kind, time.monotonic()
         self.result = self.error = self.thread = None
+        self.said = collections.deque(maxlen=PROGRESS_LINES)
+
+    def say(self, text):
+        self.said.append("%d s: %s" % (time.monotonic() - self.started, text))
 
 
 class Server:
@@ -133,6 +142,8 @@ class Server:
                                % (job.id, job.kind, job.id))
             if self.handle is not None and self.handle.proc.wait(0):
                 self.drop()
+            if self.handle is not None and not self.held and launcher.is_held(self.handle.run_dir):
+                self.drop(release=False)         # rp stop has held it since: attach again, without the lease
             if self.handle is None:
                 try:
                     handle, held = launcher.attach(self.paths), False
@@ -154,6 +165,7 @@ class Server:
     def keep(self, handle, held=False):
         with self._lock:
             self.handle, self.held = handle, held
+            handle.client.who = "mcp"
             token = getattr(handle.client, "_token", None)
             if isinstance(token, str) and token and token not in self._tokens:
                 self._tokens.append(token)
@@ -177,6 +189,8 @@ class Server:
             return "no run is live"
         if self.held:
             return "run %s is %s (rp stop %s --yes ends it)" % (self.handle.run_id, HELD_TEXT, self.handle.run_id)
+        if self.handle.keeper is not None and not self.handle.keeper.live():
+            return "run %s is attached, but its lease has lapsed; it is taken again once it is free" % self.handle.run_id
         return "run %s is attached, lease held" % self.handle.run_id
 
     def game(self, command, args=None, timeout_s=steps.CALL_S):
@@ -191,10 +205,11 @@ class Server:
         ctx = dataclasses.replace(self._ctx, tokens=tuple(dict.fromkeys(self._ctx.tokens + tuple(self._tokens))))
         return redact.text(text, ctx)
 
-    def reply(self, lines, nxt=None, image=None):
+    def reply(self, lines, nxt=None, image=None, not_over=None):
+        """not_over is a run that isn't attached while its game may still be there: nothing else can start yet."""
         if nxt is None:
-            nxt = NEXT_NONE if self.handle is None else NEXT_HELD if self.held else NEXT_RUN
-        head = self.clean(self.state_line())
+            nxt = ("status",) if not_over else NEXT_NONE if self.handle is None else NEXT_HELD if self.held else NEXT_RUN
+        head = self.clean("run %s isn't over yet, and it isn't attached" % not_over if not_over else self.state_line())
         tail = "next: " + ", ".join(nxt)
         body = self.clean("\n".join(str(line) for line in lines))
         room = MAX_CHARS - len(head) - len(tail) - 2
@@ -227,6 +242,7 @@ class Server:
     # --- jobs ---
 
     def start(self, kind, work, wait_s):
+        """Runs work(job) on a thread of its own and waits up to wait_s for it. job.say(text) is for status."""
         with self._lock:
             running = next((j for j in self.jobs.values() if j.thread.is_alive()), None)
             if running is not None:
@@ -237,7 +253,7 @@ class Server:
 
             def body():
                 try:
-                    job.result = work()
+                    job.result = work(job)
                 except Exception as e:       # kept for the tool call that reads the job
                     job.error = e
             job.thread = threading.Thread(target=body, name="rp-mcp-%s" % job.id, daemon=True)
@@ -248,14 +264,16 @@ class Server:
     def follow(self, job, wait_s):
         job.thread.join(wait_cap(wait_s))
         if job.thread.is_alive():
-            return self.reply(["job %s (%s) is running, %d s so far" % (job.id, job.kind, time.monotonic() - job.started),
-                               "follow it with status: job=%s, wait_s up to %d" % (job.id, MAX_WAIT_S)], nxt=("status",))
+            return self.reply(["job %s (%s) is running, %d s so far" % (job.id, job.kind, time.monotonic() - job.started)]
+                              + list(job.said)
+                              + ["follow it with status: job=%s, wait_s up to %d" % (job.id, MAX_WAIT_S)], nxt=("status",))
         if job.error is not None:
             raise job.error
         return job.result
 
-    def cli(self, argv):
-        """A CLI command's lines, without their time stamps. A `failed:` line becomes the tool's error.
+    def cli(self, argv, progress=None):
+        """A CLI command's lines, without their time stamps. A `failed:` line becomes the tool's error. The lines a long
+        command says on its way go to progress instead: a reply has room for the outcome only.
         Flags are _Flag values; any other argument is a caller's value, and one that starts with a dash is
         refused: argparse would read it as a flag, and -h prints help onto stdout, which is the MCP channel."""
         for arg in argv:
@@ -266,7 +284,7 @@ class Server:
         # would be shared by every thread: a background job's command and a direct one that overlap and end in
         # the other order would leave the process writing into a buffer nobody reads.
         try:
-            code = cli.main([str(a) for a in argv], out=out, stdin=io.StringIO(), messages=io.StringIO())
+            code = cli.main([str(a) for a in argv], out=out, stdin=io.StringIO(), messages=io.StringIO(), progress=progress)
         except SystemExit:                       # argparse refused the arguments; its text stays off the channel
             raise ToolFail("invalid_request", "the arguments were refused")
         lines = [_STAMP.sub("", line) for line in out.getvalue().splitlines()]
@@ -284,7 +302,7 @@ class Server:
             if job not in self.jobs:
                 raise ToolFail("invalid_request", "no job %s; this server has %s" % (job, ", ".join(self.jobs) or "none"))
             return self.follow(self.jobs[job], wait_s)
-        lines = []
+        lines, not_over = [], None
         info = lab.lock_info(self.paths)
         lines.append("the lab is unlocked" if info is None else "the lab is locked by run %s (%s)"
                      % (info.get("runId"), "watcher running" if info.get("alive") else "its holder is gone"))
@@ -292,8 +310,13 @@ class Server:
             try:
                 handle = self.run()
             except launcher.LaunchError as e:
-                ended = launcher.ended_report(self.paths, None)
+                # The run that holds the lab, if there is one: an older run's clean save check says nothing about it.
+                run_id = launcher.live_run(self.paths)
+                if run_id is not None and launcher.orphaned_run(self.paths, run_id):
+                    run_id = None
+                ended = launcher.ended_report(self.paths, run_id)
                 lines.append(ended[0] if ended is not None else str(e))
+                not_over = run_id if ended is None else None
             else:
                 try:
                     health = handle.client.health()
@@ -305,7 +328,7 @@ class Server:
         for j in self.jobs.values():
             if j.thread.is_alive():
                 lines.append("job %s (%s) is running, %d s so far" % (j.id, j.kind, time.monotonic() - j.started))
-        return self.reply(lines)
+        return self.reply(lines, not_over=not_over)
 
     def launch(self, profile, reason="", label="", wait_s=60):
         if not isinstance(reason, str) or not reason.strip():
@@ -317,7 +340,7 @@ class Server:
         if live is not None:
             raise ToolFail("busy", "run %s is live; quit it first" % live.run_id)
 
-        def work():
+        def work(job):
             warning = launcher.settle_warning(self.paths)
             handle = launcher.launch(self.paths, profile, label=label, reason=reason.strip())
             self.keep(handle)
@@ -327,8 +350,8 @@ class Server:
     def quit(self, wait_s=60):
         handle = self.run(lease=True)
 
-        def work():
-            result = launcher.stop(self.paths, handle)          # never yes: answering a hold is Mentalize's call
+        def work(job):
+            result = launcher.stop(self.paths, handle, say=job.say)      # never yes: answering a hold is Mentalize's call
             if result.get("held"):
                 with self._lock:
                     self.held = True
@@ -341,14 +364,15 @@ class Server:
                     lines.append("its watcher is gone, so nothing keeps the hold: the game ends itself once its lease "
                                  "lapses, and Steam uploads then. Decide now")
                 return self.reply(lines)
-            ended = result.get("exit")
-            lines = ["the game ended: %s" % (ended.get("reason") if isinstance(ended, dict) else ended),
+            lines = [launcher.exit_text(result),
                      launcher.failure_text(result.get("failure") or "run %s is collected" % handle.run_id, result,
                                            handle.run_id)]
-            if not launcher.unchanged(result.get("diff")):
+            if result.get("running"):
+                lines.append("STOP and tell Mentalize: the game couldn't be stopped")
+            elif not result.get("closing") and not launcher.unchanged(result.get("diff")):
                 lines.append("STOP and tell Mentalize: the save check did not come back clean")
-            self.drop(release=False)                              # the run is over; its lease went with the game
-            return self.reply(lines)
+            self.drop(release=False)                              # the stop has given the lease back
+            return self.reply(lines, not_over=handle.run_id if result.get("running") or result.get("closing") else None)
         return self.start("quit", work, wait_s)
 
     def run_start(self, survivor, seed=None, stage=None, options=None, wait_s=60):
@@ -358,11 +382,17 @@ class Server:
                 args[name] = value
         handle = self.run(lease=True)
 
-        def work():
+        def work(job):
             runner = steps.Runner(handle)
             manifest = runner.call("run.start", args, timeout_s=scenario.RUN_START_S)
-            runner.settle()
-            return self.reply(["the run started and frames are steady", compact(manifest)])
+            ready = manifest.get("ready") if isinstance(manifest, dict) else None
+            if ready is not True:
+                runner.settle()
+            # In the first line, because a long mod list is cut and the manifest has it at its end.
+            return self.reply(["the run started and the player can act" if ready is True else
+                               "the run started, but the player can't act yet: %s"
+                               % (manifest.get("notReady") or "the game gave no reason") if ready is False else
+                               "the run started, but the game didn't say whether the player can act", compact(manifest)])
         return self.start("run_start", work, wait_s)
 
     def setup(self, command, args=None):
@@ -374,8 +404,8 @@ class Server:
         if not isinstance(steps_, list) or not steps_:
             raise ToolFail("invalid_request", "act takes a list of steps (PROTOCOL section 4.1)")
         self.run(lease=True)
-        deadline = ACT_S + steps.walk_seconds(steps_)       # a walk step's time is its own, on top of the list's
-        return self.start("act", lambda: self.reply(["act: %s" % compact(self.game("act", {"steps": steps_}, deadline))]),
+        deadline = ACT_S + steps.act_seconds(steps_)        # waits, holds and walks are on top of the list's own
+        return self.start("act", lambda job: self.reply(["act: %s" % compact(self.game("act", {"steps": steps_}, deadline))]),
                           wait_s)
 
     def autopilot(self, action="status", options=None, wait_s=60):
@@ -392,8 +422,27 @@ class Server:
         if "timeout_s" in options and not (steps._num(options["timeout_s"]) and options["timeout_s"] > 0):
             raise ToolFail("invalid_request", "options.timeout_s must be a number of seconds over 0")
         deadline = options.pop("timeout_s", AUTOPILOT_S)
-        return self.start("autopilot", lambda: self.reply(
+        return self.start("autopilot", lambda job: self.reply(
             ["autopilot: %s" % compact(self.game("autopilot.start", options, deadline))]), wait_s)
+
+    def do(self, steps_, wait_s=60):
+        plan = do.check(steps_)                              # a wrong step fails here, before any is played
+        handle = self.run(lease=True)
+        room = max(40, LIST_CHARS // len(plan) - 40)         # every step's answer gets its share of the reply
+
+        def work(job):
+            lines = []
+
+            def told(n, step, seconds, answer):
+                lines.append(do.line(n, step, seconds, answer, self.clean, room))
+                job.say(lines[-1])
+            try:
+                do.play(handle, plan, told)
+            except do.Stopped as e:
+                before = "; played before it: " + "; ".join(lines) if lines else ""
+                raise ToolFail(kind_of(e.__cause__)[0], "%s%s" % (e, before)) from e
+            return self.reply(lines)
+        return self.start("do", work, wait_s)
 
     def observe(self, sections=None, detail="brief", image=False):
         handle = self.run()
@@ -410,7 +459,8 @@ class Server:
                 lines.append("the frame wasn't saved: %s" % e.kind)
             shot = handle.client.capture_frame()
             data = shot.data
-            lines.append("image: frame %s, t=%s" % (shot.frame, shot.game_time))
+            black = picture.black(shot.brightness, shot.fade)
+            lines.append("image: frame %s, t=%s%s" % (shot.frame, shot.game_time, "; " + black if black else ""))
         lines.append(compact(handle.client.call("state.get", args)))
         return self.reply(lines, image=data)
 
@@ -460,34 +510,44 @@ class Server:
         if file:
             sc = scenario.Scenario.load(file)
             return self.reply(["valid: %d variants, %d phases, %d checks" % (len(sc.variant_names), len(sc.phases),
-                                                                           sc.check_count)])
+                                                                           sc.check_count)] + sc.missing_pictures)
         if not set_id:
             raise ToolFail("invalid_request", "check takes a scenario file to validate or a result set to read")
         rs = report.load(self.paths, set_id)
         word, sentence = report.overall(rs)
         lines = ["%s: %s" % (word, sentence)]
+        bad = [(name, r) for name, rows in (rs.get("rows") or {}).items() for r in rows if checks.stands_out(r)]
+        for name, r in sorted(bad, key=lambda x: not checks.is_cause(x[1])):
+            lines.append("%s %s %s: %s" % (name, r["status"], r.get("name"), "; ".join((r.get("evidence") or [])[:1])))
         for name, rows in (rs.get("rows") or {}).items():
-            for r in rows:
-                if r.get("status") in ("FAIL", "INCONCLUSIVE"):
-                    lines.append("%s %s %s: %s" % (name, r["status"], r.get("name"), "; ".join((r.get("evidence") or [])[:1])))
+            looks = checks.looks(rows)
+            if looks:
+                lines.append("%s %s" % (name, looks))
         return self.reply(lines)
 
-    def scenario_run(self, file, variants=None, wait_s=60):
+    def scenario_run(self, file, variants=None, phases=None, times=1, fresh=False, wait_s=60):
         try:
             live = self.run()
         except launcher.LaunchError:
             live = None
         if live is not None:
             raise ToolFail("busy", "run %s is live; quit it first, because a scenario launches its own games" % live.run_id)
-        scenario.Scenario.load(file)                              # a broken file fails here, not in a job
-        argv = [_Flag("scenario"), _Flag("run"), file]
-        for name in variants or []:
-            argv += [_Flag("--variant"), name]
+        files = [file] if isinstance(file, str) else list(file)
+        for name in files:
+            rounds.Job(scenario.Scenario.load(name), variants, phases)       # a broken file or a wrong name fails here
+        argv = [_Flag("scenario"), _Flag("run")] + files
+        if times != 1:
+            argv += [_Flag("--times"), times]
+        for flag, names in (("--variant", variants), ("--phase", phases)):
+            for name in names or []:
+                argv += [_Flag(flag), name]
+        argv += [_Flag("--fresh")] * bool(fresh)
 
-        def work():
-            code, lines = self.cli(argv)
+        def work(job):
+            code, lines = self.cli(argv, progress=job.say)
             if code == 3:
-                lines.append("STOP and tell Mentalize: a run is held, and only his rp stop --yes ends it")
+                # first, because a long reply loses its end
+                lines.insert(0, "STOP and tell Mentalize: a run is held, and only his rp stop --yes ends it")
             return self.reply(lines, nxt=("report", "check", "status"))
         return self.start("scenario_run", work, wait_s)
 
@@ -506,7 +566,7 @@ class Server:
         if sideloads:
             argv += [_Flag("--sideloads")] + list(sideloads)
         argv += [_Flag("--replace")] * bool(replace)
-        return self.start("profile_create", lambda: self.reply(self.cli(argv)[1]), wait_s)
+        return self.start("profile_create", lambda job: self.reply(self.cli(argv)[1]), wait_s)
 
     def profile_toggle(self, name, file, on):
         return self.reply(self.cli([_Flag("profile"), _Flag("toggle"), name, _Flag("--file"), file, _Flag("--on" if on else "--off")])[1])
@@ -563,7 +623,7 @@ def build(server):
     @tool
     def setup(command: str, args: Optional[dict] = None) -> CallToolResult:
         """One setup command with its arguments: items.give, spawn, player.god, director.set, money.set, stage.set,
-        time.scale, config.set, player.respawn, player.teleport and the like."""
+        stopwatch.set, time.scale, config.set, player.respawn, player.teleport and the like."""
         return server.setup(command, args)
 
     @tool
@@ -575,8 +635,18 @@ def build(server):
     @tool
     def autopilot(action: str = "status", options: Optional[dict] = None, wait_s: float = 60) -> CallToolResult:
         """Autopilot start, status or stop. start is a job: follow it with status. options for start: until
-        ({stage: N}, {seconds: N} or {event: kind}) and timeout_s. act and setup are busy while it runs."""
+        ({stage: N}, {seconds: N} or {event: kind, match: {field: value}}), loot (full, near or none: how much of
+        the round goes into chests and items), speed (1 to 3, the game's time scale for the round) and timeout_s
+        (real seconds). act and setup are busy while it runs."""
         return server.autopilot(action, options, wait_s)
+
+    @tool
+    def do(steps: list[dict], wait_s: float = 60) -> CallToolResult:
+        """Play a list of scenario steps in the live run, one after another: teleport, spawn, look, tap, hold, move, act,
+        wait, wait_for, assert_near, mark, respawn, sample, capture, console, give, god, autopilot and call, as in
+        [{tap: special}, {wait_for: {event: kill, timeout_s: 10}}, {call: {command: state.get}}]. The whole list is
+        checked first; a step that fails ends it. The game stays open. It is a job: follow it with status."""
+        return server.do(steps, wait_s)
 
     @tool
     def observe(sections: Optional[list[str]] = None, detail: str = "brief", image: bool = False) -> CallToolResult:
@@ -595,14 +665,18 @@ def build(server):
 
     @tool
     def check(file: str = "", set_id: str = "") -> CallToolResult:
-        """Validate a scenario file, or read a result set's verdict and failing rows."""
+        """Validate a scenario file, or read a result set's verdict, failing rows and frames a person has to judge."""
         return server.check(file, set_id)
 
     @tool
-    def scenario_run(file: str, variants: Optional[list[str]] = None, wait_s: float = 60) -> CallToolResult:
-        """Run a scenario file (all variants, or the ones named). It launches its own games and takes minutes:
-        follow the job with status, then call report."""
-        return server.scenario_run(file, variants, wait_s)
+    def scenario_run(file: Union[str, list[str]], variants: Optional[list[str]] = None,
+                     phases: Optional[list[str]] = None, times: int = 1, fresh: bool = False,
+                     wait_s: float = 60) -> CallToolResult:
+        """Run one scenario file or several (all variants, or the ones named), each times over. Runs that need the same
+        game share one; fresh=true gives each its own launch, which is the final proof. phases plays only those, for a
+        quick look that is never a pass. It launches its own games and takes minutes: follow the job with status, then
+        call report."""
+        return server.scenario_run(file, variants, phases, times, fresh, wait_s)
 
     @tool
     def report(set_id: str, ring: bool = False, title: str = "", note: str = "", keep: bool = False) -> CallToolResult:
@@ -614,6 +688,7 @@ def build(server):
 
 
 def main():
+    cli.clean_stderr()                   # the client keeps what this writes there in a log of its own
     server = Server()
     atexit.register(server.close)
     try:

@@ -59,7 +59,7 @@ namespace RunPilot
                     var progress = new JsonObject();
                     progress["done"] = new JsonNumber(i + 1);
                     progress["of"] = new JsonNumber(steps.Count);
-                    yield return new JobProgress(progress);
+                    yield return new JobProgress(progress, goOn: steps[i].EndsClean);
                 }
             }
             finally
@@ -138,6 +138,13 @@ namespace RunPilot
                     else yield return Wait.Ticks((int)s.Wait.Int("ticks"));
                     break;
 
+                case "wait_for" when s.Until != null:
+                {
+                    var until = Conditions.Until(s.Until, r, text => Fail(i, ErrorKind.Timeout, text));
+                    while (until.MoveNext()) yield return until.Current;
+                    break;
+                }
+
                 case "wait_for":
                 {
                     string kind = s.WaitFor.Str("event");
@@ -156,7 +163,7 @@ namespace RunPilot
                             foreach (var e in Events.Ring.Read(cursor.Seq, kinds, 256).Items)
                             {
                                 cursor.Seq = e.Seq;
-                                if (!Matches(e.Data as JsonObject, match)) continue;
+                                if (!EventMatch.Fields(e.Data as JsonObject, match)) continue;
                                 found = e;
                                 break;
                             }
@@ -181,16 +188,6 @@ namespace RunPilot
                 default:
                     throw Fail(i, ErrorKind.InvalidRequest, "unknown step kind " + s.Kind);
             }
-        }
-
-        /// <summary>True when every member of match equals the event's member of that name (compared as JSON).</summary>
-        static bool Matches(JsonObject data, JsonObject match)
-        {
-            if (match == null) return true;
-            if (data == null) return match.Count == 0;
-            foreach (string key in match.Keys)
-                if (!data.Has(key) || Json.Write(data[key]) != Json.Write(match[key])) return false;
-            return true;
         }
 
         /// <summary>Picks an option of the choice the player has open (a command essence, a void potential).</summary>

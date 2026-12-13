@@ -37,6 +37,7 @@ namespace RunPilot
             runDir = dir;
             Marshal.Prelink(typeof(Native).GetMethod(nameof(Native.TerminateProcess)));
             Marshal.Prelink(typeof(Native).GetMethod(nameof(Native.GetCurrentProcess)));
+            Marshal.Prelink(typeof(Native).GetMethod(nameof(Native.SetPriorityClass)));
             buffer = new byte[4096];
             diskLog = FindDiskLog();
             StartFlusher();
@@ -67,6 +68,10 @@ namespace RunPilot
             }
             Volatile.Write(ref exitingThread, me);
             RunPilotState.Stage = "exiting";
+
+            // Windows gives the game's memory back (over 4 GB) on the process's own last thread, at its priority.
+            // On a full PC that thread waited behind every other one and the process stayed up to 177 s (issue 73).
+            try { Native.SetPriorityClass(Native.GetCurrentProcess(), Native.HIGH_PRIORITY_CLASS); } catch (Exception) { }
 
             // A clip the game holds would outlive the process and leave his mouse stuck on one point.
             if (CursorShim.ReleaseStray() != null)

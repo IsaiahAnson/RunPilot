@@ -1,4 +1,5 @@
 import _winapi
+import dataclasses
 import json
 import os
 import tempfile
@@ -146,13 +147,16 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.assert_writable(P, ok), Path(os.path.realpath(ok)))
 
     def test_assert_writable_refuses_other_places(self):
+        # This repo may be checked out in the temp folder, where everything around it is writable too.
+        P = dataclasses.replace(self.P, repo_root=Path(r"C:\rp-src\RunPilot"))
+        self.assertEqual(config.assert_writable(P, P.repo_root / "x"), P.repo_root / "x")
         for bad in [Path(os.environ["USERPROFILE"]) / "Documents" / "rp-x",
                     Path(os.environ.get("SystemRoot", r"C:\Windows")) / "rp-x",
                     Path(os.environ["LOCALAPPDATA"]) / "rp-x",
-                    self.P.repo_root / ".." / "rp-outside-x",
-                    self.P.repo_root.parent / (self.P.repo_root.name + "-sibling") / "x"]:
+                    P.repo_root / ".." / "rp-outside-x",
+                    P.repo_root.parent / (P.repo_root.name + "-sibling") / "x"]:
             with self.assertRaises(config.UnsafePathError, msg=str(bad)):
-                config.assert_writable(self.P, bad)
+                config.assert_writable(P, bad)
 
     def test_assert_writable_refuses_a_lab_in_appdata(self):
         # an allowed root doesn't make AppData writable: only temp is

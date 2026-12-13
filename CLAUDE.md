@@ -10,13 +10,13 @@ and `docs/gotchas.md` the list of traps already found.
 - `bridge/`: Python. Lab profiles, safety checks, launcher, scenarios, reports, the CLI (`rp.py`) and the MCP
   server (`rp_mcp.py`). Tests are in `bridge/tests`.
 - `scenarios/`: YAML test scenarios.
-- `tools/`: `build.ps1`, `run_tests.ps1` and `redact_check.py`.
+- `tools/`: `build.ps1`, `run_tests.ps1`, `bridge_tests.py` (some bridge test files) and `redact_check.py`.
 
 ## Commands
 
-- Python always runs as `python -B -I`. There is no venv. The only packages are PyYAML and mcp.
+- Python always runs as `python -B -I`. There is no venv. The only packages are PyYAML, mcp and Pillow (for checks that open a picture).
 - Build: `powershell -NoProfile -File tools/build.ps1`
-- Tests: `powershell -NoProfile -File tools/run_tests.ps1` (about 4 minutes, ends `All suites passed`)
+- Tests: `powershell -NoProfile -File tools/run_tests.ps1` (a little over a minute on a quiet PC, ends `All suites passed`)
 - Before a commit: `python -B -I tools/redact_check.py --staged` must say `0 hits`.
 
 ## Rules for every change

@@ -1,6 +1,7 @@
 """The bridge's only door to PowerShell, to starting processes outside the package, and to ending one.
 
-- run_ps() runs a PowerShell script. Every string in a script goes in through ps_quote().
+- run_ps() runs a PowerShell script. Every string in a script goes in through ps_quote(). Inside stay_open(),
+  wmi_create()'s scripts share one PowerShell.
 - wmi_create() starts a process through WMI from structured arguments; it is the only place that builds a
   command line.
 - open_process() gives a ProcHandle. Reads go through the handle, so the pid can't be reused under it, and
@@ -13,10 +14,14 @@ import contextlib
 import ctypes
 import json
 import os
+import queue
 import re
+import secrets
 import socket
 import struct
 import subprocess
+import threading
+import time
 from collections import namedtuple
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -103,6 +108,106 @@ def run_ps(script, timeout=60):
     return out.rstrip("\n")
 
 
+# One line in, one line out: "<mark> <script>" and "<mark><+ or -><output or message>", both parts in base64. The
+# script gets a scope of its own. The query loads what wmi_create needs while nothing waits for it yet.
+_LOOP = _PRELUDE + r'''
+try { $null = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = 4' -Property Name } catch { }
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    $mark, $code = $line.Split(' ')
+    try {
+        $said = @(& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($code))))) -join "`n"
+        $mark += '+'
+    } catch {
+        $said = $_.Exception.Message
+        $mark += '-'
+    }
+    [Console]::Out.WriteLine($mark + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($said)))
+}
+'''
+
+
+class _Shell:
+    """A PowerShell that stays open and runs one script after another."""
+
+    def __init__(self):
+        self._ps = subprocess.Popen([_powershell(), "-NoProfile", "-NonInteractive", "-EncodedCommand", _encode(_LOOP)],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    creationflags=subprocess.CREATE_NO_WINDOW)
+        self._lines = queue.SimpleQueue()
+        self._reader = threading.Thread(target=self._read, name="runpilot-powershell", daemon=True)
+        self._reader.start()
+
+    def _read(self):
+        for line in self._ps.stdout:
+            self._lines.put(line)
+        self._lines.put(None)
+
+    def ask(self, script, timeout):
+        """The script's output, or None when the PowerShell was gone and nothing of the script has run."""
+        mark = secrets.token_hex(8)
+        try:
+            self._ps.stdin.write(("%s %s\n" % (mark, _encode(script))).encode("ascii"))
+            self._ps.stdin.flush()
+        except (OSError, ValueError):      # the line's end never got there, so the script didn't start
+            return None
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                line = self._lines.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                self.close()
+                raise ProcError("PowerShell took longer than %s s" % timeout) from None
+            if line is None:
+                self.close()
+                raise ProcError("PowerShell ended before it answered")
+            line = line.decode("ascii", errors="replace").strip()
+            if line.startswith(mark):      # anything else is something the script printed by itself
+                break
+        said = _text(base64.b64decode(line[len(mark) + 1:])).replace("\r\n", "\n")
+        if line[len(mark)] != "+":
+            raise ProcError("PowerShell failed: %s" % (said.strip()[:2000] or "no message"))
+        return said.rstrip("\n")
+
+    def close(self):
+        self._ps.kill()
+        self._ps.wait()
+        self._reader.join(5)
+        for pipe in (self._ps.stdin, self._ps.stdout):
+            with contextlib.suppress(OSError):
+                pipe.close()
+
+
+_own = threading.local()
+
+
+@contextlib.contextmanager
+def stay_open():
+    """Inside this block wmi_create's scripts go to one PowerShell that stays open. Starting one takes about 1 s, and
+    3 to 4 s on a busy PC. This one starts at once and on the side, so it is up by the time the first script comes.
+    It serves the thread that opened it and ends with the block."""
+    if getattr(_own, "shell", None) is not None:
+        yield
+        return
+    try:
+        _own.shell = _Shell()
+    except OSError:
+        _own.shell = None
+    try:
+        yield
+    finally:
+        shell, _own.shell = _own.shell, None
+        if shell is not None:
+            shell.close()
+
+
+def _ask(script, timeout=60):
+    """run_ps in this thread's open PowerShell, or in one of its own when there is none. A script that may have run
+    is never sent a second time: it may have started the game."""
+    shell = getattr(_own, "shell", None)
+    out = shell.ask(script, timeout) if shell is not None else None
+    return out if out is not None else run_ps(script, timeout)
+
+
 # ---- WMI process creation ---------------------------------------------------------------------------
 
 _WMI_CODES = {2: "access denied", 3: "insufficient privilege", 8: "unknown failure", 9: "path not found",
@@ -139,7 +244,7 @@ def wmi_create(argv, cwd, hidden=True):
         arguments += "; ProcessStartupInformation = $si"
     lines.append("$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ %s }" % arguments)
     lines.append("ConvertTo-Json -Compress -InputObject @{ ReturnValue = [int]$r.ReturnValue; ProcessId = [int]$r.ProcessId }")
-    out = run_ps("\n".join(lines))
+    out = _ask("\n".join(lines))
     try:
         reply = json.loads(out)
     except ValueError:
@@ -207,6 +312,18 @@ class _LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
 
 
+class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [(name, ctypes.c_size_t) for name in (
+        "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+        "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD)] + [(name, ctypes.c_uint64) for name in (
+        "ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile", "ullTotalVirtual", "ullAvailVirtual",
+        "ullAvailExtendedVirtual")]
+
+
 def _proto(dll, name, restype, argtypes):
     fn = getattr(dll, name)
     fn.restype = restype
@@ -225,7 +342,11 @@ _proto(_k32, "CreateToolhelp32Snapshot", wintypes.HANDLE, [wintypes.DWORD, winty
 _proto(_k32, "Process32FirstW", wintypes.BOOL, [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)])
 _proto(_k32, "Process32NextW", wintypes.BOOL, [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)])
 _proto(_k32, "GetTickCount", wintypes.DWORD, [])
+_proto(_k32, "K32GetProcessMemoryInfo", wintypes.BOOL,
+       [wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS_EX), wintypes.DWORD])
+_proto(_k32, "GlobalMemoryStatusEx", wintypes.BOOL, [ctypes.POINTER(_MEMORYSTATUSEX)])
 _proto(_k32, "GetCurrentProcess", wintypes.HANDLE, [])
+_proto(_k32, "GetSystemTimes", wintypes.BOOL, [ctypes.POINTER(_FILETIME)] * 3)
 _proto(_k32, "LocalFree", ctypes.c_void_p, [ctypes.c_void_p])
 _proto(_adv, "OpenProcessToken", wintypes.BOOL, [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)])
 _proto(_adv, "GetTokenInformation", wintypes.BOOL,
@@ -377,6 +498,14 @@ class ProcHandle:
         if not out:
             raise ProcError("can't read the command line of process %d" % self.pid)
         return out
+
+    def private_mb(self):
+        """The memory the process holds for itself, in MB."""
+        info = _PROCESS_MEMORY_COUNTERS_EX()
+        info.cb = ctypes.sizeof(info)
+        if not _k32.K32GetProcessMemoryInfo(self._live(), ctypes.byref(info), info.cb):
+            raise _win_error("can't read the memory of process %d" % self.pid)
+        return int(info.PrivateUsage >> 20)
 
     def wait(self, ms):
         """True once the process has exited, False if it still runs after ms milliseconds."""
@@ -680,6 +809,24 @@ def idle_ms():
     if not _u32.GetLastInputInfo(ctypes.byref(info)):
         raise _win_error("can't read the last input time")
     return (_k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
+
+
+def free_mb():
+    """The memory this PC has free, in MB."""
+    info = _MEMORYSTATUSEX()
+    info.dwLength = ctypes.sizeof(info)
+    if not _k32.GlobalMemoryStatusEx(ctypes.byref(info)):
+        raise _win_error("can't read how much memory is free")
+    return int(info.ullAvailPhys >> 20)
+
+
+def pc_times():
+    """(idle, all) processor seconds of this PC since it started, over every core. Two readings tell how busy it was."""
+    idle, kernel, user = (_FILETIME() for _ in range(3))
+    if not _k32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        raise _win_error("can't read the PC's processor times")
+    seconds = lambda t: ((t.hi << 32) | t.lo) / 10_000_000
+    return seconds(idle), seconds(kernel) + seconds(user)          # kernel time counts the idle time too
 
 
 def current_user_sid():

@@ -441,6 +441,47 @@ class RunTests(HostTestCase):
         self.assertGreaterEqual(waited, launcher.HOOKGEN_LIMIT_S)
         self.assertLess(waited, launcher.HOOKGEN_LIMIT_S + 2)
 
+    PATCHING = ("[Message:   BepInEx] Preloader started\r\n"
+                "[Info   :   BepInEx] Loaded 1 patcher method from [RunPilot.Guard 0.2.0.0]\r\n"
+                "[Info   :   BepInEx] 4 patcher plugins loaded\r\n")
+
+    def test_a_busy_pc_gets_longer_while_bepinex_is_still_patching(self):
+        self.script.log_text = self.PATCHING                 # the guard is loaded, and no game code runs yet
+        self.script.guard_at, self.script.hello_at = 70, 90
+        handle = self.launch()
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue(self.fake.table[handle.pid].alive)
+
+    def test_the_longer_wait_begins_again_after_hookgen(self):
+        """A new profile's first boot on a busy PC: HookGenerator is done, and BepInEx patches on for a minute."""
+        self.script.log_text = self.PATCHING + "[Info] Starting HookGenerator\r\n"
+        self.script.log_later = (100, self.PATCHING + self.HOOKGEN_DONE)
+        self.script.guard_at, self.script.hello_at = 160, 165
+        handle = self.launch()
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue(self.fake.table[handle.pid].alive)
+
+    def test_the_longer_wait_ends_at_its_own_limit(self):
+        self.script.log_text = self.PATCHING
+        self.script.guard_at = self.script.hello_at = None
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the guard didn't run", str(cm.exception))
+        started = unix_time(self.fake.table[self.game_pid()].created)
+        waited = self.fake.terminated_at[0] - started
+        self.assertGreaterEqual(waited, launcher.PRELOADER_LIMIT_S)
+        self.assertLess(waited, launcher.PRELOADER_LIMIT_S + 2)
+
+    def test_a_finished_preloader_without_a_finished_guard_ends_at_once(self):
+        self.script.log_text = self.PATCHING
+        self.script.log_later = (8, self.PATCHING + "[Message:   BepInEx] Preloader finished\r\n")
+        self.script.guard_at = self.script.hello_at = None    # the game's own code starts now, unguarded
+        with self.assertRaises(launcher.LaunchError) as cm:
+            self.launch()
+        self.assertIn("the guard didn't run", str(cm.exception))
+        started = unix_time(self.fake.table[self.game_pid()].created)
+        self.assertLess(self.fake.terminated_at[0] - started, 10)
+
     def test_watch_keeps_lock_after_failed_launch(self):    # Review Focus 1
         self.script.guard_at = None
         with self.assertRaises(launcher.LaunchError):
@@ -529,8 +570,9 @@ class ReviewFixTests(HostTestCase):
     def test_held_run_survives_watcher_errors(self):            # review #3
         handle = self.hold()
         game = self.fake.table[handle.pid]
-        with mock.patch.object(real_procs, "listener_pid", side_effect=real_procs.ProcError("access denied")):
+        with mock.patch.object(self.fake, "listener_pid", side_effect=real_procs.ProcError("access denied")):
             self.clock.advance(5)                                 # a renew hits a Win32 error
+        self.assertIn("renew_skipped", self.kinds(handle.run_dir))
         tmm = self.P.tmm_profiles / "Default" / "BepInEx" / "core" / "BepInEx.Preloader.dll"
         self.add_game(4321, ["--doorstop-enable", "true", "--doorstop-target", str(tmm)])
         self.clock.advance(2)                                     # his own game starts during the hold
@@ -543,6 +585,46 @@ class ReviewFixTests(HostTestCase):
         self.clock.advance(5)
         self.assertGreater(len([c for c in self.api.calls if c["path"] == "/v1/lease"
                                 and c["body"].get("op") == "renew"]), renews, "the hold keeps renewing")
+
+    def test_a_held_run_gets_a_new_lease_when_its_own_lapsed(self):
+        """Nobody can renew a lapsed lease, and the orphan exit counts from there: the game would end itself, and Steam
+        would upload the changed file without his answer."""
+        handle = self.hold()
+        before = jsonio.read(handle.run_dir / "held.json")
+        self.api.lapse()
+        self.clock.advance(5)
+        live, held = self.api._live_lease(), jsonio.read(handle.run_dir / "held.json")
+        self.assertIsNotNone(live, "nobody has the lease: the game ends itself without his answer")
+        self.assertNotEqual(live["id"], before["leaseId"])
+        self.assertEqual(held, dict(before, leaseId=live["id"]), "rp stop --yes quits with the lease in held.json")
+        result = launcher.stop(self.P, launcher.attach(self.P, handle.run_id, lease=False), yes=True)
+        self.assertEqual((result["exit"]["reason"], self.fake.terminated), ("quit-requested", []))
+
+    def test_a_hold_says_once_why_it_could_not_renew(self):
+        """And again when the trouble comes back. In between the lease lived on, and there was nothing to say."""
+        handle = self.hold()
+        for why, answer in (("access denied", {"side_effect": real_procs.ProcError("access denied")}),
+                            ("the API listener isn't the game's", {"return_value": None}),
+                            ("the API listener isn't the game's", {"return_value": handle.pid + 1})):
+            seen, asked = len(self.watch_log(handle.run_dir)), len(self.api.calls)
+            with mock.patch.object(self.fake, "listener_pid", **answer):
+                self.clock.advance(7)
+            self.assertEqual(len(self.api.calls), asked, "whoever listens there isn't asked")
+            self.clock.advance(20)
+            said = [(r["kind"], r["data"]) for r in self.watch_log(handle.run_dir)[seen:]]
+            self.assertEqual(said, [("renew_skipped", {"why": why})])
+            self.assertIn(len(self.api.calls) - asked, (10, 11), "every 2 s")
+
+    def test_a_hold_waits_for_a_lease_that_somebody_else_has(self):
+        handle = self.hold()
+        other = self.api.lapse(to="somebody")
+        self.clock.advance(20)
+        self.assertEqual(self.api._live_lease()["id"], other)
+        said = [r["data"] for r in self.watch_log(handle.run_dir) if r["kind"] == "renew_failed"]
+        self.assertEqual(said, [{"kind": "conflict"}], "one line for as long as it goes on")
+        self.api.lapse()
+        self.clock.advance(5)
+        self.assertEqual(self.api._live_lease()["id"], jsonio.read(handle.run_dir / "held.json")["leaseId"])
 
     def test_watch_without_the_lock_ends_nothing(self):           # review #4
         run_dir = self.new_run()

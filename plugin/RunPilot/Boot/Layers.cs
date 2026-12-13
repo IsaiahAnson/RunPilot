@@ -39,10 +39,9 @@ namespace RunPilot
         public static MethodBase Method(GameMember row)
         {
             var type = TypeOf(row);
-            var ps = row.Params.Select(ParamType).ToArray();
             MethodBase m = row.Name == ".ctor"
-                ? (MethodBase)type.GetConstructor(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null, ps, null)
-                : type.GetMethod(row.Name, All, null, ps, null);
+                ? (MethodBase)Signatures.Pick(type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance), row.Params)
+                : Signatures.Pick(type.GetMethods(All).Where(c => c.Name == row.Name), row.Params);
             if (m == null) throw new LayerFailed("no method " + row.Type + "." + row.Name + "(" + string.Join(", ", row.Params) + ")");
             return m;
         }
@@ -75,6 +74,22 @@ namespace RunPilot
             var dm = new DynamicMethod("rp_read_" + row.Name, typeof(T), Type.EmptyTypes, typeof(Bind).Module, true);
             var il = dm.GetILGenerator();
             Convert(il, EmitRead(il, row, true), typeof(T), row);
+            il.Emit(OpCodes.Ret);
+            return (Func<T>)dm.CreateDelegate(typeof(Func<T>));
+        }
+
+        /// <summary>The same for a property of the struct a static field holds, read in place.</summary>
+        public static Func<T> StaticThen<T>(GameMember field, GameMember property)
+        {
+            var f = Field(field);
+            Expect(f.IsStatic, true, field);
+            var g = Property(property).GetGetMethod(true) ?? throw new LayerFailed("no getter " + property.Type + "." + property.Name);
+            if (!f.FieldType.IsValueType || g.DeclaringType != f.FieldType) throw new LayerFailed(property.Type + "." + property.Name + " isn't a property of " + field.Name);
+            var dm = new DynamicMethod("rp_read_" + field.Name, typeof(T), Type.EmptyTypes, typeof(Bind).Module, true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldsflda, f);
+            il.Emit(OpCodes.Call, g);
+            Convert(il, g.ReturnType, typeof(T), property);
             il.Emit(OpCodes.Ret);
             return (Func<T>)dm.CreateDelegate(typeof(Func<T>));
         }
@@ -141,15 +156,6 @@ namespace RunPilot
             }
             if (!from.IsValueType && !to.IsValueType && to.IsAssignableFrom(from)) return;
             throw new LayerFailed(row.Type + "." + row.Name + " is " + from.FullName + ", not " + to.FullName);
-        }
-
-        /// <summary>A Params entry: a full type name, with a trailing &amp; for a ref parameter.</summary>
-        static Type ParamType(string name)
-        {
-            if (name.EndsWith("&", StringComparison.Ordinal)) return ParamType(name.Substring(0, name.Length - 1)).MakeByRefType();
-            var type = Type.GetType(name, false) ?? AccessTools.TypeByName(name.Replace('/', '+'));
-            if (type == null) throw new LayerFailed("no parameter type " + name);
-            return type;
         }
     }
 
@@ -318,7 +324,6 @@ namespace RunPilot
         // ---- pins -------------------------------------------------------------------------------------------
 
         static string resolution;
-        static MethodInfo splashFinish;
 
         static string Pins()
         {
@@ -327,13 +332,12 @@ namespace RunPilot
             harmony.Patch(Bind.Method(PluginRows.PinWindowMode), prefix: First(nameof(PinWindowMode)));
             harmony.Patch(Bind.Method(PluginRows.PinResolution), prefix: First(nameof(PinResolution)));
             harmony.Patch(Bind.Method(PluginRows.PinFpsMax), prefix: First(nameof(PinFpsMax)));
+            harmony.Patch(Bind.Method(PluginRows.PinVSync), prefix: First(nameof(PinVSync)));
+            // The game sets VSync only when the config has a line for it, so Unity's own default has to go too.
+            QualitySettings.vSyncCount = 0;
             Bind.Field(PluginRows.ConVarName);
             harmony.Patch(Bind.Method(PluginRows.PinVolume), prefix: First(nameof(PinVolume)));
             harmony.Patch(Bind.Method(PluginRows.PinAudioFocused), prefix: First(nameof(PinAudioFocused)));
-
-            splashFinish = (MethodInfo)Bind.Method(PluginRows.SplashFinish);
-            harmony.Patch(Bind.Method(PluginRows.SplashStart), prefix: First(nameof(SkipSplash)));
-            Bind.Property(PluginRows.IntroShouldSkip).SetValue(null, true);
 
             var pins = RunPilotState.Pins;
             lock (pins)
@@ -344,8 +348,12 @@ namespace RunPilot
                 pins["window_mode"] = "Window";
                 pins["resolution"] = resolution;
                 pins["fps_max"] = "60";
+                pins["vsync_count"] = "0";
             }
-            return "6 ConVars pinned; splash and intro skipped";
+            var start = RunPilotState.Start;
+            Shortcuts.Apply(harmony, start);
+            if (start.Missing.Count > 0) RunPilotState.Log?.LogWarning("RunPilot: the game starts slower than it could: " + start);
+            return "7 ConVars pinned; " + start;
         }
 
         static void PinProfileMain(ref string newValue) { newValue = session.TestProfileGuid; }
@@ -356,20 +364,15 @@ namespace RunPilot
 
         static void PinFpsMax(ref string newValue) { newValue = "60"; }
 
+        /// <summary>With VSync on, Unity ignores fps_max and follows the screen.</summary>
+        static void PinVSync(ref string newValue) { newValue = "0"; }
+
         static void PinVolume(RoR2.ConVar.BaseConVar __instance, ref string newValue)
         {
             if (__instance.name == "volume_master") newValue = "0";
         }
 
         static void PinAudioFocused(ref string newValue) { newValue = "1"; }
-
-        /// <summary>Skipping Start alone leaves the splash up (like splash_skip 0); Finish goes on to the title,
-        /// past the intro because shouldSkip is set.</summary>
-        static bool SkipSplash(object __instance)
-        {
-            splashFinish.Invoke(__instance, null);
-            return false;
-        }
 
         // ---- prefs_block ------------------------------------------------------------------------------------
 

@@ -106,5 +106,16 @@ namespace RunPilot.Core
                 default: return false;
             }
         }
+
+        /// <summary>The refusal of a call that needs the session lease and names none. data.needsLease is for a caller
+        /// that finds out this way: it takes the lease and sends the call again. data.endsWithLease says that the job
+        /// goes on only while that lease lives, so its caller can't leave it alone.</summary>
+        public static ApiException NoLease(bool endsWithLease = false)
+        {
+            var data = new JsonObject();
+            data["needsLease"] = JsonBool.True;
+            if (endsWithLease) data["endsWithLease"] = JsonBool.True;
+            return new ApiException(ErrorKind.Conflict, "this call needs the session lease (leaseId)", data: data);
+        }
     }
 }
