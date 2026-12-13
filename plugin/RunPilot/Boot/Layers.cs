@@ -324,6 +324,9 @@ namespace RunPilot
             harmony.Patch(Bind.Method(PluginRows.PinWindowMode), prefix: First(nameof(PinWindowMode)));
             harmony.Patch(Bind.Method(PluginRows.PinResolution), prefix: First(nameof(PinResolution)));
             harmony.Patch(Bind.Method(PluginRows.PinFpsMax), prefix: First(nameof(PinFpsMax)));
+            harmony.Patch(Bind.Method(PluginRows.PinVSync), prefix: First(nameof(PinVSync)));
+            // The game sets VSync only when the config has a line for it, so Unity's own default has to go too.
+            QualitySettings.vSyncCount = 0;
             Bind.Field(PluginRows.ConVarName);
             harmony.Patch(Bind.Method(PluginRows.PinVolume), prefix: First(nameof(PinVolume)));
             harmony.Patch(Bind.Method(PluginRows.PinAudioFocused), prefix: First(nameof(PinAudioFocused)));
@@ -346,8 +349,9 @@ namespace RunPilot
                 pins["window_mode"] = "Window";
                 pins["resolution"] = resolution;
                 pins["fps_max"] = "60";
+                pins["vsync_count"] = "0";
             }
-            return "6 ConVars pinned; no intro, and one title, after loading";
+            return "7 ConVars pinned; no intro, and one title, after loading";
         }
 
         static void PinProfileMain(ref string newValue) { newValue = session.TestProfileGuid; }
@@ -357,6 +361,9 @@ namespace RunPilot
         static void PinResolution(ref string newValue) { newValue = resolution; }
 
         static void PinFpsMax(ref string newValue) { newValue = "60"; }
+
+        /// <summary>With VSync on, Unity ignores fps_max and follows the screen.</summary>
+        static void PinVSync(ref string newValue) { newValue = "0"; }
 
         static void PinVolume(RoR2.ConVar.BaseConVar __instance, ref string newValue)
         {

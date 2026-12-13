@@ -179,6 +179,7 @@ namespace RunPilot
         public static readonly GameMember PinWindowMode = M(R, "RoR2.SettingsConVars/WindowModeConVar", "SetString", Str, "pins: window_mode is Window");
         public static readonly GameMember PinResolution = M(R, "RoR2.SettingsConVars/ResolutionConVar", "SetString", Str, "pins: resolution is the session's size at 60 Hz");
         public static readonly GameMember PinFpsMax = M(R, "RoR2.SettingsConVars/FpsMaxConVar", "SetString", Str, "pins: fps_max is 60");
+        public static readonly GameMember PinVSync = M(R, "RoR2.SettingsConVars/VSyncCountConVar", "SetString", Str, "pins: vsync_count is 0, or Unity ignores fps_max");
         public static readonly GameMember PinVolume = M(R, "RoR2.AudioManager/VolumeConVar", "SetString", Str, "pins: volume_master is 0");
         public static readonly GameMember ConVarName = Fld("RoR2.ConVar.BaseConVar", "name", "pins: which VolumeConVar is volume_master");
         public static readonly GameMember PinAudioFocused = M(R, "RoR2.AudioManager/AudioFocusedOnlyConVar", "SetString", Str, "pins: audio_focused_only is 1");
@@ -480,7 +481,7 @@ namespace RunPilot
         public static readonly GameMember[] All = Join(new[]
         {
             SteamClientCtor, SteamClient, SteamClientInstance, SteamBuildId,
-            PinProfileMain, PinWindowMode, PinResolution, PinFpsMax, PinVolume, ConVarName, PinAudioFocused, SplashStart, SplashFinish, StartLoadScene, IntroStart, IntroFinish,
+            PinProfileMain, PinWindowMode, PinResolution, PinFpsMax, PinVSync, PinVolume, ConVarName, PinAudioFocused, SplashStart, SplashFinish, StartLoadScene, IntroStart, IntroFinish,
             StartupSteps, LateStartupPhase, LogbookBuilt,
             PrefsSetInt, PrefsSetFloat, PrefsSetString,
             BadFileOutput, BadFileResults, BadFileName,

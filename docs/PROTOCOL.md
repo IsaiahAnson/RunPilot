@@ -127,7 +127,7 @@ The hello result:
   "armed": true,
   "layers": [ { "name": "cloud_redirect", "state": "ok|failed", "detail": "..." } ],
   "pins": { "user_profile_main": "<testguid>", "volume_master": "0", "audio_focused_only": "1",
-            "window_mode": "Window", "resolution": "1280x720x60", "fps_max": "60" },
+            "window_mode": "Window", "resolution": "1280x720x60", "fps_max": "60", "vsync_count": "0" },
   "window": { "cursorWritersPatched": 2, "wasForeground": false, "demoted": true, "monitor": 1 },
   "selftests": [ { "name": "input_shim", "ok": true, "detail": "PollInputToButtonBuffers 10/2, Update 4" } ],
   "plugins": [ { "guid": "...", "name": "...", "version": "...", "file": "plugins\\...\\x.dll" } ],

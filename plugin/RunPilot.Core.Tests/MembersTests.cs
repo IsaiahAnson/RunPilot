@@ -119,6 +119,11 @@ namespace RunPilot.Core.Tests
             T.Equal("members_difficulty_follows_the_stopwatch", 1, CallCount("RoR2.dll", "RoR2.Run", "RecalculateDifficultyCoefficentInternal", "System.Single RoR2.Run::GetEffectiveRunStopwatch()"));
             T.Equal("members_effective_stopwatch_is_the_stopwatch", 1, CallCount("RoR2.dll", "RoR2.Run", "GetEffectiveRunStopwatch", "System.Single RoR2.Run::GetRunStopwatch()"));
 
+            // The vsync_count pin: with VSync on Unity ignores fps_max, and this setting is where the game turns it on.
+            T.Check("members_vsync_pin_row", PluginRows.PinVSync != null && GameMembers.All.Contains(PluginRows.PinVSync));
+            T.Equal("members_vsync_pin_is_where_the_game_sets_it", 1, CallCount("RoR2.dll", "RoR2.SettingsConVars/VSyncCountConVar", "SetString",
+                "System.Void UnityEngine.QualitySettings::set_vSyncCount(System.Int32)"));
+
             ConsoleChecks();
 
             // The cursor layer's transpiler replaces exactly one Cursor.lockState write in each method.
