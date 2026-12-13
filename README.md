@@ -79,6 +79,7 @@ A `screen` check hands a captured frame to a person: its row says LOOK and names
 Before its first launch, `rp scenario run` makes the lab ready for the file:
 
 - It builds the profile when there is none, and builds it again when its kind, source, packages or sideloads differ from what the file asks for. An empty `packages` list isn't compared. A rebuild copies the mods as the source profile has them now, so it also takes in what was updated there since, and names it.
+- It turns on what is off in the profile, such as a patch that an earlier run left off, unless one of the file's variants toggles it. To play without a mod, toggle it in a variant. Mods that may write outside the profile stay off, so a sideload that may is refused.
 - It puts this checkout's RunPilot build in.
 - It runs the member check when that isn't on record for this game build.
 
@@ -86,7 +87,7 @@ Each thing it does is one line on screen, one entry in the set's `prepared` and 
 
 Each variant's `build` in `results.json` says which files ran: the hashes of RunPilot's own files and of every sideload, read from the profile's marker once the game was up. A sideload that was turned off has `on: false`: it is in the profile but didn't load. The md5 in the drafts comes from there, not from the scenario file, and is that of a sideload that was on in at least one variant. Two variants with different builds are not comparable.
 
-A variant's `settings` lists the settings of the sideloaded plugins whose saved value isn't the build's default, as that boot wrote them; the report and the drafts name them. A lab profile gets its config files from the source profile, so a scenario plays the settings saved there, not what a new player gets. `settings_unread` names the DLLs this can't cover, such as a patcher, which has no plugin GUID.
+A variant's `settings` lists the settings of the sideloaded plugins whose saved value isn't the build's default, as that boot wrote them; the report and the drafts name them. A lab profile gets its config files from the source profile, so a scenario plays the settings saved there, not what a new player gets. `settings_unread` names the DLLs this can't cover: a patcher, which has no plugin GUID, and a plugin without a `<GUID>.cfg`, which has no settings or keeps them in a file with another name. `report.md` names those too, and a DLL that was off in every variant; it says that no setting differs only when they were read.
 
 A sideload in a scenario file has `from` (the DLL), `to` (a folder under the profile's `BepInEx`) and `md5`, which pins the build. Leave `md5` out, or write `auto`, to test the file as it is when the run starts.
 

@@ -40,6 +40,7 @@ checks:
   all:
     - saves_unchanged: {}
 """.replace("SIDELOAD", SIDELOAD)
+PLAIN = "".join(line for line in SCENARIO.splitlines(True) if "variants:" not in line and "toggle:" not in line)
 
 
 # A plugin's settings as BepInEx writes them at every boot. Forgotten is one this build no longer has.
@@ -265,6 +266,14 @@ class MakeTests(ReadyTestCase):
             self.make(pinned(TWO))
         self.assertEqual((self.held(), self.did), (ONE, ["create"]), "a create that fails leaves the old profile")
 
+    def test_a_build_that_would_have_to_stay_off_is_refused(self):
+        """The rebuild used to say it had put the new patch in, and the set passed without it."""
+        self.make()
+        fixtures.make_plugin_dll(self.source(b""), None, persist=True)
+        with self.assertRaisesRegex(profiles.ProfileError, "Mentalize-Patch may write outside the profile"):
+            self.run_set(PLAIN)
+        self.assertEqual((self.held(), self.did, self.said), (ONE, ["create"], []), "the old profile is still there")
+
     def test_a_build_named_at_another_place_replaces_a_source_that_is_gone(self):
         """The same build can be named from a copy once its first place has been built over. The launch would refuse
         the profile for a source the scenario no longer names."""
@@ -363,6 +372,57 @@ class MakeTests(ReadyTestCase):
         own = '{from: "%%USERPROFILE%%/Projects/Scepter/AncientScepter.dll", to: plugins/%s}' % SCEPTER
         for text in (both.replace(SIDELOAD, SIDELOAD + ", " + own), both):
             self.assertEqual(len(self.make(text)), 1, text)
+
+    def test_what_an_earlier_run_left_off_is_turned_on(self):
+        """The off variant leaves the patch off when it is the only one to run or the last. A file that toggles nothing
+        would then test a game without the patch."""
+        self.run_set(variants=["patch-off"])
+        self.assertEqual(self.refusal(PLAIN, prepare=False),
+                         "the profile has %s turned off, which no variant asks for; rp scenario run without --as-is "
+                         "turns it on" % PLACE)
+        rs = self.run_set(PLAIN)
+        line = "the profile had %s turned off, which no variant asks for; turned it on" % PLACE
+        self.assertEqual((rs["prepared"], self.said[0], self.said.count(line)), ([line], line, 1))
+        self.assertEqual((rs["sideload_md5"], rs["variants"][0]["build"]["sideloads"][0]["on"]), ([md5(ONE)], True))
+        self.assertEqual(self.run_set(PLAIN)["prepared"], [])
+
+    def test_mods_that_somebody_turned_off_are_turned_on(self):
+        toolkit = "plugins/" + TOOLKIT
+        fixtures.put(self.src / "BepInEx" / "plugins" / TOOLKIT / "Extra.dll", b"MZ more")
+        self.make()
+        for rel, on in ((toolkit, False), (toolkit + "/Extra.dll", True), (toolkit + "/Extra.dll", False)):
+            profiles.toggle(self.P, "demo", rel, on)
+        fixtures.put(self.checkout / "plugin" / "out" / "RunPilot.dll", b"MZ a new plugin")
+        refreshed, turned = self.make()
+        self.assertIn("refreshed it with", refreshed)
+        self.assertEqual(turned, "the profile had %s and %s/Extra.dll turned off, which no variant asks for; turned "
+                                 "them on" % (toolkit, toolkit))
+        self.assertEqual((self.marker()["toggles"], self.make()), ({toolkit: "on"}, []))
+
+    def test_a_dll_turned_off_inside_a_folder_that_the_variants_toggle(self):
+        """Their own toggles wouldn't reach it: the folder counts as on."""
+        dll = PLACE + "/Patch.dll"
+        self.make()
+        for left in ([(dll, False)], [(PLACE, False), (dll, True), (dll, False)]):
+            with self.subTest(left=left):
+                for rel, on in left:
+                    profiles.toggle(self.P, "demo", rel, on)
+                rs = self.run_set()
+                self.assertEqual([v["error"] for v in rs["variants"]], [None, None])
+                self.assertEqual([v["build"]["sideloads"][0]["on"] for v in rs["variants"]], [False, True])
+                self.assertEqual(rs["prepared"], ["the profile had %s turned off, which no variant asks for; turned "
+                                                  "it on" % dll])
+
+    def test_a_mod_that_has_to_stay_off_stays_off(self):
+        """What may write outside the profile is off from the start."""
+        fixtures.add_package(self.src, "aaa-Saver", "1.0.0")
+        fixtures.make_plugin_dll(self.src / "BepInEx" / "plugins" / "aaa-Saver" / "Mod.dll", "aaa.saver", persist=True)
+        text = PLAIN.replace("kind: minimal", "kind: mirror").replace(TOOLKIT, "")
+        self.make(text)
+        self.assertEqual((self.marker()["toggles"], self.make(text)), ({"plugins/aaa-Saver": "off"}, []))
+        profiles.toggle(self.P, "demo", "plugins/" + TOOLKIT, False)
+        self.assertEqual(len(self.make(text)), 1)
+        self.assertEqual(self.marker()["toggles"], {"plugins/aaa-Saver": "off", "plugins/" + TOOLKIT: "on"})
 
     def test_the_member_check_runs_when_it_is_due(self):
         self.make()
@@ -595,8 +655,10 @@ class TestedTests(ReadyTestCase):
         self.assertEqual([(v["settings"], v["settings_unread"]) for v in self.run_set()["variants"]],
                          [([], []), ([], [there])])
         fixtures.make_plugin_dll(self.source(b""), "com.Mentalize.Patch")
+        self.make()
+        self.cfg("MentalizePatch", CFG)
         v = self.run_set(variants=["patch-on"])["variants"][0]
-        self.assertEqual((v["settings"], v["settings_unread"]), ([], []), "a plugin without a file has no settings")
+        self.assertEqual((v["settings"], v["settings_unread"]), ([], [there]), "its settings can be in another file")
         (self.prof() / "BepInEx" / "config" / "com.Mentalize.Patch.cfg").mkdir()
         v = self.run_set(variants=["patch-on"])["variants"][0]
         self.assertEqual((v["settings"], v["settings_unread"], v["build"]["sideloads"][0]["to"]), ([], [there], there))
