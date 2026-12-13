@@ -345,7 +345,7 @@ class StepTests(ScenarioTestCase):
         game = self.games[0]
         self.assertEqual(self.commands(game),
                          ["events.watch", "run.start", "player.teleport", "spawn", "look.at", "act", "act", "harness.mark",
-                          "player.respawn", "state.sample", "capture.save"])
+                          "player.respawn", "state.sample", "capture.save", "harness.mark"])   # the closing mark
         self.assertEqual(self.bodies(game, "player.teleport"), [{"to": [1, 2, 3], "yaw": 0}])
         self.assertEqual(self.bodies(game, "look.at"), [{"target": "group-a.center"}])
         self.assertEqual(self.bodies(game, "act"), [{"steps": [{"tap": "special"}]}, {"steps": [{"wait": {"ticks": 15}}]}])
@@ -560,7 +560,8 @@ steps:
         self.assertEqual(v[0]["attempt"], 2)
         self.assertEqual(v[0]["phases"]["first"]["status"], "inconclusive")
         self.assertIn("489", v[0]["phases"]["first"]["why"])       # the nearest target's distance is the evidence
-        self.assertEqual(self.bodies(self.games[0], "harness.mark"), [], "the phase ends at the failed assert")
+        self.assertEqual(self.bodies(self.games[0], "harness.mark"), [{"name": "variant-end"}],
+                         "the phase ends at the failed assert")
         self.assertEqual(len(self.bodies(self.games[0], "act")), 1, "attempt 1 stops at the inconclusive phase")
         self.assertEqual(len(self.bodies(self.games[1], "act")), 2, "attempt 2 plays the later phases for evidence")
         self.assertEqual(v[0]["phases"]["second"]["status"], "ok")

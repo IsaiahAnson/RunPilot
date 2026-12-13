@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, steps
+from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, sight, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded")
@@ -303,11 +303,11 @@ def _run_variant(paths, sc, variant, attempt):
         except client.RunPilotError:
             pass
         inconclusive = _play(sc, runner, v, attempt)
-        runner.pull()
+        sight.finish(runner)
     except steps.StepFailed as e:
         v["error"] = str(e)
         try:
-            runner.pull()
+            sight.finish(runner, failed=True)
         except (steps.StepFailed, steps.Died):
             pass
     except steps.Died as e:

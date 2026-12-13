@@ -51,7 +51,7 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 2. `rp profile create <name> --kind minimal --source Default --packages <Package-Folder> --sideload "<dll>|<folder under BepInEx>|<md5>"`: a lab profile with one mod set.
 3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. Two variants take about 7 minutes.
 4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
-5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
+5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`. `rp call combat.read` shows who hit whom, with what and for how much since the last mark.
 
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using RoR2;
 using RoR2.Projectile;
@@ -6,18 +7,99 @@ using RunPilot.Core;
 
 namespace RunPilot
 {
-    /// <summary>Feeds the damage ledger: one hit per damage report the server raises, whoever dealt it. Once an
-    /// attacker, a victim and an inflictor have been seen, a hit allocates nothing. Main thread.</summary>
+    /// <summary>The damage ledger and its windows (PROTOCOL section 5, damage.window): one hit per damage report the
+    /// server raises, whoever dealt it. Once an attacker, a victim and an inflictor have been seen, a hit allocates
+    /// nothing. Main thread.</summary>
     internal static class CombatLog
     {
+        sealed class Names : IHitNames
+        {
+            public string Body(int index) { return BodyCatalog.GetBodyName((BodyIndex)index); }
+            public string Skill(int tag) { return ((DamageSource)tag).ToString(); }
+            public string Inflictor(int id) { return inflictors.Name(id); }
+            public string Dot(int index) { return index < 0 ? null : ((DotController.DotIndex)index).ToString(); }
+        }
+
         static readonly DamageLedger ledger = new DamageLedger();
         static readonly NameIds inflictors = new NameIds();
+        static readonly Names names = new Names();
+        static readonly SortedSet<string> gods = new SortedSet<string>(StringComparer.Ordinal);
+        static readonly Windows windows = new Windows(WriteContent, Events.T);
+        static long lost;
 
-        /// <summary>Called for every report. A failure here is logged once and never costs the caller its own event.</summary>
+        /// <summary>Called for every report. A hit that can't be read never costs the caller its own event: it's logged
+        /// once and counted as lost, so the window doesn't pass for a whole one.</summary>
         public static void Hit(DamageReport r)
         {
             try { Add(r); }
-            catch (Exception e) { EventHooks.Warn("damage ledger", e); }
+            catch (Exception e)
+            {
+                lost++;
+                EventHooks.Warn("damage ledger", e);
+            }
+        }
+
+        /// <summary>Closes the open window at t: its rows go out as one damage.window event, also when there are none,
+        /// and the next window starts empty.</summary>
+        public static void Cut(string name, double t)
+        {
+            NoteGods();
+            JsonObject closed;
+            try { closed = windows.Cut(name, t); }
+            finally
+            {
+                ledger.Clear();
+                inflictors.Trim();
+                lost = 0;
+                gods.Clear();
+                NoteGods();                    // who is in god mode now starts the next window that way
+            }
+            Events.Emit("damage.window", w =>
+            {
+                foreach (var key in closed.Keys)
+                {
+                    w.Name(key);
+                    w.Value(closed[key]);
+                }
+            });
+        }
+
+        /// <summary>combat.read: the open window so far and the closed ones still in memory.</summary>
+        public static JsonValue Read()
+        {
+            if (Edges.Problem != null) throw new ApiException(ErrorKind.Internal, "no damage windows in this game: " + Edges.Problem);
+            NoteGods();
+            var w = new JsonWriter();
+            windows.Write(w, Events.T);
+            return Json.Parse(w.ToString());
+        }
+
+        /// <summary>Adds every body in god mode now to the window's god list, and "player" when it's the player's. It runs
+        /// every fixed tick: the game raises no report for a hit on such a body, so the window has to remember who was
+        /// in god mode, however short that was.</summary>
+        public static void NoteGods()
+        {
+            var player = GameReads.PlayerBody();
+            var bodies = CharacterBody.readOnlyInstancesList;
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                var body = bodies[i];
+                if (body == null || body.healthComponent == null || !body.healthComponent.godMode) continue;
+                string name = BodyCatalog.GetBodyName(body.bodyIndex);
+                if (name != null) gods.Add(name);
+                if (body == player) gods.Add("player");
+            }
+        }
+
+        static void WriteContent(JsonWriter w)
+        {
+            w.Name("rows"); ledger.WriteRows(w, names);
+            w.Name("truncated"); w.Value(ledger.Truncated);
+            w.Name("lost"); w.Value(lost);
+            w.Name("god");
+            w.BeginArray();
+            foreach (var body in gods) w.Value(body);
+            w.EndArray();
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -11,7 +11,7 @@ namespace RunPilot
             CommandRegistry.Register(new CommandDescriptor
             {
                 Name = "harness.mark",
-                Summary = "emits harness.mark {name} and returns its {seq, frame, t}, a window start for log and series checks",
+                Summary = "emits harness.mark {name} and returns its {seq, frame, t}, an edge for checks; closes the open damage window and opens the next one under this name",
                 Mutates = true,
                 Needs = Needs.None,
                 Args = new[] { new ArgSpec { Name = "name", Type = "string", Required = true } },
@@ -42,6 +42,7 @@ namespace RunPilot
         static IEnumerator Mark(string name)
         {
             Events.Emit("harness.mark", w => { w.Name("name"); w.Value(name); }, out long seq, out long frame, out double t);
+            Edges.Cut(name, t);                // the windows end and begin at the mark's own t
             var w2 = new JsonWriter();
             w2.BeginObject();
             w2.Name("seq"); w2.Value(seq);

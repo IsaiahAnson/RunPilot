@@ -209,6 +209,17 @@ namespace RunPilot.Core
             return id;
         }
 
+        /// <summary>Call it between windows, when no row holds a number: starts again once more than MaxObjects names
+        /// came, so a game whose objects each have a name of their own doesn't fill the memory.</summary>
+        public void Trim()
+        {
+            if (names.Count <= MaxObjects) return;
+            ids.Clear();
+            names.Clear();
+            objects.Clear();
+            projectiles = new int[0];
+        }
+
         /// <summary>The name behind a number, or null.</summary>
         public string Name(int id)
         {

@@ -130,6 +130,7 @@ namespace RunPilot
             GameCommands.Register();
             HarnessCommands.Register();
             StateCommands.Register();
+            SightCommands.Register();
             RunStart.Register();
             SetupCommands.Register();
             InputCommands.Register();

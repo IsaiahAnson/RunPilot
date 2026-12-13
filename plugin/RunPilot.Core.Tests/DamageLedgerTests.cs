@@ -171,6 +171,14 @@ namespace RunPilot.Core.Tests
             for (int i = 0; i < NameIds.MaxObjects + 10; i++) ids.AddObject(1000 + i, "Mine(Clone)");
             Check("names_objects_are_capped", ids.Objects <= NameIds.MaxObjects && ids.Objects > 0, ids.Objects.ToString());
             Check("names_numbers_stay", ids.Name(golem) == "GolemBody" && ids.AddObject(5, "GolemBody(Clone)") == golem);
+
+            // Trim only forgets once there are too many names, as with objects that each have a name of their own.
+            ids.Trim();
+            Check("names_trim_leaves_a_few", ids.Name(golem) == "GolemBody" && ids.TryProjectile(3, out _));
+            for (int i = 0; i < NameIds.MaxObjects; i++) ids.AddObject(i, "Crate " + i);
+            ids.Trim();
+            Check("names_trim_forgets_too_many", ids.Name(golem) == null && !ids.TryObject(1, out _) && !ids.TryProjectile(3, out _)
+                && ids.AddObject(5, "GolemBody(Clone)") == 0 && ids.Name(0) == "GolemBody");
         }
     }
 }
