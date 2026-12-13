@@ -8,9 +8,9 @@ import os
 import unittest
 from unittest import mock
 
-from runpilot import cli, drafts, jsonio, lab, launcher, procs, profiles, ready, scenario
+from runpilot import cli, drafts, fsutil, jsonio, lab, launcher, procs, profiles, ready, scenario
 from tests import fake_host, fixtures
-from tests.test_profiles import edit_mods
+from tests.test_profiles import edit_mods, in_use
 from tests.test_scenario import ONE_PHASE, ScenarioTestCase
 
 # ScenarioTestCase puts fakes in these places.
@@ -725,6 +725,19 @@ class CliTests(ReadyTestCase):
         self.assertLess(text.index("there was no profile"), text.index("result set"))
         code, text = self.rp("scenario", "run", path, "--as-is", "--variant", "patch-on")
         self.assertEqual(code, 0, text)
+
+    def test_a_dll_that_a_build_still_writes_is_named(self):
+        path = str(self.write(SCENARIO))
+        self.make()
+        runpilot = self.checkout / "plugin" / "out" / "RunPilot.dll"
+        for held, said in ((self.source(ONE), "failed: can't read the sideload: Patch.dll: "),
+                           (runpilot, "failed: can't read RunPilot's build: RunPilot.dll: ")):
+            for option in ((), ("--as-is",)):
+                with self.subTest(said=said, option=option), in_use(held), mock.patch.object(fsutil, "RETRY_S", 0):
+                    code, text = self.rp("scenario", "run", path, *option)
+                    self.assertEqual((code, self.launches), (1, []), text)
+                    self.assertIn(said, text)
+                    self.assertNotIn(str(self.tmp), text)
 
     def test_doctor_members_is_the_same_check(self):
         os.unlink(self.P.lab_root / "members-ok.json")

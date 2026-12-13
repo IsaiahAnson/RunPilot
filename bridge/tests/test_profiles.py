@@ -2,6 +2,7 @@
 Every test works on a fake mod-manager profile under a temp folder; nothing reads or writes the real ones."""
 
 import _winapi
+import contextlib
 import hashlib
 import os
 import sys
@@ -14,7 +15,7 @@ from unittest import mock
 
 import yaml
 
-from runpilot import config, jsonio, profiles
+from runpilot import config, fsutil, jsonio, profiles
 from tests import fixtures
 
 MODS = [profiles.Mod(n, v, e, [*d]) for n, v, d, e in fixtures.FAKE_MODS]
@@ -58,6 +59,20 @@ def edit_mods(profile, change):
     entries = yaml.safe_load((Path(profile) / "mods.yml").read_text("utf-8"))
     change(entries)
     fixtures.write_mods(profile, entries)
+
+
+@contextlib.contextmanager
+def in_use(path):
+    """Holds path open without sharing it, as a compiler does with the DLL it writes. Gives a function that lets go."""
+    held = [_winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)]
+
+    def let_go(*_):
+        while held:
+            _winapi.CloseHandle(held.pop())
+    try:
+        yield let_go
+    finally:
+        let_go()
 
 
 class ProfilesTestCase(unittest.TestCase):
@@ -375,6 +390,35 @@ class ReplaceTests(ProfilesTestCase):
             self.create(replace=True)
         self.assertTrue((self.prof() / TOOLKIT).exists())
         self.assertEqual(sorted(os.listdir(self.lab_profiles)), ["scepter"])
+
+    def test_a_file_in_use_stops_a_replace_and_is_named(self):
+        """A build is still writing its DLL, or the mod manager is updating a mod."""
+        patch = self.patch_file("Projects", "Patch", "Patch.dll")
+        loads = [profiles.Sideload(patch, DEST, None)]
+        self.create(sideloads=loads)
+        before = fixtures.tree_state(self.prof())
+        for path, what in ((patch, "can't read the sideload"),
+                           (self.build / "RunPilot.dll", "can't read RunPilot's build"),
+                           (self.src / TOOLKIT, "couldn't build the profile")):
+            with self.subTest(path=path.name), in_use(path), mock.patch.object(fsutil, "RETRY_S", 0):
+                with self.assertRaises(profiles.ProfileError) as cm:
+                    self.create(replace=True, sideloads=loads)
+                self.assertEqual(str(cm.exception), "%s: %s: Permission denied; does another program have it open?"
+                                 % (what, path.name), "without the path, which holds the user's name")
+                self.assertEqual(fixtures.tree_state(self.prof()), before)
+                self.assertEqual(sorted(os.listdir(self.lab_profiles)), ["scepter"])
+        with in_use(self.build / "RunPilot.dll"), mock.patch.object(fsutil, "RETRY_S", 0):
+            ok, (problem,) = self.verify()
+        self.assertFalse(ok)
+        self.assertIn("can't read RunPilot's build: RunPilot.dll: ", problem)
+
+    def test_a_build_that_is_just_being_written_is_waited_for(self):
+        patch = self.patch_file("Projects", "Patch", "Patch.dll")
+        loads = [profiles.Sideload(patch, DEST, None)]
+        for path in (patch, self.build / "RunPilot.dll", self.src / TOOLKIT):
+            with self.subTest(path=path.name), in_use(path) as let_go, mock.patch.object(fsutil.time, "sleep", let_go):
+                self.create(replace=True, sideloads=loads)
+        self.assertEqual(self.verify(), (True, []))
 
     def test_replace_refuses_a_hard_link_in_the_old_profile(self):
         self.create()
