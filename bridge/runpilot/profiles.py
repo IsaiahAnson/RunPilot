@@ -1144,14 +1144,40 @@ def left_off(marker, named):
     off. For a toggle inside a named path that whole path is turned on: the variants look at no toggle but their own."""
     toggles = _toggles(marker)
     named = {"/".join(_rel_parts(rel)).casefold(): rel for rel in named}
-    known = set(named) | {"%s/%s" % (root, writer["package"].casefold()) for root in PACKAGE_ROOTS + ("core",)
-                          for writer in marker.get("outsideWriters") or [] if _stays_off(writer)}
+    known = set(named) | _kept_off(marker)
     found = {}
-    for rel in [*marker.get("files", {}), *("BepInEx/" + record["dest"] for record in marker.get("sideloads", []))]:
+    for rel in _dlls(marker):
         toggle = _off_by(rel, toggles)
         if toggle is not None and toggle.casefold() not in known:
             found[toggle] = next((named[path] for path in named if toggle.casefold().startswith(path + "/")), toggle)
     return found
+
+
+def not_as_toggled(marker, wanted):
+    """{place: whether it is on} for the DLLs of a profile that wanted, {path: on}, would have the other way round. One
+    that is in none of its paths should be on, but create may have it off. Where two of them cover a DLL, either will
+    do."""
+    toggles, kept = _toggles(marker), _kept_off(marker)
+    wanted = [("/".join(_rel_parts(rel)).casefold(), on) for rel, on in wanted.items()]
+    found = {}
+    for rel in sorted(_dlls(marker), key=str.casefold):
+        on = _off_by(rel, toggles) is None
+        should = {state for path, state in wanted if _covers(path, rel)}
+        if on not in should and (should or not on and not any(_covers(path, rel) for path in kept)):
+            found[rel[len("BepInEx/"):]] = on
+    return found
+
+
+def _dlls(marker):
+    """The DLLs of a profile that a toggle can reach, as its marker calls them."""
+    every = [*marker.get("files", {}), *("BepInEx/" + record["dest"] for record in marker.get("sideloads", []))]
+    return [rel for rel in every if rel.startswith("BepInEx/") and rel.casefold().endswith(".dll")]
+
+
+def _kept_off(marker):
+    """The folders under BepInEx, casefolded, that create turned off because of an outside writer."""
+    return {"%s/%s" % (root, writer["package"].casefold()) for root in PACKAGE_ROOTS + ("core",)
+            for writer in marker.get("outsideWriters") or [] if _stays_off(writer)}
 
 
 def _toggles(marker):
@@ -1164,9 +1190,14 @@ def _off_by(rel, toggles):
     toggle decides."""
     if not rel.casefold().endswith(".dll") or not rel.startswith("BepInEx/"):
         return None
-    inner = rel[len("BepInEx/"):].casefold()
-    hits = [(len(path), state, key) for path, state, key in toggles if inner == path or inner.startswith(path + "/")]
+    hits = [(len(path), state, key) for path, state, key in toggles if _covers(path, rel)]
     return max(hits)[2] if hits and max(hits)[1] == "off" else None
+
+
+def _covers(path, rel):
+    """Whether path, casefolded and under BepInEx, is the file the marker calls rel or a folder around it."""
+    inner = rel[len("BepInEx/"):].casefold()
+    return inner == path or inner.startswith(path + "/")
 
 
 def _current(prof, rel, toggles):

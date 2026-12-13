@@ -297,7 +297,7 @@ def _run_variant(paths, sc, variant, attempt):
         v["error"] = "the launch failed: %s" % e
         return v, False, None
     v["run_id"] = handle.run_id
-    v.update(ready.tested(paths, sc))
+    v.update(ready.tested(paths, sc, v["toggles"]))
     runner = steps.Runner(handle)
     inconclusive, died = False, False
     try:
@@ -305,7 +305,7 @@ def _run_variant(paths, sc, variant, attempt):
             v["hello"] = handle.client._get("/v1/hello")["result"]
         except client.RunPilotError:
             pass
-        inconclusive = _play(sc, runner, v, attempt)
+        inconclusive = v["error"] is None and _play(sc, runner, v, attempt)        # else it isn't what was asked for
         runner.pull()
     except steps.StepFailed as e:
         v["error"] = str(e)
