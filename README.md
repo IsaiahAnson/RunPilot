@@ -128,7 +128,7 @@ The MCP tool `do` plays the same list as a job.
 
 ### What rp prints
 
-`rp` cleans what it prints, the JSON of `rp call`, errors and crashes included: the home folder reads `%USERPROFILE%`, and the user name, Steam name and ids, game profile names, e-mail addresses and run tokens are replaced or left out. `--raw` turns that off, for a person at the keyboard or a script that needs a full path; a run token stays out even then.
+`rp` cleans what it prints, the JSON of `rp call`, errors, warnings and crashes included: the home folder reads `%USERPROFILE%`, and the user name, Steam name and ids, game profile names, e-mail addresses and run tokens are replaced or left out. `--raw` turns that off, for a person at the keyboard or a script that needs a full path; a run token stays out even then.
 
 - `--tail <n>` prints only the newest records of `rp events` and `rp logs`, with the cursor line after them. With `rp call` and `rp job` it keeps the last entries of each list in the answer, and with any other command the last lines.
 - `--fields <a,b.c>` prints only these fields of what `call`, `job`, `do`, `events` and `logs` answer, in the shape they have: `rp call state.get --fields player.hp,enemies.nearest.body`. A line before the answer names a field that isn't there. Records with none of the fields are counted, not printed.
@@ -155,10 +155,10 @@ A launch takes the better part of a minute and the next run in the same game a f
 Three checks need no line in the file. They add a row only when they have something to say.
 
 - `saves_unchanged`: no save, setting or cloud file changed.
-- `startup_threw`: no mod had an error in its own `Awake`, `Start` or `OnEnable` before the first run. The row names the mod and quotes the error.
-- `mod_applied`: no log line of a mod the scenario side-loads says `not applied` or `was skipped`. The row quotes the line. `- mod_applied: {except: ["<text>"]}` under `checks` lets a line through that is fine.
+- `startup_threw`: before the first run BepInEx could start every mod and patcher, and none had an error in its own `Awake`, `Start` or `OnEnable`. The row names the mod and quotes the error.
+- `mod_applied`: no log line of a mod the scenario side-loads says `not applied` or `was skipped`. The row quotes the line. `- mod_applied: {except: ["<text>"]}` under `checks` lets a line through that is fine. A mod nobody heard is `no data`, a FAIL: the game's plugin list doesn't have it, and no line is from a log with its file's or its package's name. If it logs under another name, its `sideload` entry says so with `log: <name>`, or with `log: false` when it writes nothing. A variant that has the mods switched off gets no such row, because nothing could apply there.
 
-A failed `startup_threw` or `mod_applied` comes first in the report, in the drafts and in what `rp scenario run` prints: nothing after a broken start means much. A scenario that shows a broken version says which plugin breaks, by GUID or name: `expect_startup_errors: <plugin>`, or a list. Its row then passes and still shows the error.
+A failed `startup_threw` or `mod_applied` comes first in the report, in the drafts and in what `rp scenario run` prints: nothing after a broken start means much. That holds for a run that broke off too. When the game ended or hangs, the set takes its last records from the run's folder, and a start that left none is `no data`. A scenario that shows a broken version says which variant breaks and which plugin breaks it, by GUID or name: `expect_startup_errors: {patch-off: <plugin>}`, or a list of plugins. That variant's row passes and still shows the error; when the error doesn't come, the row is INCONCLUSIVE, because nothing was broken. In any other variant the same error fails, so a patch has to stop it. `all` stands for every variant, and with one variant `expect_startup_errors: <plugin>` is enough. A `startup_threw: {expected: [<plugin>]}` among a variant's own checks counts instead of it.
 
 ### What was played
 

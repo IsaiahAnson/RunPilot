@@ -1,6 +1,7 @@
 """Which runs share a game, what makes the next one take a fresh launch, and what each run's set holds of a game
 it shared (rounds.py)."""
 
+import contextlib
 import hashlib
 import io
 import json
@@ -66,6 +67,16 @@ class RoundsTestCase(test_scenario.ScenarioTestCase):
                 return fn(runs[0], game, args) or real(args)
             game.on_call[command] = call
         self.setup_game = setup
+
+    def dies(self, game):
+        """The game's process ends. Nothing answers any more, but what it had written to its run folder stays."""
+        handle = self.handles[self.games.index(game)]
+        for name, records in (("logs.jsonl", game._logs), ("events.jsonl", game._events)):
+            for rec in records:
+                jsonio.append_jsonl(handle.run_dir / name, rec)
+        handle.proc.dead = True
+        game.stop()
+        raise fake_game.GameError("unavailable", 503, "gone")
 
     def fresh_after(self, why):
         """Two runs that could share a game each got their own, and the reason was said."""
@@ -292,11 +303,13 @@ class FreshGameTests(RoundsTestCase):
 
     def test_after_a_way_back_that_fails(self):
         def end(n, game, args):
+            game.push_log({"text": "the way out broke", "level": "error"})
             raise fake_game.GameError("timeout", 408, "waited 60 s for the title screen")
         self.each_run("run.end", end)
         sets = self.play(self.job(), self.job())
         self.fresh_after("title screen")
         self.assertEqual([rs["variants"][0]["error"] for rs in sets], [None, None], "the run itself was played")
+        self.assertEqual([r["text"] for r in sets[0]["variants"][0]["after"]["logs"]], ["the way out broke"])
 
     def test_a_game_that_dies_on_the_way_back_fails_the_run_it_played(self):
         def end(n, game, args):
@@ -815,9 +828,9 @@ class RecordTests(RoundsTestCase):
         sets = self.play(self.job(text), self.job(text))
         self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["PASS", "PASS"])
 
-    def broken_start(self):
+    def broken_start(self, start=lambda n, game, args: game.push_event("run.start", {})):
         """Every game's log has a mod whose Start threw while the game loaded, then a run.start event per run."""
-        self.each_run("run.start", lambda n, game, args: game.push_event("run.start", {}))
+        self.each_run("run.start", start)
         real = self.setup_game
 
         def setup(game, variant):
@@ -838,6 +851,90 @@ class RecordTests(RoundsTestCase):
             self.assertIn("no such item", row["evidence"][0])
             self.assertEqual([(r["text"], r.get("boot")) for r in rs["variants"][0]["logs"]],
                              [("NullReferenceException: no such item", True)])
+
+    def names_the_mod(self, rs, error):
+        """The set leads with the mod whose Start threw, whatever the run broke off with. Gives the variant."""
+        row, v = self.written(rs)["rows"]["mod-on"][0], rs["variants"][0]
+        self.assertIn(error, v["error"])
+        self.assertEqual((row.get("kind"), row["status"]), ("startup_threw", "FAIL"), row)
+        self.assertIn("no such item", row["evidence"][0])
+        self.assertEqual([r["text"] for r in v["startup_logs"]], ["boot line"])
+        return v
+
+    def test_a_run_that_could_not_start_names_the_mod_that_broke(self):
+        """Nothing was read before run.start, and then it failed."""
+        def fails(n, game, args):
+            raise fake_game.GameError("timeout", 504, "no stage within 60 s")
+        self.broken_start(fails)
+        self.names_the_mod(self.play(self.job())[0], "no stage within 60 s")
+
+    def test_a_game_that_died_left_the_reason_in_its_run_folder(self):
+        def start(n, game, args):
+            game.push_log({"text": "the last words", "level": "error"})
+            self.dies(game)
+        self.broken_start(start)
+        v = self.names_the_mod(self.play(self.job())[0], "the game ended")
+        self.assertEqual([r["text"] for r in v["logs"]], ["NullReferenceException: no such item", "the last words"])
+
+    def test_a_game_that_hangs_left_it_there_too(self):
+        def start(n, game, args):
+            with contextlib.suppress(fake_game.GameError):
+                self.dies(game)
+            self.handles[0].proc.dead = False
+            raise fake_game.GameError("internal", 500, "no answer")
+        self.broken_start(start)
+        self.names_the_mod(self.play(self.job())[0], "no answer")
+
+    def test_a_death_loses_no_record_and_repeats_none(self):
+        def act(n, game, args):
+            (self.handles[0].run_dir / "logs.jsonl").write_text('{"seq": 99, "text": "cut o\n[]\n', encoding="utf-8")
+            game.push_event("demo.tap", {})
+            game.push_log({"text": "the last words", "level": "error"})
+            self.dies(game)
+        self.each_run("act", act)
+        v = self.play(self.job())[0]["variants"][0]
+        self.assertIn("the game ended", v["error"])
+        self.assertEqual([r["text"] for r in v["startup_logs"]], ["Loading [Some Mod 1.0.0]"])
+        self.assertEqual([r["text"] for r in v["logs"]], ["the last words"])
+        self.assertEqual([e["kind"] for e in v["events"]], ["demo.tap"])
+
+    def test_a_death_on_the_way_back(self):
+        def end(n, game, args):
+            game.push_event("demo.way_back", {})
+            game.push_log({"text": "the last words", "level": "error"})
+            self.dies(game)
+        self.each_run("run.end", end)
+        v = self.play(self.job(), self.job())[0]["variants"][0]
+        self.assertEqual([r["text"] for r in v["after"]["logs"]], ["the last words"])
+        self.assertEqual([e["kind"] for e in v["after"]["events"]], ["demo.way_back"])
+        self.assertEqual(v["logs"], [])
+
+    def test_a_death_after_the_last_read(self):
+        """The run was played and its set written; the game ends before anybody stops it."""
+        real = rounds._Player._write
+
+        def write(player, job):
+            real(player, job)
+            if not self.handles[0].proc.dead:
+                self.games[0].push_log({"text": "the last words", "level": "error"})
+                with contextlib.suppress(fake_game.GameError):
+                    self.dies(self.games[0])
+        with mock.patch.object(rounds._Player, "_write", write):
+            v = self.play(self.job())[0]["variants"][0]
+        self.assertEqual(v["error"], "the game ended during the run")
+        self.assertEqual([r["text"] for r in v["logs"]], ["the last words"])
+
+    def test_a_death_that_left_nothing_is_no_data(self):
+        """The game ended before anyone had read its start, and its run folder has nothing either."""
+        def watch(args):
+            game = self.games[0]
+            game._logs, game._events = [], []
+            self.dies(game)
+        self.setup_game = lambda game, variant: game.on_call.update({"events.watch": watch})
+        rows = self.play(self.job(BASE + "watch: {states: [Some.State]}\nsteps:\n  - tap: special\n"))[0]["rows"]["mod-on"]
+        self.assertEqual([(r["name"], r["status"]) for r in rows],
+                         [("the variant ran", "FAIL"), ("the mods started without errors", "FAIL")])
+        self.assertIn("no data", rows[1]["evidence"][0])
 
     def test_a_wait_does_not_see_the_run_before(self):
         def act(n, game, args):

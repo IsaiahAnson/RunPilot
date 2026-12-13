@@ -10,6 +10,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -242,6 +243,47 @@ class AttachTests(McpTestCase):
         self.server.close()
         self.assertIsNone(self.game._live_lease())
 
+    def until(self, what):
+        deadline = time.monotonic() + 8
+        while not what():
+            self.assertLess(time.monotonic(), deadline, "it never came to that")
+            time.sleep(0.02)
+
+    def test_a_lapsed_lease_is_taken_again_and_not_called_held_meanwhile(self):
+        self.game.on_call["spawn"] = lambda a: []
+        self.call("status")
+        keeper = self.server.handle.keeper
+        keeper.period_s = 0.05
+        other = self.game.lapse(to="somebody")
+        self.until(lambda: not keeper.live())
+        _, text, _ = self.call("status")
+        self.assertIn("lapsed", text.splitlines()[0])
+        self.assertNotIn("lease held", text)
+        client.Client(self.game.port, TOKEN).lease("release", "somebody", other)
+        self.until(keeper.live)
+        status, setup = self.calls(("status", {}), ("setup", {"command": "spawn", "args": {"master": "LemurianMaster"}}))
+        self.assertIn("lease held", status[1].splitlines()[0])
+        self.assertFalse(setup[0], setup[1])
+
+    def test_a_run_that_was_held_meanwhile_is_reported_as_held(self):
+        held = self.tmp / "run" / "held.json"
+        held.parent.mkdir()
+
+        def attach(paths, run_id=None, lease=True):
+            self.attaches.append(lease)
+            if lease and held.exists():
+                raise launcher.LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (RUN, RUN))
+            return self.make_handle(lease)
+        with mock.patch.object(launcher, "attach", attach):
+            self.call("status")
+            self.game.lapse()                                    # and rp stop took it, and found a changed cloud file
+            jsonio.write_atomic(held, {"leaseId": "L7"})
+            status, setup = self.calls(("status", {}), ("setup", {"command": "spawn", "args": {}}))
+        self.assertIn("held for your decision", status[1].splitlines()[0])
+        self.assertRegex(setup[1], r"^held: ")
+        self.assertEqual(self.attaches, [True, True, False])
+        self.assertIsNone(self.game._live_lease())
+
     def test_a_run_that_ended_is_dropped(self):
         self.call("status")
         self.server.handle.proc.wait = lambda ms: True
@@ -362,6 +404,15 @@ class JobTests(McpTestCase):
         self.assertTrue(is_error)
         self.assertRegex(text, r"^not_in_run: step 2 of 3 \(spawn\): spawn failed: .*no run is going; "
                                r"played before it: 1 tap jump: \d\.\d\d s, \{\"ticks\": 3\}$")
+
+    def test_a_list_says_that_the_game_ended(self):
+        def crash(args):
+            self.server.handle.proc.wait = lambda ms: True
+            raise fake_game.GameError("unavailable", 503, "gone")
+        self.game.on_call["act"], self.game.on_call["spawn"] = lambda a: {"ticks": 3}, crash
+        is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"spawn": {"master": "BeetleMaster"}}], "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^game_ended: step 2 of 2 \(spawn\): the game ended; played before it: 1 tap jump: ")
 
     def test_a_wrong_list_starts_nothing(self):
         is_error, text, _ = self.call("do", {"steps": [{"tap": "jump"}, {"tpa": "jump"}]})

@@ -1,11 +1,16 @@
 import json
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
 from runpilot import jsonio
 from tests import fake_host
 
+BRIDGE = Path(__file__).resolve().parents[1]
 E_ACUTE = chr(0xE9)
 LINE_SEP, PARA_SEP = chr(0x2028), chr(0x2029)
 
@@ -85,6 +90,43 @@ class JsonIoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             jsonio.append_jsonl(p, {"n": float("inf")})
         self.assertEqual(p.read_bytes(), raw)
+
+    def test_lines_of_several_processes_stay_whole(self):
+        """rp call, the MCP server and a scenario write to the same calls.jsonl, and nothing keeps them apart."""
+        p, go, n = self.dir / "calls.jsonl", self.dir / "go", 1500
+        code = ("import os, sys\nsys.path.insert(0, sys.argv[1])\nfrom runpilot import jsonio\n"
+                "path, go, who, n = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])\n"
+                "open(go + who, 'x').close()\nwhile not os.path.exists(go): pass\n"
+                "for i in range(n): jsonio.append_jsonl(path, {'who': who, 'n': i, 'pad': 'x' * (i * 7 % 90)})")
+        writers = [subprocess.Popen([sys.executable, "-B", "-I", "-c", code, str(BRIDGE), str(p), str(go), who, str(n)])
+                   for who in ("a", "b", "c")]
+        try:
+            deadline = time.monotonic() + 60
+            while not all((self.dir / ("go" + who)).exists() for who in "abc"):
+                self.assertLess(time.monotonic(), deadline, "a writer never started")
+                time.sleep(0.01)
+            go.write_bytes(b"")
+            self.assertEqual([w.wait(120) for w in writers], [0, 0, 0])
+        finally:
+            for w in writers:
+                w.kill()
+                w.wait()
+        seen, broken = {"a": [], "b": [], "c": []}, 0
+        for line in p.read_bytes().split(b"\n")[:-1]:
+            try:
+                record = json.loads(line)
+                seen[record["who"]].append(record["n"])
+            except ValueError:
+                broken += 1
+        self.assertEqual((broken, {who: len(got) for who, got in seen.items()}), (0, {"a": n, "b": n, "c": n}))
+        self.assertTrue(all(got == list(range(n)) for got in seen.values()), "a writer's own lines are out of order")
+
+    def test_append_says_why_it_cannot(self):
+        with self.assertRaises(FileNotFoundError):
+            jsonio.append_jsonl(self.dir / "gone" / "x.jsonl", {})
+        (self.dir / "folder.jsonl").mkdir()
+        with self.assertRaises(OSError):
+            jsonio.append_jsonl(self.dir / "folder.jsonl", {})
 
 
 if __name__ == "__main__":

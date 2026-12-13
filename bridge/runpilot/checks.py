@@ -36,11 +36,14 @@ STARTS = "Awake|Start|OnEnable"
 START_FRAME = re.compile(
     r"^\s*(?:at )?(?:\(wrapper [^)]*\) )?(?:[^\s(<]*<([^\s<>]+)::(%s)>|([^\s(<]+)[.:](%s) ?\(|"
     r"([^\s(<]+)[+/]<(%s)>d__\d+[.:]MoveNext ?\()" % (STARTS, STARTS, STARTS))
-# How the names of types that aren't a mod's begin: the game's and those of what ships with it, and the loader's, which is
-# under everything a plugin does in Awake. The game has types without a namespace too. Those count as a mod's: a plugin
-# owns the record, and a scenario can say that it expects the error.
+# How the names of types that aren't a mod's begin: the game's and those of what ships with it, .NET's (a process, a
+# listener and every async method have a Start), and the loader's, which is under everything a plugin does in Awake. The
+# game has types without a namespace too. Those count as a mod's: a plugin owns the record, and a scenario can say that
+# it expects the error.
 NOT_A_MODS = frozenset(("RoR2", "EntityStates", "HG", "ThreeEyedGames", "VultureHunter", "KinematicCharacterController", "AK",
-                        "Tayx", "UnityEngine", "Unity", "TMPro", "Rewired", "BepInEx"))
+                        "Tayx", "UnityEngine", "Unity", "TMPro", "Rewired", "BepInEx", "System"))
+LOADING = re.compile(r"Loading \[(.+)\]$")                                   # the loader's line before it starts a plugin
+BY_LOADER = re.compile(r"BepInEx\.Bootstrap\.Chainloader(?:\.|::?)Start\b")      # and its frame while it does
 NOT_APPLIED = ("not applied", "was skipped")
 
 
@@ -882,29 +885,48 @@ def _own_start(stack):
     return None
 
 
+def _broken_starts(pool):
+    """(record, mod, what it did) for every error that broke a mod's start. mod is its GUID, or the name and version the
+    loader writes: when a type that a plugin needs is gone, its Awake never runs, and no frame and no owner is its own.
+    The loader is in that stack, and its line before the error says which plugin it was starting."""
+    loading = None
+    for rec in pool:
+        text, stack = str(rec.get("text") or ""), str(rec.get("stack") or "")
+        loader = _same(rec.get("source"), "BepInEx")
+        begins = LOADING.match(text) if loader else None
+        loading = begins.group(1) if begins else loading
+        if str(rec.get("level")).casefold() not in ERROR_LEVELS:
+            continue
+        mod, where = rec.get("plugin"), _own_start(stack)
+        if loader:                                  # its own errors are about what it couldn't load or run
+            named = re.search(r"\[(.+?)\]", text)
+            yield rec, named.group(1) if named else "a mod", "couldn't start"
+        elif mod and where:
+            yield rec, mod, "%s in %s" % ("threw" if rec.get("exception") else "had an error", where)
+        elif BY_LOADER.search(stack):
+            yield rec, loading or mod or "a mod", "couldn't start"      # the owner may be a library that the mod called
+
+
 def _startup_threw(args, vr):
     """args: expected, the plugins (GUID or name) whose error the scenario counts on."""
     name = "the mods started without errors"
-    expect = "no error from a mod's own Awake, Start or OnEnable before the first run"
-    named = {str(p.get("guid")).casefold(): p for p in _plugins(vr)}
-    known = {str(x).casefold() for x in args.get("expected") or []}
+    expect = "every mod loads, and none has an error in its own Awake, Start or OnEnable before the first run"
+    known = {str(key).casefold(): p for p in _plugins(vr)
+             for key in (p.get("guid"), "%s %s" % (p.get("name"), p.get("version")))}
+    expected = {str(x).casefold(): x for x in args.get("expected") or []}
     pool, found = list(vr.get("startup_logs") or []) + list(boot_logs(vr)), {}
-    for rec in pool:
-        guid = rec.get("plugin")
-        if not guid or str(rec.get("level")).casefold() not in ERROR_LEVELS:
-            continue
-        where = _own_start(rec.get("stack"))
-        if where is not None:
-            same = found.setdefault((guid, rec.get("sig") or rec.get("text")), {"rec": rec, "where": where, "count": 0})
-            same["count"] += rec.get("repeat") or 1
-    bad, good, count = [], [], 0
-    for (guid, _), hit in found.items():
-        p = named.get(str(guid).casefold()) or {}
-        mod = "%s %s" % (p["name"], p.get("version")) if p.get("name") else guid
-        line = "%s %s in %s: %s" % (mod, "threw" if hit["rec"].get("exception") else "had an error", hit["where"],
-                                    _log_line(dict(hit["rec"], repeat=hit["count"])))
-        if {str(guid).casefold(), str(p.get("name")).casefold()} & known:
+    for rec, mod, did in _broken_starts(pool):
+        same = found.setdefault((mod, rec.get("sig") or rec.get("text")), {"rec": rec, "did": did, "count": 0})
+        same["count"] += rec.get("repeat") or 1
+    bad, good, came, count = [], [], set(), 0
+    for (mod, _), hit in found.items():
+        p = known.get(mod.casefold()) or {}
+        line = "%s %s: %s" % ("%s %s" % (p["name"], p.get("version")) if p.get("name") else mod, hit["did"],
+                              _log_line(dict(hit["rec"], repeat=hit["count"])))
+        names = {str(x).casefold() for x in (mod, mod.rpartition(" ")[0], p.get("guid"), p.get("name")) if x}
+        if names & set(expected):
             good.append("expected: %s" % line)
+            came |= names
         else:
             bad.append(line)
             count += hit["count"]
@@ -912,6 +934,10 @@ def _startup_threw(args, vr):
         return Row(name, "FAIL", expect, _first(bad), {"count": count})
     if not vr.get("startup_logs"):
         return _no_data(name, expect, "no startup log records were read")
+    missing = [x for key, x in expected.items() if key not in came]
+    if missing:                                 # nothing was broken, so a patch that stops the error shows nothing
+        return Row(name, "INCONCLUSIVE", expect,
+                   _first(["the scenario expects an error from %s, and none came" % ", ".join(missing)] + good))
     if good:
         return Row(name, "PASS", expect, _first(good), {"expected": len(good)})
     return Row(name, "PASS", expect, ["no such error in the %d records of the start" % len(pool)])
@@ -922,33 +948,35 @@ def _letters(text):
 
 
 def _side_loaded(loads, vr):
-    """Whether a record is a side-loaded mod's own. A plugin is known by its file: the game's list has its GUID and its
-    log's name. A patcher isn't in that list, so its log's name is compared with its file's and its package's."""
-    loaded = {str(p.get("file")).replace("\\", "/").casefold(): p for p in _plugins(vr)}
-    guids, names = set(), set()
+    """The side-loaded DLLs by the folder they go to, each as {dlls, guids, names}. A plugin is known by its file: the
+    game's list has its GUID and its log's name. A patcher isn't in that list, so its log's name is compared with its
+    file's, its package's and the one the scenario gives."""
+    loaded, packages = {str(p.get("file")).replace("\\", "/").casefold(): p for p in _plugins(vr)}, {}
     for load in loads:
         dll, to = Path(load["from"]), load["to"].replace("\\", "/").strip("/")
-        if dll.suffix.casefold() != ".dll":                  # a mod's pictures and data go in as side-loads too
-            continue
-        package = to.rsplit("/", 1)[-1]
-        p = loaded.get(("%s/%s" % (to, dll.name)).casefold()) or {}
-        names |= {_letters(dll.stem), _letters(package.partition("-")[2] or package), _letters(p.get("name"))}
-        guids.add(str(p.get("guid") or "").casefold())
-    guids.discard("")
-    names.discard("")
-    return lambda rec: str(rec.get("plugin") or "").casefold() in guids or _letters(rec.get("source")) in names
+        package, p = to.rsplit("/", 1)[-1], loaded.get(("%s/%s" % (to, dll.name)).casefold()) or {}
+        its = packages.setdefault(to.casefold(), {"dlls": [], "guids": set(), "names": set()})
+        its["dlls"].append(dll.name)
+        its["guids"] |= {str(p.get("guid") or "").casefold()} - {""}
+        its["names"] |= {_letters(n) for n in (dll.stem, package.partition("-")[2] or package, p.get("name"),
+                                               load.get("log"))} - {""}
+    return list(packages.values())
+
+
+def _theirs(package, rec):
+    return str(rec.get("plugin") or "").casefold() in package["guids"] or _letters(rec.get("source")) in package["names"]
 
 
 def _mod_applied(args, vr):
-    """args: sideload, the scenario's side-loads, and except, texts of lines that say so and are fine."""
+    """args: sideload, the DLLs to listen to, and except, texts of lines that say so and are fine. A mod that wrote no
+    line counts only when the game's list has it: then its log's name is known, and it would have been heard."""
     name, expect = "the side-loaded mods applied", "no line of theirs says %s" % " or ".join(map(repr, NOT_APPLIED))
-    loads, skip = args.get("sideload") or [], args.get("except") or []
-    if not loads:
-        return _no_data(name, expect, "the scenario side-loads nothing")
-    theirs = _side_loaded(loads, vr)
+    packages, skip = _side_loaded(args.get("sideload") or [], vr), args.get("except") or []
+    if not packages:
+        return _no_data(name, expect, "the scenario side-loads no mod that writes a log")
     pool = list(vr.get("startup_logs") or []) + list(vr.get("logs") or [])
-    hits = []
-    for rec in filter(theirs, pool):
+    hits, lines = [], [rec for rec in pool if any(_theirs(p, rec) for p in packages)]
+    for rec in lines:
         said = next((line for line in _entry(rec).splitlines() if any(w in line.casefold() for w in NOT_APPLIED)), None)
         if said is not None and not any(s in _entry(rec) for s in skip):
             hits.append(dict(rec, text=said.strip()))
@@ -957,7 +985,12 @@ def _mod_applied(args, vr):
                    {"count": sum(r.get("repeat") or 1 for r in hits)})
     if not vr.get("startup_logs"):
         return _no_data(name, expect, "no startup log records were read")
-    return Row(name, "PASS", expect, ["no such line among their %d" % sum(map(theirs, pool))])
+    unheard = [", ".join(p["dlls"]) for p in packages if not p["guids"] and not any(_theirs(p, rec) for rec in lines)]
+    if unheard:
+        return _no_data(name, expect, "no line in the log is from %s, and the game's plugin list doesn't have it. If it "
+                        "logs under another name, its sideload says so: log: <name>" % ", ".join(unheard))
+    return Row(name, "PASS", expect, ["no such line among their %d" % len(lines) if lines else
+                                      "the game's plugin list has them, and they wrote no line"])
 
 
 EVALUATORS = {"log": _log, "event": _event, "series": _series, "state": _state, "screen": _screen,
@@ -1066,21 +1099,20 @@ def _graded(check, vr, cut=None):
     return dict(asdict(row), kind=check["kind"])
 
 
-def _told(sc, check):
-    """The check with what it has to know about the scenario."""
-    more = {"startup_threw": {"expected": sc.expect_startup_errors},
-            "mod_applied": {"sideload": sc.profile.get("sideload") or []}}.get(check["kind"], {})
+def _told(sc, check, variant):
+    """The check with what it has to know about the scenario. What the check says itself counts instead."""
+    broken = sc.expect_startup_errors
+    more = {"startup_threw": {"expected": broken.get("all", []) + broken.get(variant, [])},
+            "mod_applied": {"sideload": sc.mods(variant)}}.get(check["kind"], {})
     return dict(check, args=dict(more, **check["args"]))
 
 
 def _start_row(sc, kind, vr):
-    """One of CAUSES for a variant, whether or not the scenario asks for it. None when it can't apply: the scenario
-    side-loads nothing, or no game came up to read."""
-    if kind == "mod_applied" and not sc.profile.get("sideload"):
+    """One of CAUSES for a variant, whether or not the scenario asks for it. None when it can't apply: the variant has no
+    side-loaded mod on, or its launch failed, so that no start is there to read."""
+    if vr.get("run_id") is None or (kind == "mod_applied" and not sc.mods(vr["variant"])):
         return None
-    if not isinstance(vr.get("manifest"), dict) and not (vr.get("startup_logs") or vr.get("logs")):
-        return None
-    return _graded(_told(sc, {"kind": kind, "args": {}}), vr)
+    return _graded(_told(sc, {"kind": kind, "args": {}}, vr["variant"]), vr)
 
 
 def _rows(sc, vr, partial):
@@ -1098,9 +1130,12 @@ def _rows(sc, vr, partial):
                 ["attempt %s" % vr.get("attempt")], {"evidence": p.get("evidence")})
             for pname, p in (vr.get("phases") or {}).items() if p.get("status") == "inconclusive"]
     began = not vr.get("error") or isinstance(vr.get("manifest"), dict)
-    wanted = [_told(sc, c) for c in list(sc.checks.get("all", [])) + list(sc.checks.get(vr["variant"], []))]
-    if not began:
-        wanted = []                              # no run began, so there is nothing to check but the start itself
+    own = list(sc.checks.get("all", [])) + list(sc.checks.get(vr["variant"], []))
+    if sc.mods() and not sc.mods(vr["variant"]):           # its side-loaded mods are all off, so none could apply
+        own = [c for c in own if c["kind"] != "mod_applied"]
+    if not began:                                # no run began, so there is nothing to check but the start, if there was one
+        own = [c for c in own if c["kind"] in CAUSES and vr.get("run_id") is not None]
+    wanted = [_told(sc, c, vr["variant"]) for c in own]
     asked = {c["kind"] for c in wanted}
     rows = [asdict(r) for r in out] + [_graded(c, vr, cut) for c in wanted]
     for row in (_start_row(sc, kind, vr) for kind in CAUSES if kind not in asked):

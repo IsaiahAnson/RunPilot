@@ -482,7 +482,7 @@ class RunHandle:
         """Takes the session lease, for a handle that was attached without it, and returns its id. A held run is
         refused: nothing changes its game until it is answered."""
         refuse_held(self.run_id, self.run_dir)
-        keeper = client.LeaseKeeper(self.client, OWNER)
+        keeper = client.LeaseKeeper(self.client, OWNER, may_take=lambda: not is_held(self.run_dir))
         try:
             keeper.start(wait_s=LEASE_WAIT_S)
         except client.RunPilotError as e:
@@ -495,8 +495,13 @@ class RunHandle:
             self.keeper.stop(release=release)
 
 
+def is_held(run_dir):
+    """True while the run waits for his decision: only its watcher keeps a lease on it then."""
+    return os.path.lexists(run_dir / "held.json")
+
+
 def refuse_held(run_id, run_dir):
-    if os.path.lexists(run_dir / "held.json"):
+    if is_held(run_dir):
         raise LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
 
 
@@ -886,6 +891,12 @@ def _ended_its_run(run_dir):
     return any(os.path.lexists(run_dir / name) for name in ("exit.json", "terminated.json"))
 
 
+def _held_lease(run_dir):
+    """The id of the lease a held run has, or None: the run isn't held, or nobody has taken one for it yet."""
+    held = _read(run_dir / "held.json")
+    return held.get("leaseId") if isinstance(held, dict) else None
+
+
 def _watcher_alive(paths, run_id):
     info = lab.lock_info(paths)
     return isinstance(info, dict) and info.get("runId") == run_id and bool(info.get("alive"))
@@ -934,7 +945,7 @@ def stop(paths, handle, yes=False, say=None):
             _write(paths, run_dir / "held.json", held)
             if keeper is not None:
                 keeper.stop(release=False)
-            # the watcher is what renews a held lease; without it the orphan exit ends the game by itself
+            # the watcher is what keeps a lease on a held run; without it the orphan exit ends the game by itself
             result = {"steam_changed": changed, "paused": paused, "held": True,
                       "unwatched": not _watcher_alive(paths, run_id)}
             if check_error:
@@ -944,14 +955,13 @@ def stop(paths, handle, yes=False, say=None):
     if handle.keeper is not None:
         lease_id = handle.keeper.lease_id
     else:
-        held = _read(run_dir / "held.json")
-        lease_id = held.get("leaseId") if isinstance(held, dict) else None
+        lease_id = _held_lease(run_dir)
         if lease_id is None and not handle.proc.wait(0):
             temp = client.LeaseKeeper(handle.client, OWNER)
             try:
                 lease_id = temp.start(wait_s=LEASE_WAIT_S)
-            except client.RunPilotError:
-                temp = None
+            except client.RunPilotError:                  # the watcher may have taken it for the hold meanwhile
+                temp, lease_id = None, _held_lease(run_dir)
     quit_error = None
     if not handle.proc.wait(0):
         # before the game is asked to go: the watcher tells a game rp stop is ending from a crash by this file

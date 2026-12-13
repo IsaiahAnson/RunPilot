@@ -12,6 +12,9 @@ from . import boots, lab, launcher, picture, profiles, sight, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded", "damage", "calls", "startup_threw", "mod_applied")
+# The arguments of a check that are a list of texts.
+TEXTS = {"log": ("contains_any", "none_of"), "no_new_errors": ("except",), "startup_threw": ("expected",),
+         "mod_applied": ("except",)}
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
@@ -46,6 +49,15 @@ def _on(value, where):
     raise ScenarioError("%s must be on or off, not %r" % (where, value))
 
 
+def _texts(value, what):
+    """One text or a list of them, as a list: a text read as a list would be its letters, and an empty one is in every
+    line."""
+    texts = [value] if isinstance(value, str) else value
+    _need(isinstance(texts, list) and all(isinstance(t, str) and t for t in texts),
+          "%s is a text or a list of texts, not %r" % (what, value))
+    return texts
+
+
 class Scenario:
     """A loaded, checked scenario. phases keeps file order; a file with top-level steps has one phase, main."""
 
@@ -57,7 +69,7 @@ class Scenario:
         self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
         self.start = start                     # the start it asks for (boots.choice); None is the lab's usual one
-        self.expect_startup_errors = list(expect_startup_errors)      # plugins that break at the start, as the test wants
+        self.expect_startup_errors = dict(expect_startup_errors)      # variant or all -> plugins that break at its start
         self.text = text                       # the file as it was loaded, to the byte
 
     @property
@@ -76,6 +88,14 @@ class Scenario:
                   if c["kind"] == "screen" and "matches" in c["args"]]
         return ["there is no reference picture at %s yet, so its check would fail" % p
                 for p in wanted if not os.path.isfile(p)]
+
+    def mods(self, variant=None):
+        """The side-loads that can say whether they applied, in a variant only those it has on: the DLLs, without the ones
+        that write no log. A mod's pictures and data go in as side-loads too."""
+        off = tuple(_key(rel) + "/" for rel, on in self.variants.get(variant, {}).get("toggle", {}).items() if not on)
+        return [load for load in self.profile["sideload"] if load["from"].casefold().endswith(".dll")
+                and load.get("log") is not False
+                and not (_key("%s/%s" % (load["to"], Path(load["from"]).name)) + "/").startswith(off)]
 
     @staticmethod
     def load(path):
@@ -125,10 +145,7 @@ class Scenario:
             start = boots.choice(raw.get("start"))
         except ValueError as e:
             raise ScenarioError(str(e)) from None
-        broken = raw.get("expect_startup_errors", [])
-        broken = [broken] if isinstance(broken, str) else broken
-        _need(isinstance(broken, list) and all(isinstance(p, str) and p for p in broken),
-              "expect_startup_errors names a plugin, or a list of them, by GUID or name")
+        broken = _broken(raw.get("expect_startup_errors", {}), variants)
 
         _need(("phases" in raw) != ("steps" in raw), "a scenario has either phases or top-level steps")
         raw_phases = raw["phases"] if "phases" in raw else {"main": raw["steps"]}
@@ -174,15 +191,32 @@ def _profile(profile):
     sideload = []
     for i, item in enumerate(profile.get("sideload") or []):
         _need(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ("from", "to"))
-              and set(item) <= {"from", "to", "md5"}, "profile.sideload %d is {from, to} and maybe md5" % (i + 1))
+              and set(item) <= {"from", "to", "md5", "log"}, "profile.sideload %d is {from, to} and maybe md5 and log" % (i + 1))
         md5 = "auto" if item.get("md5") is None else item["md5"]         # auto: the file as it is at the run
         pinned = isinstance(md5, str) and profiles.MD5_RE.fullmatch(md5)
         _need(pinned or (isinstance(md5, str) and md5.lower() == "auto"),
               "profile.sideload %d: md5 is the file's md5, in quotes when it is all digits, or auto" % (i + 1))
         sideload.append({"from": str(Path(item["from"].replace("%USERPROFILE%", home))), "to": item["to"],
                          "md5": md5 if pinned else None})
+        if "log" in item:
+            _need(item["log"] is False or item["log"] and isinstance(item["log"], str),
+                  "profile.sideload %d: log is the name it logs under, or false when it writes nothing" % (i + 1))
+            sideload[-1]["log"] = item["log"]
     return {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
             "packages": list(packages), "sideload": sideload}
+
+
+def _broken(raw, variants):
+    """expect_startup_errors as {a variant or all: the plugins, by GUID or name}. With several variants the file has to
+    say which: the error that shows the broken version in one is what the patch has to stop in the other."""
+    if not isinstance(raw, dict):
+        _need(len(variants) < 2, "expect_startup_errors says which variant breaks: {%s: <plugin>}, or {all: <plugin>} for "
+              "every one" % next(iter(variants), ""))
+        raw = {"all": raw}
+    for group in raw:
+        _need(group == "all" or group in variants, "expect_startup_errors.%s names no variant; the scenario has all, %s"
+              % (group, ", ".join(variants) or "(no variants)"))
+    return {group: _texts(names, "expect_startup_errors.%s" % group) for group, names in raw.items()}
 
 
 def _checks(raw_checks, variants, phases, folder, watch):
@@ -201,14 +235,16 @@ def _checks(raw_checks, variants, phases, folder, watch):
             _need(kind in CHECK_KINDS,
                   "%s: unknown check %r; a check is one of %s" % (where, kind, ", ".join(CHECK_KINDS)))
             _need(args is None or isinstance(args, dict), "%s: a %s check's value is a mapping" % (where, kind))
+            args = dict(args or {})
+            args.update((key, _texts(args[key], "%s: %s" % (where, key))) for key in TEXTS.get(kind, ()) if key in args)
             if kind == "screen":
                 try:
-                    args = picture.parse(args or {}, phases, folder)
+                    args = picture.parse(args, phases, folder)
                 except ValueError as e:
                     raise ScenarioError("%s: %s" % (where, e)) from None
-            wrong = sight.wrong_args(kind, args or {}, phases, watch)
+            wrong = sight.wrong_args(kind, args, phases, watch)
             _need(wrong is None, "%s (%s): %s" % (where, kind, wrong))
-            parsed.append({"kind": kind, "args": args or {}})
+            parsed.append({"kind": kind, "args": args})
         checks[group] = parsed
     return checks
 

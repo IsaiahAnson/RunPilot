@@ -245,6 +245,19 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report._row_names(rs, list(RUNS))[0], "log: no errors from com.Some.AncientScepter",
                          "one that passes stays where it is")
 
+    def test_what_was_logged_at_the_start_is_among_the_excerpts(self):
+        """The error that broke a start is there, before the run's own lines begin."""
+        rs = make_rs(self.P, self.home)
+        v = rs["variants"][1]
+        was = dict(v["logs"][0], repeat=1, stack="")
+        v["startup_logs"] = [dict(was, sig="cc33", text="the patcher threw")]
+        v["logs"].insert(0, dict(was, sig="dd44", text="a plugin threw", repeat=9, boot=True))
+        groups, more = report.log_groups(v)
+        self.assertEqual(([(count, r["sig"]) for count, r in groups], more), ([(9, "dd44"), (4, "aa11"), (1, "cc33")], 0))
+        page = report.write(self.P, rs, self.ctx)[1].read_text(encoding="utf-8")
+        for want in ("the patcher threw", "a plugin threw"):
+            self.assertIn(want, page)
+
     def test_a_run_that_shared_its_game_says_so(self):
         """It can pass or fail because of the run before it, so it isn't the last word."""
         rs, md, page = self.build()

@@ -108,6 +108,7 @@ class ExistingProfileTests(ScenarioTestCase):
 class ReadyTestCase(ScenarioTestCase):
     def setUp(self):
         super().setUp()
+        self.setup_game = lambda game, variant: game.push_log({"text": "applied", "source": "Patch", "startup": True})
         self.did, self.said, self.members_fail = [], [], None        # did: what happened, in order
         for target, fn, real in REAL:
             self.patch(target, fn, real)

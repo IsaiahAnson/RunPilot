@@ -283,6 +283,26 @@ class LoadTests(ScenarioTestCase):
             self.load(BASE.replace("mod-off:", "a" * 25 + ":") + steps)
         self.assertIn("1 to 24", str(cm.exception))
 
+    def test_one_text_in_a_check_is_a_list_of_one(self):
+        """Read as a list, a text is its letters, and "any of these letters" holds for every line there is."""
+        for kind, key in (("mod_applied", "except"), ("no_new_errors", "except"), ("startup_threw", "expected"),
+                          ("log", "contains_any"), ("log", "none_of")):
+            def read(value):
+                return self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  all:\n    - saves_unchanged: {}\n"
+                                 "    - %s: {%s: %s}\n" % (kind, key, value)).checks["all"][1]["args"][key]
+            with self.subTest(kind=kind, key=key):
+                self.assertEqual(read("the old axe"), ["the old axe"])
+                self.assertEqual(read("[the old axe, the new one]"), ["the old axe", "the new one"])
+                for bad in ("''", "3", "true", "{a: b}", "[3]", "['']"):
+                    with self.assertRaises(scenario.ScenarioError, msg=bad) as cm:
+                        read(bad)
+                    self.assertIn("checks.all 2", str(cm.exception))
+                    self.assertIn(key, str(cm.exception))
+
+    def test_a_check_can_go_without_arguments(self):
+        rows = self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  all:\n    - saves_unchanged:\n    - mod_applied:\n").checks
+        self.assertEqual([(c["kind"], c["args"]) for c in rows["all"]], [("saves_unchanged", {}), ("mod_applied", {})])
+
     def test_load_rejects_a_check_group_for_no_variant(self):
         with self.assertRaises(scenario.ScenarioError) as cm:
             self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  mod-sideways:\n    - saves_unchanged: {}\n")
@@ -396,13 +416,28 @@ class LoadTests(ScenarioTestCase):
 
     def test_a_scenario_can_expect_a_broken_start(self):
         play = "steps:\n  - tap: jump\n"
-        self.assertEqual(self.load(BASE + play).expect_startup_errors, [])
+        one = BASE.replace("  mod-on:  {toggle: {plugins/Some-Mod: on}}\n", "")
+
+        def expects(value, base=BASE):
+            return self.load(base + "expect_startup_errors: %s\n" % value + play).expect_startup_errors
+        self.assertEqual(self.load(BASE + play).expect_startup_errors, {})
+        for text, want in (("{mod-off: com.Some.Mod}", {"mod-off": ["com.Some.Mod"]}),
+                           ("{all: [com.Some.Mod, Other]}", {"all": ["com.Some.Mod", "Other"]})):
+            self.assertEqual(expects(text), want)
         for text, want in (("com.Some.Mod", ["com.Some.Mod"]), ("[com.Some.Mod, Other]", ["com.Some.Mod", "Other"])):
-            self.assertEqual(self.load(BASE + "expect_startup_errors: %s\n" % text + play).expect_startup_errors, want)
-        for bad in ("true", "3", "''", "[3]", "{mod: x}"):
-            with self.subTest(bad=bad), self.assertRaises(scenario.ScenarioError) as cm:
-                self.load(BASE + "expect_startup_errors: %s\n" % bad + play)
-            self.assertIn("expect_startup_errors", str(cm.exception))
+            self.assertEqual(expects(text, one), {"all": want}, "there is one variant, so nothing to tell apart")
+        for bad in ("true", "3", "''", "[3]", "{mod-off: 3}", "{mod-off: ''}", "{mod-sideways: x}"):
+            for base in (BASE, one):
+                with self.subTest(bad=bad), self.assertRaises(scenario.ScenarioError) as cm:
+                    expects(bad, base)
+                self.assertIn("expect_startup_errors", str(cm.exception))
+
+    def test_with_several_variants_it_says_which_one_breaks(self):
+        """The error is what the variant without the patch has to show, and what the patch has to stop in the other."""
+        for text in ("com.Some.Mod", "[com.Some.Mod]"):
+            with self.assertRaises(scenario.ScenarioError) as cm:
+                self.load(BASE + "expect_startup_errors: %s\nsteps:\n  - tap: jump\n" % text)
+            self.assertIn("{mod-off: <plugin>}", str(cm.exception))
 
     def test_phases_keep_file_order_and_exclude_top_level_steps(self):
         sc = self.load(BASE + "phases:\n  zeta:\n    - tap: jump\n  alpha:\n    - tap: primary\n")
@@ -416,6 +451,25 @@ class LoadTests(ScenarioTestCase):
         with mock.patch.dict("os.environ", {"USERPROFILE": str(self.tmp / "home")}):
             sc = self.load(text + "steps:\n  - tap: jump\n")
         self.assertEqual(Path(sc.profile["sideload"][0]["from"]), self.tmp / "home" / "Projects" / "x" / "a.dll")
+
+    def test_the_side_loaded_mods_a_variant_has_on(self):
+        def mods(toggle="plugins/Some-Mod: off", variant="mod-off", to="plugins/Me-Axe", log=""):
+            loads = "[{from: x/Axe.DLL, to: '%s'%s}, {from: x/axe.png, to: plugins/Me-Axe}]" % (to, log)
+            text = BASE.replace("packages: [Some-Mod]}", "packages: [Some-Mod], sideload: %s}" % loads)
+            sc = self.load(text.replace("plugins/Some-Mod: off", toggle) + "steps:\n  - tap: jump\n")
+            return [Path(load["from"]).name for load in sc.mods(variant)]
+        for toggle in ("plugins/Me-Axe: off", "plugins/me-axe/: off", "'plugins\\Me-Axe': off",
+                       "plugins/Me-Axe/axe.dll: off"):
+            self.assertEqual(mods(toggle), [], toggle)
+            self.assertEqual(mods(toggle, "mod-on"), ["Axe.DLL"], "a variant that doesn't name it has it on")
+            self.assertEqual(mods(toggle, None), ["Axe.DLL"], "whatever the variant")
+        for toggle in ("plugins/Me-Axe: on", "plugins/Me-Ax: off", "plugins/Me-Axe/other.dll: off", "patchers/Me-Axe: off"):
+            self.assertEqual(mods(toggle), ["Axe.DLL"], toggle)
+        self.assertEqual(mods("plugins/Me-Axe: off", to="plugins\\Me-Axe"), [])
+        self.assertEqual((mods(log=", log: Axes"), mods(log=", log: false")), (["Axe.DLL"], []), "false: it writes no log")
+        for bad in ("''", "3", "[Axes]", "true"):
+            with self.assertRaisesRegex(scenario.ScenarioError, "profile.sideload 1.*log"):
+                mods(log=", log: " + bad)
 
     def test_variants_expand_toggles(self):
         sc = self.load(ONE_PHASE)

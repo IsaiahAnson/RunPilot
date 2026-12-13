@@ -72,6 +72,15 @@ class DoTests(HostTestCase):
         self.assertEqual([name for name, _ in self.ran], ["act"])
         self.assertIsNone(self.api._live_lease())
 
+    def test_a_game_that_ends_is_a_failure_with_its_reason(self):
+        def crash(args):
+            self.fake.table[self.game_pid()].alive = False
+            raise GameError("unavailable", 503, "gone")
+        self.api.on_call["spawn"] = crash
+        code, lines = self.do([{"tap": "jump"}, {"spawn": {"master": "LemurianMaster"}}, {"tap": "special"}])
+        self.assertEqual((code, lines[1:]), (1, ["failed: step 2 of 3 (spawn): the game ended"]), lines)
+        self.assertEqual([name for name, _ in self.ran], ["act"])
+
     def test_a_setup_that_misses_is_a_failure_too(self):
         code, lines = self.do([{"assert_near": {"of": "last_projectile", "targets": "group-a", "max_m": 2}}])
         self.assertEqual(code, 1)

@@ -17,6 +17,7 @@ import threading
 import time
 import traceback
 import uuid
+import warnings
 from datetime import datetime
 
 from . import (baseline, boots, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, profiles, ready,
@@ -283,16 +284,26 @@ def cleaner(raw):
 
 
 def entry():
-    """rp as a program of its own: it reads and writes UTF-8 whatever is at the other end of a pipe, and a crash shows
-    no personal values either."""
+    """rp as a program of its own: it reads and writes UTF-8 whatever is at the other end of a pipe."""
     if sys.stdin is not None:
         sys.stdin.reconfigure(encoding="utf-8-sig")
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    clean_stderr()
+    return main()
+
+
+def clean_stderr():
+    """What Python itself writes to stderr goes through the cleaning too: a crash, one in a thread, and a warning."""
     sys.excepthook = _crash
     threading.excepthook = _thread_crash
-    return main()
+    warnings.showwarning = _warning
+
+
+def _warning(message, kind, *where, **more):
+    """One line, as rp says everything. Where in the source it came from stays out: the home folder is in that path."""
+    _complain(kind, "%s warning: %s\n" % (stamp(), message))
 
 
 def _thread_crash(args):
@@ -301,8 +312,12 @@ def _thread_crash(args):
 
 
 def _crash(kind, error, trace):
+    _complain(kind, "".join(traceback.format_exception(kind, error, trace)))
+
+
+def _complain(kind, text):
     try:
-        text = cleaner("--raw" in sys.argv)("".join(traceback.format_exception(kind, error, trace)))
+        text = cleaner("--raw" in sys.argv)(text)
     except Exception:                            # with no values to look for, the text stays unsaid
         text = "%s: rp can't clean this error's text, so it isn't shown\n" % kind.__name__
     if sys.stderr is not None:

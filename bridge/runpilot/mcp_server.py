@@ -142,6 +142,8 @@ class Server:
                                % (job.id, job.kind, job.id))
             if self.handle is not None and self.handle.proc.wait(0):
                 self.drop()
+            if self.handle is not None and not self.held and launcher.is_held(self.handle.run_dir):
+                self.drop(release=False)         # rp stop has held it since: attach again, without the lease
             if self.handle is None:
                 try:
                     handle, held = launcher.attach(self.paths), False
@@ -187,6 +189,8 @@ class Server:
             return "no run is live"
         if self.held:
             return "run %s is %s (rp stop %s --yes ends it)" % (self.handle.run_id, HELD_TEXT, self.handle.run_id)
+        if self.handle.keeper is not None and not self.handle.keeper.live():
+            return "run %s is attached, but its lease has lapsed; it is taken again once it is free" % self.handle.run_id
         return "run %s is attached, lease held" % self.handle.run_id
 
     def game(self, command, args=None, timeout_s=steps.CALL_S):
@@ -684,6 +688,7 @@ def build(server):
 
 
 def main():
+    cli.clean_stderr()                   # the client keeps what this writes there in a log of its own
     server = Server()
     atexit.register(server.close)
     try:
