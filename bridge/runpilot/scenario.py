@@ -12,6 +12,9 @@ from . import lab, launcher, profiles, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded", "startup_threw", "mod_applied")
+# The arguments of a check that are a list of texts.
+TEXTS = {"log": ("contains_any", "none_of"), "no_new_errors": ("except",), "startup_threw": ("expected",),
+         "mod_applied": ("except",)}
 WATCH_KINDS = ("harness.focus_stolen", "harness.focus_returned", "harness.cursor_clipped",
                "harness.cursor_released", "focus_user")
 RUN_START_S = 240
@@ -43,6 +46,15 @@ def _on(value, where):
     if value is False or value == "off":
         return False
     raise ScenarioError("%s must be on or off, not %r" % (where, value))
+
+
+def _texts(value, what):
+    """One text or a list of them, as a list: a text read as a list would be its letters, and an empty one is in every
+    line."""
+    texts = [value] if isinstance(value, str) else value
+    _need(isinstance(texts, list) and all(isinstance(t, str) and t for t in texts),
+          "%s is a text or a list of texts, not %r" % (what, value))
+    return texts
 
 
 class Scenario:
@@ -174,7 +186,9 @@ def _checks(raw_checks, variants):
             _need(kind in CHECK_KINDS,
                   "%s: unknown check %r; a check is one of %s" % (where, kind, ", ".join(CHECK_KINDS)))
             _need(args is None or isinstance(args, dict), "%s: a %s check's value is a mapping" % (where, kind))
-            parsed.append({"kind": kind, "args": args or {}})
+            args = dict(args or {})
+            args.update((key, _texts(args[key], "%s: %s" % (where, key))) for key in TEXTS.get(kind, ()) if key in args)
+            parsed.append({"kind": kind, "args": args})
         checks[group] = parsed
     return checks
 

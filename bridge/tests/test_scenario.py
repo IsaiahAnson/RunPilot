@@ -258,6 +258,22 @@ class LoadTests(ScenarioTestCase):
             self.load(BASE.replace("mod-off:", "a" * 25 + ":") + steps)
         self.assertIn("1 to 24", str(cm.exception))
 
+    def test_one_text_in_a_check_is_a_list_of_one(self):
+        """Read as a list, a text is its letters, and "any of these letters" holds for every line there is."""
+        for kind, key in (("mod_applied", "except"), ("no_new_errors", "except"), ("startup_threw", "expected"),
+                          ("log", "contains_any"), ("log", "none_of")):
+            def read(value):
+                return self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  all:\n    - saves_unchanged: {}\n"
+                                 "    - %s: {%s: %s}\n" % (kind, key, value)).checks["all"][1]["args"][key]
+            with self.subTest(kind=kind, key=key):
+                self.assertEqual(read("the old axe"), ["the old axe"])
+                self.assertEqual(read("[the old axe, the new one]"), ["the old axe", "the new one"])
+                for bad in ("''", "3", "true", "{a: b}", "[3]", "['']"):
+                    with self.assertRaises(scenario.ScenarioError, msg=bad) as cm:
+                        read(bad)
+                    self.assertIn("checks.all 2", str(cm.exception))
+                    self.assertIn(key, str(cm.exception))
+
     def test_load_rejects_a_check_group_for_no_variant(self):
         with self.assertRaises(scenario.ScenarioError) as cm:
             self.load(BASE + "steps:\n  - tap: jump\nchecks:\n  mod-sideways:\n    - saves_unchanged: {}\n")
