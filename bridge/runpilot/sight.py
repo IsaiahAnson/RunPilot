@@ -82,12 +82,14 @@ def _damage_args(a, phases):
     _known(a, ("after", "before", "skill", "crit", "health_lost_by") + DAMAGE_NAMES + DAMAGE_RANGES)
     _edges(a, phases)
     groups = [s["arg"].get("as") for s in _steps(phases, "spawn")]
+    groups += [(s["arg"].get("args") or {}).get("as") for s in _steps(phases, "call") if s["arg"]["command"] == "spawn"]
     for key in DAMAGE_NAMES:
         _need(key not in a or (isinstance(a[key], str) and a[key]), "%s is a name; * stands for anything" % key)
     for key in ("attacker", "victim"):
         name = a[key].casefold() if key in a else ""
         _need(name not in groups, "%s takes a body name such as GolemBody, not the spawn group %s" % (key, a.get(key)))
-        _need(name not in TEAMS, "%s takes a body name such as GolemBody, not %s: a hit's row has no teams" % (key, a.get(key)))
+        _need(name not in TEAMS, "%s takes a body name such as GolemBody, not %s: a hit's row has no teams"
+              % (key, a.get(key)))
     _need(a.get("skill", "any") in SKILLS + ("any",), "skill is one of %s, any" % ", ".join(SKILLS))
     _need(isinstance(a.get("crit", True), bool), "crit is true or false")
     for key in DAMAGE_RANGES:
@@ -191,6 +193,7 @@ def _sampled(phases):
 def _edges(a, phases):
     """after and before name marks of the scenario, in the order the steps make them."""
     marks = [s["arg"] for s in _steps(phases, "mark")]
+    _need(END_MARK not in marks, "a step marks %s, the bridge's own name for the variant's end" % END_MARK)
     for key in ("after", "before"):
         _need(key not in a or a[key] in marks, "%s: no step marks %s" % (key, a.get(key)))
     if "after" in a and "before" in a:

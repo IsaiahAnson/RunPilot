@@ -699,6 +699,7 @@ class ArgTests(ScenarioTestCase):
     STEPS = """
 steps:
   - spawn: {as: beast, master: GolemMaster}
+  - call: {command: spawn, args: {as: called, master: GolemMaster}}
   - mark: fight
   - sample: {targets: [beast, player], fields: [hp, pos], every_s: 0.5, for_s: 1}
   - sample: {targets: enemies, fields: [pos], every_s: 0.5, for_s: 1}
@@ -788,6 +789,13 @@ checks:
             self.assertIn("checks.all 1 (series): ", said, args)
             self.assertIn(why, said, args)
 
+    def test_the_name_of_the_closing_mark_is_taken(self):
+        """A scenario's own mark of that name would pass for the variant's end when the closing one fails."""
+        for kind, args in (("damage", "{after: fight}"), ("series", "{of: beast.hp, expect: never}")):
+            text = (BASE + self.STEPS % (kind, args)).replace("  - mark: end\n", "  - mark: variant-end\n")
+            with self.assertRaisesRegex(scenario.ScenarioError, "a step marks variant-end"):
+                self.load(text)
+
     def test_good_damage_loads(self):
         for args in ("{}", "{after: fight, before: end}", "{before: end, hits: {max: 0}}",
                      "{after: fight, attacker: player, victim: GolemBody, skill: special, inflictor: '*Javelin*', "
@@ -803,6 +811,7 @@ checks:
                           ("{victim: ''}", "victim"), ("{victim: beast}", "body name"),
                           ("{attacker: beast}", "body name"), ("{victim: Beast}", "body name"),
                           ("{victim: enemies}", "body name"), ("{attacker: Allies, hits: {max: 0}}", "body name"),
+                          ("{victim: called, hits: {max: 0}}", "spawn group"),
                           ("{skill: r}", "primary, secondary"), ("{skill: Primary}", "primary, secondary"),
                           ("{inflictor: [a]}", "inflictor"), ("{dot: 2}", "dot"), ("{crit: 'yes'}", "crit"),
                           ("{hits: 3}", "hits"), ("{hits: {}}", "hits"), ("{hits: {min: 1.5}}", "whole"),
