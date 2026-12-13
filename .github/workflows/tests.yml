@@ -32,7 +32,7 @@ jobs:
 
       - name: Install Python dependencies
         shell: powershell
-        run: '& "${{ steps.python.outputs.python-path }}" -m pip install --disable-pip-version-check PyYAML mcp Pillow'
+        run: '& "${{ steps.python.outputs.python-path }}" -m pip install --disable-pip-version-check PyYAML "mcp<2" Pillow'
 
       - name: Run bridge tests
         shell: powershell

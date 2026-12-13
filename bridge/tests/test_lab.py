@@ -238,7 +238,7 @@ class RunTests(LabTestCase):
     def test_new_run_acl_owner_only(self):
         lab.init(self.P)
         run = lab.new_run(self.P, "base")
-        me = fixtures.user_sid()
+        me = fixtures.sddl_trustee(fixtures.user_sid())
         flags, aces = fixtures.dacl(run)
         self.assertIn("P", flags, "the run folder still inherits its parent's access")
         self.assertTrue(aces, "the run folder has no access entries")
@@ -414,12 +414,13 @@ class LockTests(LabTestCase):
         child = self.sleeper()
         created = created_of(child.pid)
         fixtures.restrict_to_query(child)
-        with lab.Lock(self.P, RID) as lk:
-            lk.handover(child.pid, created)
-        self.assertTrue(lab.lock_info(self.P)["alive"])
-        with self.assertRaises(lab.LabLocked):
-            lab.Lock(self.P, OTHER_RID).acquire()
-        self.assertEqual(read_json(self.lockf)["pid"], child.pid)
+        with fixtures.without_debug_privilege():
+            with lab.Lock(self.P, RID) as lk:
+                lk.handover(child.pid, created)
+            self.assertTrue(lab.lock_info(self.P)["alive"])
+            with self.assertRaises(lab.LabLocked):
+                lab.Lock(self.P, OTHER_RID).acquire()
+            self.assertEqual(read_json(self.lockf)["pid"], child.pid)
 
 
 class RetentionTests(LabTestCase):
