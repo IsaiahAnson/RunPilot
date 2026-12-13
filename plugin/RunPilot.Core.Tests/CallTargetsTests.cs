@@ -50,7 +50,10 @@ namespace RunPilot.Core.Tests
         public class Open<T>
         {
             public void Go() { }
+            public class Inside { public void Stay() { } }
         }
+
+        public class Filled : Open<Parent> { }
 
         public static class Short
         {
@@ -136,6 +139,11 @@ namespace RunPilot.Core.Tests
             Refused("calls_generic_method", Me + "Sample", "Any", null, "generic");
             Refused("calls_generic_method_by_params", Me + "Sample", "Any", new[] { "T" }, "generic");
             Refused("calls_generic_type", Me + "Open`1", "Go", null, "generic");
+            Refused("calls_generic_type_filled_in", Me + "Open`1[" + Me + "Parent]", "Go", null, "generic");
+            Refused("calls_type_in_a_generic_type_filled_in", Me + "Open`1+Inside[" + Me + "Parent]", "Stay", null, "generic");
+            // Asking on the type that declares it wouldn't help, so the answer doesn't send anyone there.
+            Check("calls_inherited_from_a_generic_type", Find(Me + "Filled", "Go", out string filled) == null && filled.Contains("generic")
+                && !filled.Contains("count it there"), filled);
             Refused("calls_abstract", Me + "Sample", "Empty", null, "abstract");
             Refused("calls_interface", Me + "IThing", "Do", null, "abstract");
             Refused("calls_extern", Me + "Sample", "Outside", null, "extern");

@@ -193,16 +193,23 @@ namespace RunPilot.Core
             var property = type.GetProperties(All).FirstOrDefault(p => p.Name == method);
             if (property != null) return method + " is a property; count " + string.Join(" or ", property.GetAccessors(true).Select(a => a.Name));
             for (var b = type.BaseType; b != null; b = b.BaseType)
-                if (Named(b, method).Length > 0)
-                    return type.FullName + " doesn't declare " + method + ", " + b.FullName + " does; count it there, for every type that shares it";
+            {
+                var whyNot = Named(b, method).Select(WhyNot).ToList();
+                if (whyNot.Count == 0) continue;
+                return type.FullName + " doesn't declare " + method + ", " + (whyNot.Contains(null)
+                    ? b.FullName + " does; count it there, for every type that shares it"
+                    : Signatures.NameOf(b) + " does, and it can't be counted there: " + whyNot[0]);
+            }
             var closest = NameMatch.Closest(method, type.GetMethods(All).Select(m => m.Name));
             return "no method " + method + " in " + type.FullName + (closest.Length > 0 ? "; closest: " + string.Join(", ", closest) : "");
         }
 
         static string WhyNot(MethodBase m)
         {
-            if (m.ContainsGenericParameters || m.DeclaringType.ContainsGenericParameters)
-                return "it's generic: each set of types runs code of its own, so a count would miss calls";
+            // Also with its types filled in. Mono runs one body for all reference types, and a patch for one of them goes
+            // into that body: it counts the others' calls too, and they can throw from then on, even without the patch.
+            if (m.IsGenericMethod || m.DeclaringType.IsGenericType)
+                return "it's generic: some types share its code and others have their own, so a count would take in too many calls or too few";
             if (m.IsAbstract) return "it's abstract, so it has no code; count the method that overrides it";
             const MethodImplAttributes elsewhere = MethodImplAttributes.CodeTypeMask | MethodImplAttributes.Unmanaged | MethodImplAttributes.InternalCall;
             if ((m.Attributes & MethodAttributes.PinvokeImpl) != 0 || (m.GetMethodImplementationFlags() & elsewhere) != 0)
