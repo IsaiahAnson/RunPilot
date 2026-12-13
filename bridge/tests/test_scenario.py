@@ -448,6 +448,15 @@ checks:
         for full in ("C:/Users/you/view.jpg", "C:view.jpg", "/view.jpg", "//server/share/view.jpg"):
             self.assertIn("%USERPROFILE%", self.refused("{frame: after, matches: '%s', max_changed: 0.1}" % full), full)
 
+    def test_the_readmes_comparisons_load_and_name_a_region(self):
+        """They get copied, and over the whole picture a comparison passes with or without a small thing."""
+        readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+        examples = re.findall(r"^- screen: (\{.*\})$", readme, re.M)
+        self.assertEqual([re.findall("differs_from|matches", text) for text in examples], [["differs_from"], ["matches"]])
+        with mock.patch.dict(os.environ, {"USERPROFILE": str(self.tmp)}):
+            for text in examples:
+                self.assertIn("region", self.args(text), text)
+
     def test_a_reference_picture_stays_out_of_git(self):
         repo = self.tmp / "repo"
         (repo / "scenarios").mkdir(parents=True)

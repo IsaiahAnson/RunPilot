@@ -100,7 +100,10 @@ def title(args):
     else:
         return name, "a reviewer looks at the frame"
     where = " in %s" % args["region"] if "region" in args else ""
-    return "%s%s, %s" % (name, where, share), "%s of %s changed" % (share, what)
+    expect = "%s of %s changed" % (share, what)
+    if "matches" in args and not where:      # one small thing is lost in a whole picture, there or not
+        expect = "the same view: " + expect
+    return "%s%s, %s" % (name, where, share), expect
 
 
 def judge(args, frames):

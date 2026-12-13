@@ -343,7 +343,8 @@ class ScreenGradeTests(unittest.TestCase):
         near = self.shot("reference", lines=36)["path"]
         row = self.grade(self.shot("after"), matches=near)
         self.assertEqual((row.name, row.status, row.expect),
-                         ("screen: after matches %s, at most 8%%" % near, "PASS", "at most 8% of the picture changed"))
+                         ("screen: after matches %s, at most 8%%" % near, "PASS",
+                          "the same view: at most 8% of the picture changed"))
         self.assertEqual(row.evidence, ["5.00% of the picture changed",
                                         "frame %s against %s" % (self.tmp / "after.png", near)])
         far = self.shot("reference", lines=72)["path"]
@@ -405,6 +406,16 @@ class ScreenGradeTests(unittest.TestCase):
         self.no_data(self.grade(dict(after, fade=0.4), matches=before["path"]), "the game's fade still lies over")
         self.assertEqual(ev("screen", V(frames=[dict(after, fade=0.4)]), frame="after").status, "LOOK",
                          "a person can judge a dim picture")
+
+    def test_a_missing_thing_shows_in_its_region_only(self):
+        """Over the whole picture a match says that the view is the same, and the row claims no more than that."""
+        reference, after = self.shot("reference", lines=36, left=1152)["path"], self.shot("after")
+        whole = self.grade(after, matches=reference)
+        self.assertEqual((whole.status, whole.evidence[0], whole.expect),
+                         ("PASS", "0.50% of the picture changed", "the same view: at most 8% of the picture changed"))
+        around = self.grade(after, matches=reference, region=[0.9, 0, 0.1, 0.1])
+        self.assertEqual((around.status, around.evidence[0], around.expect),
+                         ("FAIL", "50.00% of the region changed", "at most 8% of the region changed"))
 
     def test_a_picture_that_says_nothing_about_the_fade_is_no_data(self):
         # A plugin from an older build answers no fade, and null is a game that couldn't tell. The same view half under
