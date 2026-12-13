@@ -62,6 +62,7 @@ ARROW = "→"
 _RESERVED = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]")
 _PACKAGE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.]*-[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _VERSIONED_RE = re.compile(r"(.+)-\d+\.\d+\.\d+")
+MD5_RE = re.compile(r"[0-9A-Fa-f]{32}")
 _BAD_PART_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 _SECTION_RE = re.compile(r"\s*\[([^\]]*)\]\s*")
 _KEY_RE = re.compile(r"(\s*)([^=#\[\s][^=]*?)\s*=\s*(.*?)\s*")
@@ -352,6 +353,12 @@ def _build_files(paths, build_dir):
     return found
 
 
+def build_shas(paths, build_dir=None):
+    """{file name: (its key in a marker, sha256)} for RunPilot's current build."""
+    return {file_name: (key, hashlib.sha256(data).hexdigest())
+            for key, (_, file_name, data) in _build_files(paths, build_dir).items()}
+
+
 def _home(paths):
     return paths.locallow.parents[3]          # <home>\AppData\LocalLow\Hopoo Games, LLC\Risk of Rain 2
 
@@ -390,6 +397,14 @@ def _check_sideloads(paths, sideloads):
         loads.append(_Load(data, parts, Path(real).name, "~/" + Path(os.path.relpath(real, home)).as_posix(),
                            md5, hashlib.sha256(data).hexdigest()))
     return loads
+
+
+def asked_sideload(paths, item):
+    """(dest, item) for a Sideload that is asked for: its place as a marker names it, and its md5 filled in. One
+    without an md5 asks for the file as it is now, which is read under create's rules."""
+    md5 = item.md5 if item.md5 is not None else _check_sideloads(paths, [item])[0].md5
+    name = Path(os.path.realpath(item.src)).name
+    return "/".join(_rel_parts(item.dest_rel) + [name]), item._replace(md5=md5.lower())
 
 
 def _rel_parts(rel):
@@ -1071,7 +1086,7 @@ def verify(paths, name, build_dir=None):
     for key, root, file_name in BUILD_FILES:
         rel = "BepInEx/%s/%s/%s" % (root, RUNPILOT_FOLDER, file_name)
         own.append((rel, prof / rel, marker.get("runpilot", {}).get(key)))
-    loads = [(record, _current(prof, "BepInEx/" + record["dest"], toggles), _load_source(paths, record))
+    loads = [(record, _current(prof, "BepInEx/" + record["dest"], toggles), source_of(paths, record))
              for record in marker.get("sideloads", [])]
     source_problems, given = _source_drift(paths, marker)
     sha = hash_files([path for _, path, _ in own + given]
@@ -1117,10 +1132,16 @@ def _current(prof, rel, toggles):
     return path
 
 
-def _load_source(paths, record):
+def source_of(paths, record):
     """The file a sideload record came from (its src is ~/<path under the home folder>), or None without one."""
     src = record["src"]
     return _home(paths).joinpath(*src[2:].split("/")) if src.startswith("~/") else None
+
+
+def source_holds(paths, record):
+    """True while the file a sideload record came from still holds what the profile got from it."""
+    source = source_of(paths, record)
+    return source is not None and _sha_or_none(source) == record["sha256"]
 
 
 def _all_files(folder):
@@ -1292,6 +1313,13 @@ def _profile_dir(paths, name):
     if not plain_dir(prof):
         raise ProfileError("no lab profile named %s" % name)
     return prof
+
+
+def marker_of(paths, name):
+    """Lab profile name's marker, or None when there is no such profile."""
+    check_name(name)
+    prof = paths.lab_root / "profiles" / name
+    return _read_marker(prof, name) if plain_dir(prof) else None
 
 
 def _read_marker(prof, name):

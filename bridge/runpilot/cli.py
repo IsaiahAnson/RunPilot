@@ -10,8 +10,8 @@ import sys
 import uuid
 from datetime import datetime
 
-from . import (baseline, client, config, drafts, issuewatch, jsonio, lab, launcher, procs, profiles, redact, report, ring,
-               scenario)
+from . import (baseline, client, config, drafts, issuewatch, jsonio, lab, launcher, profiles, ready, redact, report,
+               ring, scenario)
 
 PROG = "rp"
 
@@ -130,10 +130,13 @@ def _parser(messages=None):
     s.add_argument("action", choices=["restore"])
     s.add_argument("run")
     s.add_argument("--yes", action="store_true")
-    s = sub.add_parser("scenario", help="scenario check <file> | scenario run <file> [--variant NAME]")
+    s = sub.add_parser("scenario", help="scenario check <file> | scenario run <file> [--variant NAME] [--as-is]")
     s.add_argument("action", choices=["check", "run"])
     s.add_argument("file")
     s.add_argument("--variant", action="append", help="run only this variant (repeatable)")
+    s.add_argument("--as-is", action="store_true",
+                   help="change nothing before the first launch: stop and say what differs when the lab profile isn't "
+                        "what the file asks for, holds another RunPilot build, or the member check is due")
 
     sub.add_parser("issues", help="issues: what the rounds on file say about the open issues that show only now and then")
     s = sub.add_parser("report", help="report <set> [--ring] [--keep] [--title T] [--note N]: write the report and drafts")
@@ -240,26 +243,13 @@ def hopoo_views(paths):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _members(paths, out):
-    out.say("running the member check against this game build")
-    script = paths.repo_root / "tools" / "run_tests.ps1"
-    try:
-        procs.run_ps("& %s -Only members\nexit $LASTEXITCODE" % procs.ps_quote(str(script)), timeout=1800)
-    except procs.ProcError as e:
-        for line in str(e).strip().splitlines()[-5:]:
-            out.say(line)
-        out.say("the member check failed")
-        return False
-    build = launcher.app_state(paths)["buildid"]
-    launcher.record_members_checked(paths, build)
-    out.say("members ok for build %s" % build)
-    return True
-
-
 def cmd_doctor(ns, out, stdin):
     paths = config.load()
-    if ns.members and not _members(paths, out):
-        return 1
+    if ns.members:
+        build = ready.check_members(paths, out.say)
+        if build is None:
+            return 1
+        out.say("members ok for build %s" % build)
     views = hopoo_views(paths)
     if views is not None and views["inside"] != views["outside"]:
         out.say("warning: this app's view of the Hopoo registry key is a stale copy; RunPilot reads the real key "
@@ -469,7 +459,7 @@ def cmd_scenario(ns, out, stdin):
         return 0
     paths = config.load()
     out.say("running scenario %s: %s" % (sc.name, ", ".join(ns.variant or sc.variant_names)))
-    rs = scenario.run(paths, sc, variants=ns.variant)
+    rs = scenario.run(paths, sc, variants=ns.variant, say=out.say, prepare=not ns.as_is)
     out.say("result set %s" % rs["set_id"])
     for v in rs["variants"]:
         phases = ", ".join("%s %s" % (name, p["status"]) for name, p in v["phases"].items())

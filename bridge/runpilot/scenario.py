@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, steps
+from . import baseline, checks, client, config, issuewatch, jsonio, lab, launcher, procs, profiles, ready, steps
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
                "no_new_errors", "plugin_loaded")
@@ -23,6 +23,7 @@ BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
 KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "phases", "steps",
         "checks"}
+PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload"}
 
 
 class ScenarioError(Exception):
@@ -121,6 +122,9 @@ class Scenario:
 
 def _profile(profile):
     _need(isinstance(profile, dict), "a scenario needs a profile")
+    unknown = sorted(set(profile) - PROFILE_KEYS, key=str)
+    _need(not unknown, "unknown profile keys: %s; it takes %s"
+          % (", ".join(map(str, unknown)), ", ".join(sorted(PROFILE_KEYS))))
     _name(profile.get("name"), "the profile's name")
     _need(profile.get("kind") in ("minimal", "mirror"), "profile.kind is minimal or mirror")
     _need(isinstance(profile.get("source"), str), "profile.source names the mod-manager profile to copy from")
@@ -130,10 +134,14 @@ def _profile(profile):
     home = os.environ.get("USERPROFILE", "")
     sideload = []
     for i, item in enumerate(profile.get("sideload") or []):
-        _need(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ("from", "to", "md5")),
-              "profile.sideload %d needs from, to and md5" % (i + 1))
+        _need(isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ("from", "to"))
+              and set(item) <= {"from", "to", "md5"}, "profile.sideload %d is {from, to} and maybe md5" % (i + 1))
+        md5 = "auto" if item.get("md5") is None else item["md5"]         # auto: the file as it is at the run
+        pinned = isinstance(md5, str) and profiles.MD5_RE.fullmatch(md5)
+        _need(pinned or (isinstance(md5, str) and md5.lower() == "auto"),
+              "profile.sideload %d: md5 is the file's md5, in quotes when it is all digits, or auto" % (i + 1))
         sideload.append({"from": str(Path(item["from"].replace("%USERPROFILE%", home))), "to": item["to"],
-                         "md5": item["md5"]})
+                         "md5": md5 if pinned else None})
     return {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
             "packages": list(packages), "sideload": sideload}
 
@@ -171,9 +179,6 @@ def _blank(variant, attempt, phases):
 
 def _ensure_profile(paths, sc, variant):
     p = sc.profile
-    if p["name"] not in [entry.get("name") for entry in profiles.list(paths)]:
-        loads = [profiles.Sideload(Path(s["from"]), s["to"], s["md5"]) for s in p["sideload"]]
-        profiles.create(paths, p["name"], p["kind"], p["source"], p["packages"], sideloads=loads)
     # Every file any variant toggles is set for this one: its own state, or on when it doesn't name the file. The
     # launch's preflight verifies the profile after that, in the state that boots.
     wanted = {rel: True for v in sc.variants.values() for rel in v["toggle"]}
@@ -333,10 +338,11 @@ def _run_variant(paths, sc, variant, attempt):
     return v, inconclusive, held
 
 
-def run(paths, sc, variants=None):
+def run(paths, sc, variants=None, say=None, prepare=True):
     """Plays the scenario's variants (all, or those named) and returns the result set, also written to
     lab/results/<setId>/results.json. A held run ends the set there. Each finished run goes into the issue
-    watch's ledger; when that fails the set says so in watch_error."""
+    watch's ledger; when that fails the set says so in watch_error. Before the first launch the lab is made ready
+    (ready.make, which takes say and prepare); the set's prepared says what that did."""
     names = sc.variant_names if not variants else list(variants)
     unknown = [n for n in names if n not in sc.variant_names]
     if unknown:
@@ -347,6 +353,7 @@ def run(paths, sc, variants=None):
           "regression": sc.regression, "created": now.isoformat(timespec="seconds"), "variants": [], "rows": {},
           "comparable": None, "diffs": [], "held": None, "profile_kind": sc.profile.get("kind"),
           "sideload_md5": [s["md5"] for s in sc.profile.get("sideload") or []]}
+    rs["prepared"] = ready.make(paths, sc, say, prepare)
     for name in names:
         v, inconclusive, held = _run_variant(paths, sc, name, 1)
         if inconclusive and held is None and v["error"] is None:

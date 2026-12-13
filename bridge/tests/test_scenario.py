@@ -90,6 +90,9 @@ class ScenarioTestCase(unittest.TestCase):
             patcher = mock.patch.object(scenario.profiles, fn, getattr(self, "fake_" + fn))
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(scenario.ready, "make", self.fake_make)         # test_ready has the real one
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.existing = []
         self.toggle_state = {}
         patcher = mock.patch.object(steps, "SETTLE_STEADY_S", 0.05)      # the fake's frames are steady at once
@@ -105,6 +108,12 @@ class ScenarioTestCase(unittest.TestCase):
         self.existing.append(name)
         self.created = {"name": name, "kind": kind, "source": source, "packages": list(packages), "sideloads": list(sideloads)}
         return {}
+
+    def fake_make(self, paths, sc, say=None, prepare=True):
+        p = sc.profile
+        if p["name"] not in self.existing:
+            self.fake_create(paths, p["name"], p["kind"], p["source"], p["packages"], p["sideload"])
+        return []
 
     def fake_verify(self, paths, name, build_dir=None):
         return True, []
