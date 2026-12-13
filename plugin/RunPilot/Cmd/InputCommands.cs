@@ -18,6 +18,10 @@ namespace RunPilot
         public bool Track;
 
         static readonly string[] Kinds = { "enemy", "pickup", "interactable", "teleporter" };
+        const string Center = ".center";
+
+        /// <summary>True for a name that only means something here: one thing on the stage, or the middle of a group.</summary>
+        public static bool IsPlace(string name) { return Array.IndexOf(Kinds, name) >= 0 || name.EndsWith(Center, StringComparison.Ordinal); }
 
         /// <summary>Reads target, point, yaw, pitch and track from a reader over the look object; exactly one of
         /// target, point, or yaw and pitch.</summary>
@@ -49,9 +53,9 @@ namespace RunPilot
 
             var player = GameReads.PlayerBody();
             Vector3 from = player != null ? player.corePosition : Vector3.zero;
-            if (Target.EndsWith(".center", StringComparison.Ordinal))
+            if (Target.EndsWith(Center, StringComparison.Ordinal))
             {
-                string group = Target.Substring(0, Target.Length - ".center".Length);
+                string group = Target.Substring(0, Target.Length - Center.Length);
                 if (!SpawnGroups.Has(group)) throw NameMatch.Unknown("target", Target, Names());
                 if (SpawnGroups.Center(group) == null) throw Gone("group " + group + " has no living body");
                 return new LookTarget { Label = Target, Point = () => SpawnGroups.Center(group) };
@@ -99,7 +103,7 @@ namespace RunPilot
 
         static IEnumerable<string> Names()
         {
-            return Kinds.Concat(SpawnGroups.Names.Select(n => n + ".center"))
+            return Kinds.Concat(SpawnGroups.Names.Select(n => n + Center))
                 .Concat(CharacterBody.readOnlyInstancesList.Where(b => b != null).Select(b => Snapshot.Clean(b.name)).Distinct());
         }
 

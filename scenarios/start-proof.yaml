@@ -37,6 +37,9 @@ phases:
     - wait_for: {vulnerable: true, timeout_s: 10}
     - spawn: {as: pack, master: LemurianMaster, count: 3, distance: 12, spread: 3, braindead: true}
     - wait_for: {who: pack, count: 3, still: true, for_s: 0.5, timeout_s: 10}
+    - wait_for: {who: pack, near: {to: player, m: 40}, timeout_s: 5}
+    - wait_for: {near: {to: pack, m: 40}, can_cast: primary, timeout_s: 5}
+    - wait_for: {near: {to: pack.center, m: 40}, timeout_s: 5}
     - mark: killed
     - call: {command: enemies.kill_all}
     - wait_for: {who: pack, count: 0, timeout_s: 8}

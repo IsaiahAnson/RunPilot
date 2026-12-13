@@ -27,6 +27,7 @@ namespace RunPilot
             public UntilSpec.Term Term;
             public BuffIndex Buff;
             public Func<Vector3?> Point;
+            public Sampler.Target Others;
             public readonly Dictionary<CharacterBody, MeasuredSpeed> Riders = new Dictionary<CharacterBody, MeasuredSpeed>();
         }
 
@@ -110,14 +111,23 @@ namespace RunPilot
         {
             var check = new Check { Term = term };
             if (term.Kind == "buff") check.Buff = Sampler.Buff("buff", term.Name);
+            else if (term.Kind == "near" && term.Name != null && !LookSpec.IsPlace(term.Name)) check.Others = Sampler.Resolve(term.Name, "near");
             return check;
         }
 
-        /// <summary>Where the target of near is now, or null and why. One that isn't there yet, or is gone, is looked up again
-        /// each frame, and the nearest enemy can be another one every time.</summary>
-        static Vector3? Place(Check c, out string why)
+        /// <summary>Where the target of near is now, or null and why. A name that who takes means the nearest living one of them.
+        /// A place that isn't there yet, or is gone, is looked up again each frame, and the nearest enemy can be another one
+        /// every time.</summary>
+        static Vector3? Place(CharacterBody body, Check c, out string why)
         {
             why = null;
+            if (c.Others != null)
+            {
+                var other = c.Others.Bodies().Where(b => b != null && b != body && b.healthComponent != null && b.healthComponent.alive)
+                    .OrderBy(b => (b.corePosition - body.corePosition).sqrMagnitude).FirstOrDefault();
+                if (other == null) why = "no " + c.Term.Name + " is alive";
+                return other == null ? (Vector3?)null : other.corePosition;
+            }
             var at = c.Point == null || c.Term.Name == "enemy" ? null : c.Point();
             if (at != null) return at;
             try
@@ -175,7 +185,7 @@ namespace RunPilot
                 }
                 case "near":
                 {
-                    var at = Place(c, out string why);
+                    var at = Place(body, c, out string why);
                     if (at == null) return why;
                     float m = Vector3.Distance(body.corePosition, at.Value);
                     return m <= t.Number ? null : Num(m) + " m away";
