@@ -98,6 +98,11 @@ def start_note(hello):
     return "The lab's start" + said if said else None
 
 
+def asked_note(asked):
+    """start_note for a game that never said how it started: what it was asked for."""
+    return None if asked is None else start_note({"start": {"mode": "game"} if asked == "game" else {"leftOut": asked["without"]}})
+
+
 # ---- reading what a run left --------------------------------------------------------------------------------
 
 def _known(fn, *args):
@@ -192,8 +197,9 @@ def _told(run_dir):
     return at
 
 
-def _gap(run_dir, ctx):
-    """The longest silence between two log lines before RunPilot was armed, and the line that ended it, redacted."""
+def _gap(paths, run_dir, named_from):
+    """The longest silence between two log lines before RunPilot was armed, and the line that ended it, redacted. What
+    to redact takes a fifth of a second to read, so a silence shorter than named_from goes without its line."""
     last = worst = None
     for row in _rows(run_dir / "logs.jsonl"):
         t = _number(row.get("t"))
@@ -206,9 +212,10 @@ def _gap(run_dir, ctx):
             break
     if worst is None:
         return None
-    text = (str(worst[1].get("text")).splitlines() or [""])[0]
+    s, text = round(worst[0], 2), (str(worst[1].get("text")).splitlines() or [""])[0]
+    ctx = _known(redact.Context.load, paths) if s >= named_from else None
     line = redact.text("%s: %s" % (worst[1].get("source") or "unknown", text), ctx)[:LINE_CHARS] if ctx is not None else None
-    return {"s": round(worst[0], 2), "next": line}
+    return {"s": s, "next": line}
 
 
 def _busy(run):
@@ -217,7 +224,7 @@ def _busy(run):
     return round(100 * (1 - (now[0] - then[0]) / (now[1] - then[1])))
 
 
-def _line(paths, run_dir, cpu=None):
+def _line(paths, run_dir, cpu=None, named_from=0.0):
     """The run's line. A value nothing can tell is None, and a moment nothing can tell isn't in `at`."""
     run, hello = _dict(run_dir / "run.json"), _dict(run_dir / "hello.json")
     version = _known(lambda: str(hello["plugin"]["version"]))
@@ -230,7 +237,7 @@ def _line(paths, run_dir, cpu=None):
             "start": _known(lambda: choice(run["boot"].get("start"))),
             "missing": _known(lambda: [str(m["name"]) for m in hello["start"]["missing"]]),
             "at": _known(_moments, run_dir, run) or {},
-            "gap": _known(_gap, run_dir, _known(redact.Context.load, paths)), "cpu": cpu}
+            "gap": _known(_gap, paths, run_dir, named_from), "cpu": cpu}
 
 
 # ---- the calls in the launcher ------------------------------------------------------------------------------
@@ -262,7 +269,7 @@ def _at_ready(paths, run_dir, clock):
     until = clock.monotonic() + READY_WAIT_S
     while "ready" not in _told(run_dir) and clock.monotonic() < until:
         clock.sleep(0.05)
-    line = _line(paths, run_dir, cpu)
+    line = _line(paths, run_dir, cpu, GAP_S)
     line["at"].setdefault("ready", round(clock.time() - _unix(run["created"]), 2))
     note = _known(start_note, _dict(run_dir / "hello.json"))
     return [plain(line["at"])] + ([note] if note else []) + _unusual(line, like(_launches(paths), line))

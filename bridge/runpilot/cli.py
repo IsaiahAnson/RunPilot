@@ -5,6 +5,7 @@ All of it goes through redact first, unless --raw is given. --tail and --fields 
 piped through another program, which would swallow the exit code."""
 
 import argparse
+import codecs
 import collections
 import functools
 import json
@@ -30,6 +31,14 @@ ANSWERS = ("call", "job")      # they print one JSON value: --tail cuts the list
 def stamp():
     now = datetime.now()
     return "%d:%02d:%02d %s" % (now.hour % 12 or 12, now.minute, now.second, "AM" if now.hour < 12 else "PM")
+
+
+def _as_in_json(e):
+    """What to write for characters the output has no bytes for: JSON's escapes, so an answer stays JSON."""
+    return json.dumps(e.object[e.start:e.end])[1:-1], e.end
+
+
+codecs.register_error("as-in-json", _as_in_json)
 
 
 class Out:
@@ -310,6 +319,8 @@ def main(argv=None, out=None, stdin=None, messages=None, progress=None):
         return e.code if isinstance(e.code, int) else 2
     out = Out(out if out is not None else sys.stdout, progress, clean, None if ns.cmd in PAGED + ANSWERS else ns.tail)
     try:
+        if hasattr(out.stream, "reconfigure"):     # a pipe gets the PC's code page, and a mod can log any character
+            out.stream.reconfigure(errors="as-in-json")
         return COMMANDS[ns.cmd](ns, out, stdin)
     except (launcher.LaunchError, lab.LabError, profiles.ProfileError, baseline.BaselineError, client.RunPilotError,
             scenario.ScenarioError,

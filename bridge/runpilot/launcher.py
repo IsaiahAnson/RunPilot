@@ -1193,9 +1193,10 @@ def _early_guard_exit(paths, run_id, profile, since):
     return record if until is None or when < until else None
 
 
-def collect(paths, run_id, terminated=False, failure=None):
+def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     """Gathers what the run left: the exit, the save check, the registry check, Steam's record, crash folders,
-    focus events and logs. Writes stop.json (and keep when anything changed) and returns the same dict."""
+    focus events and logs. Writes stop.json (and keep when anything changed) and returns the same dict. The run's
+    line in boots.jsonl comes last; the watcher, which holds the lab meanwhile, files it itself once it has let go."""
     run_dir = _run_dir(paths, run_id)
     run = _read(run_dir / "run.json") or {}
     since = _parse_iso(run.get("created"))
@@ -1255,5 +1256,6 @@ def collect(paths, run_id, terminated=False, failure=None):
         fsutil.unlink(held_path)
     if not unchanged(diff):
         mark_keep(paths, run_dir)
-    boots.record(paths, run_id)
+    if file_start:
+        boots.record(paths, run_id)
     return result

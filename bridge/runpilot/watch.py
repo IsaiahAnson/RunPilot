@@ -17,7 +17,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from . import baseline, client, config, fsutil, jsonio, lab, launcher, procs
+from . import baseline, boots, client, config, fsutil, jsonio, lab, launcher, procs
 
 clock = time
 TICK_S = 0.25
@@ -806,8 +806,9 @@ class Run:
     def _collect(self):
         w = self.watcher
         terminated = bool(w is not None and w.game is not None and w.game.by_us)
-        launcher.collect(self.paths, self.run_id, terminated=terminated, failure=self.failure)
+        launcher.collect(self.paths, self.run_id, terminated=terminated, failure=self.failure, file_start=False)
         self._after_collect()
+        boots.record(self.paths, self.run_id)      # last: whoever waited for stop.json wants the lab now
 
     def _after_collect(self):
         held = self.run_dir / "held.json"

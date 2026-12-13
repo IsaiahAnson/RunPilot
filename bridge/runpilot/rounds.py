@@ -296,7 +296,7 @@ class _Player:
         handle, nth = game.handle, len(game.played)
         v = self._begin(run)
         v.update(run_id=handle.run_id, hello=game.hello, toggles=game.toggles, toggled_plugins=game.toggled_plugins,
-                 game=dict(_memory(handle), nth=nth), start=boots.start_note(game.hello), **game.tested)
+                 game=dict(_memory(handle), nth=nth), start=boots.start_note(game.hello) or v["start"], **game.tested)
         if nth == 1:
             v["times"]["launch"] = round(game.launch_s, 2)
         else:
@@ -503,6 +503,7 @@ class _Player:
                       "profile_kind": job.sc.profile.get("kind"),
                       "scenario_file": self._file(job.sc)}
         v = run.v = blank(run.variant, run.attempt, job.sc.phases)
+        v["start"] = boots.asked_note(job.sc.start)            # a launch that fails leaves it at that
         for p in job.sc.phases:
             if p not in job.phases:
                 v["phases"][p]["why"] = "left out"

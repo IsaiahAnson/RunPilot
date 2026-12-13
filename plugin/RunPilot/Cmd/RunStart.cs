@@ -205,7 +205,7 @@ namespace RunPilot
             // and then keeps the player until somebody presses interact.
             var ready = Conditions.PlayerReady(manifest, ReadyWaitS);
             while (ready.MoveNext()) yield return ready.Current;
-            BootMarks.Now(BootMoments.Player);
+            if (manifest["ready"] == JsonBool.True) BootMarks.Now(BootMoments.Player);
             yield return manifest;
         }
 

@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import boots, cli, config, jsonio, launcher
+from runpilot import boots, cli, config, jsonio, lab, launcher
 from tests import fixtures
 from tests.fake_host import HostTestCase, filetime, world_env
 
@@ -130,6 +130,15 @@ class LineTests(Case):
     def test_the_longest_silence_before_armed_and_the_line_that_ended_it(self):
         self.run_folder()
         self.assertEqual(self.line()["gap"], {"s": 0.8, "next": "BepInEx: RunPilot: armed; listening on 127.0.0.1:17630"})
+
+    def test_the_protocol_shows_a_line_as_it_is_written(self):
+        said = (REPO / "docs" / "PROTOCOL.md").read_text(encoding="utf-8").split("### 5.1 ")[1].split("\n## ")[0]
+        example = json.loads(said.split("```json")[1].split("```")[0])
+        self.run_folder(logs=[log(15.4, "RunPilot: layer save ok"),
+                              log(16.2, "RunPilot: armed; listening on 127.0.0.1:17630", source="RunPilot")])
+        line = self.line()
+        self.assertEqual((list(line), line["gap"]), (list(example), example["gap"]))
+        self.assertIn("cut to %d characters" % boots.LINE_CHARS, said)
 
     def test_a_run_is_on_file_once(self):
         self.run_folder()
@@ -286,6 +295,13 @@ class SaidTests(Case):
         self.history(**later)
         self.assertEqual(len(self.said(self.run_folder(run=self.PC))), 1)
 
+    def test_a_stage_that_counts_from_another_one_isnt_called_slower(self):
+        """Without the loaded mark the last steps count from hello, so all of the loading is in their number."""
+        self.history(n=4)
+        events = [e for e in EVENTS if e["data"].get("name") != "loaded"]
+        self.assertEqual(self.said(self.run_folder(events=events, run=self.PC)),
+                         ["ready in 41 s: 2 to the process, 14 to patch, 25 to the title"])
+
     def test_two_launches_on_file_are_no_usual(self):
         self.history(n=2, loaded=17.0)
         self.assertEqual(len(self.said(self.run_folder(run=self.PC))), 1)
@@ -315,6 +331,12 @@ class SaidTests(Case):
     def test_three_seconds_of_silence_say_nothing(self):
         logs = [log(12.0, "RunPilot: hooking"), log(15.0, "layer lobby ok"), log(16.2, "RunPilot: armed; x")]
         self.assertEqual(len(self.said(self.run_folder(logs=logs, run=self.PC))), 1)
+
+    def test_a_launch_waits_for_no_redaction_it_has_no_use_for(self):
+        """What to redact is in a megabyte of the game's text. Only a silence that gets said needs it."""
+        with mock.patch.object(boots.redact.Context, "load") as load:
+            self.assertEqual(len(self.said(self.run_folder(run=self.PC))), 1)
+        load.assert_not_called()
 
     def test_a_busy_pc(self):
         folder = self.run_folder(run=self.PC)
@@ -352,6 +374,26 @@ class LaunchTests(HostTestCase):
         [line] = [json.loads(x) for x in (self.P.lab_root / "boots.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual((line["run"], line["profile"], line["cpu"]), (handle.run_id, "smoke", 75))
         self.assertRegex(line["build"], r"(^|\+)abcdef01$")
+
+    def filed(self):
+        return [json.loads(x) for x in (self.P.lab_root / "boots.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_the_lab_is_free_before_the_line_is_made(self):
+        """stop returns at stop.json, and a set starts its next game at once. It mustn't find the lab still locked."""
+        handle, locked, line = self.launch(), [], boots._line
+        with mock.patch.object(boots, "_line", lambda *a: locked.append(lab.lock_info(self.P)) or line(*a)):
+            self.launcher.stop(self.P, handle)
+        self.assertEqual(locked, [None])
+        self.assertEqual([r["run"] for r in self.filed()], [handle.run_id])
+
+    def test_a_start_that_failed_is_on_file_at_once(self):
+        """Its lab stays locked until Steam has settled, minutes later, when the processor load would say nothing."""
+        self.script.hello_at = None
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        self.assertTrue(lab.lock_info(self.P)["alive"])
+        [line] = self.filed()
+        self.assertEqual((line["cpu"], "ready" in line["at"]), (75, False))
 
     def test_a_broken_stopwatch_changes_nothing(self):
         with contextlib.ExitStack() as stack:
@@ -515,6 +557,11 @@ class ChoiceTests(unittest.TestCase):
             self.assertFalse(boots.taken({"without": ["splash"]}, old))
 
 
+def plugin_code(name):
+    """A source file of the plugin without its comments."""
+    return re.sub(r"//[^\n]*", "", (REPO / "plugin" / "RunPilot" / name).read_text(encoding="utf-8"))
+
+
 class NamesTests(unittest.TestCase):
     def test_the_shortcuts_are_the_plugins_own(self):
         text = (REPO / "plugin" / "RunPilot.Core" / "StartParts.cs").read_text(encoding="utf-8")
@@ -522,6 +569,8 @@ class NamesTests(unittest.TestCase):
         [names] = re.findall(r"string\[\] Names = \{([^}]+)\}", text)
         self.assertEqual(tuple(consts[n.strip()] for n in names.split(",")), boots.SHORTCUTS)
         self.assertLessEqual({"survivors", "loads", "scans"}, set(boots.SHORTCUTS))
+        applied = re.findall(r"\bPart\(StartParts\.(\w+),", plugin_code("Boot/Shortcuts.cs"))
+        self.assertEqual(tuple(consts[n] for n in applied), boots.SHORTCUTS, "each is applied, and after what it needs")
 
     def test_the_protocol_explains_every_shortcut(self):
         text = (REPO / "docs" / "PROTOCOL.md").read_text(encoding="utf-8")
@@ -530,9 +579,25 @@ class NamesTests(unittest.TestCase):
 
     def test_the_plugin_tells_every_stage_this_side_knows(self):
         text = (REPO / "plugin" / "RunPilot.Core" / "BootMoments.cs").read_text(encoding="utf-8")
-        told = set(re.findall(r'= "([a-z-]+)"', text))
-        self.assertEqual(told, {name for name, _ in START_MARKS + RUN_MARKS})
-        self.assertEqual(told, set(boots.MARKS))
+        names = dict(re.findall(r'(\w+) = "([a-z-]+)"', text))
+        self.assertEqual(set(names.values()), {name for name, _ in START_MARKS + RUN_MARKS})
+        code = "".join(plugin_code(path) for path in (REPO / "plugin" / "RunPilot").rglob("*.cs"))
+        told = re.findall(r"\b(?:moments\.Once|BootMarks\.Now)\(BootMoments\.(\w+)", code)
+        self.assertEqual(sorted(names[n] for n in told), sorted(boots.MARKS), "each is told, and in one place")
+        self.assertEqual(code.count("BootMarks.Frame();"), 1, "the pump asks for the start's own every frame")
+
+    def test_the_last_start_up_steps_are_told_only_when_every_one_ran(self):
+        """The game goes on when one of them throws, without the ones after it."""
+        [shown] = re.findall(r"lateSteps = \(\) => Shortcuts\.(\w+)", plugin_code("Boot/BootMarks.cs"))
+        code = plugin_code("Boot/Shortcuts.cs")
+        [flag] = re.findall(r"bool %s \{ get \{ return (\w+); \} \}" % shown, code)
+        self.assertRegex(code, r"while \(steps\.MoveNext\(\)\) [^;]+;\s+%s = true;" % flag)
+        self.assertEqual(code.count(flag + " = true"), 1, "nor where a step that threw gets to as well")
+
+    def test_the_player_is_told_only_when_ready(self):
+        """run.start waits 20 s for a player that can act, and answers without one too."""
+        self.assertRegex(plugin_code("Cmd/RunStart.cs"),
+                         r'if \(manifest\["ready"\] == JsonBool\.True\) BootMarks\.Now\(BootMoments\.Player\);')
 
 
 if __name__ == "__main__":

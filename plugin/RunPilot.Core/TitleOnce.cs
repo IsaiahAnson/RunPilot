@@ -67,5 +67,8 @@ namespace RunPilot.Core
             if (fell) fewest = running;
             AssetsIn = running <= 0 || sameS >= AssetsStuckS || waitedS >= LateLimitS;
         }
+
+        /// <summary>True only when they really are in: not one was still loading when the wait ended.</summary>
+        public bool AssetsLoaded { get { return AssetsIn && fewest <= 0; } }
     }
 }

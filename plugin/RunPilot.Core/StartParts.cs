@@ -35,6 +35,8 @@ namespace RunPilot.Core
         {
             Game = game;
             leftOut = new HashSet<string>(without);
+            // A splash that isn't held leaves by its own clock, and for the intro: it loads that itself.
+            if (leftOut.Contains(Splash)) leftOut.Add(Intro);
         }
 
         /// <summary>The request in session.json: "game", or {"without": [names]}; the usual start when there is none.
@@ -74,6 +76,10 @@ namespace RunPilot.Core
         }
 
         public bool Has(string name) { return on.Contains(name); }
+
+        /// <summary>Whether the splash may leave when its own clock runs out. It leaves for the intro, or for the title when
+        /// the intro is skipped. RunPilot loads the title, so a splash that wants to go there waits for it.</summary>
+        public bool SplashLeaves(bool introSkipped) { return !Has(Splash) && !(Has(Title) && introSkipped); }
 
         public List<string> On { get { return Names.Where(on.Contains).ToList(); } }
 

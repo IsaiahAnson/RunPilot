@@ -9,8 +9,8 @@ using RunPilot.Core;
 
 namespace RunPilot
 {
-    /// <summary>What the lab's start-up leaves out that a player's has: the splash's own clock, the intro, and the first
-    /// of two titles. The title is loaded once, when the game has nothing left to start up.
+    /// <summary>What the lab's start-up leaves out that a player's has: the splash's own clock, the intro, and the rest of
+    /// what StartParts names. The title is loaded when the game has nothing left to start up.
     /// None of this guards anything, so each part is applied by itself, and a start can do without any of them: on
     /// request, or because a game update took its member away. The game does it its own way then, only slower.
     /// Of the game's own start nothing here changes anything. It only reads, so that ready means the same.</summary>
@@ -45,12 +45,20 @@ namespace RunPilot
                 Quietly(() => harmony.Patch(Bind.Method(PluginRows.IntroStart),
                     postfix: new HarmonyMethod(typeof(Shortcuts), nameof(IntroStarted))));
             });
-            Part(StartParts.Intro, () => harmony.Patch(Bind.Method(PluginRows.StartLoadScene), prefix: First(nameof(SkipIntroLoad))));
+            Part(StartParts.Intro, () =>
+            {
+                Bind.Method(PluginRows.SplashStart);        // a splash that can't be held would load the intro itself
+                Bind.Method(PluginRows.SplashFinish);
+                harmony.Patch(Bind.Method(PluginRows.StartLoadScene), prefix: First(nameof(SkipIntroLoad)));
+            });
             Part(StartParts.Splash, () =>
             {
                 harmony.Patch(Bind.Method(PluginRows.SplashStart), prefix: First(nameof(HoldSplash)));
                 harmony.Patch(Bind.Method(PluginRows.SplashFinish), prefix: First(nameof(HoldSplash)));
             });
+            // Left to its own clock, the splash may go to the intro, but not to the title: that one is loaded here.
+            if (parts.Has(StartParts.Title) && !parts.Has(StartParts.Splash))
+                Quietly(() => harmony.Patch(Bind.Method(PluginRows.SplashFinish), prefix: First(nameof(SplashLeaves))));
             Part(StartParts.LateSteps, () => WatchLateSteps(harmony, First(nameof(LateStepsFaster))));
             Part(StartParts.Logbook, BindLogbook);
             Part(StartParts.Assets, BindAssetLoads);
@@ -127,6 +135,8 @@ namespace RunPilot
         /// <summary>The splash stays up until the title is loaded: its own clock (and splash_skip) would leave it for the intro
         /// or for a title with nobody signed in, while the game still loads behind it.</summary>
         static bool HoldSplash() { return false; }
+
+        static bool SplashLeaves() { return parts.SplashLeaves(RoR2.IntroCutsceneController.shouldSkip); }
 
         /// <summary>A skipped load answers the default handle, which counts as done, so the start-up goes on.</summary>
         static bool SkipIntroLoad(string __0) { return __0 != IntroScene; }
@@ -216,9 +226,9 @@ namespace RunPilot
         internal static bool AssetsIn { get { return title.AssetsIn; } }
 
         // What really happened, for the start's marks: no time limit, and false while nothing can tell.
-        internal static bool LateStepsDone { get { return lateStepsDone; } }
+        internal static bool LateStepsRan { get { return lateStepsRan; } }
         internal static bool LogbookBuilt { get { return logbookBuilt != null && GameReads.LoadFinished() && logbookBuilt(); } }
-        internal static bool AssetsCounted { get { return assetLoads != null && WaitsFor(StartParts.Assets) && title.AssetsIn; } }
+        internal static bool AssetsCounted { get { return assetLoads != null && WaitsFor(StartParts.Assets) && title.AssetsLoaded; } }
 
         /// <summary>Called every frame by the pump: says when the start is over, and goes to the title then, as the end of
         /// the intro would. An intro that is up is ended instead. The game's own start gets there by itself.</summary>
