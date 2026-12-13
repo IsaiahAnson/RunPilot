@@ -115,6 +115,9 @@ namespace RunPilot.Core.Tests
             T.Equal("ap_asking_twice_changes_nothing", Json.Write(run.Stages(129.04)), Json.Write(run.Stages(129.04)));
             run.OnStage(2, 130.04);
             T.Equal("ap_the_same_stage_goes_on", 2, run.Stages(131.04).Count);
+            // until: {stage: 3} ends the round as stage 3 starts. It played none of that one.
+            run.OnStage(3, 131.04);
+            T.Equal("ap_a_stage_it_only_reached_isnt_listed", 2, run.Stages(131.06).Count);
             run.End();
         }
 
