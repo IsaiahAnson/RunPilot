@@ -1,8 +1,11 @@
 """The launcher: preflight, launch, attach, stop and collect (design section 8, plan Task 15), on the fake host
 with the fake game's API on a real 127.0.0.1 port."""
 
+import contextlib
 import os
 import socket
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -40,6 +43,64 @@ class LaunchTests(HostTestCase):
             self.assertNotIn(token, created["line"])
         self.assertIsNotNone(handle.keeper.lease_id)
         self.assertEqual(handle.pid, self.game_pid())
+
+    def test_one_powershell_serves_the_whole_start(self):
+        """It opens before the pre-flight, so it is up by the time the first script comes, and ends with the start."""
+        real, at_preflight = launcher.preflight, []
+
+        def preflight(*a, **kw):
+            at_preflight.append(self.fake.shell_open)
+            return real(*a, **kw)
+        with mock.patch.object(launcher, "preflight", preflight):
+            self.launch()
+        self.assertEqual(at_preflight, [True])
+        [steam] = self.steam_creates()
+        self.assertTrue(steam["shell_open"])
+        [watcher] = [c for c in self.fake.created if "watch" in c["argv"] and "--run-dir" in c["argv"]]
+        self.assertTrue(watcher["shell_open"])
+        self.assertFalse(self.fake.shell_open)
+        self.profile_problems = ["a file changed"]
+        with self.assertRaises(launcher.LaunchError):
+            launcher.start(self.P, self.profile)
+        self.assertFalse(self.fake.shell_open)
+
+    def test_the_save_copy_and_the_registry_snapshot_run_side_by_side(self):
+        copy, snapshot, reading = baseline.capture, baseline.registry_snapshot, threading.Event()
+
+        def capture(paths, run_dir, tag):
+            if tag == "pre" and not reading.wait(5):
+                raise baseline.BaselineError("the snapshot waited for the copy")
+            return copy(paths, run_dir, tag)
+
+        def registry_snapshot(paths, run_dir, key=None):
+            reading.set()
+            return snapshot(paths, run_dir, key)
+        with mock.patch.object(baseline, "capture", capture), \
+                mock.patch.object(baseline, "registry_snapshot", registry_snapshot):
+            handle = self.launch()
+        self.assertTrue((handle.run_dir / "baseline" / "pre" / "manifest.json").is_file())
+        self.assertTrue((handle.run_dir / "registry.json").is_file())
+
+    def test_no_game_starts_when_the_save_copy_or_the_snapshot_fails(self):
+        copy, done = baseline.capture, []
+
+        def slow_copy(paths, run_dir, tag):
+            time.sleep(0.2)
+            done.append(tag)
+            return copy(paths, run_dir, tag)
+        failing = mock.Mock(side_effect=baseline.BaselineError("it can't be read"))
+        for patches in ((mock.patch.object(baseline, "capture", failing),),
+                        (mock.patch.object(baseline, "registry_snapshot", failing),
+                         mock.patch.object(baseline, "capture", slow_copy))):
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                with self.assertRaises(launcher.LaunchError) as cm:
+                    self.launch()
+            self.assertIn("it can't be read", str(cm.exception))
+            self.assertEqual(self.steam_creates(), [])
+            self.assertIsNone(lab.lock_info(self.P))
+        self.assertEqual(done, ["pre"])            # the lock goes only once the copy is done too
 
     def test_session_json_per_protocol(self):
         self.fake.fg_hwnd = 657442

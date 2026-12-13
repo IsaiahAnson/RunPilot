@@ -1,6 +1,7 @@
 import base64
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -43,6 +44,80 @@ class PowerShellTests(unittest.TestCase):
         self.assertIn("nope", str(cm.exception))
         with self.assertRaises(ValueError):
             procs.run_ps("Write-Output 'a\x00'")
+
+
+class StayOpenTests(unittest.TestCase):
+    """One PowerShell for the few short scripts of a launch."""
+
+    def gone(self, pid):
+        h = procs.open_process(int(pid))
+        if h is None:
+            return True
+        with h:
+            return h.wait(5000)
+
+    def test_the_scripts_of_a_block_share_one_powershell_that_ends_with_it(self):
+        s = "caf\u00e9 $(1+1) $true `n it's \u2019 \u00fc"
+        with procs.stay_open():
+            pid = procs._ask("$PID")
+            with mock.patch.object(procs, "run_ps", side_effect=AssertionError("a PowerShell of its own")):
+                self.assertEqual(procs._ask("$PID"), pid)
+                self.assertEqual(procs._ask("Write-Output " + procs.ps_quote(s)), s)
+                self.assertEqual(procs._ask("'a'; 'b'"), "a\nb")
+                self.assertEqual(procs._ask("$null"), "")
+                with procs.stay_open():                    # a block inside the block has nothing to open
+                    self.assertEqual(procs._ask("$PID"), pid)
+                self.assertEqual(procs._ask("$PID"), pid)
+        self.assertTrue(self.gone(pid))
+        with mock.patch.object(procs, "run_ps", return_value="its own") as run_ps:
+            self.assertEqual(procs._ask("$PID"), "its own")
+        run_ps.assert_called_once()
+
+    def test_a_failing_script_raises_and_the_next_one_still_runs(self):
+        with procs.stay_open():
+            pid = procs._ask("$PID")
+            with self.assertRaises(procs.ProcError) as cm:
+                procs._ask("throw 'nope'")
+            self.assertIn("nope", str(cm.exception))
+            with self.assertRaises(procs.ProcError):
+                procs._ask("Get-Item -LiteralPath 'C:\\no such folder\\x'")     # an error stops a script here too
+            self.assertEqual(procs._ask("[Console]::WriteLine('not the answer'); 'ok'"), "ok")
+            self.assertEqual(procs._ask("$PID"), pid)
+
+    def test_a_script_that_takes_too_long_ends_the_powershell(self):
+        with procs.stay_open():
+            pid = procs._ask("$PID")
+            with self.assertRaises(procs.ProcError) as cm:
+                procs._ask("Start-Sleep 60", timeout=1)
+            self.assertIn("longer than 1 s", str(cm.exception))
+            self.assertTrue(self.gone(pid))
+            with mock.patch.object(procs, "run_ps", return_value="its own"):
+                self.assertEqual(procs._ask("$PID"), "its own")
+
+    def test_a_script_that_may_have_run_is_never_sent_twice(self):
+        # it may have started the game: a second try would start another
+        folder = tempfile.mkdtemp(prefix="rp-ps-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        ran = Path(folder) / "ran.txt"
+        with procs.stay_open(), mock.patch.object(procs, "run_ps", side_effect=AssertionError("sent twice")):
+            with self.assertRaises(procs.ProcError) as cm:
+                procs._ask("Add-Content -LiteralPath %s -Value x; [Environment]::Exit(3)" % procs.ps_quote(str(ran)))
+            self.assertIn("before it answered", str(cm.exception))
+        self.assertEqual(ran.read_text().split(), ["x"])
+
+    def test_a_powershell_that_is_gone_is_replaced(self):
+        with procs.stay_open():
+            h = procs.open_process(int(procs._ask("$PID")))
+            with h:
+                self.assertTrue(h.terminate(h.expect()))
+                self.assertTrue(h.wait(5000))
+            with mock.patch.object(procs, "run_ps", return_value="its own"):
+                self.assertEqual(procs._ask("$PID"), "its own")
+
+    def test_a_powershell_that_cant_start_costs_nothing(self):
+        with mock.patch.object(procs.subprocess, "Popen", side_effect=OSError("no PowerShell")):
+            with procs.stay_open(), mock.patch.object(procs, "run_ps", return_value="its own"):
+                self.assertEqual(procs._ask("$PID"), "its own")
 
 
 class WmiTests(unittest.TestCase):
@@ -94,6 +169,17 @@ class WmiTests(unittest.TestCase):
         self.assertEqual(scripts, [])   # refused before PowerShell runs
 
     def test_wmi_create_real_child(self):
+        self.real_child()
+
+    def test_wmi_create_goes_through_the_open_powershell(self):
+        with procs.stay_open(), mock.patch.object(procs, "run_ps", side_effect=AssertionError("a PowerShell of its own")):
+            self.real_child()
+            with self.assertRaises(procs.ProcError) as cm:
+                procs.wmi_create([r"C:\no such folder\x.exe"], tempfile.gettempdir())
+            self.assertIn("returned 9", str(cm.exception))
+            self.real_child()
+
+    def real_child(self):
         # the real CIM call: a hidden python child, read and ended through its handle
         marker = "rp-wmi-" + os.urandom(4).hex()
         pid = procs.wmi_create([sys.executable, "-c", "import time; time.sleep(20)", marker], tempfile.gettempdir())

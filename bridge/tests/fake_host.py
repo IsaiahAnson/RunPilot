@@ -2,6 +2,7 @@
 watcher and the fake game while time passes, and a lab with one profile. Nothing here starts a real process
 or touches the real game, Steam or mod-manager folders."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -169,6 +170,7 @@ class FakeProcs:
         self.notification = 5
         self.steam = True
         self.on_create = None
+        self.shell_open = False          # inside stay_open(), where scripts don't start a PowerShell each
         self._next = 5000
         for p in procs:
             self.add(p)
@@ -200,9 +202,18 @@ class FakeProcs:
         proc = self.table.get(pid)
         return proc is not None and proc.alive and proc.created == created
 
+    @contextlib.contextmanager
+    def stay_open(self):
+        self.shell_open = True
+        try:
+            yield
+        finally:
+            self.shell_open = False
+
     def wmi_create(self, argv, cwd, hidden=True):
         argv = [os.fspath(a) for a in argv]
-        self.created.append({"argv": argv, "line": subprocess.list2cmdline(argv), "cwd": str(cwd), "hidden": hidden})
+        self.created.append({"argv": argv, "line": subprocess.list2cmdline(argv), "cwd": str(cwd), "hidden": hidden,
+                             "shell_open": self.shell_open})
         pid = self.on_create(argv, cwd, hidden) if self.on_create is not None else None
         if pid is None:
             pid = self.spawn(Path(argv[0]).name, argv[0], subprocess.list2cmdline(argv), alive=False).pid

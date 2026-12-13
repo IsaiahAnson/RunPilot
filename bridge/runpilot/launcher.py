@@ -15,6 +15,7 @@ import re
 import secrets
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -468,7 +469,12 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
     """Steps 1-10 of a launch: returns Started once Steam has the command and the watcher holds the lock."""
     if expect not in ("ours", "lab"):
         raise ValueError("expect is ours or lab")
-    scenario = scenario or {}
+    with procs.stay_open():              # the PowerShell for the three WMI starts comes up during the pre-flight
+        return _start(paths, profile, label, reason, scenario or {}, selftest, orphan_minutes, before_start, expect,
+                      runpilot)
+
+
+def _start(paths, profile, label, reason, scenario, selftest, orphan_minutes, before_start, expect, runpilot):
     problems = preflight(paths, profile, l1=bool(scenario.get("l1")))
     if problems:
         raise LaunchError("; ".join(problems))
@@ -480,8 +486,10 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
     except lab.LabError as e:
         raise LaunchError(str(e)) from None
     try:
-        baseline.capture(paths, run_dir, "pre")
-        snap = baseline.registry_snapshot(paths, run_dir)
+        with ThreadPoolExecutor(1) as side:        # both only read, and neither needs the other
+            copied = side.submit(baseline.capture, paths, run_dir, "pre")
+            snap = baseline.registry_snapshot(paths, run_dir)
+        copied.result()
         if _crossplay_on(snap):
             raise LaunchError("crossplay (EOS) is on")
         try:
