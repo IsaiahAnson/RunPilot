@@ -137,7 +137,7 @@ class StopTests(unittest.TestCase):
 
         out = io.StringIO()
         with mock.patch.object(launcher, "attach", attach), \
-                mock.patch.object(launcher, "stop", lambda paths, handle, yes=False: result), \
+                mock.patch.object(launcher, "stop", lambda paths, handle, yes=False, say=None: result), \
                 mock.patch.object(launcher, "orphaned_run", lambda paths, run_id: orphaned), \
                 mock.patch.object(launcher, "live_run", lambda paths: None), \
                 mock.patch.object(launcher, "ended_report", ended_report), \
