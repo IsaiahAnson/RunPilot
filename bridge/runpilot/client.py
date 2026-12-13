@@ -42,7 +42,7 @@ class RunPilotError(Exception):
         self.kind, self.status, self.message, self.retryable, self.data = kind, status, message, retryable, data or {}
 
 
-def _ended(env):
+def ended(env):
     """Whether a job's envelope holds its result: a job that failed raised instead, and one that runs has none."""
     return (env.get("job") or {}).get("state", "done") == "done" and "result" in env
 
@@ -206,23 +206,33 @@ class Client:
         """Runs command. A 202 is followed through job() until the job ends (or overall_s passes, which raises
         timeout with data.jobId); with follow=False a 202 returns {jobId} at once. Every call carries a
         requestId; a caller that sends a call again gives the first one's, so the game runs it once. timeout_ms
-        is cut to the longest the game takes."""
+        is cut to the longest the game takes. A command that changes something needs the lease: without lease_id
+        the game refuses it before it runs, with data.needsLease."""
+        env, running = self._logged(command, args, timeout_ms, wait_ms, lease_id, overall_s, follow, request_id)
+        return {"jobId": env["job"]["id"]} if running else env.get("result")
+
+    def start(self, command, args=None, *, timeout_ms=30000, lease_id=None, request_id=None):
+        """Sends command and gives its job's id without waiting for it; job() says how it goes."""
+        return self._logged(command, args, timeout_ms, 0, lease_id, None, False, request_id)[0]["job"]["id"]
+
+    def _logged(self, command, args, timeout_ms, wait_ms, lease_id, overall_s, follow, request_id):
         call = self._log.begin(command, args or {}, self.who, request_id)
         try:
-            job_id, result = self._call(command, args, timeout_ms, wait_ms, lease_id, overall_s, follow, request_id)
+            env, running = self._call(command, args, timeout_ms, wait_ms, lease_id, overall_s, follow, request_id)
         except BaseException as e:                    # Ctrl+C while it waited too: the call was made all the same
             game_said = isinstance(e, RunPilotError)
-            self._log.end(call, request_id if game_said and e.retryable else None,
+            again = game_said and (e.retryable or e.data.get("needsLease"))
+            self._log.end(call, request_id if again else None,
                           error=_spelled(NAME, e.kind if game_said else type(e).__name__))
             raise
-        if job_id is not None:
-            self._log.end(call, job_id, job=job_id)
-            return {"jobId": job_id}
-        self._log.end(call, ok=True)
-        return result
+        if running:
+            self._log.end(call, env["job"]["id"], job=env["job"]["id"])
+        else:
+            self._log.end(call, ok=True)
+        return env, running
 
     def _call(self, command, args, timeout_ms, wait_ms, lease_id, overall_s, follow, request_id):
-        """(None, the result), or (the job's id, None) for a job that isn't followed."""
+        """(the answer's envelope, whether its job still runs, which only happens when it isn't followed)."""
         started = time.monotonic()
         wait_ms = min(wait_ms, MAX_WAIT_MS)
         body = {"command": command, "args": args or {}, "timeoutMs": min(timeout_ms, MAX_TIMEOUT_MS), "waitMs": wait_ms,
@@ -231,10 +241,10 @@ class Client:
             body["leaseId"] = lease_id
         status, env = self._post("/v1/call", body, timeout_s=self._wait_timeout(wait_ms))
         if status != 202:
-            return None, env.get("result")
+            return env, False
         job_id = env["job"]["id"]
         if not follow:
-            return job_id, None
+            return env, True
         while True:
             left_ms = wait_ms
             if overall_s is not None:
@@ -244,8 +254,8 @@ class Client:
                                         {"jobId": job_id})
                 left_ms = max(0, min(wait_ms, int(left * 1000)))
             env = self.job(job_id, wait_ms=left_ms)
-            if _ended(env):
-                return None, env["result"]
+            if ended(env):
+                return env, False
 
     def job(self, job_id, wait_ms=20000):
         """The job's envelope; an ended job that failed, was cancelled or timed out raises."""
@@ -257,7 +267,7 @@ class Client:
             if e.data.get("jobId") == job_id:                # the job's own end, not a failure to ask about it
                 self._log.job_ended(job_id, error=_spelled(NAME, e.kind))
             raise
-        if _ended(env):
+        if ended(env):
             self._log.job_ended(job_id, ok=True)
         return env
 

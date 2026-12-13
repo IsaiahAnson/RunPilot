@@ -458,9 +458,26 @@ class RunHandle:
     def __repr__(self):
         return "RunHandle(%s, pid=%d)" % (self.run_id, self.pid)
 
+    def take_lease(self):
+        """Takes the session lease, for a handle that was attached without it, and returns its id. A held run is
+        refused: nothing changes its game until it is answered."""
+        refuse_held(self.run_id, self.run_dir)
+        keeper = client.LeaseKeeper(self.client, OWNER)
+        try:
+            keeper.start(wait_s=LEASE_WAIT_S)
+        except client.RunPilotError as e:
+            raise LaunchError("couldn't take run %s's lease: %s" % (self.run_id, e)) from None
+        self.keeper = keeper
+        return keeper.lease_id
+
     def close(self, release=True):
         if self.keeper is not None:
             self.keeper.stop(release=release)
+
+
+def refuse_held(run_id, run_dir):
+    if os.path.lexists(run_dir / "held.json"):
+        raise LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
 
 
 def start(paths, profile, label="", reason="", scenario=None, selftest=False, orphan_minutes=10, before_start=None,
@@ -765,8 +782,8 @@ def attach(paths, run_id=None, lease=True):
     run = _read(run_dir / "run.json")
     if not isinstance(run, dict) or not _whole(run.get("pid")):
         raise LaunchError("run %s has no game" % run_id)
-    if lease and os.path.lexists(run_dir / "held.json"):
-        raise LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
+    if lease:
+        refuse_held(run_id, run_dir)
     hello = _read(run_dir / "hello.json")
     port = hello.get("port") if isinstance(hello, dict) and hello.get("pid") == run["pid"] else None
     if not _whole(port) or not 0 < port < 65536:
@@ -776,15 +793,14 @@ def attach(paths, run_id=None, lease=True):
         proc.close()
         raise LaunchError("another program holds the API port %d" % port)
     api = client.Client(port, run.get("token"), log=_call_log(paths, run_dir))
-    keeper = None
+    handle = RunHandle(run_id, run_dir, run["pid"], proc, api, None, expect)
     if lease:
-        keeper = client.LeaseKeeper(api, OWNER)
         try:
-            keeper.start(wait_s=LEASE_WAIT_S)
-        except client.RunPilotError as e:
+            handle.take_lease()
+        except LaunchError:
             proc.close()
-            raise LaunchError("couldn't take run %s's lease: %s" % (run_id, e)) from None
-    return RunHandle(run_id, run_dir, run["pid"], proc, api, keeper, expect)
+            raise
+    return handle
 
 
 # ---- stop and collect ------------------------------------------------------------------------------------

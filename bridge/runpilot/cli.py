@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from datetime import datetime
 
@@ -62,7 +63,7 @@ def _parser(messages=None):
                     messages.write(message)
     p = kind(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
                                                        "on a separate test profile.")
-    sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,events,logs,"
+    sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,job,events,logs,"
                                                "selftest,registry,scenario}")
     sub.required = True
 
@@ -108,12 +109,19 @@ def _parser(messages=None):
     s = sub.add_parser("watch", help="watch --run-dir <absolute run folder> (started by launch only)")
     s.add_argument("--run-dir", required=True)
 
-    s = sub.add_parser("call", help="call <command> [<json args> | --json-file <path>|-]")
+    s = sub.add_parser("call", help="call <command> [<json args> | --json-file <path>|-] [--no-wait]")
     s.add_argument("command")
     s.add_argument("args", nargs="?")
     s.add_argument("--json-file")
     s.add_argument("--run")
     s.add_argument("--timeout-ms", type=int, default=30000)
+    s.add_argument("--no-wait", action="store_true", help="print the job's id at once; rp job follows it")
+
+    s = sub.add_parser("job", help="job <id> [--wait S] [--cancel]: how a call's job goes, and its result")
+    s.add_argument("id")
+    s.add_argument("--wait", type=float, default=0, help="wait up to S seconds for its end; exit code 1 when it goes on")
+    s.add_argument("--cancel", action="store_true")
+    s.add_argument("--run")
 
     s = sub.add_parser("events", help="events [--after N] [--wait MS]")
     s.add_argument("--after", type=int, default=0)
@@ -384,6 +392,9 @@ def cmd_status(ns, out, stdin):
     return 0
 
 
+CANCEL_S = 5                   # how long rp job --cancel waits for the job to let go
+
+
 def cmd_watch(ns, out, stdin):
     from . import watch
     return watch.run(ns.run_dir)
@@ -411,13 +422,48 @@ def cmd_call(ns, out, stdin):
         out.say("failed: the arguments aren't a JSON object: %s" % e)
         return 2
     paths = config.load()
-    handle = launcher.attach(paths, ns.run, lease=True)
+    handle = launcher.attach(paths, ns.run, lease=False)
     try:
-        result = handle.client.call(ns.command, args, lease_id=handle.keeper.lease_id, timeout_ms=ns.timeout_ms)
+        send = handle.client.start if ns.no_wait else handle.client.call
+        how = {"timeout_ms": ns.timeout_ms, "request_id": client.new_request_id()}
+        try:
+            result = send(ns.command, args, **how)
+        except client.RunPilotError as e:
+            if not e.data.get("needsLease"):
+                raise
+            if ns.no_wait and e.data.get("endsWithLease"):
+                out.say("failed: %s goes on only while rp holds the lease, so it can't be left alone; leave out "
+                        "--no-wait, and look into the game with another rp meanwhile" % ns.command)
+                return 2
+            result = send(ns.command, args, lease_id=handle.take_lease(), **how)
     finally:
-        handle.keeper.stop()
-    out.raw(json.dumps(result, ensure_ascii=False))
+        handle.close()
+    out.raw(result if ns.no_wait else json.dumps(result, ensure_ascii=False))
     return 0
+
+
+def cmd_job(ns, out, stdin):
+    paths = config.load()
+    handle = launcher.attach(paths, ns.run, lease=ns.cancel)
+    try:
+        if ns.cancel:
+            handle.client.cancel(ns.id, handle.keeper.lease_id)
+        deadline = time.monotonic() + (max(ns.wait, CANCEL_S) if ns.cancel else ns.wait)
+        while True:
+            left = max(0, deadline - time.monotonic())
+            env = handle.client.job(ns.id, wait_ms=int(left * 1000))
+            over = client.ended(env)
+            if over or left <= 0:
+                break
+        job = dict(env["job"], result=env["result"]) if over else env["job"]
+    except client.RunPilotError as e:
+        if not (ns.cancel and e.kind == "cancelled"):
+            raise
+        job, over = {"id": ns.id, "state": "cancelled"}, True
+    finally:
+        handle.close()
+    out.raw(json.dumps(job, ensure_ascii=False))
+    return 0 if over or not (ns.wait or ns.cancel) else 1
 
 
 def cmd_events(ns, out, stdin):
@@ -642,5 +688,5 @@ def cmd_issues(ns, out, stdin):
 
 
 COMMANDS = {"issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
-            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "events": cmd_events, "logs": cmd_logs,
+            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "events": cmd_events, "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}

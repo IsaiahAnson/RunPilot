@@ -12,6 +12,7 @@ from unittest import mock
 
 from runpilot import baseline, cli, config, jsonio, launcher
 from tests import test_scenario
+from tests.fake_game import GameError
 from tests.fake_host import HostTestCase, world_env
 
 REPO = Path(__file__).resolve().parents[2]
@@ -76,13 +77,7 @@ class CallTests(unittest.TestCase):
                 test.calls.append((command, args, kw.get("lease_id")))
                 return {"ok": command}
 
-        class Keeper:
-            lease_id = "lease-1"
-
-            def stop(self, release=True):
-                test.stopped = release
-
-        self.handle = mock.Mock(run_id="20261209-101500-smoke", client=Client(), keeper=Keeper())
+        self.handle = mock.Mock(run_id="20261209-101500-smoke", client=Client())
         tmp = tempfile.mkdtemp(prefix="rp-cli-")
         self.addCleanup(__import__("shutil").rmtree, tmp, True)
         self.tmp = Path(tmp)
@@ -101,7 +96,7 @@ class CallTests(unittest.TestCase):
         self.assertEqual(cli.main(["call", "time.scale", "--json-file", "-"], out=out,
                                   stdin=io.StringIO('{"value": 0, "name": "caf\\u00e9"}')), 0)
         self.assertEqual(cli.main(["call", "time.scale", '{"value": 0, "name": "caf\\u00e9"}'], out=out), 0)
-        expected = ("time.scale", {"value": 0, "name": "café"}, "lease-1")
+        expected = ("time.scale", {"value": 0, "name": "café"}, None)
         self.assertEqual(self.calls, [expected] * 3)
         self.assertEqual(json.loads(out.getvalue().splitlines()[-1]), {"ok": "time.scale"})
 
@@ -109,6 +104,121 @@ class CallTests(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(cli.main(["call", "time.scale", "{value: 0}"], out=out), 2)
         self.assertEqual(self.calls, [])
+
+
+class LiveCallTests(HostTestCase):
+    """rp call and rp job against a live game. The launch's handle holds the lease, as a scenario that plays does."""
+
+    def setUp(self):
+        super().setUp()
+        self._patch(launcher, "LEASE_WAIT_S", 0)
+        self.handle = self.launch()
+        self.ran = []
+        for name in ("state.get", "state.sample", "game.status", "capture.save", "money.set"):
+            self.api.on_call[name] = lambda args, name=name: self.ran.append(name) or {"did": name}
+
+    def rp(self, *argv):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, world_env(self.root)):
+            code = cli.main(list(argv), out=out)
+        return code, out.getvalue().splitlines()
+
+    def sent(self):
+        return [(c["body"]["command"], c["body"].get("leaseId"), c["body"]["requestId"], c["status"])
+                for c in self.api.calls if c["path"] == "/v1/call"]
+
+    def job(self, *states, result=None):
+        self.api.on_call["run.start"] = lambda args: ("job", list(states), result)
+
+    def test_a_reader_looks_into_a_game_somebody_else_drives(self):
+        for name in ("state.get", "state.sample", "game.status", "capture.save"):
+            code, lines = self.rp("call", name)
+            self.assertEqual((code, json.loads(lines[-1])), (0, {"did": name}), lines)
+        self.assertEqual([lease for _, lease, _, _ in self.sent()], [None] * 4)
+        self.assertEqual(self.api._live_lease()["id"], self.handle.keeper.lease_id, "the driver still has its lease")
+
+    def test_a_changing_call_takes_the_lease_and_is_sent_again(self):
+        self.handle.close()
+        code, lines = self.rp("call", "money.set", '{"amount": 5}')
+        self.assertEqual((code, json.loads(lines[-1])), (0, {"did": "money.set"}), lines)
+        (_, no_lease, first, refused), (_, lease, second, ok) = self.sent()
+        self.assertEqual((no_lease, refused, ok, first), (None, 409, 200, second))
+        self.assertIsNotNone(lease)
+        self.assertEqual(self.ran, ["money.set"])
+        self.assertIsNone(self.api._live_lease(), "and gives it back")
+
+    def test_a_changing_call_is_refused_while_somebody_else_drives(self):
+        code, lines = self.rp("call", "money.set", '{"amount": 5}')
+        self.assertEqual(code, 1)
+        self.assertRegex(lines[-1], r"failed: couldn't take run %s's lease" % self.handle.run_id)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.api._live_lease()["id"], self.handle.keeper.lease_id)
+
+    def test_another_conflict_is_the_answer(self):
+        def busy(args):
+            raise GameError("conflict", 409, "this call needs the session lease, it says")
+        self.api.on_call["state.get"] = busy
+        self.handle.close()
+        code, lines = self.rp("call", "state.get")
+        self.assertEqual((code, len(self.sent())), (1, 1), lines)
+        self.assertIn("failed: conflict (409)", lines[-1])
+
+    def test_a_held_run_can_be_read_and_not_changed(self):
+        self.handle.close()
+        jsonio.write_atomic(self.handle.run_dir / "held.json", {"runId": self.handle.run_id})
+        self.assertEqual(self.rp("call", "state.get")[0], 0)
+        code, lines = self.rp("call", "money.set", '{"amount": 5}')
+        self.assertEqual(code, 1)
+        self.assertIn("held for your decision", lines[-1])
+        self.assertEqual(self.ran, ["state.get"])
+
+    def test_no_wait_prints_the_jobs_id_and_rp_job_follows_it(self):
+        self.handle.close()
+        self.job("running", "running", "done", result={"ready": True})
+        self.assertEqual(self.rp("call", "run.start", "--no-wait"), (0, ["j1"]))
+        self.assertEqual([c["body"]["waitMs"] for c in self.api.calls if c["path"] == "/v1/call"], [0, 0])
+        code, lines = self.rp("job", "j1")
+        self.assertEqual((code, len(lines), json.loads(lines[0])["state"]), (0, 1, "running"))
+        code, lines = self.rp("job", "j1", "--wait", "5")
+        self.assertEqual((code, json.loads(lines[-1])), (0, {"id": "j1", "state": "done", "result": {"ready": True}}))
+
+    def test_a_job_that_goes_on_after_the_wait_is_exit_code_1(self):
+        self.handle.close()
+        self.job("running")
+        self.rp("call", "run.start", "--no-wait")
+        code, lines = self.rp("job", "j1", "--wait", "0.1")
+        self.assertEqual((code, json.loads(lines[-1])["state"]), (1, "running"))
+
+    def test_a_failed_job_says_why(self):
+        self.handle.close()
+        self.job("failed")
+        self.rp("call", "run.start", "--no-wait")
+        code, lines = self.rp("job", "j1")
+        self.assertEqual(code, 1)
+        self.assertIn("failed: internal (500): the command threw", lines[-1])
+        code, lines = self.rp("job", "j7")
+        self.assertEqual(code, 1)
+        self.assertIn("failed: not_found (404): no such job: j7", lines[-1])
+
+    def test_a_job_is_cancelled_under_the_lease(self):
+        self.job("running")
+        lease = self.handle.keeper.lease_id
+        self.handle.client.start("run.start", {}, lease_id=lease)
+        code, lines = self.rp("job", "j1", "--cancel")
+        self.assertEqual(code, 1, "somebody else drives the game")
+        self.assertIn("lease", lines[-1])
+        self.handle.close()
+        code, lines = self.rp("job", "j1", "--cancel")
+        self.assertEqual((code, json.loads(lines[-1])), (0, {"id": "j1", "state": "cancelled"}))
+        self.assertIsNone(self.api._live_lease())
+
+    def test_a_job_that_ends_with_the_lease_is_not_left_alone(self):
+        self.handle.close()
+        self.api.on_call["act"] = lambda args: self.ran.append("act") or ("job", ["running"], None)
+        code, lines = self.rp("call", "act", '{"steps": []}', "--no-wait")
+        self.assertEqual(code, 2)
+        self.assertIn("failed: act goes on only while rp holds the lease", lines[-1])
+        self.assertEqual(self.ran, [])
 
 
 class MembersTests(unittest.TestCase):

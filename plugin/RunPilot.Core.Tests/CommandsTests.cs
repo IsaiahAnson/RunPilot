@@ -52,6 +52,18 @@ namespace RunPilot.Core.Tests
             var reads = new[] { RouteId.Hello, RouteId.Health, RouteId.Commands, RouteId.Job, RouteId.Events, RouteId.Logs, RouteId.Lease, RouteId.Capture };
             T.Check("lease_not_for_reads", reads.All(r => !CommandRules.NeedsLease(r, mut) && !CommandRules.NeedsLease(r, ro) && !CommandRules.NeedsLease(r, null)));
             T.Check("lease_call_unknown_command", !CommandRules.NeedsLease(RouteId.Call, null));
+
+            // its refusal has a flag of its own: a caller finds out that way, takes the lease and sends the call again.
+            T.Equal("lease_refusal", "{\"ok\":false,\"error\":{\"kind\":\"conflict\",\"message\":\"this call needs the session lease (leaseId)\","
+                + "\"retryable\":false,\"data\":{\"needsLease\":true}}}", ApiErrors.Envelope(CommandRules.NoLease()));
+            T.Equal("lease_refusal_ends_with_it", "{\"needsLease\":true,\"endsWithLease\":true}", Json(CommandRules.NoLease(true).Data));
+        }
+
+        static string Json(JsonValue value)
+        {
+            var w = new JsonWriter();
+            w.Value(value);
+            return w.ToString();
         }
 
         static string Write(CommandDescriptor d)

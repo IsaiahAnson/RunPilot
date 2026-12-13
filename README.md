@@ -51,11 +51,19 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 2. `rp profile create <name> --kind minimal --source Default --packages <Package-Folder> --sideload "<dll>|<folder under BepInEx>|<md5>"`: a lab profile with one mod set.
 3. `rp scenario check scenarios/<name>.yaml`, then `rp scenario run scenarios/<name>.yaml`: each variant is launched, driven and graded. `run` takes several files, `--times <n>` to repeat them, and `--variant` and `--phase` to play part of one (below).
 4. `rp report <set id> --ring`: `report.md`, `report.html` and the drafts (`TESTING-round.md`, `issue-<n>.md`) in the lab's `results\<set id>\` folder, and the page on the Agentic OS ring.
-5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
+5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp job <id>`, `rp events`, `rp logs`, `rp status`, `rp stop`.
 
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
 
 `runs\<run id>\calls.jsonl` in the lab says what was asked of a game: a line for each call with the time, who made it (`rp`, `mcp` or the step of a scenario), the command, the names of its arguments, how it ended and how long it took.
+
+### Looking into a game that plays
+
+Commands that only read work on any live run, also while a scenario plays it or after a run was held: `rp call` with `state.get`, `state.sample`, `state.wait`, `game.status` or `capture.save`, and `rp events`, `rp logs`, `rp job` and `rp status`. `capture.save` puts its picture into the run's `frames` folder. A command that changes the game waits for its turn: `rp call` takes the session lease for it, and fails when a scenario or another program has that.
+
+- `rp call <command> --no-wait` prints the job's id and leaves. `rp job <id>` says how the job goes, with its result once it is done. `--wait <seconds>` waits for the end, with exit code 1 if the job goes on after that, and `--cancel` ends it.
+- `act` and `autopilot.start` go on only while their caller stays, so they don't take `--no-wait`. Run them in one shell and look from another.
+- A game that nobody drives for 10 minutes ends by itself (`rp launch --orphan-minutes`, 0 for never). Reading doesn't count as driving.
 
 `rp selftest <profile>` proves the safety layers on this PC (about 15 minutes). `scenarios/ancientscepter-flower.yaml` is a worked A/B scenario.
 

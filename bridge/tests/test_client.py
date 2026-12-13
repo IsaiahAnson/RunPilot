@@ -129,6 +129,15 @@ class CallTests(ClientTestCase):
         self.assertTrue(e.retryable)
 
 
+class StartTests(ClientTestCase):
+    def test_start_gives_the_jobs_id_whether_it_is_over_or_not(self):
+        self.fake.on_call["state.wait"] = lambda args: ("job", ["running", "done"], {"met": True})
+        self.assertEqual(self.c.start("state.wait", {"for_s": 1}), "j1")
+        self.fake.on_call["state.get"] = lambda args: {}
+        self.assertEqual(self.c.start("state.get"), "j2")
+        self.assertEqual([c["body"]["waitMs"] for c in self.fake.calls if c["path"] == "/v1/call"], [0, 0])
+
+
 class CallLogTests(ClientTestCase):
     """calls.jsonl: what was asked of the game, by whom, and how it went."""
 
@@ -220,6 +229,15 @@ class CallLogTests(ClientTestCase):
         self.assertEqual(self.short()[1:], [{"command": "state.get", "args": [], "error": "unavailable"}])
         self.c = None                                     # it never was
         self.assertEqual(self.short()[2:], [{"command": "state.get", "args": [], "error": "unavailable"}])
+
+    def test_a_call_sent_again_with_the_lease_is_one_line(self):
+        self.fake.on_call["money.set"] = lambda args: {}
+        with self.assertRaises(client.RunPilotError) as cm:
+            self.c.call("money.set", {"amount": 5}, request_id="r1")
+        self.assertIs(cm.exception.data["needsLease"], True)
+        lease = self.c.lease("acquire")["lease"]["id"]
+        self.c.call("money.set", {"amount": 5}, request_id="r1", lease_id=lease)
+        self.assertEqual(self.short(), [{"command": "money.set", "args": ["amount"], "ok": True, "tries": 2}])
 
     def test_a_call_that_was_interrupted_is_logged_too(self):
         with mock.patch.object(self.c, "_post", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):

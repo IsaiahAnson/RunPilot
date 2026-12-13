@@ -21,6 +21,7 @@ DEFAULT_MUTATING = frozenset({
     "equipment.give", "money.set", "level.set", "spawn", "enemies.kill_all", "director.set", "player.god",
     "player.respawn", "player.teleport", "stage.set", "time.scale", "config.set", "autopilot.start",
     "autopilot.stop", "debug.hang", "debug.app_quit"})
+DRIVING = frozenset({"act", "autopilot.start"})           # their jobs end with the lease they were called under
 ROUTES = {"/v1/hello": "GET", "/v1/health": "GET", "/v1/commands": "GET", "/v1/call": "POST", "/v1/events": "GET",
           "/v1/logs": "GET", "/v1/lease": "POST", "/v1/capture": "GET", "/v1/quit": "POST"}
 
@@ -159,10 +160,13 @@ class FakeGame:
             self._lease = None
         return self._lease
 
-    def _need_lease(self, lease_id):
+    def _need_lease(self, lease_id, command=None):
+        if lease_id is None:
+            raise GameError("conflict", 409, "this call needs the session lease (leaseId)",
+                            data=dict({"needsLease": True}, **({"endsWithLease": True} if command in DRIVING else {})))
         lease = self._live_lease()
         if lease is None or lease_id != lease["id"]:
-            raise GameError("conflict", 409, "the session lease is held by someone else")
+            raise GameError("conflict", 409, "lease %s isn't the live session lease" % lease_id)
 
     def _call(self, body):
         command, args = body.get("command"), body.get("args") or {}
@@ -173,7 +177,7 @@ class FakeGame:
             raise GameError("invalid_request", 400, "timeoutMs must be 1 to %d" % MAX_TIMEOUT_MS)
         if command in self.mutating:
             with self._lock:
-                self._need_lease(body.get("leaseId"))
+                self._need_lease(body.get("leaseId"), command)
         fn = self.on_call.get(command)
         if fn is None:
             raise GameError("not_found", 404, "unknown command: %s" % command)

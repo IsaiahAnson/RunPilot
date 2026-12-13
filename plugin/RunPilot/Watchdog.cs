@@ -26,7 +26,6 @@ namespace RunPilot
 
         static Thread thread;
         static long orphanMs;
-        static long lastAuthedMs;
         static long nextProbeMs;
         static int probeFailures;
         static volatile bool quitRequested;
@@ -38,14 +37,10 @@ namespace RunPilot
         /// <summary>Set by POST /v1/quit; the next tick runs LabExit("quit-requested", 0).</summary>
         public static void RequestQuit() { quitRequested = true; }
 
-        /// <summary>An authenticated request other than GET hello or health: it holds off the orphan exit.</summary>
-        public static void Authed() { Interlocked.Exchange(ref lastAuthedMs, Clock.Ms); }
-
         public static void Start(double orphanExitMinutes)
         {
             if (thread != null) throw new InvalidOperationException("the watchdog already runs");
             orphanMs = orphanExitMinutes > 0 ? (long)(orphanExitMinutes * 60000) : 0;
-            Interlocked.Exchange(ref lastAuthedMs, Clock.Ms);
             nextProbeMs = Clock.Ms + ProbeEveryMs;
             thread = new Thread(Loop) { IsBackground = true, Name = "RunPilot watchdog" };
             thread.Start();
@@ -95,9 +90,10 @@ namespace RunPilot
                 }
             }
 
-            if (orphanMs > 0 && now - Interlocked.Read(ref lastAuthedMs) > orphanMs)
+            // Only the lease counts, not requests: a reader that asks for ever mustn't keep a game alive.
+            if (orphanMs > 0 && RunPilotState.Leases.FreeFor(orphanMs))
             {
-                RunPilotState.Log?.LogWarning("RunPilot: no request for " + (orphanMs / 60000.0) + " min; ending the orphaned game");
+                RunPilotState.Log?.LogWarning("RunPilot: nobody had the lease for " + (orphanMs / 60000.0) + " min; ending the orphaned game");
                 LabExit.Now("orphan", 0);
             }
 
