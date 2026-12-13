@@ -301,6 +301,8 @@ class ScreenGradeTests(unittest.TestCase):
                      "brightness": 110.0, "fade": 0}, **more)
 
     def grade(self, *frames, **args):
+        """The check's row, for a share of 8% when the test is about something else."""
+        args.setdefault("max_changed" if "matches" in args else "min_changed", 0.08)
         return ev("screen", V(frames=list(frames)), frame="after", **args)
 
     def no_data(self, row, what):
@@ -311,7 +313,7 @@ class ScreenGradeTests(unittest.TestCase):
         before, after = self.shot("before"), self.shot("after", lines=72)
         row = self.grade(before, after, differs_from="before")
         self.assertEqual((row.name, row.status, row.expect),
-                         ("screen: after differs from before", "PASS", "at least 2% of the picture changed"))
+                         ("screen: after differs from before", "PASS", "at least 8% of the picture changed"))
         self.assertEqual(row.evidence, ["10.00% of the picture changed",
                                         "frame %s against %s" % (after["path"], before["path"])])
         self.assertEqual(json.loads(json.dumps(row.data)),

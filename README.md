@@ -58,13 +58,14 @@ After every stop, read the save line. It must say `Your saves and settings didn'
 A `screen` check hands a captured frame to a person: its row says LOOK and names the file. LOOK doesn't stop a PASS, so `rp scenario run` (and the `check` tool) prints one line per variant with the frames that a person still has to judge. A black frame (a mean brightness under 3 of 255) shows nothing, so its row fails with `no data`, the brightness, and how much of the game's fade to black was left. With a second picture to compare, the check grades itself:
 
 ```yaml
-- screen: {frame: after, differs_from: before, region: [0.4, 0.3, 0.2, 0.4], min_changed: 0.02}
+- screen: {frame: after, differs_from: before, region: [0.4, 0.3, 0.2, 0.4], min_changed: 0.4}
 - screen: {frame: after, matches: "%USERPROFILE%/RoR2TestLab/references/flower.jpg", max_changed: 0.08}
 ```
 
-- `differs_from` names another captured frame and passes when at least `min_changed` of the pixels changed; `matches` names a reference picture and passes when at most `max_changed` did. The shares above are the ones used when none is given.
-- `region` is `[x, y, width, height]` in fractions of the picture. Name one around the thing that should change: on the pictures on record, two captures of the same view change in up to 3.4% of the whole picture from one launch to another, and a different view in 30% and more.
-- The pictures are compared at 640x360, and a pixel has changed when its red, green or blue differs by more than 24. The row's evidence names the share and both files.
+- `differs_from` names another captured frame and passes when at least `min_changed` of the pixels changed; `matches` names a reference picture and passes when at most `max_changed` did. A check has to name its own share, because a view also changes by itself: on the pictures on record in up to 3.4% of the whole picture, and in up to 27% of the region above, where the monsters move. Another view changes 30% of the whole picture and more.
+- To find the share, play the scenario once with the thing and once without it. Each row's evidence says how much changed, and a good share lies well between the two. `rp scenario check` refuses a check without a share, and a `min_changed` of 3.4% or less without a `region`.
+- `region` is `[x, y, width, height]` in fractions of the picture. Name one around the thing that should change: over the whole picture a small thing is lost in what changes by itself.
+- The pictures are compared at 640x360, and a pixel has changed when its red, green or blue differs by more than 24. Take both at one `size`: the same picture saved at another size can differ in 2% of its pixels. The row's evidence names the share and both files.
 - A picture that is missing, black, unreadable or still under the game's fade is `no data`, never a pass, and so is a comparison without Pillow.
 - A reference is a captured frame that a person looked at and copied out of its run folder. Its path starts with `%USERPROFILE%` (in quotes) or is relative to the scenario file. It has to lie outside every git tree, because a picture of the game stays out of a repo. `rp scenario check` refuses one that doesn't, and says when the picture isn't there yet.
 

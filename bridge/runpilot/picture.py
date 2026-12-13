@@ -10,9 +10,9 @@ BLACK = 3             # a picture's mean of red, green and blue, 0 to 255: 0.1 t
 CLEAR = 0.02          # how much of the game's fade capture.save takes for none; more of it darkens every pixel
 SIZE = (640, 360)     # two pictures are compared at this size
 STEP = 24             # a pixel changed when its red, green or blue differs by more than this
-# The shares a check asks for when it names none. On the pictures on record, the same view changed in up to 3.4% of
-# its pixels from one launch to another, and a different view in 30% and more.
-MIN_CHANGED, MAX_CHANGED = 0.02, 0.08
+# On the pictures on record, one view changed in up to 3.4% of the whole picture by itself, and another view in 30% and
+# more. Inside a region it can be far more than that: up to 27% where the monsters stand.
+NOISE = 0.034
 KEYS = ("frame", "differs_from", "matches", "region", "min_changed", "max_changed")
 HOME = "%USERPROFILE%"
 
@@ -95,10 +95,10 @@ def title(args):
     name, what = "screen: %s" % args.get("frame"), "the region" if "region" in args else "the picture"
     if "differs_from" in args:
         name += " differs from %s" % args["differs_from"]
-        expect = "at least %g%% of %s changed" % (100 * args.get("min_changed", MIN_CHANGED), what)
+        expect = "at least %g%% of %s changed" % (100 * args["min_changed"], what)
     elif "matches" in args:
         name += " matches %s" % Path(args["matches"]).name
-        expect = "at most %g%% of %s changed" % (100 * args.get("max_changed", MAX_CHANGED), what)
+        expect = "at most %g%% of %s changed" % (100 * args["max_changed"], what)
     else:
         return name, "a reviewer looks at the frame"
     return name + (" in %s" % args["region"] if "region" in args else ""), expect
@@ -122,8 +122,7 @@ def judge(args, frames):
         _comparable(frame)
     against = other.get("path")
     share = changed(load(path), load(against), args.get("region"))
-    ok = share >= args.get("min_changed", MIN_CHANGED) if "differs_from" in args \
-        else share <= args.get("max_changed", MAX_CHANGED)
+    ok = share >= args["min_changed"] if "differs_from" in args else share <= args["max_changed"]
     evidence = ["%.2f%% of %s changed" % (100 * share, "the region" if "region" in args else "the picture"),
                 "frame %s against %s" % (path, against)]
     return "PASS" if ok else "FAIL", evidence, {"frame": path, "against": against, "changed": share}
@@ -178,10 +177,18 @@ def parse(args, phases, folder):
         _need(key not in args or (isinstance(args[key], str) and args[key] in captured),
               "%s: no step captures a frame named %s" % (key, args.get(key)))
     _need(args["frame"] != args.get("differs_from"), "a frame can't differ from itself")
+    share = "min_changed" if "differs_from" in args else "max_changed"
+    _need(share in args, "%s needs %s, a share of the pixels. How much changes by itself depends on the view and the "
+          "region, so there is no default" % (others[0], share))
     # At least 0%, or at most 100%, would pass whatever the picture shows.
-    least, most = args.get("min_changed", MIN_CHANGED), args.get("max_changed", MAX_CHANGED)
-    _need(_number(least) and 0 < least <= 1, "min_changed is a share above 0 and up to 1, not %r" % (least,))
-    _need(_number(most) and 0 <= most < 1, "max_changed is a share from 0 and below 1, not %r" % (most,))
+    if share == "min_changed":
+        least = args[share]
+        _need(_number(least) and 0 < least <= 1, "min_changed is a share above 0 and up to 1, not %r" % (least,))
+        _need("region" in args or least > NOISE, "min_changed %g is no change: up to %g%% of the whole picture changes "
+              "by itself. Ask for more, or name a region around the thing that should change" % (least, 100 * NOISE))
+    else:
+        most = args[share]
+        _need(_number(most) and 0 <= most < 1, "max_changed is a share from 0 and below 1, not %r" % (most,))
     if "region" in args:
         _need(_inside(args["region"]), "region is [x, y, width, height] in fractions of the picture, 0 to 1, and "
               "lies inside it, not %r" % (args["region"],))
