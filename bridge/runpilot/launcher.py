@@ -565,8 +565,8 @@ SETTLE_PENDING = ("The check after Steam settles is still to come (about %d minu
 
 def failure_text(reason, stop, run_id):
     diff = stop.get("diff") if isinstance(stop, dict) else None
-    if isinstance(stop, dict) and stop.get("closing"):
-        return "%s. %s" % (reason, STILL_CLOSING)
+    if isinstance(stop, dict) and (stop.get("closing") or stop.get("running")):
+        return "run %s isn't collected yet. %s" % (run_id, STILL_CLOSING if stop.get("closing") else STILL_RUNNING)
     if not isinstance(diff, dict):
         return reason
     if "error" in diff:
@@ -576,6 +576,17 @@ def failure_text(reason, stop, run_id):
 
 STILL_CLOSING = ("The save check is not known yet: the game has ended its run but its process is still closing. "
                  "The watcher checks the saves once it is gone; rp status prints the result")
+STILL_RUNNING = ("The save check is not known yet: the game is still running. It didn't quit and couldn't be stopped. "
+                 "The watcher checks the saves once it is gone; rp status prints the result")
+
+
+def exit_text(result):
+    """One line on how a stop's game ended, or that it is still there."""
+    ended = result.get("exit")
+    why = ended.get("reason") if isinstance(ended, dict) else ended
+    if result.get("running"):
+        return "the game is still running"
+    return ("the game ended its run and is still closing: %s" if result.get("closing") else "the game ended: %s") % why
 
 
 class _Ended(Exception):
@@ -780,8 +791,14 @@ def attach(paths, run_id=None, lease=True):
     if not _whole(port) or not 0 < port < 65536:
         raise LaunchError("run %s's game hasn't said hello" % run_id)
     proc, expect = _open_game(paths, run_id, run)
-    if procs.listener_pid(port) != run["pid"]:
+    listener = procs.listener_pid(port)
+    if listener != run["pid"]:
         proc.close()
+        if _ended_its_run(run_dir):
+            raise LaunchError("run %s's game has ended its run but its process is still closing; the save check comes "
+                              "once it is gone" % run_id)
+        if listener is None:
+            raise LaunchError("run %s's game doesn't listen on its API port %d" % (run_id, port))
         raise LaunchError("another program holds the API port %d" % port)
     api = client.Client(port, run.get("token"))
     keeper = None
@@ -817,6 +834,11 @@ def _pause_call(handle, command, args, lease_id):
         return False
 
 
+def _ended_its_run(run_dir):
+    """True when something shows that the game's run is over, whether or not its process is gone."""
+    return any(os.path.lexists(run_dir / name) for name in ("exit.json", "terminated.json"))
+
+
 def _watcher_alive(paths, run_id):
     info = lab.lock_info(paths)
     return isinstance(info, dict) and info.get("runId") == run_id and bool(info.get("alive"))
@@ -839,7 +861,8 @@ def stop(paths, handle, yes=False, say=None):
 
     A game whose exit record exists may take minutes to go on a full PC. Only the watcher, which waits for the
     process, can make the whole save check then, so this waits for it (say gets a line now and then), and at
-    the limit returns {closing: True, exit, diff: None} instead of a half-made check.
+    the limit returns {closing: True, exit, diff: None} instead of a half-made check. A game that neither quit nor
+    could be ended, so that nothing shows its run is over, gives {running: True}: it has no exit and no check.
 
     It returns once the watcher has let go of the lab, so the next launch can follow at once. After a failure the
     watcher keeps the lab until Steam has settled, and that isn't waited for."""
@@ -922,12 +945,16 @@ def stop(paths, handle, yes=False, say=None):
             keeper.stop(release=not handle.proc.wait(0))
     result = _read(stop_path)
     if not isinstance(result, dict):
-        if not handle.proc.wait(0) and _watcher_alive(paths, run_id):
+        there = not handle.proc.wait(0)
+        if there and _watcher_alive(paths, run_id):
+            if not _ended_its_run(run_dir):
+                return {"runId": run_id, "running": True}
             ended = _read(exit_path)
             return {"runId": run_id, "closing": True, "diff": None,
-                    "exit": {k: ended.get(k) for k in ("reason", "code")} if isinstance(ended, dict) else None}
+                    "exit": {k: ended.get(k) for k in ("reason", "code")} if isinstance(ended, dict) else "terminated"}
         _end_children(paths, handle)
-        result = collect(paths, run_id)
+        result = collect(paths, run_id, failure="the game's process was still there when its run was collected"
+                         if there else None)
     if not result.get("failure"):
         _wait_let_go(paths, run_id)
     return result

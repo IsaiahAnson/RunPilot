@@ -19,8 +19,9 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from runpilot import client, launcher, mcp_server, steps
+from runpilot import client, jsonio, launcher, mcp_server, steps
 from tests import fake_game, fixtures
+from tests.fake_host import HostTestCase
 
 logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request" line per call
 
@@ -388,6 +389,7 @@ class JobTests(McpTestCase):
         self.assertFalse(is_error, text)
         self.assertFalse(stopper.call_args.kwargs.get("yes", False))
         self.assertEqual(len(stopper.call_args.args), 2, "yes is never passed by position either")
+        self.assertTrue(callable(stopper.call_args.kwargs.get("say")), "status would show no progress for minutes")
         self.assertIn("quit-requested", text)
         self.assertIn("didn't change", text)
         self.assertIsNone(self.server.handle)
@@ -413,6 +415,44 @@ class JobTests(McpTestCase):
         stopper.assert_not_called()
 
 
+class ClosingGameTests(HostTestCase):
+    """quit and status on a game whose process outlives the stop, with the real launcher on a fake host."""
+
+    def test_nothing_reads_as_over_while_the_game_is_still_there(self):
+        before = self.new_run()
+        jsonio.write_atomic(before / "stop.json", {
+            "runId": before.name, "exit": {"reason": "quit-requested", "code": 0},
+            "diff": {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
+                     "registry": {"added": [], "changed": [], "removed": [], "deviceId": "unchanged"}}})
+        server = mcp_server.Server(self.P)
+        for refuses in (False, True):
+            with self.subTest(refuses=refuses):
+                if refuses:                                      # it ignores quit, and Windows won't end it
+                    self.script.quit_exit_s = 10_000
+                else:
+                    self.script.close_s = launcher.CLOSE_WAIT_S + 60
+                handle = self.launch()
+                self.fake.table[handle.pid].closing = refuses
+                server.keep(handle)
+                quit_ = server.quit(wait_s=60).content[0].text
+                self.fake.listener.clear()
+                status = server.status().content[0].text
+                for text in (quit_, status):
+                    self.assertIn("run %s isn't over yet" % handle.run_id, text.splitlines()[0])
+                    for wrong in ("is collected", "didn't change", "no run is live", "another program", before.name):
+                        self.assertNotIn(wrong, text)
+                    self.assertEqual(text.splitlines()[-1], "next: status")
+                self.assertIn("still running" if refuses else "still closing", quit_)
+                self.assertEqual("STOP and tell Mentalize" in quit_, refuses)
+                if not refuses:
+                    self.assertIn("still closing", status)
+                    self.clock.advance(120)                      # the watcher collects it
+                    self.assertIn("run %s ended: quit-requested" % handle.run_id, server.status().content[0].text)
+                    self.script.close_s = 0
+                    self.script.done, self.script.quit_at, self.script.gone_at = set(), None, None
+                    self.api.quit_requested = False
+
+
 class ScenarioRunTests(McpTestCase):
     def setUp(self):
         super().setUp()
@@ -422,6 +462,7 @@ class ScenarioRunTests(McpTestCase):
                              "variants: {mod-off: {toggle: {a: off}}, mod-on: {toggle: {a: on}}}\nrun: {seed: 1}\n"
                              "phases:\n  grab:\n    - tap: jump\n  throw:\n    - tap: jump\n", encoding="utf-8")
         self.argv, self.go, self.said = None, threading.Event(), threading.Event()
+        self.more, self.code = "", 0
         self.addCleanup(self.go.set)
 
         def main(argv, out=None, progress=None, **kw):
@@ -430,8 +471,8 @@ class ScenarioRunTests(McpTestCase):
             progress("phase main (1 steps)")
             self.said.set()
             self.go.wait(20)
-            out.write("1:02:03 AM result set X\n")
-            return 0
+            out.write("1:02:03 AM result set X\n" + self.more)
+            return self.code
         patcher = mock.patch.object(mcp_server.cli, "main", main)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -444,6 +485,13 @@ class ScenarioRunTests(McpTestCase):
                                      "--phase", "throw", "--fresh"])
         self.assertIn("result set X", text)
         self.assertNotIn("phase main", text, "the result has room for the outcome only")
+
+    def test_a_held_run_is_said_first_however_much_there_is_to_read(self):
+        self.go.set()
+        self.code, self.more = 3, "1:02:04 AM one more line about a set\n" * 100
+        _, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertIn("... cut:", text)
+        self.assertTrue(text.splitlines()[1].startswith("STOP and tell Mentalize: a run is held"), text[:300])
 
     def test_one_file_is_enough(self):
         self.go.set()
@@ -502,6 +550,35 @@ class ReviewFixTests(McpTestCase):
         self.assertEqual(seen["skills.ready"], 45 + mcp_server.steps.CALL_S)
         self.assertEqual(seen["spawn"], mcp_server.steps.CALL_S)
 
+    def test_stage_set_may_take_as_long_as_the_game_gives_it(self):
+        """The game waits up to 120 s for the stage, 60 s for the new body and 20 s until it can act."""
+        seen = []
+
+        def call(runner, command, args=None, timeout_s=None, **kw):
+            seen.append(timeout_s)
+            return {}
+        with mock.patch.object(mcp_server.steps.Runner, "call", call):
+            self.call("setup", {"command": "stage.set", "args": {"scene": "ancientloft"}})
+            runner = steps.Runner.__new__(steps.Runner)
+            runner.results = {}
+            for given in ({}, {"timeout_s": 7}):
+                runner._call(dict(given, command="stage.set", args={"scene": "ancientloft"}), {"id": "stage"})
+            runner._call({"command": "money.set"}, {"id": "money"})
+        self.assertEqual(seen, [230, 230, 7, steps.CALL_S])
+
+    def run_start(self, **manifest):
+        self.game.on_call["run.start"] = lambda a: dict({"mods": ["Some-Mod-%d-1.0.0" % i * 3 for i in range(70)]}, **manifest)
+        with mock.patch.object(steps, "SETTLE_STEADY_S", 0.05):
+            is_error, text, _ = self.call("run_start", {"survivor": "CommandoBody", "wait_s": 20})
+        self.assertFalse(is_error, text)
+        return text.splitlines()[1]
+
+    def test_run_start_says_whether_the_player_can_act(self):
+        self.assertEqual(self.run_start(ready=True), "the run started and the player can act")
+        self.assertEqual(self.run_start(ready=False, notReady="no player body"),
+                         "the run started, but the player can't act yet: no player body")
+        self.assertEqual(self.run_start(), "the run started, but the game didn't say whether the player can act")
+
     def test_tools_leave_the_game_alone_while_a_launch_job_runs(self):
         gate = threading.Event()
         self.addCleanup(gate.set)
@@ -528,9 +605,9 @@ class ReviewFixTests(McpTestCase):
 
     def test_redaction_that_makes_rows_longer_keeps_the_cursor_line(self):
         self.call("status")
-        for _ in range(300):
+        for i in range(300):
             self.game.push_event("zz", {})
-            self.game.push_log({"level": "error", "source": "zz", "text": "t", "sig": "x"})
+            self.game.push_log({"level": "error", "source": "zz", "text": "t%d" % (i % 10), "sig": "x"})
         real = mcp_server.redact.text
         with mock.patch.object(mcp_server.redact, "text", lambda s, ctx: real(s, ctx).replace("zz", "<profile name>")):
             results = self.calls(("events", {}), ("logs", {}))
