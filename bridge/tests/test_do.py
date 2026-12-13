@@ -86,6 +86,12 @@ class DoTests(HostTestCase):
         self.assertEqual(code, 1)
         self.assertRegex(lines[-1], r"^failed: step 1 of 1 \(assert_near\): no projectile was seen")
 
+    def test_a_step_that_reads_the_games_answer_gets_it(self):
+        self.api.on_call["skills.ready"] = lambda args: {"ready": False, "notReady": "cooldown"}
+        code, lines = self.do([{"wait_for": {"skill_ready": "special", "timeout_s": 1}}, {"tap": "special"}])
+        self.assertEqual((code, self.ran), (1, []), lines)
+        self.assertIn("skill special wasn't ready within 1 s: cooldown", lines[-1])
+
     def test_only_what_happens_from_now_on_counts(self):
         self.api.push_event("kill", {"victim": "LemurianBody"})
         self.api.push_log({"text": "the boss is here"})
@@ -106,6 +112,7 @@ class DoTests(HostTestCase):
 
     def test_what_is_not_a_list_is_refused_with_what_to_do(self):
         for text, want in (("name: x\nsteps: [{tap: jump}]\n", "that is a scenario; rp scenario run plays it"),
+                           ("name: x\nphases: {main: [{tap: jump}]}\n", "that is a scenario; rp scenario run plays it"),
                            ("tap: jump\n", "rp do takes a list of steps, like - tap: jump"),
                            ("", "rp do takes a list of steps"), ("[]", "the list has no steps"),
                            ("- {tap: [", "the list isn't valid YAML")):
@@ -121,6 +128,9 @@ class DoTests(HostTestCase):
         code, lines = self.do("- tap: jump\n- call: {command: state.get, args: {day: 2026-12-13}}\n")
         self.assertEqual((code, self.asked()), (2, []), lines)
         self.assertRegex(lines[0], r"^failed: step 2: the game can't be sent this: .*date")
+        code, lines = self.do("- call: {command: state.get, args: {far: .inf}}\n")
+        self.assertEqual((code, self.asked()), (2, []), lines)
+        self.assertRegex(lines[0], r"^failed: step 1: the game can't be sent this: ")
 
     def test_a_file_of_steps(self):
         path = self.root / "look.yaml"

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -91,6 +92,19 @@ class McpTestCase(unittest.TestCase):
 
     def call(self, name, args=None):
         return self.calls((name, args or {}))[0]
+
+
+class MainTests(unittest.TestCase):
+    def test_what_python_writes_by_itself_is_cleaned(self):
+        """A crash and a warning go to stderr, and the client keeps that in a log of its own."""
+        with mock.patch.object(sys, "excepthook"), mock.patch("threading.excepthook"), mock.patch("warnings.showwarning"), \
+                mock.patch.object(mcp_server, "Server"), mock.patch.object(mcp_server, "build") as build, \
+                mock.patch("atexit.register"), mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            self.assertEqual(mcp_server.main(), 0)
+            build.return_value.run.assert_called_once_with()
+            warnings.showwarning(UserWarning("something is odd"), UserWarning, "C:/a/path/x.py", 1)
+            self.assertRegex(stderr.getvalue(), r"warning: something is odd\n$")
+            self.assertNotIn("x.py", stderr.getvalue())
 
 
 class ListTests(McpTestCase):
@@ -404,6 +418,11 @@ class JobTests(McpTestCase):
         self.assertTrue(is_error)
         self.assertRegex(text, r"^not_in_run: step 2 of 3 \(spawn\): spawn failed: .*no run is going; "
                                r"played before it: 1 tap jump: \d\.\d\d s, \{\"ticks\": 3\}$")
+
+    def test_a_list_that_fails_at_once_has_played_nothing(self):
+        is_error, text, _ = self.call("do", {"steps": [{"spawn": {"master": "BeetleMaster"}}, {"tap": "jump"}], "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertNotIn("played before it", text)
 
     def test_a_list_says_that_the_game_ended(self):
         def crash(args):
@@ -742,7 +761,8 @@ class CliBackedTests(McpTestCase):
     def test_check_leads_with_what_broke_the_start(self):
         row = {"expect": "", "data": {}, "status": "FAIL"}
         rs = {"set_id": "20261209-101500-demo", "scenario": "demo", "verdicts": {"off": "FAIL", "on": "FAIL"}, "variants": [],
-              "rows": {"off": [dict(row, name="log: the axe", kind="log", evidence=["0 matching lines"])],
+              "rows": {"off": [dict(row, name="log: the axe", kind="log", evidence=["0 matching lines"]),
+                               dict(row, name="saves unchanged", kind="saves_unchanged", status="PASS", evidence=["same"])],
                        "on": [dict(row, name="log: the axe", kind="log", evidence=["0 matching lines"]),
                               dict(row, name="the mods started without errors", kind="startup_threw",
                                    evidence=["Some Mod 1.0 threw in SomePlugin.Start"])]}}
@@ -752,6 +772,7 @@ class CliBackedTests(McpTestCase):
         is_error, text, _ = self.call("check", {"set_id": rs["set_id"]})
         self.assertFalse(is_error, text)
         self.assertLess(text.index("Some Mod 1.0 threw"), text.index("the axe"))
+        self.assertNotIn("saves unchanged", text, "what passed isn't listed")
 
     def test_check_needs_a_file_or_a_set(self):
         is_error, text, _ = self.call("check")

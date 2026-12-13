@@ -189,6 +189,8 @@ class CallLogTests(ClientTestCase):
                 self.c.call(command, args)
         self.assertEqual([(line["command"], line["args"]) for line in self.lines()],
                          [("?", ["?", "ok_1"]), ("?", ["?"]), ("?", []), ("?", ["?"])])
+        line, _ = client.CallLog().begin(7, ["ok_1", 7, None], "rp")
+        self.assertEqual((line["command"], line["args"]), ("?", ["ok_1", "?", "?"]), "and what isn't text costs no call")
 
     def test_a_job_is_one_line_once_it_is_over(self):
         self.fake.on_call["state.sample"] = lambda args: ("job", ["running", "running", "done"], {"points": 3})
@@ -209,6 +211,25 @@ class CallLogTests(ClientTestCase):
         self.raises(lambda: self.c.job("j9"), "not_found", 404)
         self.raises(lambda: self.c.job("j3"), "timeout", 504)
         self.assertEqual(self.short()[2:], [{"command": "state.sample", "args": [], "error": "timeout"}])
+
+    def test_a_question_about_a_job_without_an_answer_is_not_its_end(self):
+        self.fake.on_call["state.sample"] = lambda args: ("job", ["running", "done"], {"points": 3})
+        self.c.call("state.sample", {}, follow=False)
+        with mock.patch.object(self.c, "_get", side_effect=client.RunPilotError("unavailable", None, "", True)), \
+                self.assertRaises(client.RunPilotError):
+            self.c.job("j1")
+        self.assertEqual(self.lines(), [], "the job goes on")
+        for _ in range(2):
+            self.c.job("j1")
+        self.assertEqual(self.short(), [{"command": "state.sample", "args": [], "ok": True}])
+
+    def test_a_call_refused_for_good_is_written_at_once(self):
+        """Only one that may be sent again waits for that."""
+        def refuse(args):
+            raise fake_game.GameError("invalid_args", 400, "no such section")
+        self.fake.on_call["state.get"] = refuse
+        self.raises(lambda: self.c.call("state.get", {}, request_id="r1"), "invalid_args", 400)
+        self.assertEqual(self.short(), [{"command": "state.get", "args": [], "error": "invalid_args"}])
 
     def test_a_job_nobody_waited_for_says_which_one(self):
         self.fake.on_call["state.sample"] = lambda args: ("job", ["running"], None)
@@ -470,6 +491,59 @@ class LeaseTests(ClientTestCase):
         self.assertEqual((self.fake._live_lease()["id"], keeper.error), (keeper.lease_id, None))
         keeper.stop()
         self.assertEqual((self.fake._live_lease(), keeper.live()), (None, False))
+
+    def answering(self, answer):
+        """A keeper whose renewals get this answer, and the list of what it asks for."""
+        keeper, asked, real = client.LeaseKeeper(self.c, "rp", period_s=0.05), [], self.c.lease
+
+        def lease(op, owner, lease_id=None):
+            asked.append(op)
+            return answer(lambda: real(op, owner, lease_id)) if op == "renew" else real(op, owner, lease_id)
+        self.assertFalse(keeper.live(), "nothing is asked for yet")
+        keeper.start()
+        patcher = mock.patch.object(self.c, "lease", lease)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return keeper, asked
+
+    def test_a_renewal_without_an_answer_is_tried_again(self):
+        """The game's listener restarts, or a frame takes long. The lease lives on meanwhile, and nobody takes another."""
+        down = [client.RunPilotError("unavailable", None, "", True)]
+
+        def answer(ask):
+            if down:
+                raise down[0]
+            return ask()
+        keeper, asked = self.answering(answer)
+        self.until(lambda: len(asked) > 3)
+        self.assertEqual((set(asked), keeper.live(), keeper.error), ({"renew"}, True, down[0]))
+        down.clear()
+        self.until(lambda: keeper.error is None)
+        keeper.stop()
+
+    def test_a_refusal_that_stays_ends_the_renewing(self):
+        def answer(ask):
+            raise client.RunPilotError("unauthorized", 401, "no token")
+        keeper, asked = self.answering(answer)
+        self.until(lambda: asked)
+        time.sleep(0.3)
+        self.assertEqual((asked, keeper.error.kind), (["renew"], "unauthorized"))
+        keeper.stop()
+
+    def test_a_keeper_that_stops_during_a_renewal_leaves_no_lease(self):
+        """The renewal would find the lease gone, take a new one, and nobody would give that back."""
+        going, go = threading.Event(), threading.Event()
+
+        def answer(ask):
+            going.set()
+            go.wait(5)
+            return ask()
+        keeper, asked = self.answering(answer)
+        self.assertTrue(going.wait(5))
+        threading.Timer(0.3, go.set).start()
+        keeper.stop()
+        time.sleep(0.5)
+        self.assertEqual((self.fake._live_lease(), asked), (None, ["renew", "release"]))
 
     def test_a_keeper_takes_nothing_again_where_it_may_not(self):
         keeper = client.LeaseKeeper(self.c, "rp", period_s=0.05, may_take=lambda: False)
