@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using RoR2;
 using RunPilot.Core;
@@ -21,7 +20,8 @@ namespace RunPilot
         const int SteadyRow = 30;
         const double SteadyFrameS = 0.1;
 
-        /// <summary>Every loaded plugin's settings as they were when the last run started, or null before the first.</summary>
+        /// <summary>The settings of BepInEx and of every loaded plugin as they were when the last run started, or null
+        /// before the first.</summary>
         static SettingsMemory<ConfigEntryBase> settings;
 
         public static void Register()
@@ -29,7 +29,7 @@ namespace RunPilot
             CommandRegistry.Register(new CommandDescriptor
             {
                 Name = "run.end",
-                Summary = "leaves the run or lobby for the title in the same game and puts back what the run was given: input, time scale, director, god mode, spawn groups, watches and every plugin setting changed since run.start",
+                Summary = "leaves the run or lobby for the title in the same game and puts back what the run was given: input, time scale, director, god mode, spawn groups, watches and every setting of BepInEx or a plugin changed since run.start",
                 Mutates = true,
                 Needs = Needs.None,
                 Args = new ArgSpec[0],
@@ -40,8 +40,8 @@ namespace RunPilot
             });
         }
 
-        /// <summary>run.start: every plugin setting as this run finds it. A setting changed at the title before the run
-        /// belongs to the run and stays.</summary>
+        /// <summary>run.start: every setting that config.set can change, as this run finds it. One changed at the title
+        /// before the run belongs to the run and stays.</summary>
         public static void Remember()
         {
             settings = new SettingsMemory<ConfigEntryBase>(Entries(), e => e.GetSerializedValue(), (e, v) => e.SetSerializedValue(v));
@@ -49,13 +49,9 @@ namespace RunPilot
 
         static IEnumerable<ConfigEntryBase> Entries()
         {
-            foreach (var info in Chainloader.PluginInfos.Values.ToArray())
-            {
-                var config = info.Instance ? info.Instance.Config : null;
-                if (config == null) continue;
+            foreach (var config in SetupCommands.Owners())
                 foreach (var definition in config.Keys.ToArray())
                     if (config.ContainsKey(definition)) yield return config[definition];
-            }
         }
 
         static IEnumerator End()
@@ -72,8 +68,9 @@ namespace RunPilot
             VirtualInput.Owner = InputOwner.Human;
             GameSpeed.Normal();
 
-            // A scene load between two of them reads as boot: wait for the one it leads to.
-            while (Readiness.Stage() == "boot")
+            // A lobby that was sent for comes whatever happens here, and the title shows until it does. A scene load
+            // between two of them reads as boot. Either way: wait for what it leads to.
+            while (RunStart.LobbyComing() || Readiness.Stage() == "boot")
             {
                 if (Clock.Ms - from > TitleWaitS * 1000) throw Late("a scene load is still going on");
                 yield return null;
@@ -92,6 +89,7 @@ namespace RunPilot
             SpawnGroups.Clear();
             Spawner.Reset();
             WatchSets.Clear();
+            CallWatch.Off("run.end");       // the end of a run ends it too, but one set at the title may never have had a run
             LogCapture.ForgetErrors();
             var stuck = new List<ConfigEntryBase>();
             var restored = settings != null ? settings.PutBack(out stuck) : new List<ConfigEntryBase>();

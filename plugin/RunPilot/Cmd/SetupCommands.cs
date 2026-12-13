@@ -532,7 +532,9 @@ namespace RunPilot
         }
 
         /// <summary>BepInEx.cfg (ConfigFile.CoreConfig, internal in BepInEx 5.4), then every loaded plugin's config.</summary>
-        static IEnumerable<ConfigFile> Owners()
+        /// <summary>The config files of BepInEx and of every loaded plugin. What config.set takes from here, run.end puts
+        /// back.</summary>
+        internal static IEnumerable<ConfigFile> Owners()
         {
             var core = typeof(ConfigFile).GetProperty("CoreConfig", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
             if (core?.GetValue(null) is ConfigFile coreConfig) yield return coreConfig;

@@ -86,6 +86,11 @@ namespace RunPilot
         /// run picked aren't still there in the next.</summary>
         static Loadout firstLoadout;
 
+        static readonly OnItsWay lobby = new OnItsWay(LobbyWaitS);
+
+        /// <summary>Whether the game is on its way to a lobby that a run.start sent for, also one that was cancelled since.</summary>
+        public static bool LobbyComing() { return lobby.Still(Clock.Ms, Readiness.Alive(PreGameController.instance)); }
+
         static IEnumerator Start(RunSpec spec)
         {
             BootMarks.Now(BootMoments.Run);
@@ -111,9 +116,11 @@ namespace RunPilot
             // 2. Single player: the title menu's own string.
             var console = GameReads.ConsoleInstance();
             BootMarks.Now(BootMoments.Host);
+            lobby.Asked(Clock.Ms);
             Submit(console, null, "transition_command \"gamemode ClassicRun; host 0;\"");
             yield return Wait.Until(() => Readiness.Alive(PreGameController.instance) && Readiness.Alive(NetUser()) && GameReads.SinglePlayer(),
                 LobbyWaitS, "the single-player lobby");
+            LobbyComing();                  // it is there, so it isn't on its way any more
             BootMarks.Now(BootMoments.Lobby);
             var user = NetUser();
             var localUser = GameReads.FirstLocalUser();

@@ -183,6 +183,18 @@ namespace RunPilot
                     if (body == null) { nav.Release(); mover.Release(); }
                     float now = Time.time;
                     if (Time.timeScale == 0f) { yield return null; continue; }
+                    // A run that starts in the drop pod (run.start pod): until it is out, nothing else it could do works.
+                    var pod = Conditions.Pod(body);
+                    if (pod)
+                    {
+                        if (pod.exitAllowed && now >= nextTap && !VirtualInput.Buttons.Pending(Btn.Interact))
+                        {
+                            VirtualInput.Buttons.Tap(Btn.Interact);
+                            nextTap = now + TapEveryS;
+                        }
+                        yield return null;
+                        continue;
+                    }
                     if (now >= sight.NextSense)
                     {
                         sight.NextSense = now + SenseEveryS;
