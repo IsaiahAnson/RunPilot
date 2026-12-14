@@ -77,7 +77,10 @@ namespace RunPilot.Core
                 // Cross a Titan beam. Open distance from a Vagrant charging its nova.
                 s.radial = v.danger == Danger.Laser ? 0 : -1;
                 s.strafe = v.danger == Danger.Nova ? 0 : side;
-                s.sprint = v.danger != Danger.None || v.dist < FleeM;
+                // Huntress can keep moving while attacking. Facing away for the whole
+                // retreat used up the boss windup without returning fire. A route to
+                // actual cover can still ask for a sprint in the game adapter.
+                s.sprint = v.style != CombatStyle.Huntress && (v.danger != Danger.None || v.dist < FleeM);
                 s.fire = !s.sprint;
                 return s;
             }

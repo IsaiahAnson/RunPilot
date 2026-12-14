@@ -81,7 +81,15 @@ namespace RunPilot
                 Vector3 dir = side * step.strafe + ahead * step.radial;
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
                 if (danger == Danger.Nova && retreat)
-                    target = Cover(body, enemyAt, dir) ?? target;
+                {
+                    var cover = Cover(body, enemyAt, dir);
+                    if (cover.HasValue)
+                    {
+                        target = cover.Value;
+                        step.sprint = true;
+                        step.fire = false;
+                    }
+                }
             }
             local.targetPosition = target;
             local.allowWalkOffCliff = false;

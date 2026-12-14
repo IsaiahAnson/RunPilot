@@ -145,6 +145,7 @@ the game's visible survivor catalog, counts toward the results and expands the s
 
 Combat presets live in `plugin/RunPilot.Core/CombatStyle.cs`. They assume each survivor's usual loadout.
 Commando keeps 12–25 m, Huntress favors 16–28 m, and Mercenary closes to 1.5–4 m.
+Huntress keeps firing while backing away or strafing and can sprint for cover during a nova.
 Unknown bodies fall back to Commando. Alternate skills and transformations can need different tuning.
 The pilot favors a visible teleporter boss unless a nearby enemy or a retreat takes priority.
 

@@ -33,6 +33,15 @@ namespace RunPilot.Core.Tests
             v.danger = Danger.Nova;
             s = new FightMove().Next(v);
             T.Check("nova_open_distance", s.sprint && s.radial == -1 && s.strafe == 0);
+            v.style = CombatStyle.Huntress;
+            v.dist = 8;
+            foreach (var danger in new[] { Danger.None, Danger.Nova, Danger.Laser })
+            {
+                v.danger = danger;
+                var kiting = new FightMove().Next(v);
+                T.Check("huntress_fires_while_evading_" + danger, kiting.fire && !kiting.sprint &&
+                    (kiting.radial < 0 || kiting.strafe != 0));
+            }
             T.Check("edge_steers", Escape.Turn(false, false, true, true) == -90);
             T.Check("edge_stops_when_trapped", Escape.Turn(false, false, false, false) == -1);
             T.Check("edge_reverse", Escape.Turn(false, false, false, true) == 180);
