@@ -1,12 +1,13 @@
 """What `rp scenario check` finds before a launch (issue 88): words the game or a check doesn't know, each with the
 nearest right one, and names that nothing in the file makes. One test compares the tables with the plugin's source."""
 
+import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from runpilot import catalog, scenario, steps
+from runpilot import catalog, lint, scenario, steps
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = """
@@ -224,6 +225,62 @@ class Reviewed(LintTestCase):
         for fine in ("look: {at: enemy}", "look: {at: golembodyinvincible}", "wait_for: {near: {to: enemies, m: 3}}",
                      "give: {item: Syringe, to: player}"):
             self.load(step=fine)
+
+
+class CollectLint(unittest.TestCase):
+    def load(self, extra=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.yaml"
+            path.write_text(BASE % {"run": RUN, "step": "tap: primary", "check": "single_player: {}"} + extra,
+                            encoding="utf-8")
+            return scenario.Scenario.load(path)
+
+    def test_valid_collect_patterns(self):
+        self.assertEqual(self.load().collect, [])
+        self.assertEqual(self.load("collect: []\n").collect, [])
+        sc = self.load("collect:\n"
+                       "  - BepInEx/WildbornSpike/trace-*.jsonl\n"
+                       "  - BepInEx\\WildbornSpike\\**\\*.log\n"
+                       "  - BepInEx/a..b.txt\n"
+                       "  - BepInEx/WildbornSpike/trace-*.jsonl\n")
+        self.assertEqual(sc.collect, [
+            "BepInEx/WildbornSpike/trace-*.jsonl",
+            "BepInEx/WildbornSpike/**/*.log",
+            "BepInEx/a..b.txt",
+        ])
+
+    def test_invalid_collect_types_rejected(self):
+        for bad in ("BepInEx/trace.log", "5", "false", "true", "{a: b}", "[5]", "[null]", "['']", "['   ']"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(scenario.ScenarioError, "collect:"):
+                self.load("collect: %s\n" % bad)
+
+    def test_collect_rejects_traversal_and_unsafe_paths(self):
+        bad_patterns = (
+            "../outside.log",
+            "..\\outside.log",
+            "BepInEx/../../outside.log",
+            "BepInEx/..",
+            "./BepInEx/trace.log",
+            ".",
+            "BepInEx//trace.log",
+            "BepInEx/WildbornSpike/",
+            "BepInEx\\WildbornSpike\\",
+            "/etc/passwd",
+            "\\BepInEx\\trace.log",
+            "C:\\Windows\\win.ini",
+            "C:foo.log",
+            "\\\\server\\share\\file.log",
+            "BepInEx/trace.log:stream",
+            "BepInEx/bad<name>.log",
+            "BepInEx/bad|name.log",
+            'BepInEx/bad"name.log',
+            "BepInEx/bad\x07name.log",
+        )
+        for pat in bad_patterns:
+            with self.subTest(pat=pat), self.assertRaisesRegex(scenario.ScenarioError, "collect:"):
+                self.load("collect: [%s]\n" % json.dumps(pat))
+        with self.assertRaises(lint.Wrong):
+            lint.collect(["BepInEx/bad\x00name.log"])
 
 
 class NoFalseAlarm(unittest.TestCase):

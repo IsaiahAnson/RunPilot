@@ -3,6 +3,7 @@ wrong kind, and a name that nothing in the file makes. Each would cost a launch 
 nearest right word. The numbers of damage, series and calls checks are read in the sight module, pictures in picture."""
 
 import re
+from pathlib import PureWindowsPath
 
 from .catalog import ACT_STEPS, AUTOPILOT_UNTIL, BUTTONS, COMMANDS, EVENTS, GOD, LEVELS, SAMPLE_FIELDS, \
     SLOTS, WATCHER_EVENTS, near
@@ -30,6 +31,7 @@ ACT_EXTRAS = {"for_s": ("hold", "move"), "within_m": ("move_to", "interact"), "t
 KINDS = {"string": "text", "integer": "a whole number", "number": "a number", "bool": "true or false",
          "string[]": "a list of texts", "number[3]": "[x, y, z]", "object": "a mapping", "object[]": "a list of mappings",
          "last_projectile|number[3]": "last_projectile or [x, y, z]"}
+_BAD_COLLECT_CHARS = re.compile(r'[<>:"|\x00-\x1f]')
 
 
 class Wrong(ValueError):
@@ -96,6 +98,27 @@ def run(given):
     for key in ("loadout", "rules"):
         for name, value in (given.get(key) or {}).items():
             need(isinstance(value, str) and value.strip(), "%s: %s is a name, in quotes when it is a number" % (key, name))
+
+
+def collect(given):
+    """The scenario's collect: a list of relative glob patterns inside the lab profile, normalized to /."""
+    need(isinstance(given, list), "it is a list of relative file patterns, not %r" % (given,))
+    patterns = []
+    for item in given:
+        need(isinstance(item, str) and item.strip(),
+             "each pattern is a non-empty relative path, not %r" % (item,))
+        need(not _BAD_COLLECT_CHARS.search(item),
+             "%r holds a character a file path can't have" % (item,))
+        pure = PureWindowsPath(item)
+        need(not pure.drive and not pure.root and not item.startswith(("/", "\\")),
+             "%r must be a relative path inside the lab profile, not an absolute path" % (item,))
+        need(not item.endswith(("/", "\\")),
+             "%r names a folder; name files or a pattern such as %s*" % (item, item.replace("\\", "/")))
+        parts = re.split(r"[\\/]", item)
+        need(all(part not in ("", ".", "..") for part in parts),
+             "%r must not contain empty segments, '.' or '..'" % (item,))
+        patterns.append("/".join(parts))
+    return list(dict.fromkeys(patterns))
 
 
 def button(value):

@@ -1,5 +1,6 @@
 """Fake game, Steam and mod-manager trees for the lab tests. Nothing here reads or writes the real folders."""
 
+import contextlib
 import csv
 import ctypes
 import hashlib
@@ -173,6 +174,80 @@ _adv.SetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, 
                                  ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _SE_KERNEL_OBJECT = 6
 _QUERY_ONLY = 0x00100000 | 0x1000   # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+_TOKEN_ADJUST_PRIVILEGES = 0x0020
+_TOKEN_QUERY = 0x0008
+
+
+class _LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class _LUID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Luid", _LUID), ("Attributes", wintypes.DWORD)]
+
+
+class _TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", _LUID_AND_ATTRIBUTES * 1)]
+
+
+_k32.GetCurrentProcess.restype = wintypes.HANDLE
+_k32.GetCurrentProcess.argtypes = []
+_k32.CloseHandle.restype = wintypes.BOOL
+_k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_adv.OpenProcessToken.restype = wintypes.BOOL
+_adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+_adv.LookupPrivilegeValueW.restype = wintypes.BOOL
+_adv.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(_LUID)]
+_adv.AdjustTokenPrivileges.restype = wintypes.BOOL
+_adv.AdjustTokenPrivileges.argtypes = [
+    wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(_TOKEN_PRIVILEGES), wintypes.DWORD,
+    ctypes.POINTER(_TOKEN_PRIVILEGES), ctypes.POINTER(wintypes.DWORD)]
+
+
+def sddl_trustee(sid):
+    """The trustee string Windows writes for sid in SDDL: sid itself, or an alias such as 'LA' for the built-in
+    Administrator (RID -500)."""
+    psd = ctypes.c_void_p()
+    if not _adv.ConvertStringSecurityDescriptorToSecurityDescriptorW("D:(A;;FA;;;%s)" % sid, 1,
+                                                                     ctypes.byref(psd), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        text = wintypes.LPWSTR()
+        if not _adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(psd, 1, _DACL_SECURITY_INFORMATION,
+                                                                         ctypes.byref(text), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            sddl = text.value or ""
+        finally:
+            _k32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+    finally:
+        _k32.LocalFree(psd)
+    aces = [ace.split(";") for ace in re.findall(r"\(([^)]*)\)", sddl)]
+    return aces[0][5]
+
+
+@contextlib.contextmanager
+def without_debug_privilege():
+    """Temporarily disables SeDebugPrivilege on this process's token, if held, so OpenProcess obeys process DACLs
+    even on an elevated runner. Restores the prior privilege state on exit."""
+    token = wintypes.HANDLE()
+    if not _adv.OpenProcessToken(_k32.GetCurrentProcess(), _TOKEN_ADJUST_PRIVILEGES | _TOKEN_QUERY,
+                                 ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    prev = _TOKEN_PRIVILEGES()
+    try:
+        luid = _LUID()
+        if _adv.LookupPrivilegeValueW(None, "SeDebugPrivilege", ctypes.byref(luid)):
+            disable = _TOKEN_PRIVILEGES(1, (_LUID_AND_ATTRIBUTES(luid, 0),))
+            need = wintypes.DWORD()
+            if not _adv.AdjustTokenPrivileges(token, False, ctypes.byref(disable), ctypes.sizeof(prev),
+                                              ctypes.byref(prev), ctypes.byref(need)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        yield
+    finally:
+        if prev.PrivilegeCount:
+            _adv.AdjustTokenPrivileges(token, False, ctypes.byref(prev), 0, None, None)
+        _k32.CloseHandle(token)
 
 
 def restrict_to_query(popen):

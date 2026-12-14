@@ -3,6 +3,7 @@ import contextlib
 """The MCP server (plan Task 30): the tool list, the result rules (short, state first, next tools last, no token,
 errors as kind: message), attaching to a run the CLI launched, and a real stdio session."""
 
+import base64
 import json
 import logging
 import os
@@ -52,6 +53,9 @@ class McpTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="rp-mcp-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        env = fixtures.world_env(self.tmp)
+        Path(env["TEMP"]).mkdir(parents=True, exist_ok=True)
+        self.enterContext(mock.patch.dict(os.environ, env))
         self.P = fixtures.make_world(self.tmp)
         self.limits = fake_game.patient(self)
         self.game = fake_game.FakeGame(TOKEN)
@@ -141,27 +145,63 @@ class ResultRuleTests(McpTestCase):
         for name in text.splitlines()[-1][len("next: "):].split(", "):
             self.assertIn(name, NAMES)
 
-    def test_no_image_unless_asked(self):
+    def test_attached_image_is_the_saved_frame(self):
+        path = self.tmp / "run" / "frames" / "x.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        saved_bytes = b"\xff\xd8\xff\xe0saved frame seven\xff\xd9"
+        path.write_bytes(saved_bytes)
+        self.game.on_call["state.get"] = lambda args: {"scene": "golemplains"}
+        self.game.on_call["capture.save"] = lambda args: {"path": str(path), "frame": 7}
+        self.game.capture_headers["X-Frame"] = "100"
+        error, text, content = self.call("observe", {"image": True})
+        self.assertFalse(error, text)
+        self.assertIn("x.jpg", text)
+        self.assertIn("image: frame 7,", text)
+        self.assertNotIn(1.5, self.limits, "a saved frame needs no live capture request")
+        self.assertEqual(base64.b64decode(content[1].data), path.read_bytes(),
+                         "The attachment is a second capture. " + text)
+
+    def test_saved_frame_must_be_inside_this_run(self):
+        other = self.tmp / "other.jpg"
+        other.write_bytes(b"\xff\xd8private\xff\xd9")
+        self.game.on_call["state.get"] = lambda args: {}
+        self.game.on_call["capture.save"] = lambda args: {"path": str(other), "frame": 7}
+        error, text, content = self.call("observe", {"image": True})
+        self.assertFalse(error, text)
+        self.assertIn("unsaved live capture", text)
+        self.assertNotIn("frame saved", text)
+        self.assertEqual(base64.b64decode(content[1].data), self.game.capture_bytes)
+
+    def test_unreadable_save_falls_back_to_a_labelled_live_image(self):
         self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
         self.game.on_call["capture.save"] = lambda a: {"path": str(self.tmp / "run" / "frames" / "x.jpg"), "frame": 7}
         plain, asked = self.calls(("observe", {}), ("observe", {"image": True}))
         self.assertEqual([c.type for c in plain[2]], ["text"])
         self.assertEqual([c.type for c in asked[2]], ["text", "image"])
         self.assertEqual(asked[2][1].mimeType, "image/jpeg")
-        self.assertIn("x.jpg", asked[1])
+        self.assertIn("unsaved live capture", asked[1])
+        self.assertNotIn("frame saved", asked[1])
         self.assertEqual([s for s in self.limits if s < 30], [1.5], "the one for the image")
 
-    def test_an_image_says_which_frame_it_shows(self):
+    def test_failed_save_names_the_live_frame_instead(self):
+        def fail(args):
+            raise fake_game.GameError("internal", 500, "save failed")
+
         self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
-        self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
+        self.game.on_call["capture.save"] = fail
         _, text, _ = self.call("observe", {"image": True})
+        self.assertIn("wasn't saved", text)
+        self.assertIn("unsaved live capture", text)
         self.assertIn("image: frame 100, t=41.3", text)
         self.assertNotIn("black", text)
 
     def test_a_black_image_says_so(self):
         self.game.on_call["state.get"] = lambda a: {"scene": "golemplains"}
-        self.game.on_call["capture.save"] = lambda a: {"path": "x.jpg", "frame": 7}
-        self.game.capture_headers.update({"X-Brightness": "0.12", "X-Fade": "1.4"})
+        path = self.tmp / "run" / "frames" / "black.jpg"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(self.game.capture_bytes)
+        self.game.on_call["capture.save"] = lambda a: {"path": str(path), "frame": 100, "gameTime": 41.3,
+                                                       "brightness": 0.12, "fade": 1.4}
         _, text, _ = self.call("observe", {"image": True})
         self.assertIn("image: frame 100, t=41.3; the picture is black: brightness 0.12 of 255, fade 1.4 left", text)
 

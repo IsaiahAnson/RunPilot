@@ -271,6 +271,42 @@ class SharedGameTests(RoundsTestCase):
         self.assertEqual(rs["verdicts"]["mod-on"], "PASS")
         self.assertEqual(len(self.launches), 1)
 
+    def test_scenarios_pass_collect_and_record_their_own_collected_files(self):
+        one = SHORT.replace("name: demo\n", "name: one\n", 1).replace(
+            "watch:", "collect: [BepInEx/ModA/trace-*.jsonl]\nwatch:")
+        two = SHORT.replace("name: demo\n", "name: two\n", 1).replace(
+            "watch:", "collect: [BepInEx/ModB/trace-*.jsonl, BepInEx/ModB/missing-*.log]\nwatch:")
+        three = SHORT.replace("name: demo\n", "name: three\n", 1)
+
+        def fake_stop(paths, handle, yes=False, say=None):
+            self.stops.append(handle.run_id)
+            return {
+                "runId": handle.run_id, "exit": {"reason": "quit-requested", "code": 0}, "diff": dict(self.CLEAN),
+                "registry": None, "steam": None, "focus": [],
+                "collectedFiles": [
+                    {"source": "BepInEx/ModA/trace-1.jsonl", "file": "trace-1.jsonl"},
+                    {"source": "BepInEx/ModB/trace-2.jsonl", "file": "trace-2.jsonl"},
+                ],
+                "collectMissing": ["BepInEx/ModB/missing-*.log"],
+            }
+
+        with mock.patch.object(scenario.launcher, "stop", fake_stop):
+            sets = self.play(self.job(one), self.job(two), self.job(three))
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(self.launches[0]["scenario"]["collect"], [
+            "BepInEx/ModA/trace-*.jsonl",
+            "BepInEx/ModB/trace-*.jsonl",
+            "BepInEx/ModB/missing-*.log",
+        ])
+        self.assertEqual(sets[0]["variants"][0]["collected_files"],
+                         [{"source": "BepInEx/ModA/trace-1.jsonl", "file": "trace-1.jsonl"}])
+        self.assertEqual(sets[0]["variants"][0]["collect_missing"], [])
+        self.assertEqual(sets[1]["variants"][0]["collected_files"],
+                         [{"source": "BepInEx/ModB/trace-2.jsonl", "file": "trace-2.jsonl"}])
+        self.assertEqual(sets[1]["variants"][0]["collect_missing"], ["BepInEx/ModB/missing-*.log"])
+        self.assertEqual(sets[2]["variants"][0]["collected_files"], [])
+        self.assertEqual(sets[2]["variants"][0]["collect_missing"], [])
+
 
 class FreshGameTests(RoundsTestCase):
     def test_after_an_error(self):
@@ -359,6 +395,161 @@ class FreshGameTests(RoundsTestCase):
         self.assertEqual(sets[0]["held"]["run_id"], FIRST)
         self.assertIn("held", self.over)
         self.assertFalse(any("fresh game" in s for s in self.said), "nothing more is played, so none follows")
+
+
+class RefusedStepTests(RoundsTestCase):
+    GIVE = BASE + "steps:\n  - give: {item: Syringe}\nchecks:\n  all:\n    - saves_unchanged: {}\n"
+
+    def refuse(self, command, kind, status, msg, retryable=False, only_first=False):
+        def call(n, game, args):
+            if not only_first or len(self.launches) == 1:
+                raise fake_game.GameError(kind, status, msg, retryable)
+        self.each_run(command, call)
+
+    def test_a_refused_step_is_not_tried_again(self):
+        for kind, status, msg in (("invalid_request", 400, "item: 'Syringe' is unknown"),
+                                  ("forbidden", 403, "console command blocked: x"),
+                                  ("not_found", 404, "unknown command: items.give")):
+            for fresh in (False, True):
+                with self.subTest(kind=kind, fresh=fresh):
+                    self.launches.clear()
+                    self.said.clear()
+                    self.refuse("items.give", kind, status, msg)
+                    sets = self.play(self.job(self.GIVE), self.job(self.GIVE), self.job(self.GIVE), fresh=fresh)
+                    self.assertEqual(len(self.launches), 1, self.said)
+                    self.assertIsNone(self.over)
+                    self.assertFalse(any("fresh game" in s for s in self.said), self.said)
+                    errors = [rs["variants"][0]["error"] for rs in sets]
+                    self.assertIn(msg, errors[0])
+                    self.assertNotIn("not tried", errors[0])
+                    self.assertEqual(["not tried" in e and msg in e for e in errors[1:]], [True, True])
+                    self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["FAIL", "FAIL", "FAIL"])
+                    self.assertEqual(self.written(sets[1])["verdicts"]["mod-on"], "FAIL")
+
+    def test_a_refused_run_start_or_watch_is_not_tried_again(self):
+        for command, msg in (("run.start", "survivor: 'Bogus' is unknown"),
+                             ("events.watch", "prefab: 'Bogus' is unknown")):
+            with self.subTest(command=command):
+                self.launches.clear()
+                self.refuse(command, "invalid_request", 400, msg)
+                sets = self.play(self.job(), self.job())
+                self.assertEqual(len(self.launches), 1)
+                self.assertIn(msg, sets[0]["variants"][0]["error"])
+                self.assertIn("not tried", sets[1]["variants"][0]["error"])
+                self.assertIn(msg, sets[1]["variants"][0]["error"])
+                self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["FAIL", "FAIL"])
+
+    def test_a_borrowed_console_command_is_not_tried_again(self):
+        one = SHORT.replace("name: demo\n", "name: one\n", 1).replace(
+            "watch:", "console_allow: [demo_god]\nfresh: false\nwatch:")
+        two = SHORT.replace("name: demo\n", "name: two\n", 1).replace(
+            "watch:", "fresh: false\nwatch:").replace(
+            "  - tap: special\n", "  - tap: special\n  - console: demo_god off\n")
+        sets = self.play(self.job(one), self.job(two), self.job(two))
+        self.assertEqual(len(self.launches), 1)
+        self.assertIsNone(sets[0]["variants"][0]["error"])
+        self.assertIn("demo_god isn't in this scenario's console_allow", sets[1]["variants"][0]["error"])
+        self.assertIn("not tried", sets[2]["variants"][0]["error"])
+
+    def test_a_refused_step_leaves_other_scenarios_and_variants(self):
+        self.refuse("items.give", "invalid_request", 400, "unknown item")
+        other = SHORT.replace("name: demo\n", "name: other\n", 1)
+        sets = self.play(self.job(self.GIVE), self.job(self.GIVE), self.job(other))
+        self.assertEqual(len(self.launches), 2)
+        self.assertIn("not tried", sets[1]["variants"][0]["error"])
+        self.assertIsNone(sets[2]["variants"][0]["error"])
+        self.assertEqual(sets[2]["verdicts"]["mod-on"], "PASS")
+
+        self.launches.clear()
+
+        def setup(game, variant):
+            if variant == "mod-off":
+                game.on_call["items.give"] = lambda args: (_ for _ in ()).throw(
+                    fake_game.GameError("invalid_request", 400, "mod item missing"))
+        self.setup_game = setup
+        sets = self.play(self.job(self.GIVE, variants=None), self.job(self.GIVE, variants=None))
+        self.assertEqual(len(self.launches), 2)
+        by_v = lambda rs: {v["variant"]: v for v in rs["variants"]}
+        self.assertIn("mod item missing", by_v(sets[0])["mod-off"]["error"])
+        self.assertIn("not tried", by_v(sets[1])["mod-off"]["error"])
+        self.assertIsNone(by_v(sets[0])["mod-on"]["error"])
+        self.assertIsNone(by_v(sets[1])["mod-on"]["error"])
+
+    def test_a_refused_phase_leaves_a_run_that_does_not_play_it(self):
+        text = PHASES.replace("  - tap: primary\n", "  - give: {item: Syringe}\n")
+        self.refuse("items.give", "invalid_request", 400, "unknown item")
+        sets = self.play(self.job(text, phases=["grab", "throw"]), self.job(text, phases=["grab"]))
+        self.assertEqual(len(self.launches), 2)
+        self.assertIn("unknown item", sets[0]["variants"][0]["error"])
+        self.assertIsNone(sets[1]["variants"][0]["error"])
+
+        self.launches.clear()
+        text_grab = PHASES.replace("  - tap: special\n", "  - give: {item: Syringe}\n")
+        sets = self.play(self.job(text_grab, phases=["grab"]), self.job(text_grab, phases=["grab", "throw"]))
+        self.assertEqual(len(self.launches), 1)
+        self.assertIn("not tried", sets[1]["variants"][0]["error"])
+
+    def test_transient_errors_still_try_the_next_run(self):
+        cases = (("precondition_failed", 412, "no player body", False),
+                 ("timeout", 504, "deadline", False),
+                 ("unavailable", 503, "quitting", True),
+                 ("conflict", 409, "paused", False),
+                 ("internal", 500, "threw", False),
+                 ("invalid_request", 400, "try later", True))
+        for kind, status, msg, retryable in cases:
+            with self.subTest(kind=kind, retryable=retryable):
+                self.launches.clear()
+                self.refuse("items.give", kind, status, msg, retryable=retryable, only_first=True)
+                sets = self.play(self.job(self.GIVE), self.job(self.GIVE))
+                self.assertEqual(len(self.launches), 2)
+                self.assertEqual([bool(rs["variants"][0]["error"]) for rs in sets], [True, False])
+
+    def test_a_missing_job_while_polling_is_not_treated_as_a_wrong_request(self):
+        def give(n, game, args):
+            if len(self.games) == 1:
+                return ("job", ["running"], {})
+            return {}
+        self.each_run("items.give", give)
+        real_job = client.Client.job
+
+        def job(api, job_id, wait_ms=20000):
+            raise client.RunPilotError("not_found", 404, "no such job: %s" % job_id)
+        with mock.patch.object(client.Client, "job", job):
+            sets = self.play(self.job(self.GIVE), self.job(self.GIVE))
+        self.assertEqual(len(self.launches), 2)
+        self.assertEqual([bool(rs["variants"][0]["error"]) for rs in sets], [True, False])
+        self.assertIsNotNone(real_job)
+
+    def test_an_async_job_refused_as_invalid_request_is_not_tried_again(self):
+        def give(n, game, args):
+            return ("job", ["running"], {})
+        self.each_run("items.give", give)
+
+        def job(api, job_id, wait_ms=20000):
+            raise client.RunPilotError("invalid_request", 400, "bad arg", False, {"jobId": job_id})
+        with mock.patch.object(client.Client, "job", job):
+            sets = self.play(self.job(self.GIVE), self.job(self.GIVE))
+        self.assertEqual(len(self.launches), 1)
+        self.assertIn("not tried", sets[1]["variants"][0]["error"])
+
+    def test_a_refused_step_still_puts_settings_back(self):
+        text = self.GIVE.replace(
+            "  - give: {item: Syringe}\n",
+            "  - call: {command: config.set, args: {guid: com.some.mod, section: A, key: k, value: '1'}}\n"
+            "  - give: {item: Syringe}\n")
+        self.refuse("items.give", "invalid_request", 400, "unknown item")
+        sets = self.play(self.job(text), self.job(text))
+        self.assertEqual(len(self.launches), 1)
+        self.assertIn("run.end", self.commands(self.games[0]))
+        self.assertIn("not tried", sets[1]["variants"][0]["error"])
+
+    def test_a_refused_step_respects_a_held_stop(self):
+        self.stop_answers[FIRST] = {"steam_changed": ["UserProfiles/x.xml"], "paused": True, "held": True}
+        self.refuse("items.give", "invalid_request", 400, "unknown item")
+        sets = self.play(self.job(self.GIVE), self.job(self.GIVE))
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(len(sets), 1, "a held stop ends the batch before skipping repeats")
+        self.assertIn("held", self.over)
 
 
 class SettingTests(RoundsTestCase):
@@ -858,6 +1049,34 @@ class RecordTests(RoundsTestCase):
         sets = self.play(self.job(text), self.job(text))
         self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["PASS", "PASS"])
 
+    def test_dropped_counts_follow_the_run_and_its_boot(self):
+        def setup_boot_drop(game, variant):
+            game.event_ring = 2
+            game.log_ring = 2
+            for i in range(4):
+                game.push_event("boot.noise", {"i": i})
+                game.push_log({"text": "boot %d" % i, "startup": True})
+            game.event_ring = 8192
+            game.log_ring = 8192
+        self.setup_game = setup_boot_drop
+        first, second = [rs["variants"][0] for rs in self.play(self.job(), self.job())]
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual((first["events_dropped"], second["events_dropped"]), (2, 2))
+        self.assertEqual((first["logs_dropped"], second["logs_dropped"]), (2, 2))
+
+        self.launches.clear()
+        def act(n, game, args):
+            if n == 1:
+                game.event_ring = 2
+                for i in range(5):
+                    game.push_event("noise", {"i": i})
+                game.event_ring = 8192
+        self.each_run("act", act)
+        first, second = [rs["variants"][0] for rs in self.play(self.job(), self.job())]
+        self.assertEqual(len(self.launches), 1)
+        self.assertGreater(first["events_dropped"], 0)
+        self.assertEqual(second["events_dropped"], 0)
+
     def broken_start(self, start=lambda n, game, args: game.push_event("run.start", {})):
         """Every game's log has a mod whose Start threw while the game loaded, then a run.start event per run."""
         self.each_run("run.start", start)
@@ -1223,6 +1442,16 @@ class CliTests(RoundsTestCase):
     def test_the_times_are_printed(self):
         _, text = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on")
         self.assertRegex(text, r"launch \d+ s, run start \d+ s, steps \d+ s, stop \d+ s")
+
+    def test_times_stops_on_refused_step(self):
+        self.each_run("items.give", lambda n, game, args: (_ for _ in ()).throw(
+            fake_game.GameError("invalid_request", 400, "item: 'Syringe' is unknown")))
+        code, text = self.run_cli("scenario", "run", str(self.write(RefusedStepTests.GIVE)),
+                                  "--variant", "mod-on", "--times", "3")
+        self.assertEqual(code, 1, text)
+        self.assertEqual(len(self.launches), 1)
+        self.assertIn("3 result sets: 3 FAIL", text)
+        self.assertIn("not tried", text)
 
     def test_times_has_to_be_a_count(self):
         for bad in ("0", "-1", "many"):

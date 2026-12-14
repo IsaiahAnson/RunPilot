@@ -64,15 +64,15 @@ def _no_data(name, expect, what):
     return Row(name, "FAIL", expect, ["no data: %s" % what])
 
 
+def _dropped_text(count, word):
+    return "%s %s dropped by the game" % (_plural(count, word), "was" if count == 1 else "were")
+
+
 def _marker(vr, name):
     for m in vr.get("markers") or []:
         if m.get("name") == name and isinstance(m.get("t"), (int, float)):
             return m
     raise _NoData("no marker named %s" % name)
-
-
-def _count_ok(count, lo, hi):
-    return (lo is None or count >= lo) and (hi is None or count <= hi)
 
 
 def _bounds(args):
@@ -173,8 +173,14 @@ def _log(args, vr):
     evidence += [_log_line(r) for r in hits[:EVIDENCE_MAX]]
     if len(hits) > EVIDENCE_MAX:
         evidence.append("and %d more" % (len(hits) - EVIDENCE_MAX))
-    return Row(name, "PASS" if _count_ok(count, lo, hi) else "FAIL", expect, evidence,
-               {"count": count, "short": lo is not None and count < lo})
+    short, broken = lo is not None and count < lo, hi is not None and count > hi
+    dropped = vr.get("logs_dropped") or 0
+    if dropped > 0 and not broken and (short or hi is not None):      # a dropped line can only add to the count
+        row = _no_data(name, expect, _dropped_text(dropped, "log record"))
+        row.evidence += evidence
+        return row
+    return Row(name, "FAIL" if short or broken else "PASS", expect, evidence,
+               {"count": count, "short": short})
 
 
 # ---- event -----------------------------------------------------------------------------------------------
@@ -192,10 +198,13 @@ def _event(args, vr):
         start = _marker(vr, args["after"])["t"] if args.get("after") else None
     except _NoData as e:
         return _no_data(name, expect, str(e))
+    dropped = vr.get("events_dropped") or 0
     if start is not None:
         events = [e for e in events if isinstance(e.get("t"), (int, float)) and e["t"] >= start]
     if args.get("within_s") is not None:
         if start is None:
+            if dropped > 0:                     # an earlier event may have been dropped, so min(times) isn't known
+                return _no_data(name, expect, _dropped_text(dropped, "event"))
             times = [e["t"] for e in vr.get("events") or [] if isinstance(e.get("t"), (int, float)) and not e.get("boot")]
             if not times:
                 return _no_data(name, expect, "no timed events were recorded")
@@ -206,8 +215,17 @@ def _event(args, vr):
     evidence = ["%d such event%s" % (len(hits), "" if len(hits) == 1 else "s")]
     evidence += ["%st=%s %s %s" % ("while the game started, " if e.get("boot") else "", e.get("t"), e.get("kind"),
                                    e.get("data") or {}) for e in hits[:EVIDENCE_MAX]]
-    return Row(name, "PASS" if _count_ok(len(hits), lo, hi) else "FAIL", expect, evidence,
-               {"count": len(hits), "short": lo is not None and len(hits) < lo})
+    short, broken = lo is not None and len(hits) < lo, hi is not None and len(hits) > hi
+    if dropped > 0 and not broken and (short or hi is not None):      # a dropped event can only add to the count
+        row = _no_data(name, expect, _dropped_text(dropped, "event"))
+        row.evidence += evidence
+        return row
+    # Boot records can be shared across runs. Watcher notices alone don't show the game's stream was read.
+    if not hits and not any(e.get("kind") and not e.get("boot") and e.get("source") != "watch"
+                            for e in vr.get("events") or []):
+        return _no_data(name, expect, "no live game events were read")
+    return Row(name, "FAIL" if short or broken else "PASS", expect, evidence,
+               {"count": len(hits), "short": short})
 
 
 # ---- series ----------------------------------------------------------------------------------------------
@@ -833,6 +851,9 @@ def _no_new_errors(args, vr):
     if hits:
         return Row(name, "FAIL", expect, [_log_line(r) for r in hits[:EVIDENCE_MAX]],
                    {"count": sum(r.get("repeat") or 1 for r in hits)})
+    dropped = vr.get("logs_dropped") or 0
+    if dropped > 0:
+        return _no_data(name, expect, _dropped_text(dropped, "log record"))
     return Row(name, "PASS", expect, ["no error or fatal line in %d live records" % len(live)])
 
 
@@ -935,6 +956,9 @@ def _startup_threw(args, vr):
         return Row(name, "FAIL", expect, _first(bad), {"count": count})
     if not vr.get("startup_logs"):
         return _no_data(name, expect, "no startup log records were read")
+    dropped = vr.get("logs_dropped") or 0
+    if dropped > 0:
+        return _no_data(name, expect, _dropped_text(dropped, "log record"))
     missing = [x for key, x in expected.items() if key not in came]
     if missing:                                 # nothing was broken, so a patch that stops the error shows nothing
         return Row(name, "INCONCLUSIVE", expect,
@@ -986,6 +1010,9 @@ def _mod_applied(args, vr):
                    {"count": sum(r.get("repeat") or 1 for r in hits)})
     if not vr.get("startup_logs"):
         return _no_data(name, expect, "no startup log records were read")
+    dropped = vr.get("logs_dropped") or 0
+    if dropped > 0:
+        return _no_data(name, expect, _dropped_text(dropped, "log record"))
     unheard = [", ".join(p["dlls"]) for p in packages if not p["guids"] and not any(_theirs(p, rec) for rec in lines)]
     if unheard:
         return _no_data(name, expect, "no line in the log is from %s, and the game's plugin list doesn't have it. If it "
@@ -1058,6 +1085,15 @@ def _build_diffs(a, b):
 SAVES_CHECK = {"kind": "saves_unchanged", "args": {}}
 AT_STOP = ("saves_unchanged", "single_player", "pc_untouched")       # only the game's stop can answer these
 PARTIAL = "every phase was played"                                   # the row of a run that played only some
+KEPT_GAME = "a fresh game of its own"                                # the row of a run that used a kept game
+
+
+def kept_row(vr):
+    """The INCONCLUSIVE row for a variant that ran in a kept game: a kept game never gives the final verdict."""
+    nth = (vr.get("game") or {}).get("nth") or 1
+    return Row(KEPT_GAME, "INCONCLUSIVE", "a fresh game of its own (--fresh)",
+               ["ran in a kept game (run %d in %s); a fresh launch (--fresh) is the final verdict"
+                % (nth, vr.get("run_id") or "its game")])
 
 
 def _nothing_read(row):
@@ -1129,6 +1165,8 @@ def _rows(sc, vr, partial):
         out.append(Row(PARTIAL, "INCONCLUSIVE", "a whole run of the scenario", ["played %s; left out %s" % (
             ", ".join(partial), ", ".join(p for p in sc.phases if p not in partial))]))
         cut = cut or "some phases were left out"
+    if (vr.get("game") or {}).get("kept"):
+        out.append(kept_row(vr))
     out += [Row("INCONCLUSIVE %s: %s" % (pname, p.get("why")), "INCONCLUSIVE",
                 "the setup reaches the condition under test",
                 ["attempt %s" % vr.get("attempt")], {"evidence": p.get("evidence")})
@@ -1161,7 +1199,7 @@ def _verdict(rows):
     return "PASS" if all(s in FINE for s in statuses) else "INCONCLUSIVE"
 
 
-def grade(sc, rs):
+def grade(sc, rs, extra_rows=None):
     """Fills rs.rows, rs.verdicts, rs.comparable and rs.diffs from the scenario's checks. Returns rs."""
     ran = {v["variant"]: v for v in rs.get("variants") or []}
     partial, rows = rs.get("phases"), {}
@@ -1180,6 +1218,10 @@ def grade(sc, rs):
                 if not any(r.get("kind") == kind for r in rows[name]):
                     rows[name] += [r for r in [_start_row(sc, kind, ran[name])] if r]
     rs["rows"] = rows
+    if extra_rows is not None:
+        for name, vr in ran.items():
+            if not vr.get("pending"):
+                rows[name].extend(extra_rows(vr, rs))
     rs["verdicts"] = {name: _verdict(r) for name, r in rows.items()}
 
     usable = [v for v in rs.get("variants") or [] if not v.get("error")]

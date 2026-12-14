@@ -953,6 +953,22 @@ steps:
         self.assertEqual(v[0]["phases"]["second"]["status"], "ok")
         self.assertEqual(self.bodies(self.games[0], "run.start")[0]["seed"], self.bodies(self.games[1], "run.start")[0]["seed"])
 
+    def test_refused_step_is_not_rerun(self):
+        text = BASE + "steps:\n  - give: {item: Syringe}\n"
+        for kind, status, msg in (("invalid_request", 400, "item: 'Syringe' is unknown"),
+                                  ("forbidden", 403, "console command blocked: x"),
+                                  ("not_found", 404, "unknown command: items.give")):
+            with self.subTest(kind=kind):
+                self.launches.clear()
+                self.setup_game = lambda game, variant, k=kind, s=status, m=msg: game.on_call.update(
+                    {"items.give": lambda args: (_ for _ in ()).throw(fake_game.GameError(k, s, m))})
+                rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+                self.assertEqual(len(self.launches), 1)
+                v = rs["variants"][0]
+                self.assertEqual(v["attempt"], 1)
+                self.assertEqual(v["phases"]["main"]["status"], "error")
+                self.assertIn(msg, v["error"])
+
     def test_markers_record_cursors(self):
         def setup(game, variant):
             game.push_log({"text": "boot line", "startup": True})
@@ -1397,3 +1413,89 @@ class WatchDeadlineTests(ScenarioTestCase):
         body = next(c["body"] for c in self.games[0].calls
                     if c["path"] == "/v1/call" and c.get("body") and c["body"]["command"] == "events.watch")
         self.assertEqual(body["timeoutMs"], 30000)
+
+
+class DroppedRecordsTests(ScenarioTestCase):
+    """Lost events or log records from the plugin rings are tracked and fail checks as no data (Rule 7)."""
+
+    def test_runner_pull_accumulates_dropped_events_and_logs(self):
+        event_pages = [
+            ([{"seq": 5 + i, "t": 1.0, "kind": "k", "data": {}} for i in range(500)], 504, 4),
+            ([{"seq": 505, "t": 2.0, "kind": "k", "data": {}}], 505, 0),
+            ([{"seq": 510, "t": 3.0, "kind": "k", "data": {}}], 510, 4),
+        ]
+        log_pages = [
+            ([{"seq": 3, "t": 1.0, "level": "info", "source": "s", "text": "a", "repeat": 1}], 3, 2, {}),
+            ([{"seq": 8, "t": 2.0, "level": "info", "source": "s", "text": "b", "repeat": 1}], 8, 5, {}),
+        ]
+
+        class FakeApi:
+            def events(self, after=0, limit=500):
+                return event_pages.pop(0)
+
+            def logs(self, after=0, limit=500):
+                return log_pages.pop(0)
+
+        handle = FakeHandle("r1", self.tmp, FakeApi(), "L1")
+        runner = steps.Runner(handle)
+        runner.pull()
+        self.assertEqual((runner.events_dropped, runner.logs_dropped), (4, 2))
+        runner.pull()
+        self.assertEqual((runner.events_dropped, runner.logs_dropped), (8, 7))
+
+    def test_overwritten_events_fail_max_zero_as_no_data(self):
+        text = BASE + """
+steps:
+  - tap: special
+checks:
+  all:
+    - event: {kind: run.gameover, max: 0}
+"""
+        def setup(game, variant):
+            game.event_ring = 2
+            real = game.on_call["act"]
+
+            def act(args):
+                game.push_event("run.gameover", {})
+                for i in range(4):
+                    game.push_event("damage.summary", {"n": i})
+                return real(args)
+            game.on_call["act"] = act
+        self.setup_game = setup
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        v = rs["variants"][0]
+        self.assertGreater(v["events_dropped"], 0)
+        row = next(r for r in rs["rows"]["mod-on"] if r["kind"] == "event")
+        self.assertEqual(row["status"], "FAIL")
+        self.assertRegex(row["evidence"][0], r"^no data: \d+ events? (?:was|were) dropped by the game$")
+        self.assertEqual(rs["verdicts"]["mod-on"], "FAIL")
+
+    def test_overwritten_logs_fail_log_and_no_new_errors_as_no_data(self):
+        text = BASE + """
+steps:
+  - tap: special
+checks:
+  all:
+    - log: {level: error, max: 0}
+    - no_new_errors: {}
+"""
+        def setup(game, variant):
+            game.log_ring = 2
+            game.push_log({"text": "Loading [Some Mod 1.0.0]", "source": "BepInEx", "startup": True})
+            real = game.on_call["act"]
+
+            def act(args):
+                game.push_log({"text": "boom", "level": "error"})
+                for i in range(4):
+                    game.push_log({"text": "noise %d" % i, "level": "info"})
+                return real(args)
+            game.on_call["act"] = act
+        self.setup_game = setup
+        rs = scenario.run(self.P, self.load(text), variants=["mod-on"])
+        v = rs["variants"][0]
+        self.assertGreater(v["logs_dropped"], 0)
+        for kind in ("log", "no_new_errors"):
+            row = next(r for r in rs["rows"]["mod-on"] if r["kind"] == kind)
+            self.assertEqual(row["status"], "FAIL", kind)
+            self.assertRegex(row["evidence"][0], r"^no data: \d+ log records? (?:was|were) dropped by the game$", kind)
+        self.assertEqual(rs["verdicts"]["mod-on"], "FAIL")

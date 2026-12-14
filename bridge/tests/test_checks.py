@@ -133,6 +133,20 @@ class LogTests(unittest.TestCase):
         self.assertEqual(row.status, "FAIL")
         self.assertIn("no data: no samples of group-a.hp", row.evidence[0])
 
+    def test_dropped_logs_are_no_data(self):
+        vr = V(logs=[L("fine", t=101.0)], startup_logs=[L("boot", startup=True)], logs_dropped=4)
+        want = "no data: 4 log records were dropped by the game"
+        for args in (dict(text="boom", max=0), dict(none_of=["boom"]), dict(text="boom", after="respawn-a", max=0),
+                     dict(text="boom", phase="startup", max=0), dict(text="boom", min=1), dict(text="fine", max=1)):
+            row = ev("log", vr, **args)
+            self.assertEqual((row.status, row.evidence[0]), ("FAIL", want), args)
+        self.assertEqual(ev("log", vr, text="fine", min=1).status, "PASS")
+        bad = ev("log", vr, text="fine", max=0)
+        self.assertEqual(bad.status, "FAIL")
+        self.assertNotIn("no data", bad.evidence[0])
+        one = ev("log", V(logs=[L("fine")], logs_dropped=1), text="boom", max=0)
+        self.assertEqual(one.evidence[0], "no data: 1 log record was dropped by the game")
+
 
 class EventTests(unittest.TestCase):
     def test_kind_and_match(self):
@@ -148,6 +162,40 @@ class EventTests(unittest.TestCase):
         self.assertEqual(ev("event", vr, kind="character.death", after="respawn-a", within_s=2).status, "FAIL")
         self.assertEqual(ev("event", vr, kind="character.death", after="respawn-a", within_s=4).status, "PASS")
         self.assertIn("no data", ev("event", vr, kind="character.death", after="nope").evidence[0])
+
+    def test_absent_event_stream_is_not_proof(self):
+        check = {"kind": "event", "args": {"kind": "run.gameover", "max": 0}}
+        observed = {"events": [{"kind": "stage.start", "t": 2.0}]}
+        self.assertEqual(checks.evaluate(check, observed).status, "PASS")
+        for vr in ({}, {"events": []}, {"events": [dict(E("game.ready"), boot=True)]},
+                   {"events": [E("harness.focus_stolen", source="watch")]}):
+            row = checks.evaluate(check, vr)
+            self.assertEqual(row.status, "FAIL", vr)
+            self.assertIn("no data", row.evidence[0])
+
+    def test_dropped_events_are_no_data(self):
+        want = "no data: 3 events were dropped by the game"
+        empty = V(events=[], events_dropped=3)
+        for args in (dict(kind="run.gameover", max=0), dict(kind="state.entered", min=1)):
+            row = ev("event", empty, **args)
+            self.assertEqual((row.status, row.evidence[0]), ("FAIL", want), args)
+        one = ev("event", V(events=[], events_dropped=1), kind="run.gameover", max=0)
+        self.assertEqual(one.evidence[0], "no data: 1 event was dropped by the game")
+        seen = V(events=[E("run.gameover", t=103.0)], events_dropped=3)
+        self.assertEqual(ev("event", seen, kind="run.gameover", min=1).status, "PASS")
+        self.assertEqual(ev("event", seen, kind="run.gameover", min=1, max=2).evidence[0], want)
+        bad = ev("event", seen, kind="run.gameover", max=0)
+        self.assertEqual(bad.status, "FAIL")
+        self.assertNotIn("no data", bad.evidence[0])
+        # Without after:, within_s anchors on the earliest non-boot event, which a dropped event can shift.
+        for args in (dict(kind="run.gameover", within_s=5, min=1), dict(kind="run.gameover", within_s=5, max=0)):
+            row = ev("event", seen, **args)
+            self.assertEqual((row.status, row.evidence[0]), ("FAIL", want), args)
+        self.assertEqual(ev("event", seen, kind="run.gameover", after="respawn-a", within_s=5, min=1).status, "PASS")
+        self.assertEqual(ev("event", seen, kind="run.gameover", after="respawn-a", within_s=5, max=1).evidence[0], want)
+        bad = ev("event", seen, kind="run.gameover", after="respawn-a", within_s=5, max=0)
+        self.assertEqual(bad.status, "FAIL")
+        self.assertNotIn("no data", bad.evidence[0])
 
 
 class SeriesTests(unittest.TestCase):
@@ -575,6 +623,13 @@ class BuiltInTests(unittest.TestCase):
         for vr in (V(logs=[]), V(logs=None), V(logs=[], startup_logs=[L("s", startup=True)])):
             row = ev("no_new_errors", vr)
             self.assertEqual((row.status, row.evidence), ("FAIL", ["no data: no live log records were read"]))
+
+    def test_no_new_errors_with_dropped_logs_is_no_data(self):
+        row = ev("no_new_errors", V(logs=[L("fine")], logs_dropped=2))
+        self.assertEqual((row.status, row.evidence), ("FAIL", ["no data: 2 log records were dropped by the game"]))
+        bad = ev("no_new_errors", V(logs=[L("boom", level="error")], logs_dropped=2))
+        self.assertEqual(bad.status, "FAIL")
+        self.assertIn("boom", bad.evidence[0])
 
     def test_plugin_loaded(self):
         self.assertEqual(ev("plugin_loaded", V(), guid="com.Some.Mod").status, "PASS")
@@ -1052,6 +1107,19 @@ class StartupTests(unittest.TestCase):
     def test_a_later_run_still_hears_what_the_patch_said_at_the_start(self):
         said = L("the axe: not applied", source="SomePatch")
         self.assertIn("the axe: not applied", ev("mod_applied", started(dict(said, boot=True)), sideload=[PATCH]).evidence[0])
+
+    def test_dropped_logs_fail_startup_and_mod_applied_as_no_data(self):
+        want = "no data: 2 log records were dropped by the game"
+        row = ev("startup_threw", started(logs_dropped=2))
+        self.assertEqual((row.status, row.evidence), ("FAIL", [want]))
+        bad = ev("startup_threw", started(threw(), logs_dropped=2))
+        self.assertEqual(bad.status, "FAIL")
+        self.assertIn(NULL, bad.evidence[0])
+        row = ev("mod_applied", started(L("the axe: applied", source="SomePatch"), logs_dropped=2), sideload=[PATCH])
+        self.assertEqual((row.status, row.evidence), ("FAIL", [want]))
+        bad = ev("mod_applied", started(L("the axe: not applied", source="SomePatch"), logs_dropped=2), sideload=[PATCH])
+        self.assertEqual(bad.status, "FAIL")
+        self.assertIn("not applied", bad.evidence[0])
 
 
 class LeadTests(unittest.TestCase):

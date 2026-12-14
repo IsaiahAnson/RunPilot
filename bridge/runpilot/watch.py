@@ -596,6 +596,9 @@ class Run:
             path = self.run_dir / "stop.json"
             config.assert_writable(self.paths, path)
             jsonio.write_atomic(path, stop)
+            if stop.get("keptSets"):
+                from . import rounds
+                rounds.finalize_kept(self.paths, self.run_id, {"sets": stop["keptSets"]}, stop)
             launcher.mark_keep(self.paths, self.run_dir)
         except Exception as e2:
             self.log("error", {"phase": "quiet", "error": "%s: %s" % (type(e2).__name__, e2)})
@@ -870,6 +873,9 @@ class Run:
         path = self.run_dir / "stop.json"
         config.assert_writable(self.paths, path)
         jsonio.write_atomic(path, stop)
+        if stop.get("keptSets"):
+            from . import rounds
+            rounds.finalize_kept(self.paths, self.run_id, {"sets": stop["keptSets"]}, stop)
         if timed_out or not launcher.unchanged(diff):
             launcher.mark_keep(self.paths, self.run_dir)
         self._release()

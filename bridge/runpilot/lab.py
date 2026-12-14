@@ -17,7 +17,6 @@ import json
 import os
 import re
 import stat
-import subprocess
 import time
 import uuid
 import warnings
@@ -226,14 +225,11 @@ def _make_run_dir(paths, runs, profile, label, now):
 
 
 def _owner_only(folder):
-    """Drops the folder's inherited access and grants full control to this user alone, named by SID."""
-    icacls = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "icacls.exe"
-    grant = "*%s:(OI)(CI)F" % procs.current_user_sid()
-    result = subprocess.run([str(icacls), str(folder), "/inheritance:r", "/grant:r", grant],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
-    if result.returncode != 0:
-        raise LabError("couldn't make the run folder owner-only (icacls exit %d)" % result.returncode)
+    """Replaces the folder's access list with a protected one granting full control to this user alone."""
+    try:
+        procs.set_owner_only_acl(folder)
+    except procs.ProcError as exc:
+        raise LabError("couldn't make the run folder owner-only (%s)" % exc) from None
 
 
 # ---- retention ---------------------------------------------------------------------------------------

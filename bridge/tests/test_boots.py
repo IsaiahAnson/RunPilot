@@ -518,6 +518,18 @@ class TableTests(Case):
         self.add("d")
         self.assertIn("other starts on file: an unknown start (1)", self.boots()[1])
 
+    def test_baseline_ready_and_of_run(self):
+        self.assertEqual(boots.baseline_ready(self.P), (None, 0))
+        self.add("s1", ready=30.0)
+        self.add("s2", ready=40.0)
+        self.add("s3", ready=50.0)
+        self.add("s4", ready=90.0, start="game")      # different start mode is ignored
+        self.add("s5", ready=None)                    # launch without ready is ignored
+        self.assertEqual(boots.baseline_ready(self.P, "smoke"), (40.0, 3))
+        self.assertEqual(boots.baseline_ready(self.P, "smoke", exclude="s3"), (35.0, 2))
+        self.assertEqual(boots.of_run(self.P, "s2")["at"]["ready"], 40.0)
+        self.assertIsNone(boots.of_run(self.P, "missing-run"))
+
 
 class ChoiceTests(unittest.TestCase):
     """start: which of the lab's shortcuts a game goes without."""

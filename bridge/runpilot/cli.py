@@ -20,8 +20,8 @@ import uuid
 import warnings
 from datetime import datetime
 
-from . import (baseline, boots, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, profiles, ready,
-               redact, report, ring, rounds, scenario, steps)
+from . import (baseline, boots, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, profiles,
+               quickcheck, ready, redact, report, ring, rounds, scenario, steps)
 
 PROG = "rp"
 PAGE = 5000                    # records to ask for at once when only the newest are wanted
@@ -136,7 +136,7 @@ def _parser(messages=None, clean=str):
                                                        "on a separate test profile.",
              epilog="Every command takes --tail N and --raw; call, job, do, events and logs take --fields A,B.C too.")
     sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,job,do,events,logs,"
-                                               "selftest,registry,scenario}")
+                                               "selftest,registry,scenario,check}")
     sub.required = True
 
     s = sub.add_parser("lab", help="lab init [--refresh]: make the lab folders and the cloud template")
@@ -164,11 +164,13 @@ def _parser(messages=None, clean=str):
     s.add_argument("profile", nargs="?")
     s.add_argument("--members", action="store_true")
 
-    s = sub.add_parser("launch", help="launch <profile> --reason <text> [--start game | --without a,b]: start a lab run and attach")
+    s = sub.add_parser("launch", help="launch <profile> --reason <text> [--no-wait] [--start game | --without a,b]: start a lab run and attach")
     s.add_argument("profile")
     s.add_argument("--reason", required=True)
     s.add_argument("--label", default="")
     s.add_argument("--orphan-minutes", type=float, default=10)
+    s.add_argument("--no-wait", action="store_true",
+                   help="start Steam and the watcher and return the run id at once while the game boots")
     s = s.add_mutually_exclusive_group()
     s.add_argument("--start", choices=["game"], help="the game's own start, with none of RunPilot's shortcuts")
     s.add_argument("--without", dest="start", type=_without, metavar="a,b",
@@ -232,7 +234,8 @@ def _parser(messages=None, clean=str):
     s.add_argument("run")
     s.add_argument("--yes", action="store_true")
     s = sub.add_parser("scenario", help="scenario check <file...> | scenario run <file...> [--times N] "
-                                        "[--variant NAME] [--phase NAME] [--fresh] [--as-is]")
+                                        "[--variant NAME] [--phase NAME] [--fresh | --keep] [--keep-on-fail] "
+                                        "[--prelaunch] [--as-is]")
     s.add_argument("action", choices=["check", "run"])
     s.add_argument("file", nargs="+")
     s.add_argument("--variant", action="append", help="run only this variant (repeatable)")
@@ -240,11 +243,28 @@ def _parser(messages=None, clean=str):
     s.add_argument("--times", type=_count, default=1, help="play it this often, one result set each")
     s.add_argument("--fresh", action="store_true", help="give every run its own launch; otherwise runs that need the "
                                                         "same game share one")
+    s.add_argument("--keep", action="store_true",
+                   help="keep the last game warm at the title for the next command (never gives the final verdict; "
+                        "rp stop ends it)")
+    s.add_argument("--keep-on-fail", action="store_true",
+                   help="leave the game open if a step fails so you can inspect it; rp stop ends it")
+    s.add_argument("--prelaunch", action="store_true",
+                   help="start the next launch right after a clean stop while the last result is graded and read")
     s.add_argument("--as-is", action="store_true",
                    help="change nothing before the first launch: stop and say what differs when the lab profile isn't "
                         "what the file asks for, holds another RunPilot build, or the member check is due")
 
     sub.add_parser("issues", help="issues: what the rounds on file say about the open issues that show only now and then")
+    s = sub.add_parser("check", help="check <mod> [--source S] [--profile P] [--deps A ...] [--base B]: "
+                                     "quick check of a mod in the game")
+    s.add_argument("mod", help="a mod's local folder or mod-manager package name")
+    s.add_argument("--source", default=quickcheck.DEFAULT_SOURCE,
+                   help="mod-manager profile to copy dependencies (or the package) from")
+    s.add_argument("--profile", help="lab profile name (defaults to check-<mod>)")
+    s.add_argument("--deps", "--packages", dest="deps", nargs="+", action="extend", default=[],
+                   help="extra packages from --source to include")
+    s.add_argument("--base", default=quickcheck.DEFAULT_BASE,
+                   help="baseline profile in boots.jsonl to compare start time against")
     s = sub.add_parser("report", help="report <set> [--ring] [--keep] [--title T] [--note N]: write the report and drafts")
     s.add_argument("set")
     s.add_argument("--ring", action="store_true", help="also put the page on the Agentic OS ring")
@@ -452,6 +472,26 @@ def cmd_launch(ns, out, stdin):
     if warning is not None:
         out.say(warning)                     # this launch takes a fresh baseline, so say it before it is gone
     out.say("checking the PC and starting profile %s%s" % (ns.profile, ", " + boots.words(ns.start) if ns.start else ""))
+    if ns.no_wait:
+        started = launcher.start(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes,
+                                 scenario={"start": ns.start})
+        if started.watcher is not None:
+            started.watcher.close()
+        marker = profiles.marker_of(paths, ns.profile)
+        toggles = {}
+        for entry in profiles.list(paths):
+            if entry.get("name") == ns.profile:
+                toggles = {k: (state != "off") for k, state in (entry.get("toggles") or {}).items()}
+        launcher.write_kept(paths, started.run_id, {
+            "state": "starting", "runId": started.run_id, "profile": ns.profile,
+            "l1": False, "l1_clean": isinstance(marker, dict) and not marker.get("contaminated"),
+            "toggles": toggles, "toggled_plugins": [], "start": ns.start, "consoleAllow": [],
+            "runs": 0, "sets": [], "callsCount": 0,
+            "since": datetime.now().astimezone().isoformat(timespec="seconds"), "reason": ns.reason,
+        })
+        out.say("run %s is starting in the background" % started.run_id)
+        out.say("rp status, rp scenario run and rp stop %s follow it" % started.run_id)
+        return 0
     handle = launcher.launch(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes,
                              scenario={"start": ns.start})
     try:
@@ -483,6 +523,13 @@ def cmd_stop(ns, out, stdin):
         handle = launcher.attach(paths, ns.run, lease=not ns.yes)
     except launcher.LaunchError:
         run_id = ns.run or launcher.live_run(paths)
+        kept = launcher.kept_info(paths, run_id) if run_id else None
+        if run_id is not None and kept is not None and kept.get("state") == "starting" and launcher._watcher_alive(paths, run_id):
+            out.say("stopping starting run %s" % run_id)
+            result = launcher.stop_starting(paths, run_id)
+            out.say(launcher.exit_text(result))
+            out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
+            return 0 if launcher.unchanged(result.get("diff")) else 1
         if run_id is None or not launcher.orphaned_run(paths, run_id):
             # The run ended by itself and the watcher collected it (a crash, the orphan exit, a closed window):
             # nobody was reading then, so its save check is printed now. With no run named and none live, it is
@@ -543,10 +590,26 @@ def cmd_status(ns, out, stdin):
         owner = held.get("owner")
         out.say("run %s is held for your decision%s%s; rp stop %s --yes ends it"
                 % (run_id, " since %s" % since if since else "", " (lease owner %s)" % owner if owner else "", run_id))
+    kept = launcher.kept_info(paths, run_id)
+    if kept is not None:
+        state = kept.get("state")
+        if state == "title":
+            runs = kept.get("runs") or 0
+            out.say("run %s is kept at the title (%d run%s played); rp stop %s ends it"
+                    % (run_id, runs, "" if runs == 1 else "s", run_id))
+        elif state == "failed":
+            out.say("run %s was left open after a failed step; rp stop %s ends it" % (run_id, run_id))
+        elif state == "starting":
+            out.say("run %s is starting in the background; rp stop %s ends it" % (run_id, run_id))
     try:
         handle = launcher.attach(paths, run_id, lease=False)
     except launcher.LaunchError as e:
-        out.say(report[0] if report is not None else "run %s: %s" % (run_id, e))
+        if report is not None:
+            out.say(report[0])
+        elif kept is not None and kept.get("state") == "starting":
+            out.say("run %s: waiting for the game to say hello" % run_id)
+        else:
+            out.say("run %s: %s" % (run_id, e))
         return 0
     try:
         health = handle.client.health()
@@ -779,6 +842,9 @@ def cmd_scenario(ns, out, stdin):
             for line in sc.missing_pictures:
                 out.say(name + line)
         return 0
+    if ns.fresh and ns.keep:
+        out.say("failed: --fresh and --keep can't be used together: --fresh is for a final verdict, and a kept game never gives one")
+        return 2
     paths = config.load()
     jobs = [rounds.Job(sc, ns.variant, ns.phase) for _ in range(ns.times) for sc in loaded]
     for job in jobs[:len(loaded)]:
@@ -788,7 +854,8 @@ def cmd_scenario(ns, out, stdin):
             named = [p for p in job.phases if p not in job.brought]
             out.say("playing %s, and %s, which %s on" % (", ".join(named), ", ".join(job.brought),
                                                          "it stands" if len(named) == 1 else "they stand"))
-    sets, over = rounds.play(paths, jobs, fresh=ns.fresh, say=out.progress, prepare=not ns.as_is)
+    sets, over = rounds.play(paths, jobs, fresh=ns.fresh, say=out.progress, prepare=not ns.as_is,
+                             keep=ns.keep, keep_on_fail=ns.keep_on_fail, prelaunch=ns.prelaunch)
     for line in dict.fromkeys("%s wasn't played: %s" % (job.sc.name, job.refused) for job in jobs if job.refused):
         out.say(line)
     words = [_word(job) for job in jobs if job.rs is not None]
@@ -838,6 +905,9 @@ def _say_set(job, out):
                                       else baseline.describe(diff, v["run_id"])))
         elif launcher.still_there(stop):
             out.say("%s saves: %s" % (v["variant"], launcher.still_there(stop)))
+        elif v.get("pending") and v["run_id"]:
+            out.say("%s saves: run %s is still open; its save check runs when it stops (rp stop %s)"
+                    % (v["variant"], v["run_id"], v["run_id"]))
         elif v["run_id"]:
             out.say("%s saves: no save check was recorded for run %s" % (v["variant"], v["run_id"]))
     if rs["held"]:
@@ -857,21 +927,36 @@ def _say_set(job, out):
         out.say("comparable: %s" % ("yes" if rs["comparable"] else "no (%s)" % "; ".join(rs["diffs"][:3])))
     if job.partial:
         out.say("only %s was played, so this set is not a pass for the scenario" % ", ".join(job.phases))
+    kept = any((v.get("game") or {}).get("kept") for v in rs["variants"])
+    pending = any(v.get("pending") for v in rs["variants"])
+    if kept:
+        out.say("this set ran in a kept game, which never gives the final verdict; --fresh plays it in its own")
     if any((v.get("game") or {}).get("nth", 1) > 1 and rs["verdicts"].get(v["variant"]) == "FAIL" for v in rs["variants"]):
         out.say("it failed in a game that had played other runs; --fresh plays it in its own")
     # A variant this command was asked to run and that ends SKIP had nothing checked. That is not a pass.
-    # A variant left out with --variant is SKIP on purpose and doesn't count. The row of a run with phases left out is
-    # no check, so it doesn't count as one here.
+    # A variant left out with --variant is SKIP on purpose and doesn't count. The row of a run with phases left out
+    # or a kept game is no check, so it doesn't count as one here.
+    meta_rows = (checks.PARTIAL, checks.KEPT_GAME)
     unchecked = [name for name in job.variants
-                 if all(r["status"] == "SKIP" for r in rs["rows"].get(name, []) if r["name"] != checks.PARTIAL)]
+                 if all(r["status"] == "SKIP" for r in rs["rows"].get(name, []) if r["name"] not in meta_rows)]
     if unchecked:
         out.say("nothing was checked for %s, so this set is not a pass" % ", ".join(unchecked))
     bad = any(v["error"] for v in rs["variants"]) or rs["comparable"] is False or bool(unchecked)
-    # With --phase the row that says so is INCONCLUSIVE; on its own it is what was asked for, not a problem.
-    wrong = [r for rows in rs["rows"].values() for r in rows if checks.stands_out(r) and r["name"] != checks.PARTIAL]
-    if bad or wrong or (_word(job) != "PASS" and not job.partial):
+    # With --phase or a kept game the row that says so (and AT_STOP while still open) is INCONCLUSIVE on purpose.
+    def _expected_inconclusive(r):
+        if r["name"] == checks.PARTIAL:
+            return True
+        if kept and r["name"] == checks.KEPT_GAME:
+            return True
+        if kept and pending and r.get("kind") in checks.AT_STOP and r["status"] == "INCONCLUSIVE":
+            return True
+        return False
+
+    wrong = [r for rows in rs["rows"].values() for r in rows
+             if checks.stands_out(r) and not _expected_inconclusive(r)]
+    if bad or wrong or (_word(job) != "PASS" and not (job.partial or kept)):
         return 1
-    if checks.no_behaviour(rs) and not job.partial:
+    if checks.no_behaviour(rs) and not (job.partial or kept):
         out.say(checks.NO_BEHAVIOUR)
     return 0
 
@@ -939,7 +1024,16 @@ def cmd_issues(ns, out, stdin):
     return 0
 
 
-COMMANDS = {"boots": cmd_boots, "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile,
-            "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status, "watch": cmd_watch,
-            "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
+def cmd_check(ns, out, stdin):
+    paths = config.load()
+    summary, code = quickcheck.run(paths, ns.mod, source=ns.source, profile=ns.profile, extra_deps=ns.deps,
+                                   base=ns.base, say=out.progress)
+    for line in quickcheck.format_report(summary):
+        out.say(line)
+    return code
+
+
+COMMANDS = {"boots": cmd_boots, "check": cmd_check, "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab,
+            "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status,
+            "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}

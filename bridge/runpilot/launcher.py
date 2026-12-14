@@ -8,6 +8,7 @@ owner is checked against the game's pid.
 """
 
 import base64
+import fnmatch
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from . import baseline, boots, client, config, fsutil, jsonio, lab, procs, profiles
+from . import baseline, boots, client, config, fsutil, jsonio, lab, lint, procs, profiles
 
 clock = time
 
@@ -57,6 +58,14 @@ REGWATCH_WAIT_MS = 60_000     # regwatch checks the registry once the game is go
 CRASH_EXE = "unitycrashhandler64.exe"
 GUI_EXE = "bepinex_gui.exe"
 DOORSTOP_FILES = ("winhttp.dll", ".doorstop_version")
+# Files and folders RunPilot owns directly inside a run folder; collected mod files never overwrite them.
+RUN_ARTIFACTS = frozenset(name.casefold() for name in (
+    "LogOutput.log", "Player.log", "run.json", "session.json", "guard.json", "hello.json",
+    "exit.json", "stop.json", "boot.json", "failed.json", "held.json", "stopping.json",
+    "terminated.json", "registry.json", "registry-check.json", "registry-restore.json",
+    "watch.jsonl", "events.jsonl", "logs.jsonl", "calls.jsonl", "keep",
+    "baseline", "cloud", "persist", "frames", "crashes",
+))
 _STEAM_LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\].*Remove 632360 from running list", re.M)
 
 
@@ -130,12 +139,77 @@ def _run_dir(paths, run_id):
     return paths.lab_root / "runs" / run_id
 
 
+KEPT_STATES = ("title", "failed", "starting")
+
+
 def held_info(paths, run_id):
     """The record of a run held for Mentalize's decision ({owner, since, ...}, never the lease id), or None."""
     held = _read(_run_dir(paths, run_id) / "held.json")
     if not isinstance(held, dict):
         return None
     return {k: v for k, v in held.items() if k != "leaseId"}
+
+
+def kept_info(paths, run_id):
+    """The record of a run kept warm at the title, left open after a failed step, or starting in the background,
+    or None. Never returns a token or lease id."""
+    if paths is None:
+        return None
+    try:
+        run_dir = _run_dir(paths, run_id)
+    except LaunchError:
+        return None
+    kept = _read(run_dir / "kept.json")
+    if not isinstance(kept, dict) or kept.get("state") not in KEPT_STATES:
+        return None
+    return {k: v for k, v in kept.items() if k not in ("token", "leaseId")}
+
+
+def is_kept(run_dir):
+    return os.path.lexists(Path(run_dir) / "kept.json")
+
+
+def write_kept(paths, run_id, record):
+    """Writes kept.json for run_id. Never writes a token or lease id."""
+    if not isinstance(record, dict) or record.get("state") not in KEPT_STATES:
+        raise ValueError("kept.json state must be one of %s" % ", ".join(KEPT_STATES))
+    clean = {k: v for k, v in record.items() if k not in ("token", "leaseId")}
+    _write(paths, _run_dir(paths, run_id) / "kept.json", clean)
+
+
+def clear_kept(paths, run_id):
+    if paths is None:
+        return
+    try:
+        path = _run_dir(paths, run_id) / "kept.json"
+    except LaunchError:
+        return
+    if os.path.lexists(path):
+        config.assert_writable(paths, path)
+        fsutil.unlink(path)
+
+
+def find_kept(paths):
+    """(run_id, kept_record) for the live kept/starting run (without stop.json), else (None, None)."""
+    if paths is None:
+        return None, None
+    first = live_run(paths)
+    seen = set()
+    candidates = ([first] if first else []) + [d.name for d in reversed(_run_dirs(paths))]
+    for run_id in candidates:
+        if not run_id or run_id in seen:
+            continue
+        seen.add(run_id)
+        try:
+            run_dir = _run_dir(paths, run_id)
+        except LaunchError:
+            continue
+        if os.path.lexists(run_dir / "stop.json"):
+            continue
+        kept = kept_info(paths, run_id)
+        if kept is not None:
+            return run_id, kept
+    return None, None
 
 
 def _run_dirs(paths):
@@ -280,6 +354,9 @@ def _problems(paths, profile, end_stale, l1):
     for run_dir in _run_dirs(paths):
         if os.path.lexists(run_dir / "held.json"):
             problems.append("run %s is held for your decision; rp stop %s --yes ends it" % (run_dir.name, run_dir.name))
+        kept = _read(run_dir / "kept.json")
+        if isinstance(kept, dict) and kept.get("state") == "failed" and not os.path.lexists(run_dir / "stop.json"):
+            problems.append("run %s was left open after a failed step; rp stop %s ends it" % (run_dir.name, run_dir.name))
     info = lab.lock_info(paths)
     if info is not None and info.get("alive"):
         problems.append("the lab lock is being written" if info.get("unreadable")
@@ -515,12 +592,21 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
         asked = boots.choice(scenario.get("start"))
     except ValueError as e:
         raise LaunchError(str(e)) from None
+    raw_collect = scenario.get("collect")
+    if raw_collect is None:
+        collect_patterns = []
+    else:
+        try:
+            collect_patterns = lint.collect(raw_collect)
+        except lint.Wrong as e:
+            raise LaunchError("collect: %s" % e) from None
     with procs.stay_open():              # the PowerShell for the three WMI starts comes up during the pre-flight
-        return _start(paths, profile, label, reason, scenario, asked, selftest, orphan_minutes, before_start, expect,
-                      runpilot)
+        return _start(paths, profile, label, reason, scenario, asked, collect_patterns, selftest, orphan_minutes,
+                      before_start, expect, runpilot)
 
 
-def _start(paths, profile, label, reason, scenario, asked, selftest, orphan_minutes, before_start, expect, runpilot):
+def _start(paths, profile, label, reason, scenario, asked, collect_patterns, selftest, orphan_minutes, before_start,
+           expect, runpilot):
     problems = preflight(paths, profile, l1=bool(scenario.get("l1")))
     if problems:
         raise LaunchError("; ".join(problems), next((p.stop for p in problems if isinstance(p, _EndedStale)), None))
@@ -554,11 +640,16 @@ def _start(paths, profile, label, reason, scenario, asked, selftest, orphan_minu
             "selftest": bool(selftest), "start": asked, "window": dict(WINDOW), "returnFocusHwnd": hwnd,
             "expectPlugins": [{"guid": PLUGIN_GUID, "version": PLUGIN_VERSION}]}
         _write(paths, run_dir / "session.json", session)
-        _write(paths, run_dir / "run.json", {
+        run_record = {
             "runId": run_id, "profile": profile, "reason": reason, "label": label, "created": _iso(now, "milliseconds"),
             "token": token, "expect": expect, "paths": config.to_json(paths),
             "doorstopIniSha256": _sha(paths.game_dir / "doorstop_config.ini"),
-            "boot": boots.at_start(paths, profile, asked)})
+            "boot": boots.at_start(paths, profile, asked),
+        }
+        if collect_patterns:
+            run_record["collect"] = collect_patterns
+            run_record["collectBefore"] = _snapshot_collect(prof, collect_patterns)
+        _write(paths, run_dir / "run.json", run_record)
         if before_start is not None:
             before_start(run_dir)
         if _games_running():
@@ -679,6 +770,58 @@ def launch(paths, profile, label="", reason="", scenario=None, selftest=False, o
             s.close()
         elif s.watcher is not None:
             s.watcher.close()
+
+
+def await_ready(paths, run_id):
+    """Waits for a run already started by start() to reach the title and attaches (lease held)."""
+    run_dir = _run_dir(paths, run_id)
+    stop_rec = _read(run_dir / "stop.json")
+    if isinstance(stop_rec, dict):
+        raise LaunchError(failure_text(stop_rec.get("failure") or "run %s already ended" % run_id, stop_rec, run_id),
+                          stop_rec)
+    info = lab.lock_info(paths)
+    watcher = None
+    if isinstance(info, dict) and info.get("runId") == run_id and info.get("alive") and _whole(info.get("pid")):
+        watcher = procs.open_process(info["pid"])
+    if watcher is None and not _watcher_alive(paths, run_id) and not isinstance(_read(run_dir / "hello.json"), dict):
+        run = _read(run_dir / "run.json")
+        if not (isinstance(run, dict) and _whole(run.get("pid"))):
+            raise LaunchError("run %s's watcher stopped before the game started" % run_id)
+    s = Started(paths, run_id, run_dir, watcher)
+    handle = None
+    try:
+        handle = _await_ready(paths, s)
+        handle.boot = boots.at_ready(paths, s.run_dir, _clock())
+        return handle
+    except (LaunchError, _Ended, client.RunPilotError, procs.ProcError) as e:
+        if handle is not None:
+            handle.close()
+        _fail_started(paths, s, e)
+    finally:
+        if handle is None:
+            s.close()
+        elif s.watcher is not None:
+            s.watcher.close()
+
+
+def stop_starting(paths, run_id):
+    """Stops a run that is still booting (before hello) by signalling its watcher, and returns its stop record."""
+    run_dir = _run_dir(paths, run_id)
+    stop_path = run_dir / "stop.json"
+    existing = _read(stop_path)
+    if isinstance(existing, dict):
+        return existing
+    _write(paths, run_dir / "failed.json", {"reason": "stopped before hello"})
+    c = _clock()
+    deadline = c.monotonic() + STOP_WAIT_S + CHILD_GRACE_S
+    while not os.path.lexists(stop_path):
+        if not _watcher_alive(paths, run_id) or c.monotonic() >= deadline:
+            break
+        c.sleep(TICK_S)
+    result = _read(stop_path)
+    if not isinstance(result, dict):
+        result = collect(paths, run_id, failure="stopped before hello")
+    return result
 
 
 def _await_ready(paths, s):
@@ -957,6 +1100,10 @@ def stop(paths, handle, yes=False, say=None):
                       "unwatched": not _watcher_alive(paths, run_id)}
             if check_error:
                 result["steam_error"] = check_error
+            kept = kept_info(paths, run_id)
+            if isinstance(kept, dict) and kept.get("sets"):
+                from . import rounds
+                rounds.finalize_kept(paths, run_id, kept, result)
             return result
     temp = None
     if handle.keeper is not None:
@@ -1021,6 +1168,12 @@ def stop(paths, handle, yes=False, say=None):
                          if there else None)
     if not result.get("failure"):
         _wait_let_go(paths, run_id)
+    kept = kept_info(paths, run_id)
+    if kept is not None and not result.get("running") and not result.get("closing"):
+        clear_kept(paths, run_id)
+        if kept.get("sets"):
+            from . import rounds
+            rounds.finalize_kept(paths, run_id, kept, result)
     return result
 
 
@@ -1210,6 +1363,216 @@ def _early_guard_exit(paths, run_id, profile, since):
     return record if until is None or when < until else None
 
 
+def _segments_match(rel_parts, pat_parts):
+    """Whether path segments rel_parts match glob pattern segments pat_parts, supporting ** for zero or more folders."""
+    seen = set()
+
+    def rec(ri, pi):
+        key = (ri, pi)
+        if key in seen:
+            return False
+        seen.add(key)
+        while pi < len(pat_parts):
+            seg = pat_parts[pi]
+            if seg == "**":
+                if pi == len(pat_parts) - 1:
+                    return ri < len(rel_parts)
+                return any(rec(k, pi + 1) for k in range(ri, len(rel_parts)))
+            if ri >= len(rel_parts) or not fnmatch.fnmatch(rel_parts[ri], seg):
+                return False
+            ri += 1
+            pi += 1
+        return ri == len(rel_parts)
+
+    return rec(0, 0)
+
+
+def matches_collect(rel, patterns):
+    """True when relative posix path rel matches any validated collect pattern."""
+    rel_parts = rel.replace("\\", "/").split("/")
+    return any(_segments_match(rel_parts, pat.replace("\\", "/").split("/")) for pat in patterns)
+
+
+def _match_collect(prof, pattern):
+    """Plain files under prof matching a validated relative glob pattern, as (rel_posix, Path) sorted by path.
+    Never traverses or returns links, junctions or anything resolving outside prof."""
+    if not fsutil.plain_dir(prof):
+        return []
+    real_prof = os.path.realpath(prof)
+    parts = pattern.replace("\\", "/").split("/")
+    found = {}
+    visited = set()
+
+    def walk(folder, rel_parts, idx):
+        key = (os.path.normcase(str(folder)), idx)
+        if key in visited or not fsutil.plain_dir(folder):
+            return
+        visited.add(key)
+        seg = parts[idx]
+        last = idx == len(parts) - 1
+        if seg == "**":
+            if not last:
+                walk(folder, rel_parts, idx + 1)
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                return
+            for entry in entries:
+                p = Path(entry.path)
+                child_rel = rel_parts + (entry.name,)
+                if fsutil.plain_dir(p):
+                    walk(p, child_rel, idx)
+                elif last and fsutil.plain_file(p) and fsutil.strictly_under(os.path.realpath(p), real_prof):
+                    rel = "/".join(child_rel)
+                    found[rel.casefold()] = (rel, p)
+            return
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for entry in entries:
+            if not fnmatch.fnmatch(entry.name, seg):
+                continue
+            p = Path(entry.path)
+            child_rel = rel_parts + (entry.name,)
+            if last:
+                if fsutil.plain_file(p) and fsutil.strictly_under(os.path.realpath(p), real_prof):
+                    rel = "/".join(child_rel)
+                    found[rel.casefold()] = (rel, p)
+            elif fsutil.plain_dir(p):
+                walk(p, child_rel, idx + 1)
+
+    walk(prof, (), 0)
+    return sorted(found.values(), key=lambda item: item[0].casefold())
+
+
+def _file_stamp(path):
+    if not fsutil.plain_file(path):
+        return None
+    try:
+        st = os.lstat(path)
+        sha = fsutil.retrying(_sha, path)
+    except OSError:
+        return None
+    if sha is None:
+        return None
+    return {"size": st.st_size, "mtimeNs": st.st_mtime_ns, "sha256": sha}
+
+
+def _snapshot_collect(prof, patterns):
+    """Snapshot of plain files matching patterns under prof before the run, keyed by casefolded relative posix path."""
+    snap = {}
+    for pat in patterns:
+        for rel, path in _match_collect(prof, pat):
+            key = rel.casefold()
+            if key not in snap:
+                stamp = _file_stamp(path)
+                if stamp is not None:
+                    snap[key] = stamp
+    return snap
+
+
+def _is_new_or_changed(rel, path, before_map, since):
+    """True when path was created or changed since the pre-run snapshot (or since run creation when no snapshot)."""
+    if before_map is not None:
+        prev = before_map.get(rel.casefold())
+        if prev is None:
+            return True
+        if not isinstance(prev, dict):
+            return True
+        cur = _file_stamp(path)
+        if cur is None:
+            return False
+        if cur["size"] != prev.get("size") or cur["mtimeNs"] != prev.get("mtimeNs"):
+            return True
+        return "sha256" in prev and cur["sha256"] != prev["sha256"]
+    if since is None:
+        return True
+    try:
+        return os.lstat(path).st_mtime >= since - 1
+    except OSError:
+        return False
+
+
+def _unique_dest(run_dir, filename, taken):
+    """A destination file name directly in run_dir that never collides with RunPilot artifacts or existing entries."""
+    base = Path(filename)
+    stem, suffix = base.stem, base.suffix
+    candidate = filename
+    n = 2
+    while candidate.casefold() in taken or os.path.lexists(run_dir / candidate):
+        candidate = "%s-%d%s" % (stem, n, suffix)
+        n += 1
+    taken.add(candidate.casefold())
+    return candidate
+
+
+def _collect_files(paths, run_dir, profile, run, since):
+    """Copies newly written or modified profile files matching run['collect'] into run_dir next to LogOutput.log.
+    Returns (copied, missing, errors), or None when the run asked to collect nothing."""
+    raw_patterns = run.get("collect")
+    if not isinstance(raw_patterns, list) or not raw_patterns:
+        return None
+    prof = None
+    if isinstance(profile, str) and lab.PROFILE_RE.fullmatch(profile):
+        cand = profile_dir(paths, profile)
+        if fsutil.plain_dir(cand) and fsutil.strictly_under(os.path.realpath(cand),
+                                                            os.path.realpath(paths.lab_root / "profiles")):
+            prof = cand
+    real_run_dir = os.path.realpath(run_dir)
+    before = run.get("collectBefore")
+    before_map = ({k.replace("\\", "/").casefold(): v for k, v in before.items() if isinstance(k, str)}
+                  if isinstance(before, dict) else None)
+    taken = set(RUN_ARTIFACTS)
+    try:
+        for entry in os.scandir(run_dir):
+            taken.add(entry.name.casefold())
+    except OSError:
+        pass
+    copied, missing, errors = [], [], []
+    seen = {}
+    for raw in raw_patterns:
+        try:
+            pat = lint.collect([raw])[0]
+        except lint.Wrong as e:
+            errors.append({"pattern": raw, "error": str(e)})
+            missing.append(raw)
+            continue
+        matches = _match_collect(prof, pat) if prof is not None else []
+        matched_new = False
+        for rel, src in matches:
+            key = rel.casefold()
+            if key in seen:
+                if seen[key]:
+                    matched_new = True
+                continue
+            if not _is_new_or_changed(rel, src, before_map, since):
+                continue
+            dest_name = _unique_dest(run_dir, src.name, taken)
+            dest = run_dir / dest_name
+            try:
+                if not fsutil.plain_file(src):
+                    continue
+                config.assert_writable(paths, dest)
+                if not fsutil.strictly_under(os.path.realpath(dest), real_run_dir):
+                    raise config.UnsafePathError("refusing to write outside run folder: %s" % dest)
+                fsutil.retrying(shutil.copyfile, src, dest)
+            except OSError as e:
+                seen[key] = False
+                errors.append({"source": rel, "error": e.strerror or type(e).__name__})
+                continue
+            except config.UnsafePathError:
+                seen[key] = False
+                errors.append({"source": rel, "error": "unsafe destination path"})
+                continue
+            seen[key] = True
+            matched_new = True
+            copied.append({"source": rel, "file": dest_name})
+        if not matched_new:
+            missing.append(pat)
+    return copied, missing, errors
+
+
 def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     """Gathers what the run left: the exit, the save check, the registry check, Steam's record, crash folders,
     focus events and logs. Writes stop.json (and keep when anything changed) and returns the same dict. The run's
@@ -1236,6 +1599,7 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
             shutil.copyfile(log, dest)
             logs["logOutput"] = True
     logs["playerLog"] = fsutil.plain_file(run_dir / "Player.log")
+    collected_mod = _collect_files(paths, run_dir, profile, run, since)
     crashes = _crashes(paths, run_dir, since)
     try:
         diff = baseline.verify(paths, run_dir)
@@ -1258,6 +1622,12 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     result = {"runId": run_id, "exit": ended, "diff": diff, "registry": diff.get("registry"),
               "steam": diff.get("steam"), "crashes": crashes, "focus": focus, "logs": logs,
               "steamRemoved": _steam_removed(paths, since), "collected": _iso(_clock().time(), "milliseconds")}
+    if collected_mod is not None:
+        copied, missing, collect_errors = collected_mod
+        result["collectedFiles"] = copied
+        result["collectMissing"] = missing
+        if collect_errors:
+            result["collectErrors"] = collect_errors
     if failure:
         result["failure"] = failure
     # collect runs once the game is gone, so a hold has nothing left to hold. Its record moves into stop.json
@@ -1267,10 +1637,22 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     held = _read(held_path)
     if isinstance(held, dict):
         result["heldWhenEnded"] = {k: held[k] for k in ("steamChanged", "steamCheckError", "since") if k in held}
+    kept_path = run_dir / "kept.json"
+    kept = _read(kept_path)
+    if isinstance(kept, dict):
+        result["keptWhenEnded"] = {k: kept[k] for k in ("state", "since", "reason", "runs") if k in kept}
+        if kept.get("sets"):
+            result["keptSets"] = list(kept["sets"])
     _write(paths, run_dir / "stop.json", result)
     if os.path.lexists(held_path):
         config.assert_writable(paths, held_path)
         fsutil.unlink(held_path)
+    if os.path.lexists(kept_path):
+        config.assert_writable(paths, kept_path)
+        fsutil.unlink(kept_path)
+    if isinstance(kept, dict) and kept.get("sets"):
+        from . import rounds
+        rounds.finalize_kept(paths, run_id, kept, result)
     if not unchanged(diff):
         mark_keep(paths, run_dir)
     if file_start:

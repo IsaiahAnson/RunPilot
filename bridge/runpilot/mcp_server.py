@@ -16,16 +16,18 @@ import functools
 import io
 import json
 import re
+import secrets
 import threading
 import time
+from pathlib import Path
 from typing import Optional, Union
 
 import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import (baseline, checks, cli, client, config, do, lab, launcher, picture, procs, profiles, redact, report, rounds,
-               scenario, steps)
+from . import (baseline, checks, cli, client, config, do, fsutil, lab, launcher, picture, procs, profiles, redact, report,
+               rounds, scenario, steps)
 
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
@@ -110,6 +112,28 @@ class Job:
 
     def say(self, text):
         self.said.append("%d s: %s" % (time.monotonic() - self.started, text))
+
+
+def _saved_capture(run_dir, saved):
+    """Only attach a plain JPEG inside this game's frames directory, with the saved frame's metadata."""
+    frames = run_dir / "frames"
+    raw = saved.get("path") if isinstance(saved, dict) else None
+    if not isinstance(raw, str) or not raw:
+        return None
+    path = frames / Path(raw)
+    try:
+        if (path.parent != frames or path.suffix.lower() != ".jpg" or ":" in path.name
+                or not fsutil.plain_dir(frames) or not fsutil.plain_file(path) or path.stat().st_nlink != 1):
+            return None
+        with path.open("rb") as stream:
+            data = stream.read(report.MAX_FRAME_BYTES + 1)
+    except (OSError, ValueError):
+        return None
+    if (len(data) > report.MAX_FRAME_BYTES or len(data) != saved.get("bytes", len(data))
+            or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9")):
+        return None
+    return client.Capture(data, saved.get("frame"), saved.get("gameTime"), saved.get("capturePath"),
+                          saved.get("brightness"), saved.get("fade"), saved.get("mainMs"))
 
 
 class Server:
@@ -306,6 +330,17 @@ class Server:
         info = lab.lock_info(self.paths)
         lines.append("the lab is unlocked" if info is None else "the lab is locked by run %s (%s)"
                      % (info.get("runId"), "watcher running" if info.get("alive") else "its holder is gone"))
+        kept_id, kept_rec = launcher.find_kept(self.paths)
+        if kept_rec is not None:
+            state = kept_rec.get("state")
+            if state == "title":
+                runs = kept_rec.get("runs") or 0
+                lines.append("run %s is kept at the title (%d run%s played); quit ends it"
+                             % (kept_id, runs, "" if runs == 1 else "s"))
+            elif state == "failed":
+                lines.append("run %s was left open after a failed step; quit ends it" % kept_id)
+            elif state == "starting":
+                lines.append("run %s is starting in the background; quit ends it" % kept_id)
         if self.owner() is None:                 # a launch or scenario job owns its game: say so and don't touch it
             try:
                 handle = self.run()
@@ -452,12 +487,21 @@ class Server:
         lines, data = [], None
         if image:
             lease = handle.keeper.lease_id if handle.keeper is not None else None
+            # The plugin's timestamp is only precise to a second. Keep consecutive observations distinct.
+            name = "observe-" + secrets.token_hex(8)
             try:
-                saved = handle.client.call("capture.save", {"name": "observe"}, lease_id=lease)
-                lines.append("frame saved: %s" % (saved or {}).get("path"))
+                saved = handle.client.call("capture.save", {"name": name}, lease_id=lease)
+                shot = _saved_capture(handle.run_dir, saved)
+                if shot is not None:
+                    lines.append("frame saved: %s" % saved["path"])
+                else:
+                    lines.append("the saved frame couldn't be verified")
             except client.RunPilotError as e:
                 lines.append("the frame wasn't saved: %s" % e.kind)
-            shot = handle.client.capture_frame()
+                shot = None
+            if shot is None:
+                lines.append("showing an unsaved live capture")
+                shot = handle.client.capture_frame()
             data = shot.data
             black = picture.black(shot.brightness, shot.fade)
             lines.append("image: frame %s, t=%s%s" % (shot.frame, shot.game_time, "; " + black if black else ""))
@@ -525,13 +569,21 @@ class Server:
                 lines.append("%s %s" % (name, looks))
         return self.reply(lines)
 
-    def scenario_run(self, file, variants=None, phases=None, times=1, fresh=False, wait_s=60):
+    def scenario_run(self, file, variants=None, phases=None, times=1, fresh=False, keep=False, keep_on_fail=False,
+                     prelaunch=False, wait_s=60):
+        if fresh and keep:
+            raise ToolFail("invalid_request",
+                           "fresh and keep can't be used together: fresh is for a final verdict, and a kept game never gives one")
         try:
             live = self.run()
         except launcher.LaunchError:
             live = None
         if live is not None:
-            raise ToolFail("busy", "run %s is live; quit it first, because a scenario launches its own games" % live.run_id)
+            kept = launcher.kept_info(self.paths, live.run_id)
+            if kept is not None and kept.get("state") in ("title", "starting") and not self.held:
+                self.drop(release=True)          # let scenario_run reuse or stop and replace the warm game
+            else:
+                raise ToolFail("busy", "run %s is live; quit it first, because a scenario launches its own games" % live.run_id)
         files = [file] if isinstance(file, str) else list(file)
         for name in files:
             rounds.Job(scenario.Scenario.load(name), variants, phases)       # a broken file or a wrong name fails here
@@ -542,13 +594,19 @@ class Server:
             for name in names or []:
                 argv += [_Flag(flag), name]
         argv += [_Flag("--fresh")] * bool(fresh)
+        argv += [_Flag("--keep")] * bool(keep)
+        argv += [_Flag("--keep-on-fail")] * bool(keep_on_fail)
+        argv += [_Flag("--prelaunch")] * bool(prelaunch)
 
         def work(job):
             code, lines = self.cli(argv, progress=job.say)
             if code == 3:
                 # first, because a long reply loses its end
                 lines.insert(0, "STOP and tell Mentalize: a run is held, and only his rp stop --yes ends it")
-            return self.reply(lines, nxt=("report", "check", "status"))
+            _, after_kept = launcher.find_kept(self.paths)
+            nxt = ("observe", "do", "events", "logs", "quit", "scenario_run", "status") \
+                if after_kept is not None else ("report", "check", "status")
+            return self.reply(lines, nxt=nxt)
         return self.start("scenario_run", work, wait_s)
 
     def report(self, set_id, ring=False, title="", note="", keep=False):
@@ -650,7 +708,7 @@ def build(server):
 
     @tool
     def observe(sections: Optional[list[str]] = None, detail: str = "brief", image: bool = False) -> CallToolResult:
-        """State sections of the game. image=true also saves a frame and returns it as a JPEG."""
+        """State sections of the game. image=true returns the saved JPEG or a labelled unsaved live fallback."""
         return server.observe(sections, detail, image)
 
     @tool
@@ -671,12 +729,14 @@ def build(server):
     @tool
     def scenario_run(file: Union[str, list[str]], variants: Optional[list[str]] = None,
                      phases: Optional[list[str]] = None, times: int = 1, fresh: bool = False,
+                     keep: bool = False, keep_on_fail: bool = False, prelaunch: bool = False,
                      wait_s: float = 60) -> CallToolResult:
         """Run one scenario file or several (all variants, or the ones named), each times over. Runs that need the same
-        game share one; fresh=true gives each its own launch, which is the final proof. phases plays only those, for a
-        quick look that is never a pass. It launches its own games and takes minutes: follow the job with status, then
-        call report."""
-        return server.scenario_run(file, variants, phases, times, fresh, wait_s)
+        game share one; fresh=true gives each its own launch, which is the final proof. keep=true leaves the last game
+        warm at the title for the next command (never gives the final verdict; quit ends it). keep_on_fail=true leaves
+        a failed step's run open for inspection. prelaunch=true starts the next launch right after a clean stop while
+        results are read. phases plays only those, for a quick look that is never a pass."""
+        return server.scenario_run(file, variants, phases, times, fresh, keep, keep_on_fail, prelaunch, wait_s)
 
     @tool
     def report(set_id: str, ring: bool = False, title: str = "", note: str = "", keep: bool = False) -> CallToolResult:

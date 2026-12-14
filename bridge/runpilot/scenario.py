@@ -23,8 +23,8 @@ WATCH_S = 30                  # events.watch lists state types in about 1 s (it 
 BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-screen app to leave the front
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
-KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "fresh", "start",
-        "phases", "steps", "checks", "expect_startup_errors"}
+KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "collect", "fresh",
+        "start", "phases", "steps", "checks", "expect_startup_errors"}
 PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload"}
 
 
@@ -63,9 +63,10 @@ class Scenario:
     """A loaded, checked scenario. phases keeps file order; a file with top-level steps has one phase, main."""
 
     def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, fresh, phases, needs,
-                 checks, path, start=None, expect_startup_errors=(), text=""):
+                 checks, path, start=None, expect_startup_errors=(), text="", collect=()):
         self.name, self.issue, self.regression, self.profile = name, issue, regression, profile
         self.variants, self.run, self.watch, self.console_allow = variants, run, watch, console_allow
+        self.collect = list(collect)           # relative globs inside the lab profile to copy into each run folder
         self.fresh = fresh                     # every run needs its own launch
         self.needs = needs                     # phase -> the phases before it that it stands on
         self.phases, self.checks, self.path = phases, checks, path
@@ -150,6 +151,14 @@ class Scenario:
         console_allow = raw.get("console_allow") or []
         _need(isinstance(console_allow, list) and all(isinstance(c, str) for c in console_allow),
               "console_allow is a list of commands")
+        raw_collect = raw.get("collect")
+        if raw_collect is None:
+            collect = []
+        else:
+            try:
+                collect = lint.collect(raw_collect)
+            except lint.Wrong as e:
+                raise ScenarioError("collect: %s" % e) from None
         try:
             start = boots.choice(raw.get("start"))
         except ValueError as e:
@@ -184,7 +193,7 @@ class Scenario:
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
                         list(console_allow), fresh, phases, needs,
                         _checks(raw.get("checks") or {}, variants, phases, Path(path).parent, watch), str(path), start,
-                        broken, text)
+                        broken, text, collect=collect)
 
 
 def _profile(profile):
@@ -309,16 +318,25 @@ def _toggled_plugins(paths, profile, rels):
     return sorted(guids)
 
 
-def _launch_when_free(paths, sc, variant, allow):
+def launch_info(sc, allow, collect=None):
+    """The same launch requirements apply to foreground and background starts."""
+    patterns = list(sc.collect if collect is None else collect)
+    scenario_info = {"consoleAllow": list(allow), "l1": sc.run.get("level") == "L1", "start": sc.start}
+    if patterns:
+        scenario_info["collect"] = patterns
+    return scenario_info
+
+
+def _launch_when_free(paths, sc, variant, allow, collect=None):
     """launcher.launch, asked again while the only thing in the way is a full-screen app in front. The check
     itself is the launcher's and isn't relaxed: the scenario just waits for him to be done."""
     started = time.monotonic()
+    scenario_info = launch_info(sc, allow, collect)
     while True:
         try:
             return launcher.launch(paths, sc.profile["name"], label=variant,
                                    reason="scenario %s variant %s" % (sc.name, variant),
-                                   scenario={"consoleAllow": list(allow), "l1": sc.run.get("level") == "L1",
-                                             "start": sc.start})
+                                   scenario=scenario_info)
         except launcher.LaunchError as e:
             if launcher.BUSY_PROBLEM not in str(e) or e.stop is not None:       # a game it ended has to be read first
                 raise
