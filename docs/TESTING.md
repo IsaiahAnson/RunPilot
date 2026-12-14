@@ -98,7 +98,7 @@ You can inspect a running scenario from a second shell. Only one caller can cont
 - `do <steps.yaml>` validates a list of scenario steps, stops at the first failure, and leaves the game open. Use `do -` for standard input.
 - `--fields player.hp` limits output from `call state.get`. Keep the default redaction when sharing output. `--raw` can reveal identifying details.
 
-With [Claude Code](../README.md#claude-code), use `check(file=...)` to validate a scenario, `scenario_run` to play it, and `check(set_id=...)` to read its verdict. `observe(image=true)` returns a screenshot. An image labeled unsaved is useful for inspection only.
+With a [connected agent](../README.md#connect-an-agent), use `check(file=...)` to validate a scenario, `scenario_run` to play it, and `check(set_id=...)` to read its verdict. `observe(image=true)` returns a screenshot. An image labeled unsaved is useful for inspection only.
 
 ### End a session safely
 

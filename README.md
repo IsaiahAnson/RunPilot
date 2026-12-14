@@ -1,16 +1,19 @@
 <p align="center">
-  <img src="docs/assets/runpilot-banner.png" width="100%" alt="RunPilot">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/runpilot-banner.png">
+    <img src="docs/assets/runpilot-banner.svg" width="100%" alt="RunPilot">
+  </picture>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
-  <a href="#claude-code">Claude Code</a> &nbsp;·&nbsp;
+  <a href="#connect-an-agent">Connect an agent</a> &nbsp;·&nbsp;
   <a href="docs/TESTING.md">Testing guide</a> &nbsp;·&nbsp;
   <a href="docs/PROTOCOL.md">Game API</a> &nbsp;·&nbsp;
   <a href="docs/gotchas.md">Troubleshooting</a>
 </p>
 
-**RunPilot lets Claude playtest game mechanics and mods autonomously.** Claude can reproduce bugs and use game events, logs, and screenshots to find the cause. With access to the code, Claude can fix the issue and replay the same test to verify the change.
+**RunPilot lets AI coding agents playtest game mechanics and mods autonomously.** Agents can reproduce bugs and use game events, logs, and screenshots to trace the cause. With access to the code, they can fix the issue and replay the same test to verify the change.
 
 RunPilot currently supports **Risk of Rain 2 on Windows**, offline in single player. It runs in a separate lab profile and sends input directly to the game. Your mouse and keyboard stay free.
 
@@ -55,15 +58,25 @@ python -B -I bridge/rp.py report (Read-Host "Result set ID")
 
 Open `report.html` in `%USERPROFILE%\RoR2TestLab\results\<set-id>\`. A **PASS** covers only what the scenario checked. Missing evidence fails a check. **LOOK** flags a screenshot for review.
 
-## Claude Code
+## Connect an agent
 
-Register the [MCP server](bridge/rp_mcp.py) once from the repository root.
+RunPilot exposes its tools through a local [MCP server](bridge/rp_mcp.py). To connect Codex, Claude Code, or another agent that supports MCP over stdio, start in PowerShell at the repository root.
 
 ```powershell
 $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
 $server = (Resolve-Path .\bridge\rp_mcp.py).Path
-claude mcp add -s local runpilot -- $python -B -I $server
 ```
+
+Run the command for your agent in the same shell.
+
+| Agent | Registration command |
+| --- | --- |
+| Codex | `codex mcp add runpilot -- $python -B -I $server` |
+| Claude Code | `claude mcp add -s local runpilot -- $python -B -I $server` |
+
+For other clients, use the resolved Python executable as the command and pass `-B`, `-I`, and the full server path as separate arguments.
+
+Try this prompt once the agent connects.
 
 > Use RunPilot to run the smoke test in a fresh game. Show me the purchase, pickup, and inventory events in order, along with the screenshot. If a step fails, explain what happened and show me the evidence.
 
