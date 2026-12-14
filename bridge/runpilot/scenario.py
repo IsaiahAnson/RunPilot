@@ -318,14 +318,20 @@ def _toggled_plugins(paths, profile, rels):
     return sorted(guids)
 
 
-def _launch_when_free(paths, sc, variant, allow, collect=None):
-    """launcher.launch, asked again while the only thing in the way is a full-screen app in front. The check
-    itself is the launcher's and isn't relaxed: the scenario just waits for him to be done."""
-    started = time.monotonic()
+def launch_info(sc, allow, collect=None):
+    """The same launch requirements apply to foreground and background starts."""
     patterns = list(sc.collect if collect is None else collect)
     scenario_info = {"consoleAllow": list(allow), "l1": sc.run.get("level") == "L1", "start": sc.start}
     if patterns:
         scenario_info["collect"] = patterns
+    return scenario_info
+
+
+def _launch_when_free(paths, sc, variant, allow, collect=None):
+    """launcher.launch, asked again while the only thing in the way is a full-screen app in front. The check
+    itself is the launcher's and isn't relaxed: the scenario just waits for him to be done."""
+    started = time.monotonic()
+    scenario_info = launch_info(sc, allow, collect)
     while True:
         try:
             return launcher.launch(paths, sc.profile["name"], label=variant,

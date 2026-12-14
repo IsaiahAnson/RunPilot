@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import boots, cli, jsonio, lab, profiles, quickcheck, ready, rounds, scenario
+from runpilot import boots, cli, jsonio, lab, mcp_server, profiles, quickcheck, ready, report, rounds, scenario
 from tests import fake_host, fixtures, test_scenario
 
 
@@ -547,6 +547,11 @@ class EndToEndCLITests(test_scenario.ScenarioTestCase):
 
         code, text = self.run_check("amogus_lovers-StandaloneAncientScepter")
         self.assertEqual(code, 0, text)
+        saved = jsonio.read(next((self.P.lab_root / "results").glob("*/results.json")))
+        self.assertEqual(report.overall(saved)[0], "PASS")
+        answer = mcp_server.Server(self.P).check(set_id=saved["set_id"]).content[0].text
+        self.assertIn("PASS", answer)
+        self.assertEqual(sum(r.get("kind") == "quick_errors" for r in saved["rows"]["default"]), 1)
         # Profile was built with transitive closure and without excluded/unrelated mods.
         marker = profiles.marker_of(self.P, "check-standaloneancientscepter")
         self.assertIsNotNone(marker)
@@ -586,6 +591,28 @@ class EndToEndCLITests(test_scenario.ScenarioTestCase):
         self.assertIn("+6.5 s vs smoke's 36.0 s", text)
         # Rule 8: home path is redacted in output.
         self.assertNotIn(str(self.home), text)
+
+    def test_mod_error_reaches_saved_verdict(self):
+        self.loaded_plugins = [dict(
+            guid=fixtures.SCEPTER_GUID, name="StandaloneAncientScepter",
+            version="1.1.38", file="plugins/amogus_lovers-StandaloneAncientScepter/AncientScepter.dll",
+        )]
+        self.extra_logs = [dict(
+            level="error", source="Unity Log", plugin=fixtures.SCEPTER_GUID,
+            text="NullReferenceException: simulated mod error", t=11.2,
+        )]
+        code, text = self.run_check("amogus_lovers-StandaloneAncientScepter")
+        self.assertEqual(code, 1, text)
+        self.assertIn("simulated mod error", text)
+        files = list((self.P.lab_root / "results").glob("*/results.json"))
+        self.assertEqual(len(files), 1)
+        set_id = files[0].parent.name
+        result = report.load(self.P, set_id)
+        answer = mcp_server.Server(self.P).check(set_id=set_id).content[0].text
+        word = report.overall(result)[0]
+        self.assertEqual(word, "FAIL", "CLI failed, saved report says %s. MCP returned %s" % (word, answer))
+        self.assertIn("FAIL", answer)
+        self.assertIn("simulated mod error", answer)
 
     def test_mod_error_fails_check_and_quotes_line(self):
         self.loaded_plugins = [
