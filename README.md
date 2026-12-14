@@ -108,6 +108,53 @@ A sideload in a scenario file has `from` (the DLL), `to` (a folder under the pro
 
 The lab's start takes shortcuts a player's doesn't: no intro, no survivor loaded before something shows it, and so on (`docs/PROTOCOL.md`, section 1, lists them). `rp launch <profile> --reason "<why>" --start game` starts the game its own way, with none of them, and `--without splash,assets` leaves some out. A scenario says the same with `start: game` or `start: {without: [splash, assets]}`, for a problem that shows only in a normal start. The result set and its report then say so. `rp boots --start game`, `--without splash,assets` or `--start lab` shows the launches of one kind, which is how a shortcut is timed.
 
+### Benchmark the autopilot
+
+Use the same seed and opening scene for each survivor before comparing their results. From the repo root:
+
+```powershell
+python -B -I bridge/rp.py benchmark --seed 708035 --survivors CommandoBody HuntressBody MercBody --stages 2
+python -B -I bridge/rp.py benchmark --replay scenarios/autopilot-benchmark.json
+python -B -I bridge/rp.py benchmark --seeds 20 --survivors all --stages 2 --dry-run
+```
+
+The first command runs three trials. The replay uses the nine cases behind issues #106 through #111.
+The last command previews a large study. Remove `--dry-run` to start it. With 20 survivors this is 400 trials
+and can take days. A dry run shows the Commando cases for `all`. The first real Commando trial supplies
+the game's visible survivor catalog, counts toward the results and expands the saved plan.
+
+- `--seeds N` draws distinct random seeds. Repeat `--seed N` to specify them yourself. Defaults are one random
+  seed and three survivors (Commando, Huntress and Mercenary).
+- `--maps` takes starting scene names. By default the command rotates golemplains, blackbeach and snowyforest
+  across seeds. Add `--cross` to test every seed on every listed map. The game picks subsequent stages.
+- `--stages N` asks for one to five stage clears. The default is one. Each uses Easy, L0, no pod, full loot
+  and a normal teleporter charge. `--speed` defaults to 1. Values 2 and 3 are for faster checks and can change timing.
+- The normal offline scenario runner handles profile preparation, launch checks, input control and cleanup.
+  The benchmark scores confirmed boss defeats, charges, stage changes and deaths. A 100% meter on its own
+  does not prove a clear. A missing or mismatched record is incomplete. A held game stops the benchmark.
+- Look under the lab's `benchmarks/<id>/` for `index.html`, `results.json`, `plan.json`, the generated scenarios
+  and local Markdown issue drafts for patterns seen in two or more scored trials. Nothing is posted.
+  The dashboard updates after each batch of up to four games. Exit 0 requires every trial to pass on a
+  consistent build. Gameplay losses, incomplete results and mixed builds exit 1. A held run exits 3.
+- Use `rp benchmark --replay <path-to-plan.json>` for a fresh run. To continue after a batch, use
+  `rp benchmark --resume <id>`. This rechecks saved results, keeps losses, and starts a new folder for
+  the combined report. Keep the original lab result sets available. The lab's normal hold rules apply.
+  Use `--dry-run` with either option to preview the remaining work.
+
+#### How the pilot chooses
+
+Combat presets live in `plugin/RunPilot.Core/CombatStyle.cs`. They assume each survivor's usual loadout.
+Commando keeps 12–25 m, Huntress favors 16–28 m, and Mercenary closes to 1.5–4 m.
+Unknown bodies fall back to Commando. Alternate skills and transformations can need different tuning.
+The pilot favors a visible teleporter boss unless a nearby enemy or a retreat takes priority.
+
+A heavy hit, low health or a recognized attack can start a retreat. The pilot tries to cross the Stone
+Titan's beam and move away from the Wandering Vagrant's nova. A brief loss of sight no longer cancels an
+escape. Movement checks the proposed direction for a drop before committing a step. Inside a charging
+zone the pilot can wait in place. A recently bought chest gets a short pickup window when safe.
+At an idle teleporter a full-loot pilot below level 3 with no visible gear, or one low on health,
+can wait for preparation until 150 game seconds into the stage.
+
 ### Looking into a game that plays
 
 Commands that only read work on any live run, also while a scenario plays it or after a run was held: `rp call` with `state.get`, `state.sample`, `state.wait`, `game.status` or `capture.save`, and `rp events`, `rp logs`, `rp job` and `rp status`. `capture.save` puts its picture into the run's `frames` folder. A command that changes the game waits for its turn: `rp call` takes the session lease for it, and fails when a scenario or another program has that.

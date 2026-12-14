@@ -20,7 +20,7 @@ import uuid
 import warnings
 from datetime import datetime
 
-from . import (baseline, boots, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, profiles,
+from . import (baseline, benchmark, boots, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, profiles,
                quickcheck, ready, redact, report, ring, rounds, scenario, steps)
 
 PROG = "rp"
@@ -233,6 +233,7 @@ def _parser(messages=None, clean=str):
     s.add_argument("action", choices=["restore"])
     s.add_argument("run")
     s.add_argument("--yes", action="store_true")
+    benchmark.arguments(sub)
     s = sub.add_parser("scenario", help="scenario check <file...> | scenario run <file...> [--times N] "
                                         "[--variant NAME] [--phase NAME] [--fresh | --keep] [--keep-on-fail] "
                                         "[--prelaunch] [--as-is]")
@@ -832,6 +833,14 @@ def _count(text):
 TIMES = (("launch", "launch"), ("start", "run start"), ("steps", "steps"), ("back", "back to the title"), ("stop", "stop"))
 
 
+def cmd_benchmark(ns, out, stdin):
+    try:
+        return benchmark.run(ns, out, cleaner(False))
+    except OSError as e:
+        out.say("benchmark failed: %s" % e.strerror)
+        return 1
+
+
 def cmd_scenario(ns, out, stdin):
     loaded = [scenario.Scenario.load(f) for f in ns.file]
     if ns.action == "check":
@@ -1036,4 +1045,4 @@ def cmd_check(ns, out, stdin):
 COMMANDS = {"boots": cmd_boots, "check": cmd_check, "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab,
             "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status,
             "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
-            "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario}
+            "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario, "benchmark": cmd_benchmark}

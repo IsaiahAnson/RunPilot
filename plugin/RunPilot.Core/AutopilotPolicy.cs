@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace RunPilot.Core
 {
     /// <summary>What the autopilot is doing, in the design's priority order (section 9.10). Wait sends no input.</summary>
-    public enum Goal { Wait, Retreat, Fight, Pickup, Loot, SaveUp, GoToTeleporter, StartTeleporter, HoldZone, Leave, Wander }
+    public enum Goal { Wait, Retreat, Fight, Pickup, Loot, SaveUp, GoToTeleporter, StartTeleporter, HoldZone, Leave, Wander, Prepare, WaitForDrop }
 
     public enum TpState { Unknown, Idle, Charging, Charged, Finished }
 
@@ -15,7 +15,8 @@ namespace RunPilot.Core
     /// <summary>What the autopilot sees this tick. A distance of 0 means there is none.</summary>
     public struct WorldView
     {
-        public bool noBody;
+        public bool noBody, recovering;
+        public bool noGear, waitForDrop, preferDrop;
         public double hpFrac;
         public int enemiesInRange;
         public double nearestEnemyDist, pickupDist, tpDist;
@@ -113,7 +114,7 @@ namespace RunPilot.Core
     public static class AutopilotPolicy
     {
         /// <summary>Below this health, with an enemy in range, the autopilot backs off.</summary>
-        public const double RetreatHp = 0.3;
+        public const double RetreatHp = 0.40;
 
         /// <summary>Within this many metres of an idle teleporter the autopilot starts it.</summary>
         public const double StartRangeM = 3;
@@ -184,11 +185,13 @@ namespace RunPilot.Core
         {
             if (v.noBody) return Goal.Wait;
             bool enemies = v.enemiesInRange > 0;
-            if (enemies && v.hpFrac < RetreatHp) return Goal.Retreat;
+            if (v.recovering || (enemies && v.hpFrac < RetreatHp)) return Goal.Retreat;
             // While the teleporter charges, only standing in its zone moves the run on.
             // A fight near the edge is left for the walk to the middle, and that walk is kept until well inside.
             if (v.tpState == TpState.Charging)
                 return !v.inZone || v.zoneFrac > ZoneLeaveFrac || v.returning || !enemies ? Goal.HoldZone : Goal.Fight;
+            if (v.preferDrop && v.pickupDist > 0 && v.loot != LootMode.None) return Goal.Pickup;
+            if (v.waitForDrop && v.loot != LootMode.None) return Goal.WaitForDrop;
             if (enemies) return Goal.Fight;
             bool full = v.loot == LootMode.Full;
             if (v.pickupDist > 0 && v.loot != LootMode.None) return Goal.Pickup;
@@ -198,6 +201,7 @@ namespace RunPilot.Core
             if (v.affordableChestDist > 0 && ChestsCount(v.tpState) && (anyChest || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting, v.loot))) return Goal.Loot;
             // Not ready for the boss yet: the money for the next chest comes from what it fights by that chest.
             if (full && teleporterWaits && v.saveUpChestDist > 0 && v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalkByLine(v, v.saveUpChestDist, v.saving)) return Goal.SaveUp;
+            if (Objectives.Prepare(v)) return Goal.Prepare;
             if (teleporterWaits) return v.tpDist <= StartRangeM ? Goal.StartTeleporter : Goal.GoToTeleporter;
             return Goal.Wander;
         }

@@ -1,0 +1,11 @@
+[
+  {"survivor": "MercBody", "seed": 708035, "scene": "blackbeach", "stages": 1, "speed": 1},
+  {"survivor": "MercBody", "seed": 549621, "scene": "snowyforest", "stages": 1, "speed": 1},
+  {"survivor": "HuntressBody", "seed": 708035, "scene": "snowyforest", "stages": 1, "speed": 1},
+  {"survivor": "HuntressBody", "seed": 639125, "scene": "blackbeach", "stages": 1, "speed": 1},
+  {"survivor": "CommandoBody", "seed": 549621, "scene": "blackbeach", "stages": 1, "speed": 1},
+  {"survivor": "CommandoBody", "seed": 639125, "scene": "snowyforest", "stages": 1, "speed": 1},
+  {"survivor": "CommandoBody", "seed": 708035, "scene": "golemplains", "stages": 2, "speed": 1},
+  {"survivor": "HuntressBody", "seed": 549621, "scene": "golemplains", "stages": 2, "speed": 1},
+  {"survivor": "MercBody", "seed": 639125, "scene": "golemplains", "stages": 2, "speed": 1}
+]

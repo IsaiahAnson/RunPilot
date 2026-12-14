@@ -85,6 +85,18 @@ namespace RunPilot
         sealed class Sight
         {
             public WorldView View;
+            public CombatStyle Style;
+            public bool TargetBoss;
+            public double TargetDistance;
+            public HurtBox LastTarget, Boss;
+            public bool LastBossVisible;
+            public float NextCombat;
+            public readonly Reward Reward = new Reward();
+            public CharacterBody Body;
+            public Recovery Recovery = new Recovery();
+            public Danger Danger;
+            public bool Rejoin;
+            public Vector3 LastThreat;
             public HurtBox Enemy;
             public SceneTargets.Found Chest, Pickup, SaveChest;
             /// <summary>How the distance to Chest was read: RouteProgress.Line, Careful or Bold.</summary>
@@ -156,6 +168,14 @@ namespace RunPilot
                     w.Name("speed"); w.Value(run.Speed);
                     w.Name("charge"); w.Value(Director.Charge);
                 });
+                // The benchmark expands "all" from the live catalog, including newly added survivors.
+                Events.Emit("autopilot.roster", w =>
+                {
+                    w.Name("bodies"); w.BeginArray();
+                    foreach (var survivor in SurvivorCatalog.allSurvivorDefs)
+                        if (survivor && survivor.bodyPrefab && !survivor.hidden) w.Value(survivor.bodyPrefab.name);
+                    w.EndArray();
+                });
                 long cursor = Events.Ring.LastSeq;
                 while (true)
                 {
@@ -163,9 +183,38 @@ namespace RunPilot
                     foreach (var e in Events.Ring.Read(cursor, null, 256).Items)
                     {
                         cursor = e.Seq;
+                        int opened = run.StageChests;
                         run.Count(e.Kind, e.Data);
+                        if (run.StageChests > opened && options.Loot != LootMode.None)
+                        {
+                            EndReward(sight, "next purchase", Time.time);
+                            sight.Reward.Paid(Time.time);
+                            sight.NextLoot = sight.NextSense = 0;
+                        }
+                        if (e.Kind == "item.pickup" && e.Data is JsonObject pickup && pickup.Bool("player"))
+                        {
+                            EndReward(sight, "pickup", Time.time);
+                            sight.NextSense = 0;
+                        }
                         still.Note(e.Kind, e.Data, Time.time);
-                        if (e.Kind == "stage.start") { stage = Stage(); run.OnStage(stage, Time.time); stageBegan = Time.time; nav.Release(); mover.Release(); tpProgress.Reset(); errand.Reset(); survey.Reset(); chestPatience.Reset(); items.Reset(); lootSaid = fetchSaid = null; leftSaid.Clear(); }
+                        if (e.Kind == "stage.start")
+                        {
+                            EndReward(sight, "stage changed", Time.time);
+                            stage = Stage();
+                            run.OnStage(stage, Time.time);
+                            stageBegan = Time.time;
+                            nav.Release();
+                            mover.Release();
+                            sight = new Sight();
+                            zoneReturn.Drop();
+                            tpProgress.Reset();
+                            errand.Reset();
+                            survey.Reset();
+                            chestPatience.Reset();
+                            items.Reset();
+                            lootSaid = fetchSaid = null;
+                            leftSaid.Clear();
+                        }
                         if (e.Kind != "autopilot.goal" && e.Kind != "autopilot.stuck") lastEvent = e.Kind;
                         end = run.Check(VirtualInput.Owner == InputOwner.Autopilot, Time.time, stage, e.Kind, e.Data);
                         if (end != ApEnd.None) break;
@@ -210,10 +259,23 @@ namespace RunPilot
                     errand.Note(run.Goal);
                     sight.View.saving = errand.Saving;
                     sight.View.returning = zoneReturn.Note(sight.View.tpState == TpState.Charging, sight.View.inZone, sight.View.zoneFrac);
+                    if (sight.Reward.Expired(now)) EndReward(sight, "deadline", now);
+                    else if (!AutopilotPolicy.ChestsCount(sight.View.tpState)) EndReward(sight, "teleporter active", now);
+                    sight.Reward.Update(ref sight.View, now);
                     var goal = AutopilotPolicy.Choose(sight.View);
                     if (run.SetGoal(goal, now))
                     {
-                        Events.Emit("autopilot.goal", w => { w.Name("goal"); w.Value(goal.ToString()); });
+                        Events.Emit("autopilot.goal", w =>
+                        {
+                            w.Name("goal"); w.Value(goal.ToString());
+                            if (goal == Goal.Retreat) { w.Name("why"); w.Value(sight.Recovery.Reason ?? "health"); }
+                            if (goal == Goal.Prepare || goal == Goal.StartTeleporter)
+                            {
+                                w.Name("hp"); w.Value(Math.Round(sight.View.hpFrac, 2));
+                                w.Name("level"); w.Value(sight.View.level);
+                                w.Name("noGear"); w.Value(sight.View.noGear);
+                            }
+                        });
                         arrivedAt = -1f;
                         usingId = null;
                     }
@@ -228,6 +290,7 @@ namespace RunPilot
                     {
                         case Goal.Fight:
                         case Goal.Retreat:
+                            if (goal == Goal.Retreat && sight.Rejoin) goto case Goal.HoldZone;
                             if (sight.Enemy != null)
                             {
                                 var enemy = sight.Enemy;
@@ -235,17 +298,21 @@ namespace RunPilot
                                 fire = true;
                                 // Far off, it walks the ground graph toward the enemy. In range it never stands
                                 // still: the fight mover circles, backs off, dodges and stays in the zone.
-                                if (goal == Goal.Fight && sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > FightMove.FarM)
+                                if (goal == Goal.Fight && sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > Math.Max(14, sight.Style.Far))
                                 {
                                     walkTo = enemy.transform.position;
                                     chasing = true;
-                                    within = FightMove.FarM;
+                                    within = sight.Style.Far;
                                 }
                                 else fightAt = enemy.transform.position;
                             }
+                            else if (goal == Goal.Retreat) fightAt = sight.LastThreat;
                             break;
+                        case Goal.Prepare: break;
+                        case Goal.WaitForDrop:
                         case Goal.Pickup:
-                            if (sight.Pickup != null && sight.Pickup.Object) { walkTo = sight.Pickup.Object.transform.position; within = 0.4; usingId = sight.Pickup.Info.Id; }
+                            if (sight.Enemy) { fire = true; aimEnemy = sight.Enemy; }
+                            if (goal == Goal.Pickup && sight.Pickup != null && sight.Pickup.Object) { walkTo = sight.Pickup.Object.transform.position; within = 0.4; usingId = sight.Pickup.Info.Id; }
                             break;
                         case Goal.Loot:
                             use = sight.Chest;
@@ -264,7 +331,7 @@ namespace RunPilot
                             if (sight.Teleporter) use = new SceneTargets.Found { Object = sight.Teleporter.gameObject, Info = new Candidate { Id = "teleporter", Name = "Teleporter", Kind = "teleporter" } };
                             break;
                         case Goal.HoldZone:
-                            if (sight.Teleporter) { walkTo = sight.Teleporter.transform.position; within = 3; }
+                            if (sight.Teleporter && Objectives.WalkToZone(sight.View)) { walkTo = sight.Teleporter.transform.position; within = 3; }
                             // On the way back into the zone it still shoots what it can see.
                             if (sight.Enemy != null)
                             {
@@ -286,7 +353,11 @@ namespace RunPilot
                         {
                             nav.Stop();
                             arrivedAt = -1f;
-                            if (now >= nextTap && !VirtualInput.Buttons.Pending(Btn.Interact))
+                            // The walker can enter reach between two looks. Do not tap on
+                            // the stale GoToTeleporter goal before checking readiness (#107).
+                            if (use.Info.Id == "teleporter" && Objectives.Prepare(sight.View, inReach: true))
+                                sight.NextSense = 0;
+                            else if (now >= nextTap && !VirtualInput.Buttons.Pending(Btn.Interact))
                             {
                                 VirtualInput.Buttons.Tap(Btn.Interact);
                                 nextTap = now + TapEveryS;
@@ -391,8 +462,8 @@ namespace RunPilot
                     if (fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
-                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone);
-                        fire = step.fire;
+                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger);
+                        fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
                     }
@@ -462,8 +533,11 @@ namespace RunPilot
                         var skills = body.skillLocator;
                         if (skills != null)
                         {
-                            if (skills.secondary != null && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary)) buttons.Tap(Btn.Secondary);
-                            else if (skills.special != null && skills.special.IsReady() && !buttons.Pending(Btn.Special)) buttons.Tap(Btn.Special);
+                            bool special = skills.special != null && skills.special.IsReady() && !buttons.Pending(Btn.Special);
+                            bool secondary = skills.secondary != null && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary);
+                            if (special && sight.Style.SpecialFirst(sight.TargetDistance, sight.TargetBoss)) buttons.Tap(Btn.Special);
+                            else if (secondary) buttons.Tap(Btn.Secondary);
+                            else if (special) buttons.Tap(Btn.Special);
                         }
                     }
                     if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
@@ -626,6 +700,63 @@ namespace RunPilot
             LookController.Aim(new LookTarget { Label = label, Point = point });
         }
 
+        static void EndReward(Sight sight, string reason, float now)
+        {
+            if (!sight.Reward.Pending) return;
+            sight.Reward.Close();
+            Events.Emit("autopilot.reward", w =>
+            {
+                w.Name("why"); w.Value(reason);
+                w.Name("seconds"); w.Value(Math.Round(sight.Reward.Age(now), 2));
+            });
+        }
+
+        static bool HasGear(Inventory inv)
+        {
+            if (!inv) return false;
+            if (inv.currentEquipmentIndex != EquipmentIndex.None) return true;
+            foreach (var index in inv.itemAcquisitionOrder)
+            {
+                var def = ItemCatalog.GetItemDef(index);
+                if (def && !def.hidden && inv.GetItemCountEffective(index) > 0) return true;
+            }
+            return false;
+        }
+
+        // Target changes plus a heartbeat allow a benchmark to distinguish an unseen boss
+        // from a visible one the pilot passed up. Selection is not proof of damage.
+        static void NoteCombat(Sight s, WorldView v, float now)
+        {
+            bool visible = s.Boss != null;
+            if (ReferenceEquals(s.Enemy, s.LastTarget) && visible == s.LastBossVisible && now < s.NextCombat) return;
+            s.LastTarget = s.Enemy;
+            s.LastBossVisible = visible;
+            s.NextCombat = now + 2;
+            var target = s.Enemy && s.Enemy.healthComponent ? s.Enemy.healthComponent.body : null;
+            Events.Emit("autopilot.combat", w =>
+            {
+                w.Name("target"); w.Value(target ? BodyCatalog.GetBodyName(target.bodyIndex) : "");
+                w.Name("bossVisible"); w.Value(visible);
+                w.Name("bossTarget"); w.Value(s.TargetBoss);
+                if (visible) { w.Name("bossHp"); w.Value(Math.Round(s.Boss.healthComponent.combinedHealthFraction, 3)); }
+                w.Name("danger"); w.Value(s.Danger.ToString());
+                w.Name("hp"); w.Value(Math.Round(v.hpFrac, 2));
+                w.Name("style"); w.Value(s.Style.ToString());
+            });
+        }
+
+        static Danger Telegraph(CharacterBody body)
+        {
+            foreach (var machine in body.GetComponents<EntityStateMachine>())
+            {
+                if (machine.state is EntityStates.VagrantMonster.ChargeMegaNova ||
+                    machine.state is EntityStates.VagrantMonster.FireMegaNova) return Danger.Nova;
+                if (machine.state is EntityStates.TitanMonster.ChargeMegaLaser ||
+                    machine.state is EntityStates.TitanMonster.FireMegaLaser) return Danger.Laser;
+            }
+            return Danger.None;
+        }
+
         static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds, LootMode loot, int bought)
         {
             var v = new WorldView { loot = loot };
@@ -646,9 +777,15 @@ namespace RunPilot
                 s.View = v;
                 return;
             }
+            if (s.Body != body)
+            {
+                s.Body = body;
+                s.Recovery = new Recovery();
+            }
             v.hpFrac = body.healthComponent.combinedHealthFraction;
             v.money = body.master != null ? body.master.money : 0;
             v.level = body.level;
+            s.Style = CombatStyle.For(BodyCatalog.GetBodyName(body.bodyIndex));
 
             var search = new BullseyeSearch
             {
@@ -664,6 +801,12 @@ namespace RunPilot
             };
             search.RefreshCandidates();
             search.FilterOutGameObject(body.gameObject);
+            s.Danger = Danger.None;
+            s.Boss = null;
+            s.TargetBoss = false;
+            HurtBox threat = null;
+            var group = s.Teleporter && s.Teleporter.isCharging ? s.Teleporter.GetComponent<BossGroup>() : null;
+            var squad = group ? group.combatSquad : null;
             foreach (var hurt in search.GetResults())
             {
                 if (hurt == null) continue;
@@ -673,7 +816,24 @@ namespace RunPilot
                     v.nearestEnemyDist = Vector3.Distance(body.corePosition, hurt.transform.position);
                 }
                 v.enemiesInRange++;
+                var other = hurt.healthComponent ? hurt.healthComponent.body : null;
+                if (!other) continue;
+                if (!s.Boss && squad && other.master && squad.ContainsMember(other.master)) s.Boss = hurt;
+                if (!other.isBoss && hurt != s.Boss) continue;
+                var warning = Telegraph(other);
+                if (warning == Danger.None) continue;
+                threat = hurt;
+                s.Danger = warning;
             }
+
+            v.recovering = s.Recovery.Note(now, v.hpFrac, s.Enemy != null, s.Danger, s.Style);
+            if (threat) s.Enemy = threat;
+            else if (Objectives.PreferBoss(group != null, s.Boss != null, v.nearestEnemyDist, v.hpFrac, v.recovering))
+                s.Enemy = s.Boss;
+            if (s.Enemy) s.LastThreat = s.Enemy.transform.position;
+            s.TargetBoss = s.Boss && s.Enemy == s.Boss;
+            s.TargetDistance = s.Enemy ? Vector3.Distance(body.corePosition, s.LastThreat) : 0;
+            v.noGear = !HasGear(body.inventory);
 
             if (now >= s.NextLoot)
             {
@@ -696,6 +856,8 @@ namespace RunPilot
                     v.zoneFrac = Vector3.Distance(body.corePosition, zone.transform.position) / zone.currentRadius;
             }
 
+            s.Rejoin = s.Recovery.Rejoin(v, s.Danger);
+            if (v.tpState == TpState.Charging) NoteCombat(s, v, now);
             survey.Begin(tp);
             items.Begin();
             foreach (var f in s.Loot)

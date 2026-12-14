@@ -2,6 +2,11 @@
 
 The running list for the `ror2-runpilot` skill. Each entry gives the symptom, the cause and the fix or rule.
 
+## Autopilot benchmarks
+
+- A charge fraction rounded to 1 can appear before the boss is dead. Require the charged event, boss defeat, stage completion and next stage start. A long path toward the center can also leave the zone while the charge is increasing. Check the radius before walking.
+- Reusing a process shares its boot events. Score each scenario from its own stage boundaries and verify the seed the game read. A completed first stage and a failed two-stage trial can both be true.
+
 ## Boot and timing (LIVE A, 2026-12-09)
 
 - **Guard boot time.** From the game process start to `guard.json` with `finished: true`: 9.7 s on the first boot after a profile refresh, 6.1 s for a run without RunPilot.dll, and 1.6–2.0 s for the fail-dead runs that end before Steamworks. `launcher.GUARD_DEADLINE_S` is `max(10 s, 3 × the slowest boot)` = 30 s. The earlier 15 s left too little room over a cold 9.7 s boot.
