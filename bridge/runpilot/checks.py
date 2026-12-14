@@ -220,6 +220,10 @@ def _event(args, vr):
         row = _no_data(name, expect, _dropped_text(dropped, "event"))
         row.evidence += evidence
         return row
+    # Boot records can be shared across runs. Watcher notices alone don't show the game's stream was read.
+    if not hits and not any(e.get("kind") and not e.get("boot") and e.get("source") != "watch"
+                            for e in vr.get("events") or []):
+        return _no_data(name, expect, "no live game events were read")
     return Row(name, "FAIL" if short or broken else "PASS", expect, evidence,
                {"count": len(hits), "short": short})
 
@@ -1195,7 +1199,7 @@ def _verdict(rows):
     return "PASS" if all(s in FINE for s in statuses) else "INCONCLUSIVE"
 
 
-def grade(sc, rs):
+def grade(sc, rs, extra_rows=None):
     """Fills rs.rows, rs.verdicts, rs.comparable and rs.diffs from the scenario's checks. Returns rs."""
     ran = {v["variant"]: v for v in rs.get("variants") or []}
     partial, rows = rs.get("phases"), {}
@@ -1214,6 +1218,10 @@ def grade(sc, rs):
                 if not any(r.get("kind") == kind for r in rows[name]):
                     rows[name] += [r for r in [_start_row(sc, kind, ran[name])] if r]
     rs["rows"] = rows
+    if extra_rows is not None:
+        for name, vr in ran.items():
+            if not vr.get("pending"):
+                rows[name].extend(extra_rows(vr, rs))
     rs["verdicts"] = {name: _verdict(r) for name, r in rows.items()}
 
     usable = [v for v in rs.get("variants") or [] if not v.get("error")]

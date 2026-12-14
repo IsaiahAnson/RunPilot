@@ -16,16 +16,18 @@ import functools
 import io
 import json
 import re
+import secrets
 import threading
 import time
+from pathlib import Path
 from typing import Optional, Union
 
 import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import (baseline, checks, cli, client, config, do, lab, launcher, picture, procs, profiles, redact, report, rounds,
-               scenario, steps)
+from . import (baseline, checks, cli, client, config, do, fsutil, lab, launcher, picture, procs, profiles, redact, report,
+               rounds, scenario, steps)
 
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
@@ -110,6 +112,28 @@ class Job:
 
     def say(self, text):
         self.said.append("%d s: %s" % (time.monotonic() - self.started, text))
+
+
+def _saved_capture(run_dir, saved):
+    """Only attach a plain JPEG inside this game's frames directory, with the saved frame's metadata."""
+    frames = run_dir / "frames"
+    raw = saved.get("path") if isinstance(saved, dict) else None
+    if not isinstance(raw, str) or not raw:
+        return None
+    path = frames / Path(raw)
+    try:
+        if (path.parent != frames or path.suffix.lower() != ".jpg" or ":" in path.name
+                or not fsutil.plain_dir(frames) or not fsutil.plain_file(path) or path.stat().st_nlink != 1):
+            return None
+        with path.open("rb") as stream:
+            data = stream.read(report.MAX_FRAME_BYTES + 1)
+    except (OSError, ValueError):
+        return None
+    if (len(data) > report.MAX_FRAME_BYTES or len(data) != saved.get("bytes", len(data))
+            or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9")):
+        return None
+    return client.Capture(data, saved.get("frame"), saved.get("gameTime"), saved.get("capturePath"),
+                          saved.get("brightness"), saved.get("fade"), saved.get("mainMs"))
 
 
 class Server:
@@ -463,12 +487,21 @@ class Server:
         lines, data = [], None
         if image:
             lease = handle.keeper.lease_id if handle.keeper is not None else None
+            # The plugin's timestamp is only precise to a second. Keep consecutive observations distinct.
+            name = "observe-" + secrets.token_hex(8)
             try:
-                saved = handle.client.call("capture.save", {"name": "observe"}, lease_id=lease)
-                lines.append("frame saved: %s" % (saved or {}).get("path"))
+                saved = handle.client.call("capture.save", {"name": name}, lease_id=lease)
+                shot = _saved_capture(handle.run_dir, saved)
+                if shot is not None:
+                    lines.append("frame saved: %s" % saved["path"])
+                else:
+                    lines.append("the saved frame couldn't be verified")
             except client.RunPilotError as e:
                 lines.append("the frame wasn't saved: %s" % e.kind)
-            shot = handle.client.capture_frame()
+                shot = None
+            if shot is None:
+                lines.append("showing an unsaved live capture")
+                shot = handle.client.capture_frame()
             data = shot.data
             black = picture.black(shot.brightness, shot.fade)
             lines.append("image: frame %s, t=%s%s" % (shot.frame, shot.game_time, "; " + black if black else ""))
@@ -675,7 +708,7 @@ def build(server):
 
     @tool
     def observe(sections: Optional[list[str]] = None, detail: str = "brief", image: bool = False) -> CallToolResult:
-        """State sections of the game. image=true also saves a frame and returns it as a JPEG."""
+        """State sections of the game. image=true returns the saved JPEG or a labelled unsaved live fallback."""
         return server.observe(sections, detail, image)
 
     @tool

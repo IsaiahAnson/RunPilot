@@ -14,6 +14,7 @@ from runpilot import (baseline, checks, cli, client, drafts, jsonio, lab, launch
 from tests import fake_game, fake_host, fixtures, test_mcp, test_redact, test_report, test_rounds, test_scenario
 
 SHORT = test_rounds.SHORT
+TRACE = "BepInEx/trace*.json"
 BASE = test_rounds.BASE
 
 
@@ -83,6 +84,67 @@ class KeptWarmReuseTests(test_rounds.RoundsTestCase):
         handle.run_dir = self.P.lab_root / "runs" / run_id
         handle.run_dir.mkdir(parents=True, exist_ok=True)
         return handle
+
+    def test_prelaunch_keeps_collect(self):
+        job = self.job(SHORT + "\ncollect: ['" + TRACE + "']\n", variants=None)
+        self.play(job, prelaunch=True)
+        self.assertIn(TRACE, self.launches[0]["scenario"].get("collect", []))
+        self.assertTrue(self.started_runs, "Expected the second variant to prelaunch")
+        self.assertIn(TRACE, self.started_runs[0]["scenario"].get("collect", []),
+                      "The first launch requested the trace, the second lost it")
+        self.assertIn(TRACE, self.started_runs[-1]["scenario"]["collect"])
+        starting = launcher.kept_info(self.P, self.started_runs[-1]["run_id"])
+        self.assertIn(TRACE, starting["collect"])
+
+    def test_collect_refuses_a_starting_game_without_the_baseline(self):
+        self.play(self.job(), prelaunch=True)
+        run_id = self.started_runs[0]["run_id"]
+        kept = launcher.kept_info(self.P, run_id)
+        kept.pop("collect", None)     # also covers starting records written by older builds
+        job = self.job(SHORT + "\ncollect: ['" + TRACE + "']\n")
+        player = rounds._Player(self.P, [job], False, self.said.append, True)
+        self.assertIn("baseline", player._kept_mismatch(run_id, kept, player.todo[0]))
+
+    def test_collect_includes_later_jobs_sharing_a_prelaunch(self):
+        first = self.job(variants=("mod-off",))
+        second = self.job()
+        third = self.job(SHORT + "\ncollect: ['" + TRACE + "']\n")
+        self.play(first, second, third, prelaunch=True)
+        self.assertEqual(self.started_runs[0]["scenario"]["collect"], [TRACE])
+        self.assertEqual(len(self.launches), 2)
+
+    def test_warm_job_must_cover_later_jobs_too(self):
+        self.play(self.job(), keep=True)
+        self.play(self.job(), self.job(SHORT + "\ncollect: ['" + TRACE + "']\n"))
+        self.assertEqual(len(self.launches), 2)
+        self.assertEqual(self.launches[1]["scenario"]["collect"], [TRACE])
+
+    def test_collect_finalizes_earlier_sets_with_their_own_patterns(self):
+        text = SHORT + "\ncollect: ['" + TRACE + "', 'BepInEx/missing.log']\n"
+        [first] = self.play(self.job(text), keep=True)
+        run_id = first["variants"][0]["run_id"]
+        trace = {"source": "BepInEx/trace1.json"}
+        self.stop_answers[run_id] = {
+            "runId": run_id, "exit": {"reason": "quit-requested"}, "diff": dict(self.CLEAN),
+            "collectedFiles": [trace, {"source": "BepInEx/unrelated.txt"}],
+            "collectMissing": ["BepInEx/missing.log"],
+        }
+        [second] = self.play(self.job(SHORT + "\ncollect: ['" + TRACE + "']\n"))
+        self.assertEqual(len(self.launches), 1)
+        before = self.written(first)["variants"][0]
+        after = second["variants"][0]
+        self.assertEqual(before["collected_files"], [trace])
+        self.assertEqual(before["collect_missing"], ["BepInEx/missing.log"])
+        self.assertEqual(after["collected_files"], [trace])
+        self.assertEqual(after["collect_missing"], [])
+
+    def test_new_trace_request_needs_a_baseline(self):
+        self.play(self.job(), keep=True)
+        job = self.job(SHORT + "\ncollect: ['" + TRACE + "']\n")
+        self.play(job)
+        self.assertEqual(len(self.launches), 2,
+                         "An already-running game without a trace baseline was reused")
+        self.assertIn(TRACE, self.launches[1]["scenario"].get("collect", []))
 
     def test_keep_leaves_game_at_title_and_next_command_reuses_it(self):
         # Command 1: run with keep=True

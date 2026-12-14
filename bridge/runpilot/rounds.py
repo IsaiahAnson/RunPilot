@@ -52,7 +52,8 @@ class Job:
     """One result set to play: a scenario, and the variants and phases of it to play (all, unless some are named).
     Named phases bring those they stand on: one called setup always, and the ones their needs name."""
 
-    def __init__(self, sc, variants=None, phases=None):
+    def __init__(self, sc, variants=None, phases=None, extra_rows=None):
+        self.extra_rows = extra_rows      # checks specific to this job, included before any verdict is written
         self.sc, self.rs = sc, None
         self.prepared = None              # what making the lab ready for it did, once that was asked
         self.refused = None               # why it couldn't be, and so why this job isn't played
@@ -100,7 +101,8 @@ class _Game:
     """A launched game and the runs played in it."""
 
     def __init__(self, handle, allowed, toggles, toggled_plugins, launch_s, reused=False,
-                 prior_runs=0, kept_sets=(), first_private_mb=None, startup_logs=(), first_run=None):
+                 prior_runs=0, kept_sets=(), first_private_mb=None, startup_logs=(), first_run=None, collect=()):
+        self.collect = list(collect)      # what was snapshotted before this process started
         self.handle, self.allowed, self.launch_s = handle, allowed, launch_s
         self.toggles, self.toggled_plugins = toggles, toggled_plugins
         self.reused = reused
@@ -188,9 +190,7 @@ class _Player:
             self._ready(job)
         if first.job.refused:
             return
-        sharing = [r for r in self.todo if self._shares(first, r)]      # without the jobs that were refused
-        allowed, others = sorted({c for r in sharing for c in r.job.sc.console_allow}), len(sharing) - 1
-        collect = list(dict.fromkeys(p for r in sharing for p in r.job.sc.collect))
+        allowed, collect, others = self._requirements(first)
         self.say("starting a game for %s%s" % (first, " and up to %d more runs" % min(others, RUNS_PER_GAME - 1)
                                                if others else ""))
         started, before = time.monotonic(), lab.lock_info(self.paths)
@@ -202,7 +202,7 @@ class _Player:
             self._no_game(first, e, before)
             return
         self.failed.pop(first.kind, None)
-        game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started, first_run=first)
+        game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started, first_run=first, collect=collect)
         game.tested = ready.tested(self.paths, first.job.sc, toggles)
         self.say("at the title after %d s" % game.launch_s)
         self._play_game(game, first)
@@ -254,7 +254,7 @@ class _Player:
         sc = first.job.sc
         all_sets = list(game.kept_sets) + [
             {"set_id": run.job.rs["set_id"], "variant": run.variant, "start": start_ts,
-             "asked_saves": _asked_saves(run.job.sc, run.variant)}
+             "asked_saves": _asked_saves(run.job.sc, run.variant), "collect": run.job.sc.collect}
             for run, start_ts in zip(game.played, game.starts) if run.job.rs is not None
         ]
         record = {
@@ -265,7 +265,7 @@ class _Player:
             "toggles": dict(game.toggles),
             "toggled_plugins": list(game.toggled_plugins),
             "start": sc.start,
-            "consoleAllow": list(game.allowed),
+            "consoleAllow": list(game.allowed), "collect": game.collect,
             "profileSpecSha": _profile_sha(sc.profile),
             "tested": game.tested,
             "hello": game.hello,
@@ -318,7 +318,10 @@ class _Player:
         if sc.run.get("level") == "L1" and not (kept.get("l1") or kept.get("l1_clean")):
             return "it wasn't checked as clean for L1"
         allowed_cf = {c.casefold() for c in (kept.get("consoleAllow") or [])}
-        need_cf = {c.casefold() for c in sc.console_allow}
+        allowed, collect, _ = self._requirements(run)
+        if not set(collect).issubset(kept.get("collect") or []):
+            return "it has no baseline for all requested trace files"
+        need_cf = {c.casefold() for c in allowed}
         if not (need_cf <= allowed_cf):
             return "it doesn't allow all console commands this scenario needs"
         if not _toggles_match(kept.get("toggles"), scenario.toggles(sc, run.variant)):
@@ -363,7 +366,7 @@ class _Player:
             launcher.clear_kept(self.paths, kept_id)
             self.failed.pop(first.kind, None)
             game = _Game(handle, list(kept.get("consoleAllow") or []), toggles, toggled,
-                         time.monotonic() - started, reused=False, first_run=first)
+                         time.monotonic() - started, reused=False, first_run=first, collect=kept.get("collect") or [])
             game.tested = ready.tested(self.paths, sc, toggles)
             self.say("at the title after %d s" % game.launch_s)
             return game
@@ -406,7 +409,8 @@ class _Player:
         b = kept.get("boot") if isinstance(kept.get("boot"), dict) else {}
         game = _Game(handle, list(kept.get("consoleAllow") or []), toggles, toggled, 0.0, reused=True,
                      prior_runs=int(kept.get("runs") or 0), kept_sets=kept.get("sets") or [],
-                     first_private_mb=first_mb, startup_logs=b.get("startup_logs") or [], first_run=first)
+                     first_private_mb=first_mb, startup_logs=b.get("startup_logs") or [], first_run=first,
+                     collect=kept.get("collect") or [])
         game.hello = kept.get("hello") or hello
         game.tested = kept.get("tested") or ready.tested(self.paths, sc, toggles)
         if b:
@@ -459,7 +463,7 @@ class _Player:
 
     def _finish_prestarted(self):
         """Waits for a game pre-started while the previous game was graded."""
-        run_id, first, allowed, toggles, toggled, started = self._next_started
+        run_id, first, allowed, collect, toggles, toggled, started = self._next_started
         self._next_started = None
         before = lab.lock_info(self.paths)
         try:
@@ -470,7 +474,7 @@ class _Player:
             return None, first
         launcher.clear_kept(self.paths, run_id)
         self.failed.pop(first.kind, None)
-        game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started, first_run=first)
+        game = _Game(handle, allowed, toggles, toggled, time.monotonic() - started, first_run=first, collect=collect)
         game.tested = ready.tested(self.paths, first.job.sc, toggles)
         self.say("at the title after %d s" % game.launch_s)
         return game, first
@@ -483,27 +487,26 @@ class _Player:
                 self._ready(job)
             if first.job.refused or first not in self.todo:
                 return
-            sharing = [r for r in self.todo if self._shares(first, r)]
-            allowed = sorted({c for r in sharing for c in r.job.sc.console_allow})
+            allowed, collect, _ = self._requirements(first)
             started = time.monotonic()
             try:
                 toggles = scenario._ensure_profile(self.paths, first.job.sc, first.variant)
                 toggled = scenario._toggled_plugins(self.paths, first.job.sc.profile["name"], toggles)
                 s = launcher.start(self.paths, first.job.sc.profile["name"], label=first.variant,
                                    reason="scenario %s variant %s" % (first.job.sc.name, first.variant),
-                                   scenario={"consoleAllow": list(allowed), "l1": first.job.sc.run.get("level") == "L1",
-                                             "start": first.job.sc.start})
+                                   scenario=scenario.launch_info(first.job.sc, allowed, collect))
                 if s.watcher is not None:
                     s.watcher.close()
                 launcher.write_kept(self.paths, s.run_id, {
                     "state": "starting", "runId": s.run_id, "profile": first.job.sc.profile["name"],
                     "l1": first.job.sc.run.get("level") == "L1", "toggles": dict(toggles),
                     "toggled_plugins": list(toggled), "start": first.job.sc.start,
-                    "consoleAllow": list(allowed), "profileSpecSha": _profile_sha(first.job.sc.profile),
+                    "consoleAllow": list(allowed), "collect": collect,
+                    "profileSpecSha": _profile_sha(first.job.sc.profile),
                     "runs": 0, "sets": [], "callsCount": 0, "since": now().isoformat(timespec="seconds"),
                     "reason": "prelaunched for %s" % first,
                 })
-                self._next_started = (s.run_id, first, allowed, toggles, toggled, started)
+                self._next_started = (s.run_id, first, allowed, collect, toggles, toggled, started)
                 self.say("started next launch %s while grading %s" % (s.run_id, game.played[-1]))
             except LAUNCH_ERRORS as e:
                 self.say("couldn't start the next launch early: %s" % e)
@@ -513,15 +516,15 @@ class _Player:
         try:
             s = launcher.start(self.paths, sc.profile["name"], label=last.variant,
                                reason="prelaunch after %s %s" % (sc.name, last.variant),
-                               scenario={"consoleAllow": list(game.allowed), "l1": sc.run.get("level") == "L1",
-                                         "start": sc.start})
+                               scenario=scenario.launch_info(sc, game.allowed, game.collect))
             if s.watcher is not None:
                 s.watcher.close()
             launcher.write_kept(self.paths, s.run_id, {
                 "state": "starting", "runId": s.run_id, "profile": sc.profile["name"],
                 "l1": sc.run.get("level") == "L1", "toggles": dict(game.toggles),
                 "toggled_plugins": list(game.toggled_plugins), "start": sc.start,
-                "consoleAllow": list(game.allowed), "profileSpecSha": _profile_sha(sc.profile),
+                "consoleAllow": list(game.allowed), "collect": game.collect,
+                "profileSpecSha": _profile_sha(sc.profile),
                 "runs": 0, "sets": [], "callsCount": 0, "since": now().isoformat(timespec="seconds"),
                 "reason": "prelaunched after %s" % last,
             })
@@ -556,6 +559,13 @@ class _Player:
             except LAUNCH_ERRORS as e:
                 job.refused = str(e)
                 self.todo = [r for r in self.todo if r.job is not job]
+
+    def _requirements(self, first):
+        """Snapshot the union before launch, even if only a later run requests a trace."""
+        sharing = [r for r in self.todo if self._shares(first, r)]
+        allowed = sorted({c for r in sharing for c in r.job.sc.console_allow})
+        collect = list(dict.fromkeys(p for r in sharing for p in r.job.sc.collect))
+        return allowed, collect, len(sharing) - 1
 
     def _shares(self, a, b):
         """Whether two runs may share a game."""
@@ -835,12 +845,7 @@ class _Player:
                 v["exit"] = ended if run is last or reason in watch.CLEAN_EXITS else {"reason": "run.end"}
                 v["registry"], v["steam"] = result.get("registry"), result.get("steam")
                 v["focus"] = v["stop"].get("focus") or []
-                if run.job.sc.collect:
-                    v["collected_files"] = [f for f in (result.get("collectedFiles") or [])
-                                            if isinstance(f, dict) and isinstance(f.get("source"), str)
-                                            and launcher.matches_collect(f["source"], run.job.sc.collect)]
-                    missing = set(result.get("collectMissing") or [])
-                    v["collect_missing"] = [p for p in run.job.sc.collect if p in missing]
+                _collected(v, result, run.job.sc.collect)
             v["events"] = sorted(v["events"] + [e for e in watched if mine(e)], key=_wall)   # stable: seq order in a tie
             del v["pending"]
         self._write_all(game)
@@ -962,7 +967,7 @@ class _Player:
 
     def _write(self, job):
         job.rs["prepared"], job.rs["sideload_md5"] = job.prepared or [], ready.md5s(job.rs["variants"])
-        checks.grade(job.sc, job.rs)
+        checks.grade(job.sc, job.rs, extra_rows=job.extra_rows)
         out = self.paths.lab_root / "results" / job.rs["set_id"] / "results.json"
         config.assert_writable(self.paths, out)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -1113,6 +1118,16 @@ def _outside_mutations(run_dir, since_count):
     return list(dict.fromkeys(found))
 
 
+def _collected(v, result, patterns):
+    """Filter process-wide collection results for each scenario, including earlier kept sets."""
+    if patterns:
+        v["collected_files"] = [f for f in (result.get("collectedFiles") or [])
+                                if isinstance(f, dict) and isinstance(f.get("source"), str)
+                                and launcher.matches_collect(f["source"], patterns)]
+        missing = set(result.get("collectMissing") or [])
+        v["collect_missing"] = [p for p in patterns if p in missing]
+
+
 def finalize_kept(paths, run_id, kept, stop_result, all_starts=None, has_later=False):
     """Finalizes pending result sets that ran in a kept game once it stops (or is held, or finishes its settle check)."""
     sets = [s for s in (kept.get("sets") or []) if isinstance(s, dict) and s.get("set_id") and s.get("variant")]
@@ -1155,6 +1170,7 @@ def finalize_kept(paths, run_id, kept, stop_result, all_starts=None, has_later=F
             vr["registry"] = diff_src.get("registry") if "registry" in diff_src else effective.get("registry")
             vr["steam"] = diff_src.get("steam") if "steam" in diff_src else effective.get("steam")
             vr["focus"] = vr["stop"].get("focus") or []
+            _collected(vr, effective, entry.get("collect"))
             base_events = [e for e in vr.get("events") or [] if e.get("source") != "watch"]
             vr["events"] = sorted(base_events + [e for e in watched if mine(e)], key=_wall)
             vr.pop("pending", None)

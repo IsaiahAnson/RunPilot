@@ -60,6 +60,10 @@ With `rp` standing for `python -B -I bridge/rp.py`:
 5. By hand instead: `rp launch <profile> --reason "<why>"`, `rp call <command> --json-file <path>`, `rp do <steps.yaml>`, `rp job <id>`, `rp events`, `rp logs`, `rp status`, `rp stop`. `rp call combat.read` shows who hit whom, with what and for how much since the last mark.
 6. Quick check without a scenario: `rp check <folder or package name> [--source Default] [--deps ...] [--base smoke]` builds a minimal lab profile with the mod and its dependencies (from `mods.yml`, `manifest.json` and `[BepInDependency]`), launches the game, plays one short stage with the autopilot, and reports whether the mod loaded, any errors with its name on them, and the start-up time it adds over the baseline profile in `boots.jsonl`.
 
+A quick check records the mod load result and errors naming the mod in the result set. The CLI, report, drafts and MCP read the same verdict. A clean stage alone doesn't prove the mod's features worked.
+
+An event check that expects zero matches needs evidence that the game sent events during the run. Startup records and watcher notices alone can't establish that.
+
 After every stop, read the save line. It must say `Your saves and settings didn't change`.
 
 `runs\<run id>\calls.jsonl` in the lab says what was asked of a game: a line for each call with the time, who made it (`rp`, `mcp`, or the step of a scenario or of `rp do`), the command, the names of its arguments, how it ended and how long it took.
@@ -78,6 +82,8 @@ A `screen` check hands a captured frame to a person: its row says LOOK and names
 - Two pictures of different `size` are `no data`, a reference included, because scaling alone changes fine detail: one picture saved at `m` and at `s` differed in 2% of its pixels, and in 17% of one region.
 - A picture that is missing, black, unreadable or still under the game's fade is `no data`, never a pass, and so is a comparison without Pillow. So is a captured frame that doesn't say how much of the fade was left, because a half-faded picture differs all over: a plugin from an older build took it, so run `tools/build.ps1` and `rp profile refresh <name>`.
 - A reference is a captured frame that a person looked at and copied out of its run folder. Its path starts with `%USERPROFILE%` (in quotes) or is relative to the scenario file. It has to lie outside every git tree, because a picture of the game stays out of a repo. `rp scenario check` refuses one that doesn't, and says when the picture isn't there yet.
+
+A scenario can request mod files with `collect: ['BepInEx/trace*.json']`. RunPilot snapshots matching files before launch, including background launches. It reuses a game only when that snapshot covers the requested patterns. When a shared game stops, each set lists the files and missing patterns for its own requests. Collection covers the whole game process. Use separate fresh launches when identical patterns need to distinguish individual runs.
 
 Before its first launch, `rp scenario run` makes the lab ready for the file:
 
@@ -240,6 +246,8 @@ A window that isn't on record is a FAIL, `no data`. So is a check on hits the ga
 ## MCP server
 
 `bridge/rp_mcp.py` serves 16 tools over stdio: `status`, `profile_create`, `profile_toggle`, `launch`, `quit`, `run_start`, `setup`, `act`, `autopilot`, `do`, `observe`, `events`, `logs`, `check`, `scenario_run` and `report`. Results are short, start with the run's state and end with the tools that make sense next.
+
+With `image=true`, `observe` attaches the saved JPEG and reports its frame number and game time. If RunPilot can't save or verify the file, it labels the fallback image as an unsaved live capture. The state read follows the image.
 
 Register it for this repo folder only. Run this from the repo folder in PowerShell, which writes both paths out in full (the MCP config doesn't expand `%...%`):
 

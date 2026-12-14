@@ -779,18 +779,31 @@ def _saves_summary(vr, rows):
     return {"ok": False, "detail": "no save check was recorded"}
 
 
+def _mod_rows(target, vr, rs):
+    """Grade the same mod evidence the CLI shows, including patchers without a plugin GUID."""
+    loaded = check_loaded(target, vr, rs)
+    errors = find_mod_errors(target, vr)
+    for kind, name, expect, result in (
+        ("quick_loaded", "mod loaded", "the requested mod loaded", loaded),
+        ("quick_errors", "mod errors", "no error or fatal line naming the mod", errors),
+    ):
+        yield {"kind": kind, "name": name, "expect": expect, "status": "PASS" if result["ok"] else "FAIL",
+               "evidence": result.get("lines") or [result["detail"]], "data": result}
+
+
 def summarize(paths, target, rs, base_profile=DEFAULT_BASE, over=None):
     """Builds the structured quick-check summary from a finished result set."""
     held = rs.get("held") if isinstance(rs, dict) else None
     vr = (rs.get("variants") or [None])[0] if isinstance(rs, dict) else None
     rows = ((rs or {}).get("rows") or {}).get(scenario.DEFAULT_VARIANT) or []
-    loaded = check_loaded(target, vr, rs)
-    errors = find_mod_errors(target, vr)
+    graded = {r["kind"]: r["data"] for r in rows if r.get("kind") in ("quick_loaded", "quick_errors")}
+    loaded = graded.get("quick_loaded") or check_loaded(target, vr, rs)
+    errors = graded.get("quick_errors") or find_mod_errors(target, vr)
     start_time = measure_start(paths, vr, base_profile=base_profile)
     stage = _stage_summary(vr, rows)
     saves = _saves_summary(vr, rows)
 
-    covered_kinds = {"saves_unchanged", "plugin_loaded"}
+    covered_kinds = {"saves_unchanged", "plugin_loaded", "quick_loaded", "quick_errors"}
     other_failures = [
         r for r in rows
         if checks.stands_out(r)
@@ -891,7 +904,7 @@ def run(paths, mod, source=DEFAULT_SOURCE, profile=None, extra_deps=(), base=DEF
 
     sc = build_scenario(target, paths)
     _refresh_if_drifted(paths, target, sc, say)
-    job = rounds.Job(sc)
+    job = rounds.Job(sc, extra_rows=lambda vr, rs: _mod_rows(target, vr, rs))
     _, over = rounds.play(paths, [job], fresh=True, say=say, prepare=True)
     if job.refused:
         raise profiles.ProfileError(job.refused)

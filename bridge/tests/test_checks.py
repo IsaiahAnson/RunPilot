@@ -163,6 +163,16 @@ class EventTests(unittest.TestCase):
         self.assertEqual(ev("event", vr, kind="character.death", after="respawn-a", within_s=4).status, "PASS")
         self.assertIn("no data", ev("event", vr, kind="character.death", after="nope").evidence[0])
 
+    def test_absent_event_stream_is_not_proof(self):
+        check = {"kind": "event", "args": {"kind": "run.gameover", "max": 0}}
+        observed = {"events": [{"kind": "stage.start", "t": 2.0}]}
+        self.assertEqual(checks.evaluate(check, observed).status, "PASS")
+        for vr in ({}, {"events": []}, {"events": [dict(E("game.ready"), boot=True)]},
+                   {"events": [E("harness.focus_stolen", source="watch")]}):
+            row = checks.evaluate(check, vr)
+            self.assertEqual(row.status, "FAIL", vr)
+            self.assertIn("no data", row.evidence[0])
+
     def test_dropped_events_are_no_data(self):
         want = "no data: 3 events were dropped by the game"
         empty = V(events=[], events_dropped=3)
