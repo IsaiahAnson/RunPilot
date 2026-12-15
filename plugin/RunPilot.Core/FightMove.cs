@@ -34,7 +34,7 @@ namespace RunPilot.Core
         public const double NearM = 12, FarM = 25;
         /// <summary>An enemy this close is worth the dodge.</summary>
         public const double CloseM = 8;
-        /// <summary>On a retreat it runs without shooting while an enemy is this close.</summary>
+        /// <summary>Upper limit for an ordinary sprint away from a nearby enemy.</summary>
         public const double FleeM = 20;
         /// <summary>Below this health the dodge is used whenever it is ready.</summary>
         public const double DodgeHp = 0.5;
@@ -65,12 +65,15 @@ namespace RunPilot.Core
                 lastFlip = v.now;
             }
 
-            if (!v.edgeAhead && v.utilityReady && style.UseUtility(v.dist, v.retreat, v.hpFrac) && v.now - lastDodge >= DodgeEveryS)
+            double reach = v.targetDistance > 0 ? v.targetDistance : v.dist;
+            bool overhead = style.Melee && reach > style.Far && v.dist < style.Far;
+            double utilityDistance = style.Melee && !v.retreat ? reach : v.dist;
+            if (!v.edgeAhead && !overhead && v.utilityReady && style.UseUtility(utilityDistance, v.retreat, v.hpFrac) && v.now - lastDodge >= DodgeEveryS)
             {
                 s.dodge = true;
                 lastDodge = v.now;
             }
-            if (!v.edgeAhead && v.dist > 0 && v.dist < style.Near && v.now - lastJump >= JumpEveryS)
+            if (!v.edgeAhead && !overhead && v.dist > 0 && v.dist < style.Near && v.now - lastJump >= JumpEveryS)
             {
                 s.jump = true;
                 lastJump = v.now;
@@ -89,12 +92,12 @@ namespace RunPilot.Core
                 // actual cover can still ask for a sprint in the game adapter.
                 // A melee survivor cannot shake a close pursuer by withholding every
                 // attack. Strike while backing away, without chasing or interrupting a warning.
-                double reach = v.targetDistance > 0 ? v.targetDistance : v.dist;
                 // An equipped ranged skill can answer a pursuer beyond the primary
                 // band. Resume sprinting as soon as that skill goes on cooldown.
                 bool ranged = (v.specialReady && Ranged(style.Special)) || (v.secondaryReady && Ranged(style.Secondary));
                 bool counter = style.Melee && reach > 0 && (reach <= style.Far || ranged) && v.danger == Danger.None;
-                s.sprint = !style.FireRetreat && !counter && (v.danger != Danger.None || v.dist < FleeM);
+                double flee = !style.Melee && style.Band == AttackRange.Ranged ? Math.Min(FleeM, style.Near) : FleeM;
+                s.sprint = !style.FireRetreat && !counter && (v.danger != Danger.None || v.dist < flee);
                 s.fire = !s.sprint;
                 return s;
             }

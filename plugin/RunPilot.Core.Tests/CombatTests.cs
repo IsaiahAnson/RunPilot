@@ -38,6 +38,19 @@ namespace RunPilot.Core.Tests
 
         static void AdaptiveLoadouts()
         {
+            var sword = CombatStyle.Resolve("MercBody", AttackRange.Melee, AttackRange.Melee, AttackRange.Ranged,
+                movement: MovementSkill.Engage);
+            T.Check("melee_contact_before_projectile", !sword.SpecialFirst(3, true));
+            T.Check("melee_projectile_outside_contact", sword.SpecialFirst(10, false));
+            T.Check("melee_defers_primary_on_approach", !sword.UsePrimary(12));
+            T.Check("melee_connects_in_reach", sword.UsePrimary(3));
+            T.Check("ranged_primary_stays_available", CombatStyle.Huntress.UsePrimary(24));
+            T.Check("short_window_for_melee_followup", sword.TapInterval < .5 && CombatStyle.Huntress.TapInterval == 1);
+            var flying = new FightView { style = sword, dist = 9, targetDistance = 22, hpFrac = 1, utilityReady = true };
+            T.Check("no_lunge_under_airborne_target", !new FightMove().Next(flying).dodge);
+            flying.dist = 1;
+            var under = new FightMove().Next(flying);
+            T.Check("no_hopping_under_airborne_target", !under.jump && under.strafe != 0);
             var blade = CombatStyle.Resolve("ModBody", AttackRange.Melee, driverMax: 50);
             T.Check("melee_primary_beats_long_ai_chase", blade.Melee && blade.Source == "primary" && blade.Far <= 5);
             var step = new FightMove().Next(new FightView { style = blade, hpFrac = 1, dist = 9, utilityReady = true });

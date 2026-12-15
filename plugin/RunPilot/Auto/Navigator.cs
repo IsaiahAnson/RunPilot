@@ -47,6 +47,10 @@ namespace RunPilot
         float fallWatchUntil = -1f;
         Vector3 fallGoal;
         bool lastGrounded = true;
+        public bool Redirected { get; private set; }
+        public Vector3 LastMove => lastDir;
+        float nextGuard;
+        Vector3 guardedDir;
 
         // How much walking is left to the goal, along the path. The straight-line distance says nothing on a
         // winding map: the way to Aphelian Sanctuary's teleporter leads away from it for a minute.
@@ -228,6 +232,8 @@ namespace RunPilot
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true)
         {
             if (body == null) { Release(); return NavResult.Moving; }
+            bool wasRedirected = Redirected;
+            Redirected = false;
             Vector3 foot = body.footPosition;
             Vector3 flat = goal - foot;
             float dy = Mathf.Abs(flat.y);
@@ -308,18 +314,33 @@ namespace RunPilot
             dropping = hasAgent && !reachable && unreachableSince >= 0f && falls.Allowed(goal.x, goal.y, goal.z)
                 && DropDown.Allowed(fixedGoal, LastHeightGap, flat.magnitude, now - unreachableSince);
             if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
+            var motor = body.characterMotor;
+            bool grounded = motor == null || motor.isGrounded;
+            if (Escape.GuardWalk(fixedGoal, grounded, jump))
+            {
+                if (now >= nextGuard)
+                {
+                    Redirected = CliffGuard.Steer(body, flat, ref dir);
+                    guardedDir = dir;
+                    nextGuard = now + .10f;
+                }
+                else if (wasRedirected)
+                {
+                    dir = guardedDir;
+                    Redirected = true;
+                }
+            }
+            else nextGuard = 0;
             lastDir = dir;
             aheadBody = body;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
-            bool far = flat.magnitude > SprintBeyondM;
+            bool far = !Redirected && flat.magnitude > SprintBeyondM;
             if (far != sprinting)
             {
                 if (far) VirtualInput.Buttons.Hold(Btn.Sprint); else VirtualInput.Buttons.Release(Btn.Sprint);
                 sprinting = far;
             }
-            var motor = body.characterMotor;
-            bool grounded = motor == null || motor.isGrounded;
             lastGrounded = grounded;
             if (jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
             {
@@ -392,6 +413,9 @@ namespace RunPilot
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
         {
+            Redirected = false;
+            nextGuard = 0;
+            lastDir = Vector3.zero;
             stuck.Reset();
             VirtualInput.SetMoveWorld(new V3(0, 0, 0));
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);

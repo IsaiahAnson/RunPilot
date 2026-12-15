@@ -88,13 +88,13 @@ namespace RunPilot
             public readonly EquippedStyle Equipped = new EquippedStyle();
             public CombatStyle Style;
             public bool TargetBoss;
-            public double TargetDistance;
             public HurtBox LastTarget, Boss;
             public bool LastBossVisible;
             public float NextCombat;
             public readonly Reward Reward = new Reward();
             public BossSearch Search = new BossSearch();
             public Vector3? Vantage;
+            public readonly List<Vector3> Contacts = new List<Vector3>(12);
             public SearchPoint SearchPoint;
             public CharacterBody Body;
             public Recovery Recovery = new Recovery();
@@ -154,7 +154,7 @@ namespace RunPilot
             var leftSaid = new HashSet<string>(StringComparer.Ordinal);
             var sight = new Sight();
             object aimed = null;
-            float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
+            float nextSkill = 0f, nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
             string usingId = null;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
             int stage = Stage();
@@ -497,7 +497,8 @@ namespace RunPilot
                     if (fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
-                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger);
+                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger,
+                            sight.Contacts, sight.Recovery.Reason == "pressure" || sight.Recovery.Reason == "burst");
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
@@ -571,30 +572,45 @@ namespace RunPilot
                     }
 
                     var buttons = VirtualInput.Buttons;
-                    if (fire) buttons.Hold(Btn.Primary); else buttons.Release(Btn.Primary);
+                    double metres = body && sight.Enemy ? Vector3.Distance(body.corePosition, sight.Enemy.transform.position) : 0;
+                    bool primary = fire && sight.Style.UsePrimary(metres);
+                    if (primary) buttons.Hold(Btn.Primary); else buttons.Release(Btn.Primary);
                     bool chargingNow = sight.View.tpState == TpState.Charging;
-                    bool firingAtBoss = chargingNow && fire && sight.TargetBoss;
+                    bool firingAtBoss = chargingNow && primary && sight.TargetBoss;
                     if (shootingBoss != firingAtBoss && (chargingNow || shootingBoss == true))
                     {
                         Events.Emit("autopilot.bossFire", w => { w.Name("held"); w.Value(firingAtBoss); });
                         shootingBoss = firingAtBoss;
                     }
-                    if (fire && body != null && now >= nextTap)
+                    if (fire && body && sight.Enemy && now >= nextSkill)
                     {
-                        nextTap = now + TapEveryS;
+                        nextSkill = now + (float)sight.Style.TapInterval;
                         var skills = body.skillLocator;
                         if (skills != null)
                         {
-                            bool special = skills.special != null && sight.Style.SpecialInReach(sight.TargetDistance)
+                            bool special = skills.special != null && sight.Style.SpecialInReach(metres)
                                 && skills.special.IsReady() && !buttons.Pending(Btn.Special);
-                            if (special && goal == Goal.Retreat && sight.Equipped.DashSpecial)
-                                special = sight.Enemy && Escape.CounterDash(sight.Style, sight.TargetDistance,
-                                    sight.Danger, mover.ClearForDash(body, sight.Enemy.transform.position, sight.Style.UtilityLook));
-                            bool secondary = skills.secondary != null && sight.Style.SecondaryInReach(sight.TargetDistance)
+                            if (special && sight.Equipped.DashSpecial)
+                            {
+                                bool clear = mover.ClearForDash(body, sight.Enemy.transform.position, sight.Style.UtilityLook);
+                                special = goal == Goal.Retreat
+                                    ? Escape.CounterDash(sight.Style, metres, sight.Danger, clear) : clear;
+                            }
+                            bool secondary = skills.secondary != null && sight.Style.SecondaryInReach(metres)
                                 && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary);
-                            if (special && sight.Style.SpecialFirst(sight.TargetDistance, sight.TargetBoss)) buttons.Tap(Btn.Special);
-                            else if (secondary) buttons.Tap(Btn.Secondary);
-                            else if (special) buttons.Tap(Btn.Special);
+                            if (secondary || special)
+                            {
+                                var slot = special && (!secondary || sight.Style.SpecialFirst(metres, sight.TargetBoss))
+                                    ? Btn.Special : Btn.Secondary;
+                                buttons.Tap(slot);
+                                if (sight.Style.Melee) Events.Emit("autopilot.melee", w =>
+                                {
+                                    w.Name("tap"); w.Value(slot.ToString());
+                                    w.Name("metres"); w.Value(Math.Round(metres, 1));
+                                    w.Name("retreat"); w.Value(goal == Goal.Retreat);
+                                    w.Name("boss"); w.Value(sight.TargetBoss);
+                                });
+                            }
                         }
                     }
                     if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
@@ -620,11 +636,12 @@ namespace RunPilot
                         {
                             leftAs = goal.ToString();
                             leftVel = m.velocity;
-                            leftIntent = new Vector3((float)mover.LastMove.X, 0, (float)mover.LastMove.Z);
-                            leftRedirected = fightAt.HasValue && mover.Redirected;
+                            leftIntent = fightAt.HasValue
+                                ? new Vector3((float)mover.LastMove.X, 0, (float)mover.LastMove.Z) : nav.LastMove;
+                            leftRedirected = fightAt.HasValue ? mover.Redirected : nav.Redirected;
                             leftJump = mover.JumpAt >= 0f && now - mover.JumpAt < 0.5f;
                             leftDodge = mover.DodgeAt >= 0f && now - mover.DodgeAt < 1.5f;
-                            leftEdge = fightAt != null && mover.LastEdge;
+                            leftEdge = fightAt.HasValue ? mover.LastEdge : nav.Redirected;
                             var st = mover.LastStep;
                             leftStep = fightAt == null ? "walk" : st.toZone ? "toZone" : (st.radial > 0 ? "in" : st.radial < 0 ? "out" : "hold") + (st.strafe != 0 ? "+strafe" : "");
                         }
@@ -641,11 +658,8 @@ namespace RunPilot
                             {
                                 w.Name("goal"); w.Value(fellAs); w.Name("from"); EventHooks.Vec(w, from); w.Name("pos"); EventHooks.Vec(w, foot);
                                 w.Name("move"); w.Value(how); w.Name("vel"); EventHooks.Vec(w, vel);
-                                if (how != "walk")
-                                {
-                                    w.Name("intent"); EventHooks.Vec(w, leftIntent);
-                                    w.Name("redirected"); w.Value(leftRedirected);
-                                }
+                                w.Name("intent"); EventHooks.Vec(w, leftIntent);
+                                w.Name("redirected"); w.Value(leftRedirected);
                                 w.Name("jumped"); w.Value(jumped); w.Name("dodged"); w.Value(dodged); w.Name("dodgedInAir"); w.Value(dodgedInAir); w.Name("sawEdge"); w.Value(sawEdge); w.Name("airS"); w.Value(airS);
                                 if (zoneAt > 0) { w.Name("zone"); w.Value(zoneAt); }
                             });
@@ -855,13 +869,16 @@ namespace RunPilot
             v.level = body.level;
             s.Style = s.Equipped.Read(body);
 
+            var group = s.Teleporter && s.Teleporter.isCharging ? s.Teleporter.GetComponent<BossGroup>() : null;
+            var squad = group ? group.combatSquad : null;
+            bool bossAlive = squad && squad.readOnlyMembersList.Count > 0;
             var search = new BullseyeSearch
             {
                 viewer = body,
                 searchOrigin = body.corePosition,
                 searchDirection = Vector3.forward,
                 maxAngleFilter = 180f,
-                maxDistanceFilter = EnemyRangeM,
+                maxDistanceFilter = BossSearch.Range(s.Teleporter ? s.Teleporter.chargeFraction : 0, bossAlive, EnemyRangeM),
                 teamMaskFilter = TeamMask.GetEnemyTeams(body.teamComponent.teamIndex),
                 filterByLoS = true,
                 filterByDistinctEntity = true,
@@ -873,20 +890,23 @@ namespace RunPilot
             s.Boss = null;
             s.TargetBoss = false;
             HurtBox threat = null;
-            var group = s.Teleporter && s.Teleporter.isCharging ? s.Teleporter.GetComponent<BossGroup>() : null;
-            var squad = group ? group.combatSquad : null;
+            s.Contacts.Clear();
             foreach (var hurt in search.GetResults())
             {
                 if (hurt == null) continue;
+                var other = hurt.healthComponent ? hurt.healthComponent.body : null;
+                bool member = other && squad && other.master && squad.ContainsMember(other.master);
+                float range = Vector3.Distance(body.corePosition, hurt.transform.position);
+                if (range > EnemyRangeM && !member) continue;
                 if (s.Enemy == null)
                 {
                     s.Enemy = hurt;
-                    v.nearestEnemyDist = Vector3.Distance(body.corePosition, hurt.transform.position);
+                    v.nearestEnemyDist = range;
                 }
+                if (range < 24 && s.Contacts.Count < 12) s.Contacts.Add(hurt.transform.position);
                 v.enemiesInRange++;
-                var other = hurt.healthComponent ? hurt.healthComponent.body : null;
                 if (!other) continue;
-                if (!s.Boss && squad && other.master && squad.ContainsMember(other.master)) s.Boss = hurt;
+                if (!s.Boss && member) s.Boss = hurt;
                 if (!other.isBoss && hurt != s.Boss) continue;
                 var warning = Telegraph(other);
                 if (warning == Danger.None) continue;
@@ -900,7 +920,6 @@ namespace RunPilot
                 s.Enemy = s.Boss;
             if (s.Enemy) s.LastThreat = s.Enemy.transform.position;
             s.TargetBoss = s.Boss && s.Enemy == s.Boss;
-            s.TargetDistance = s.Enemy ? Vector3.Distance(body.corePosition, s.LastThreat) : 0;
             v.noGear = !HasGear(body.inventory);
 
             if (now >= s.NextLoot)
@@ -927,10 +946,22 @@ namespace RunPilot
             // Remember the player's grounded location, never the position of an invisible boss.
             if (s.Boss && v.inZone && body.characterMotor && body.characterMotor.isGrounded)
                 s.Vantage = foot;
-            bool bossAlive = v.tpState == TpState.Charging && squad && squad.readOnlyMembersList.Count > 0;
+            bossAlive &= v.tpState == TpState.Charging;
             var searchPoint = s.Search.Note(now, tp ? tp.chargeFraction : 0, bossAlive,
                 s.Boss != null, s.Vantage.HasValue);
             if (s.Enemy || v.recovering || !v.inZone || v.hpFrac < .60) searchPoint = SearchPoint.None;
+            if (searchPoint != SearchPoint.None)
+            {
+                // Skip the last vantage when it is right here or across a ravine.
+                // Recheck each sense in case the path has started to lead away.
+                if (searchPoint == SearchPoint.LastSight && !ShortWalk(s.Vantage.Value)) searchPoint = SearchPoint.None;
+                if (searchPoint == SearchPoint.Center && !ShortWalk(tp.transform.position)) searchPoint = SearchPoint.None;
+                bool ShortWalk(Vector3 target)
+                {
+                    double? path = nav.Measure(body, foot, target, out int kind);
+                    return BossSearch.Walkable(Vector3.Distance(foot, target), path, kind == RouteProgress.Bold);
+                }
+            }
             if (s.SearchPoint != searchPoint)
             {
                 s.SearchPoint = searchPoint;

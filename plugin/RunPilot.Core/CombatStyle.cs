@@ -133,6 +133,10 @@ namespace RunPilot.Core
 
         static bool InReach(AttackRange range, double metres) =>
             range == AttackRange.Melee ? metres <= 6 : range != AttackRange.Close || metres <= 16;
+        // Keep the primary free on approach so an equipped ranged opener can start.
+        // Check the next slot sooner for the brief period in contact.
+        public bool UsePrimary(double metres) => !Melee || (metres > 0 && metres <= Far);
+        public double TapInterval => Melee ? .3 : 1;
         public bool SecondaryInReach(double metres) => InReach(Secondary, metres);
         public bool SpecialInReach(double metres) => InReach(Special, metres);
 
@@ -154,6 +158,10 @@ namespace RunPilot.Core
 
         public bool SpecialFirst(double metres, bool boss)
         {
+            // Spend a short opening on the contact skill. The ranged follow-up
+            // is still usable as the target pulls away or the secondary cools down.
+            if (Melee && Secondary == AttackRange.Melee && metres <= Far &&
+                (Special == AttackRange.Ranged || Special == AttackRange.Long)) return false;
             return SpecialInReach(metres) && (Special == AttackRange.Melee ||
                 (specialRange > 0 && metres <= specialRange) || (boss && bossFirst));
         }

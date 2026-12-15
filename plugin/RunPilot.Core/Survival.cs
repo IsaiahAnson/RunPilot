@@ -1,3 +1,5 @@
+using System;
+
 namespace RunPilot.Core
 {
     public enum Danger { None, Nova, Laser }
@@ -6,7 +8,7 @@ namespace RunPilot.Core
     public sealed class Recovery
     {
         const double SightGraceS = 2, RecoveredHp = 0.60;
-        double lastSeen, previousHp, previousAt, holdUntil;
+        double lastSeen, previousHp, previousAt, holdUntil, lastLoss, lastInterval;
         bool active;
 
         public string Reason { get; private set; }
@@ -23,7 +25,16 @@ namespace RunPilot.Core
 
         public bool Note(double now, double hp, bool enemy, Danger danger, CombatStyle style)
         {
-            bool burst = previousHp - hp >= 0.18 && now - previousAt <= 0.6 && hp < 0.70;
+            // Two consecutive health drops predict only the next half second.
+            // A heal, a pause, or a gap in sight invalidates the earlier sample.
+            double interval = now - previousAt;
+            double loss = enemy && interval > 0 && interval <= .6 ? previousHp - hp : 0;
+            double threshold = (style ?? CombatStyle.Commando).RetreatAt;
+            bool burst = loss >= .18 && hp < .70;
+            bool pressure = loss > 0 && lastLoss > 0 && hp < .70 && loss + lastLoss >= .12 &&
+                hp - .5 * (loss + lastLoss) / System.Math.Max(.5, interval + lastInterval) < threshold;
+            lastLoss = loss;
+            lastInterval = interval;
             previousAt = now;
             previousHp = hp;
             if (enemy) lastSeen = now;
@@ -34,10 +45,10 @@ namespace RunPilot.Core
                 Reason = danger.ToString();
                 holdUntil = now + 0.75;
             }
-            else if (enemy && (burst || hp < (style ?? CombatStyle.Commando).RetreatAt))
+            else if (enemy && (burst || pressure || hp < threshold))
             {
                 active = true;
-                Reason = burst ? "burst" : "health";
+                Reason = burst ? "burst" : pressure ? "pressure" : "health";
                 holdUntil = now + 1.5;
             }
             else if (hp >= RecoveredHp && now >= holdUntil) active = false;
@@ -49,17 +60,33 @@ namespace RunPilot.Core
     public static class Escape
     {
         // Allow two planning intervals and a body-length margin for momentum.
-        public static double Probe(double speed) => System.Math.Clamp(2 + .30 * speed, 4, FightMove.EdgeLookM);
+        public static double Probe(double speed) => Math.Clamp(2 + .30 * speed, 4, FightMove.EdgeLookM);
+        // Ground graph jumps and intentional drops on the route to a fixed
+        // objective must still work. A chase gets no such exception for walking.
+        public static bool GuardWalk(bool fixedGoal, bool grounded, double jump) =>
+            !fixedGoal && grounded && jump <= 0;
         public static bool Brake(double speed, bool driftingOff, bool grounded) => grounded && speed > 4 && driftingOff;
         public static bool CounterDash(CombatStyle style, double metres, Danger danger, bool clear) =>
             clear && danger == Danger.None && style.Melee && metres > 0 && metres <= style.Far;
         public static bool SeekCover(bool retreat, Danger danger) =>
             retreat && (danger == Danger.Nova || danger == Danger.Laser);
 
-        // A flat or gently sloping alternative is better than continuing over a known drop.
-        public static int Turn(bool aheadClear, bool leftClear, bool rightClear, bool backClear)
+        // Compare short walks on the same floor. Positive alignment follows the planned
+        // dodge. Room is distance to the nearest other enemy at the destination.
+        public static double Score(Danger danger, bool sheltered, double alignment, double gain, double room, double zone)
         {
-            return aheadClear ? 0 : leftClear ? 90 : rightClear ? -90 : backClear ? 180 : -1;
+            if (room < 2 || (!sheltered && (alignment < .25 || (danger == Danger.Nova && gain <= 0))))
+                return double.NegativeInfinity;
+            return (sheltered ? 12 : 0) + 4 * alignment + Math.Clamp(gain, -6, 6) * .3
+                - Math.Max(0, 10 - room) - 10 * Math.Max(0, zone - .8);
+        }
+
+        // A flat or gently sloping alternative is better than continuing over a known drop.
+        public static int Turn(bool aheadClear, bool leftClear, bool rightClear, bool backClear, double leftBias = 0)
+        {
+            if (aheadClear) return 0;
+            if (rightClear && (!leftClear || leftBias < 0)) return -90;
+            return leftClear ? 90 : backClear ? 180 : -1;
         }
     }
 }

@@ -38,6 +38,13 @@ namespace RunPilot.Core
         double missingSince = -1;
         const double WaitS = 5, WalkS = 8;
 
+        // The wider scan at a full meter is for visible squad members only.
+        public static float Range(double charge, bool alive, float usual) =>
+            charge >= 1 && alive ? System.Math.Max(usual, 100f) : usual;
+
+        public static bool Walkable(double distance, double? path, bool bold) =>
+            distance > 3 && !bold && path > 0 && path <= System.Math.Min(48, distance * 1.75 + 4);
+
         public SearchPoint Note(double now, double charge, bool bossAlive, bool visible, bool hasVantage)
         {
             if (!(charge >= 1) || !bossAlive || visible)

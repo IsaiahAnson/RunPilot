@@ -54,6 +54,15 @@ namespace RunPilot.Core.Tests
             T.Check("search_no_vantage_wait", search.Note(50, 1, true, false, false) == SearchPoint.None);
             T.Check("search_unknown_boss_position", search.Note(55, 1, true, false, false) == SearchPoint.Center);
             T.Check("search_stops_on_charge_change", search.Note(56, .999, true, false, false) == SearchPoint.None);
+            T.Check("search_rejects_detour", !BossSearch.Walkable(10, 180, false));
+            T.Check("search_rejects_bold_jump", !BossSearch.Walkable(15, 17, true));
+            T.Check("search_rejects_unknown_path", !BossSearch.Walkable(12, null, false));
+            T.Check("search_skips_current_location", !BossSearch.Walkable(2, 2, false));
+            T.Check("search_allows_short_path", BossSearch.Walkable(20, 29, false));
+            T.Check("search_cap_even_across_zone", !BossSearch.Walkable(68, 80, false));
+            T.Check("full_meter_extends_boss_sight", BossSearch.Range(1, true, 60) > 60);
+            T.Check("partial_meter_keeps_sight", BossSearch.Range(.96, true, 60) == 60);
+            T.Check("defeated_keeps_sight", BossSearch.Range(1, false, 60) == 60);
             var reward = new Reward();
             reward.Paid(90, "ItemIndex.B");
             T.Check("wrong_pickup_does_not_close_paid_window", !reward.Accepts("ItemIndex.A"));
