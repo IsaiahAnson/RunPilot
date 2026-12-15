@@ -79,10 +79,13 @@ def stage(events, next_scene, stage_number=1):
     boss = next((e["gt"] for e in bosses if charge is not None and e["gt"] >= charge), None)
     complete = when(events, "stage.complete", scene=scene)
     death = when(events, "character.death", player=True)
-    end = death if death is not None else complete
+    timeout = when(events, "autopilot.hopeless")
+    end = death if death is not None else complete if complete is not None else timeout
     cleared = bool(next_scene and scene and death is None and None not in (charge, charged, boss, complete)
                    and start <= charge <= boss <= complete and charge <= charged <= complete)
     flags = set()
+    if timeout is not None:
+        flags.add("no progress timeout")
     goals = events_of(events, "autopilot.goal")
     if death is not None:
         flags.add("death during charge" if charge is not None and death >= charge else "death before charge")
@@ -134,6 +137,28 @@ def stage(events, next_scene, stage_number=1):
                 pickups=len(events_of(events, "item.pickup", player=True)), falls=len(falls), flags=sorted(flags), **details)
 
 
+def confirmed_stall(variant, events, starts, requested):
+    """The in-game progress guard ended play. Generic timeouts remain incomplete."""
+    stalled = events_of(events, "autopilot.hopeless")
+    if len(stalled) != 1 or not 1 <= len(starts) <= requested or variant.get("exit") != {"reason": "quit-requested", "code": 0}:
+        return False
+    if events_of(events, "run.gameover") or events_of(events, "character.death", player=True):
+        return False
+    current = events[starts[-1]:]
+    if stalled[0] not in current or events_of(current, "stage.complete"):
+        return False
+    stamp, start = stalled[0].get("gt"), current[0].get("gt")
+    if not all(benchmark_diagnosis.number(x) for x in (stamp, start)) or stamp-start < 300:
+        return False
+    why = ("nothing moved forward for 300 game seconds: no chest, item, level, boss or charge, "
+           "and no shorter way to the teleporter")
+    data = stalled[0]["data"]
+    goal = data.get("goal")
+    expected = ("phase play step 3 (autopilot): autopilot.start failed: timeout (504): "
+                "the round got nowhere any more (%s on stage %d): %s" % (goal, len(starts), why))
+    return bool(goal and data.get("stage") == len(starts) and data.get("why") == why and variant.get("error") == expected)
+
+
 def measure(case, rs):
     """Missing or unreliable evidence is incomplete, never a win or a player loss."""
     row = dict(case, result=rs.get("set_id"), status="incomplete", stages_requested=case["stages"], stages=[])
@@ -149,7 +174,7 @@ def measure(case, rs):
     passed = {c["kind"] for c in checks if c.get("status") == "PASS"}
     expected = dict(seed=case["seed"], runSeedRead=case["seed"], survivor=case["survivor"], stage=case["scene"],
                     difficulty="Easy", level="L0", god="off", pod=False)
-    if (v.get("pending") or v.get("error") or v.get("events_dropped") != 0 or not SAFETY <= passed
+    if (v.get("pending") or v.get("events_dropped") != 0 or not SAFETY <= passed
             or not all((row["game"], row["plugin"], row["core"])) or not m.get("applied")
             or not all(a.get("ok") for a in m["applied"]) or any(m.get(k) != x for k, x in expected.items())):
         return row
@@ -161,6 +186,9 @@ def measure(case, rs):
         return row
     starts = [i for i, e in enumerate(events) if e["kind"] == "stage.start"]
     if not starts or events[starts[0]]["data"].get("scene") != case["scene"]:
+        return row
+    stall = confirmed_stall(v, events, starts, case["stages"])
+    if (v.get("error") or events_of(events, "autopilot.hopeless")) and not stall:
         return row
     for i, a in enumerate(starts[:case["stages"]]):
         entered = i+1 < len(starts)
@@ -177,7 +205,7 @@ def measure(case, rs):
     if (len(starts) == case["stages"] + 1 and len(row["stages"]) == case["stages"] and all(s["cleared"] for s in row["stages"])
             and not events_of(events, "run.gameover") and verdict == "PASS"):
         row["status"] = "pass"
-    elif (verdict == "FAIL" and events_of(events, "run.gameover") and row["stages"][-1]["died"]
+    elif (verdict == "FAIL" and (stall or (events_of(events, "run.gameover") and row["stages"][-1]["died"]))
           and all(s["cleared"] for s in row["stages"][:-1])):
         row["status"] = "loss"
     return row
