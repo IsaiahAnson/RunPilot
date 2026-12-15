@@ -23,6 +23,8 @@ namespace RunPilot.Core.Tests
             v.affordableChestDist = 0;
             v.loot = LootMode.Near;
             T.Check("prepare_near_unchanged", AutopilotPolicy.Choose(v) == Goal.StartTeleporter);
+            v.loot = LootMode.None;
+            T.Check("prepare_none_unchanged", AutopilotPolicy.Choose(v) == Goal.StartTeleporter);
             v.loot = LootMode.Full;
             v.stageSeconds = 150;
             T.Check("prepare_bounded", AutopilotPolicy.Choose(v) == Goal.StartTeleporter);
@@ -31,8 +33,20 @@ namespace RunPilot.Core.Tests
             T.Check("prepared_go", AutopilotPolicy.Choose(v) == Goal.StartTeleporter);
             v.hpFrac = .53;
             T.Check("prepare_recover", AutopilotPolicy.Choose(v) == Goal.Prepare);
+            var edge = new WorldView { hpFrac = 1, tpState = TpState.Charging, zoneFrac = .94,
+                inZone = true, returning = true, enemiesInRange = 1 };
+            T.Check("edge_in_zone_can_evade", AutopilotPolicy.Choose(edge) == Goal.HoldZone && Objectives.EvadeInZone(edge));
+            edge.inZone = false;
+            T.Check("knockback_rejoins_zone", AutopilotPolicy.Choose(edge) == Goal.HoldZone && Objectives.WalkToZone(edge));
+            edge.inZone = true;
+            edge.enemiesInRange = 0;
+            T.Check("back_inside_no_detour", AutopilotPolicy.Choose(edge) == Goal.HoldZone && !Objectives.WalkToZone(edge) && !Objectives.EvadeInZone(edge));
             var reward = new Reward();
+            reward.Paid(90, "ItemIndex.B");
+            T.Check("wrong_pickup_does_not_close_paid_window", !reward.Accepts("ItemIndex.A"));
+            T.Check("paid_pickup_matches", reward.Accepts("ItemIndex.B"));
             reward.Paid(100);
+            T.Check("unknown_reward_still_handles_pickup", reward.Accepts("ItemIndex.A"));
             v.hpFrac = .92;
             reward.Update(ref v, 101);
             T.Check("chest_wait_for_drop", AutopilotPolicy.Choose(v) == Goal.WaitForDrop);
@@ -50,6 +64,9 @@ namespace RunPilot.Core.Tests
             v.nearestEnemyDist = 4;
             reward.Update(ref v, 106);
             T.Check("chest_close_enemy_first", AutopilotPolicy.Choose(v) == Goal.Fight);
+            v.nearestEnemyDist = 15;
+            reward.Update(ref v, 106.5);
+            T.Check("chest_resumes_after_contact", AutopilotPolicy.Choose(v) == Goal.Pickup);
             v.hpFrac = .22;
             reward.Update(ref v, 107);
             T.Check("chest_retreat_first", AutopilotPolicy.Choose(v) == Goal.Retreat);

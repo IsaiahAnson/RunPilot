@@ -34,7 +34,8 @@ namespace RunPilot
         /// <summary>The chat's lines, oldest first, or null.</summary>
         internal static IList<string> ChatLog() { return chatLog != null ? chatLog() : null; }
         static bool playerDied;
-        static double dealt, taken;
+        static double dealt, taken, bossDealt;
+        static CombatSquad chargingSquad;
         static long hitsDealt, hitsTaken;
 
         public static void Install()
@@ -120,13 +121,15 @@ namespace RunPilot
         public static void Second()
         {
             if (hitsDealt == 0 && hitsTaken == 0) return;
-            double d = dealt, tk = taken;
+            double d = dealt, tk = taken, toBoss = bossDealt;
+            bossDealt = 0;
             long hd = hitsDealt, ht = hitsTaken;
             dealt = taken = 0;
             hitsDealt = hitsTaken = 0;
             Events.Emit("damage.summary", w =>
             {
                 w.Name("dealt"); w.Value(Math.Round(d, 2));
+                w.Name("bossDealt"); w.Value(Math.Round(toBoss, 2));
                 w.Name("taken"); w.Value(Math.Round(tk, 2));
                 w.Name("hitsDealt"); w.Value(hd);
                 w.Name("hitsTaken"); w.Value(ht);
@@ -189,6 +192,11 @@ namespace RunPilot
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void StageEvent(string kind, Stage stage)
         {
+            if (kind == "stage.start")
+            {
+                chargingSquad = null;
+                bossDealt = 0;
+            }
             string scene = stage != null && stage.sceneDef != null ? stage.sceneDef.cachedName : null;
             Events.Emit(kind, w => { w.Name("scene"); w.Value(scene); });
         }
@@ -248,6 +256,8 @@ namespace RunPilot
             {
                 dealt += amount;
                 hitsDealt++;
+                if (chargingSquad && r.victimBody && r.victimBody.master &&
+                    chargingSquad.ContainsMember(r.victimBody.master)) bossDealt += amount;
             }
             if (r.victimBody != player) return;
             taken += amount;
@@ -339,6 +349,9 @@ namespace RunPilot
         {
             if (context == null) return;
             string obj = context.purchasedObject != null ? Clean(context.purchasedObject.name) : null;
+            string reward = null;
+            try { reward = ChestReward(context.purchasedObject); }
+            catch (Exception e) { Warn("purchase.reward", e); }
             string costType = context.costTypeDef?.name;
             long cost = context.cost;
             bool player = IsPlayer(context.activatorBody);
@@ -352,12 +365,21 @@ namespace RunPilot
             Events.Emit("purchase", w =>
             {
                 w.Name("object"); w.Value(obj);
+                if (!string.IsNullOrEmpty(reward)) { w.Name("reward"); w.Value(reward); }
                 w.Name("costType"); w.Value(costType);
                 w.Name("cost"); w.Value(cost);
                 w.Name("player"); w.Value(player);
                 w.Name("itemsTaken"); Names(w, items.ToArray());
                 w.Name("equipmentTaken"); Names(w, equipment);
             });
+        }
+
+        // A game update or a modded chest must not suppress the purchase event.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static string ChestReward(GameObject source)
+        {
+            var chest = source ? source.GetComponent<ChestBehavior>() : null;
+            return chest ? PickupCatalog.GetPickupDef(chest.currentPickup.pickupIndex)?.internalName : null;
         }
 
         static void Names(JsonWriter w, string[] names)
@@ -433,6 +455,8 @@ namespace RunPilot
         static void Boss(string kind, BossGroup group)
         {
             string name = group != null ? group.bestObservedName : null;
+            if (group && group.GetComponent<TeleporterInteraction>())
+                chargingSquad = kind == "boss.start" ? group.combatSquad : null;
             Events.Emit(kind, w => { w.Name("name"); w.Value(name); });
         }
 

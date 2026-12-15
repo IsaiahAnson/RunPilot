@@ -75,7 +75,10 @@ namespace RunPilot.Core
             if (v.retreat)
             {
                 // Cross a Titan beam. Open distance from a Vagrant charging its nova.
-                s.radial = v.danger == Danger.Laser ? 0 : -1;
+                // Once a mobile ranged survivor has room to shoot, kite sideways.
+                // Running farther makes the primary lose its target during recovery.
+                bool hasRoom = style.FireRetreat && !style.Melee && v.dist >= style.Far * .85;
+                s.radial = v.danger == Danger.Laser || (v.danger == Danger.None && hasRoom) ? 0 : -1;
                 s.strafe = v.danger == Danger.Nova ? 0 : side;
                 // Huntress can keep moving while attacking. Facing away for the whole
                 // retreat used up the boss windup without returning fire. A route to
