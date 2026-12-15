@@ -93,6 +93,9 @@ namespace RunPilot
             public bool LastBossVisible;
             public float NextCombat;
             public readonly Reward Reward = new Reward();
+            public BossSearch Search = new BossSearch();
+            public Vector3? Vantage;
+            public SearchPoint SearchPoint;
             public CharacterBody Body;
             public Recovery Recovery = new Recovery();
             public Danger Danger;
@@ -358,6 +361,12 @@ namespace RunPilot
                                 break;
                             }
                             if (sight.Teleporter && Objectives.WalkToZone(sight.View)) { walkTo = sight.Teleporter.transform.position; within = 3; }
+                            else if (goal == Goal.HoldZone && sight.Teleporter && sight.SearchPoint != SearchPoint.None)
+                            {
+                                walkTo = sight.SearchPoint == SearchPoint.LastSight ? sight.Vantage : sight.Teleporter.transform.position;
+                                within = 3;
+                                chasing = true;
+                            }
                             // On the way back into the zone it still shoots what it can see.
                             if (sight.Enemy != null)
                             {
@@ -837,6 +846,9 @@ namespace RunPilot
             {
                 s.Body = body;
                 s.Recovery = new Recovery();
+                s.Search = new BossSearch();
+                s.Vantage = null;
+                s.SearchPoint = SearchPoint.None;
             }
             v.hpFrac = body.healthComponent.combinedHealthFraction;
             v.money = body.master != null ? body.master.money : 0;
@@ -912,6 +924,18 @@ namespace RunPilot
                     v.zoneFrac = Vector3.Distance(body.corePosition, zone.transform.position) / zone.currentRadius;
             }
 
+            // Remember the player's grounded location, never the position of an invisible boss.
+            if (s.Boss && v.inZone && body.characterMotor && body.characterMotor.isGrounded)
+                s.Vantage = foot;
+            bool bossAlive = v.tpState == TpState.Charging && squad && squad.readOnlyMembersList.Count > 0;
+            var searchPoint = s.Search.Note(now, tp ? tp.chargeFraction : 0, bossAlive,
+                s.Boss != null, s.Vantage.HasValue);
+            if (s.Enemy || v.recovering || !v.inZone || v.hpFrac < .60) searchPoint = SearchPoint.None;
+            if (s.SearchPoint != searchPoint)
+            {
+                s.SearchPoint = searchPoint;
+                Events.Emit("autopilot.search", w => { w.Name("point"); w.Value(searchPoint.ToString()); });
+            }
             s.Rejoin = s.Recovery.Rejoin(v, s.Danger);
             if (v.tpState == TpState.Charging) NoteCombat(s, v, now);
             survey.Begin(tp);

@@ -80,6 +80,7 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.combat": "target bossVisible bossTarget bossHp danger hp style",
     "autopilot.roster": "bodies",
     "autopilot.style": "style band near far source secondary special utility",
+    "autopilot.search": "point",
     "autopilot.reward": "why seconds expected",
     "autopilot.hopeless": "goal stage why",
     "autopilot.loot": "target name dist how detour",
