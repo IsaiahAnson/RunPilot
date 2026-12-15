@@ -1,0 +1,88 @@
+name: wildborn-boot
+# First boot of Wildborn (round 60) in the lab: does it load, does the beast spawn and fight, do its commands answer,
+# and do M1, M2, Shift and R each do something? The mod writes its own trace into the lab profile
+# (BepInEx/WildbornSpike/trace-*.jsonl); Wildborn's tools/wildborn_watch.py grades it.
+profile: &wildborn
+  name: wildborn
+  kind: minimal
+  source: ItemConcepts Test
+  packages: [RiskofThunder-R2API_Core, RiskofThunder-R2API_ContentManagement, RiskofThunder-R2API_Language,
+             RiskofThunder-R2API_Networking, RiskofThunder-R2API_Prefab, RiskofThunder-RoR2BepInExPack,
+             IHarbHD-DebugToolkit]
+  sideload:
+    - from: "%USERPROFILE%/Projects/wildborn-worktrees/round-60/mod/WildbornSpike/bin/Release/WildbornSpike.dll"
+      to: plugins/Mentalize-WildbornSpike
+      md5: 5f731deee8525e0be22ffed006dbe55d
+    - from: "%USERPROFILE%/Projects/GameGuards/bin/Release/netstandard2.1/GameGuards.dll"
+      to: patchers/Mentalize-GameGuards
+      md5: fa1f099b908e3cf62ea85f20b573f1f0
+    # The artwork: the Chief (him) and the Brute (the beast). Without these files both play as stand-ins.
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/WildbornLooks.dll"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 7355f38095d763138f1769eb6d732f17
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 73afd99beea0bf86b81cb717b91310d0
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: d7e365dd2849e9cb50f4286820fb0e38
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 6c6c6be1840b82aa94b257970dc497e4
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 09bdb3e395a746dc4decc2d84aec53b1
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: a9346a9950f864326b53a6168ac608f6
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 63cc4e9d9061274df658d7c8b3bfce84
+run: {survivor: WildbornBody, seed: 4242, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: master}
+watch:
+  states: [WildbornSpike.SpearSlash, WildbornSpike.JavelinThrow, WildbornSpike.CallOfTheWildState, WildbornSpike.MountUpState]
+console_allow: [wildborn_leash, wildborn_blink, wildborn_endless, wildborn_refresh]
+phases:
+  look:
+    - call: {command: director.set, args: {combat: "off"}}
+    - wait: {seconds: 4}
+    - mark: in-run
+    - console: wildborn_leash
+    - console: wildborn_blink
+    - console: wildborn_endless
+    - sample: {targets: [player, WildbornSpikeCompanionBody], fields: [hp, pos, alive], every_s: 0.5, for_s: 2, as: start}
+    - capture: {name: in-run, hud: true}
+  foot:
+    - spawn: {as: lems, master: LemurianMaster, count: 3, distance: 12, spread: 3}
+    - mark: fight
+    - act: [{look: {target: lems.center, track: true}}, {wait: {s: 0.3}}, {hold: primary, for_s: 2}, {wait: {s: 1}}, {tap: secondary}, {wait: {s: 1}}, {tap: utility}]
+    - sample: {targets: [lems, WildbornSpikeCompanionBody], fields: [hp, pos, alive], every_s: 0.5, for_s: 8, as: fight}
+    - capture: {name: fight, hud: true}
+  ride:
+    - console: kill_all
+    - wait: {seconds: 2}
+    - console: wildborn_refresh
+    - wait: {seconds: 0.3}
+    - mark: ride
+    - tap: special
+    - wait: {seconds: 3}
+    - capture: {name: riding, hud: true}
+    - act: [{move: {x: 0, y: 1}, for_s: 2}]
+    - sample: {targets: [player, WildbornSpikeCompanionBody], fields: [hp, pos], every_s: 0.25, for_s: 1, as: riding}
+    - tap: special
+    - wait: {seconds: 3}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - plugin_loaded: {guid: com.Mentalize.WildbornSpike}
+    - plugin_loaded: {guid: com.Mentalize.WildbornLooks}
+    - log: {source: WildbornLooks, contains: "chief on WildbornBody", min: 1}
+    - log: {source: WildbornLooks, contains: "brute on WildbornSpikeCompanionBody", min: 1}
+    - event: {kind: state.entered, match: {state: SpearSlash}, after: fight, min: 1}
+    - event: {kind: state.entered, match: {state: JavelinThrow}, after: fight, min: 1}
+    - event: {kind: state.entered, match: {state: CallOfTheWildState}, after: fight, min: 1}
+    - event: {kind: state.entered, match: {state: MountUpState}, after: ride, min: 1}
+    - series: {of: WildbornSpikeCompanionBody.hp, after: in-run, expect: present}
+    - log: {contains: "WildbornSpike.", level: error, max: 0}

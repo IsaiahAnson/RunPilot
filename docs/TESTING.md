@@ -61,6 +61,10 @@ RunPilot copies packages into the lab. The [build script](../tools/build.ps1) wr
 - Before launching, RunPilot prepares the profile, enables packages unless a variant controls them, installs the current lab build, and checks game members as needed. The report lists each change. Use `--as-is` to stop on a mismatch.
 - To collect files written by a mod, set `collect: ['BepInEx/trace*.json']`. The file snapshot spans the whole game process. Use fresh launches to separate traces from individual runs.
 
+`tools/wildborn_lab.py run <wildborn worktree> scenarios/wildborn-<part>.yaml` plays a Wildborn scenario and grades the mod's own trace with that worktree's watcher. `tools/wildborn_lab.py table` lists every check that any of those runs failed or flagged. The scenarios fail if the artwork mod isn't on the bodies, so a run never counts with stand-in models.
+
+Both commands fail on missing, unreadable or ungraded evidence and failed checks. The watcher lists checks for every scenario. A report can include `NO DATA` for unrelated checks, but must include a real observation. A failed watcher or an interrupted launch leaves an `incomplete` marker under the configured lab. The runner restores an existing lab config only after verified shutdown. If the lab is still locked or a save check is inconclusive, the batch stops without touching the running game.
+
 ### Iterate and verify
 
 Pass these options to `scenario run`.

@@ -1,0 +1,120 @@
+name: wildborn-feast-roar
+# Wildborn's regression checks: the Feast, the Roar and Void Infestors. Ported from Wildborn's tools/wildborn_checks.txt (the old test bot's sections).
+# The steps only play; Wildborn's own trace (BepInEx/WildbornSpike/trace-*.jsonl in the lab profile) carries the numbers,
+# and its tools/wildborn_watch.py grades it. wildborn_god covers only the player, so the beast can go down.
+profile:
+  name: wildborn
+  kind: minimal
+  source: ItemConcepts Test
+  packages: [RiskofThunder-R2API_Core, RiskofThunder-R2API_ContentManagement, RiskofThunder-R2API_Language,
+             RiskofThunder-R2API_Networking, RiskofThunder-R2API_Prefab, RiskofThunder-RoR2BepInExPack,
+             IHarbHD-DebugToolkit]
+  sideload:
+    - from: "%USERPROFILE%/Projects/wildborn-worktrees/round-60/mod/WildbornSpike/bin/Release/WildbornSpike.dll"
+      to: plugins/Mentalize-WildbornSpike
+      md5: 5f731deee8525e0be22ffed006dbe55d
+    - from: "%USERPROFILE%/Projects/GameGuards/bin/Release/netstandard2.1/GameGuards.dll"
+      to: patchers/Mentalize-GameGuards
+      md5: fa1f099b908e3cf62ea85f20b573f1f0
+    # The artwork: the Chief (him) and the Brute (the beast). Without these files both play as stand-ins.
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/WildbornLooks.dll"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 7355f38095d763138f1769eb6d732f17
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 73afd99beea0bf86b81cb717b91310d0
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: d7e365dd2849e9cb50f4286820fb0e38
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 6c6c6be1840b82aa94b257970dc497e4
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 09bdb3e395a746dc4decc2d84aec53b1
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: a9346a9950f864326b53a6168ac608f6
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 63cc4e9d9061274df658d7c8b3bfce84
+run: {survivor: WildbornBody, seed: 4242, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: "off"}
+console_allow: [wildborn_clear, wildborn_endless, wildborn_god, wildborn_hurt, wildborn_parasite, wildborn_refresh, wildborn_roar, wildborn_wound]
+phases:
+  setup:
+    - call: {command: director.set, args: {combat: "off"}}
+    - wait: {seconds: 4}
+    - console: wildborn_god
+    - console: wildborn_endless
+    - capture: {name: artwork, hud: true}
+  the-roar-s-two-sounds-its:   # round 36: the Roar's two sounds, its loudness and its rings (#37)
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: the-roar-s-two-sounds-its
+    - console: wildborn_roar 1 1
+    - act: [{wait: {s: 2}}]
+    - console: wildborn_roar 1 4
+    - act: [{wait: {s: 2}}]
+    - console: wildborn_roar 2 4
+    - act: [{wait: {s: 2}}]
+    - console: wildborn_roar 1 8
+    - act: [{wait: {s: 2}}]
+    - console: wildborn_roar 2 4
+    - act: [{wait: {s: 2}}]
+    - spawn: {master: LemurianMaster, count: 2, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}]
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {target: enemy}}, {wait: {s: 0.3}}, {hold: utility, for_s: 1.2}, {wait: {s: 3}}, {tap: special}, {wait: {s: 1.5}}]
+  feast-on-foot-and-from-the:   # Feast, on foot and from the saddle
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: feast-on-foot-and-from-the
+    - console: wildborn_clear
+    - spawn: {master: LemurianMaster, count: 2, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}, {wait: {s: 1}}]
+    - console: wildborn_wound 0.2
+    - act: [{look: {target: enemy, track: true}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 7}}]
+    - spawn: {master: LemurianMaster, count: 2, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}]
+    - console: wildborn_wound 0.2
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}]
+    - console: wildborn_wound 0.2
+    - act: [{look: {target: enemy}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 3}}, {tap: special}, {wait: {s: 1.5}}]
+  a-stone-titan-feast-spares-it:   # a Stone Titan: Feast spares it, and it stands through the Roar
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: a-stone-titan-feast-spares-it
+    - spawn: {master: TitanMaster, count: 1, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}, {wait: {s: 2}}]
+    - console: wildborn_wound 0.2
+    - act: [{look: {target: TitanBody, track: true}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 7}}]
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {target: TitanBody}}, {wait: {s: 0.3}}, {hold: utility, for_s: 1.2}, {wait: {s: 7}}]
+    - console: wildborn_wound 0.2
+    - act: [{move: {x: 0, y: 1}, for_s: 1}, {tap: utility}, {wait: {s: 3}}, {tap: special}, {wait: {s: 1.5}}]
+  void-infestors:   # Void Infestors
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: void-infestors
+    - console: wildborn_clear
+    - console: wildborn_parasite
+    - act: [{wait: {s: 10}}]
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - plugin_loaded: {guid: com.Mentalize.WildbornSpike}
+    - plugin_loaded: {guid: com.Mentalize.WildbornLooks}
+    - log: {source: WildbornLooks, contains: "chief on WildbornBody", min: 1}
+    - log: {source: WildbornLooks, contains: "brute on WildbornSpikeCompanionBody", min: 1}
+    - log: {contains_any: ["WildbornSpike."], level: error, max: 0}
