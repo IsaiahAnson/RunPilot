@@ -1,0 +1,119 @@
+"""Regrade saved evidence without treating a suspected cause as proven."""
+from dataclasses import asdict
+import tempfile
+import unittest
+from pathlib import Path
+
+from runpilot import benchmark, benchmark_report as report
+from tests.test_benchmark import event, example
+
+
+class DiagnosisTests(unittest.TestCase):
+    case = benchmark.Case("HuntressBody", 37, "golemplains", 1, 1)
+
+    def row(self, *extra, loss=True):
+        raw = example(self.case, loss)
+        events = raw["variants"][0]["events"]
+        events.extend(extra)
+        events.sort(key=lambda e: e["gt"])
+        return report.measure(asdict(self.case), raw)
+
+    def test_samples_distinguish_commands_damage_and_hp(self):
+        s = self.row(event("autopilot.bossFire", 50, held=False),
+                     event("autopilot.bossFire", 51, held=True),
+                     event("autopilot.bossFire", 53.5, held=False),
+                     event("damage.summary", 48, bossDealt=500),
+                     event("damage.summary", 52, bossDealt=100.25),
+                     event("damage.summary", 57, bossDealt=6.25),
+                     event("autopilot.combat", 65, bossVisible=True, bossTarget=True, bossHp=.13),
+                     event("autopilot.combat", 72, bossVisible=True, bossTarget=True, bossHp=0),
+                     event("damage.summary", 71, bossDealt=999))["stages"][0]
+        self.assertEqual(2.5, s["boss_fire_s"])
+        self.assertEqual(106.5, s["boss_damage"])
+        self.assertEqual(.13, s["last_boss_hp"])
+        self.assertEqual(2, s["final_retreat_s"])
+        self.assertEqual("Retreat", s["last_goal"])
+        self.assertIn(110, s["issues"])
+        self.assertNotIn(111, s["issues"])  # no targeting signal from a death alone
+
+    def test_missing_evidence_stays_unknown(self):
+        s = self.row()["stages"][0]
+        for key in ("boss_fire_s", "last_boss_hp", "boss_damage"):
+            self.assertIsNone(s[key])
+        self.assertIsNone(self.row(event("damage.summary", 55, bossDealt=float("nan")))["stages"][0]["boss_damage"])
+        s = self.row(event("autopilot.bossFire", 50, held=False), event("damage.summary", 55, bossDealt=0))["stages"][0]
+        self.assertEqual((0, 0), (s["boss_fire_s"], s["boss_damage"]))
+
+    def test_specific_signals_and_ambiguous_falls(self):
+        s = self.row(event("autopilot.fall", 68.5, sawEdge=True), event("autopilot.cover", 69, seeking=True),
+                     event("autopilot.goal", 69, goal="Wait"))["stages"][0]
+        self.assertIsNone(s["final_retreat_s"])
+        self.assertIn(106, s["issues"])
+        self.assertNotIn(110, s["issues"])
+        self.assertTrue(s["fall_near_death"])
+        self.assertEqual(1, s["cover_attempts"])
+        self.assertNotIn(106, self.row(event("autopilot.fall", 20, sawEdge=False))["stages"][0]["issues"])
+
+    def test_charge_stage_and_flapping(self):
+        for second, expected in [(False, 108), (True, 49)]:
+            events = [event("stage.start", 0, scene="snowyforest"), event("teleporter.state", 10, state="charging"),
+                      event("teleporter.state", 130, state="charged")]
+            s = report.stage(events, True, stage_number=2 if second else 1)
+            self.assertIn(expected, s["issues"])
+            self.assertNotIn(49 if not second else 108, s["issues"])
+        for pair, expected in [(("HoldZone", "Retreat"), True), (("Loot", "Pickup"), False)]:
+            s = self.row(*(event("autopilot.goal", 51+i*.25, goal=pair[i % 2]) for i in range(8)), loss=False)["stages"][0]
+            self.assertEqual(expected, 110 in s["issues"])
+
+    def test_paid_chest_needs_matching_player_pickup(self):
+        pay = event("purchase", 25, player=True, object="Chest1", reward="A")
+        reward = event("autopilot.reward", 27, why="pickup", seconds=2, expected="A")
+        for player, item, hits in ((False, "A", 0), (True, "B", 0), (True, "A", 1)):
+            s = self.row(pay, event("item.pickup", 26, player=player, item=item), reward)["stages"][0]
+            self.assertEqual((1, hits), (s["paid_chests"], s["matched_rewards"]))
+        self.assertEqual(0, self.row(pay, reward)["stages"][0]["matched_rewards"])
+        self.assertIn(109, self.row(pay)["stages"][0]["issues"])
+
+    def test_output_regrades_and_escapes_diagnosis(self):
+        r = self.row(event("autopilot.fall", 68.5, sawEdge=True),
+                     event("autopilot.goal", 69, goal="<script>bad</script>"))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            report.write(p, [self.case], [r], None, lambda x: x)
+            html = (p / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Review the fall", html)
+            self.assertIn("#106", html)
+            self.assertNotIn("<script>bad", html)
+            self.assertIn("boss_damage", (p / "stages.csv").read_text(encoding="utf-8"))
+            r["status"] = "incomplete"
+            report.write(p, [self.case], [r], "incomplete", lambda x: x)
+            self.assertNotIn("Review the fall", (p / "index.html").read_text(encoding="utf-8"))
+
+    def study(self):
+        rows = []
+        for seed in range(1, 11):
+            for body in benchmark.DEFAULT_BODIES:
+                rows.append(dict(status="pass", result=str(len(rows)), game="1", plugin="2", core="3",
+                                 survivor=body, seed=seed, scene="snowyforest", stages_requested=2, speed=1,
+                                 stages=[dict(cleared=True, paid_chests=1, matched_rewards=1),
+                                         dict(cleared=True, charge=95, paid_chests=0, matched_rewards=0)]))
+        return rows
+
+    def test_grade_only_comparable_complete_reliability_study(self):
+        for key, bad in (("seed", 2), ("result", "2"), ("scene", "blackbeach"), ("speed", 3),
+                         ("stages_requested", 1), ("plugin", "4"), ("status", "incomplete")):
+            rows = self.study()
+            rows[0][key] = bad
+            self.assertIsNone(report.scorecard(rows), key)
+        self.assertIsNone(report.scorecard(self.study()[:-1]))
+
+    def test_require_ten_consecutive_sub_120_charges(self):
+        rows = self.study()
+        self.assertEqual(30, report.scorecard(rows)["charge_streak"])
+        rows[-3]["stages"][1]["charge"] = 120
+        rows[-2].update(status="loss", stages=[dict(cleared=False, paid_chests=0, matched_rewards=0)])
+        result = report.scorecard(rows)
+        self.assertEqual((29, 29, 1), (result["first"], result["both"], result["charge_streak"]))
+        self.assertEqual((29, 29), (result["matched"], result["paid"]))
+        rows[-1]["stages"][1]["charge"] = None
+        self.assertEqual(0, report.scorecard(rows)["charge_streak"])

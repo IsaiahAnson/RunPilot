@@ -5,7 +5,7 @@ from html import escape
 import math
 from statistics import median
 
-from . import jsonio
+from . import benchmark_diagnosis, jsonio
 
 SAFETY = {"saves_unchanged", "single_player", "pc_untouched"}
 
@@ -69,7 +69,7 @@ def preferred(sample):
     return "%s %g–%g m" % (sample["band"], sample["near"], sample["far"])
 
 
-def stage(events, next_scene):
+def stage(events, next_scene, stage_number=1):
     """A charge and boss fight overlap. Never infer success from a rounded meter reading."""
     start = events[0]["gt"]
     scene = events[0]["data"].get("scene")
@@ -125,6 +125,7 @@ def stage(events, next_scene):
         if visible >= 20 and target < visible / 2:
             flags.add("boss seldom targeted")
     deaths = events_of(events, "character.death", player=True)
+    details.update(benchmark_diagnosis.explain(events, stage_number, charge, charged, end, death, flags))
     return dict(scene=scene, cleared=cleared, died=death is not None, duration=seconds(end, start), styles=styles(events),
                 fight_before_charge=round(fight, 1) if charge is not None else None,
                 killer=deaths[0]["data"].get("killer") if deaths else None,
@@ -167,7 +168,7 @@ def measure(case, rs):
         timed = [e for e in chunk if isinstance(e.get("gt"), (float, int)) and math.isfinite(e["gt"])]
         if not timed or timed[0] is not chunk[0]:
             return row
-        row["stages"].append(stage(timed, entered))
+        row["stages"].append(stage(timed, entered, stage_number=i+1))
     # Old benchmark plans did not ask for skill evidence. For new ones a missing
     # or malformed observation is an instrumentation failure even if the player died.
     if any(c.get("name") == "event: autopilot.style" for c in checks) and not row["stages"][0]["styles"]:
@@ -192,6 +193,31 @@ def findings(rows):
 
 def mixed(rows):
     return len({(r["game"], r["plugin"], r["core"]) for r in rows if r["status"] != "incomplete"}) > 1
+
+
+def scorecard(rows):
+    """Only the complete, same-build ten-seed comparison gets milestone totals."""
+    from .benchmark import DEFAULT_BODIES
+    if len(rows) != 30 or any(r["status"] not in ("pass", "loss") or r["speed"] != 1
+                              or r["stages_requested"] != 2 for r in rows):
+        return None
+    if mixed(rows) or len({r["result"] for r in rows}) != len(rows):
+        return None
+    openings = {(r["seed"], r["scene"]) for r in rows}
+    if len(openings) != 10 or len({r["seed"] for r in rows}) != 10:
+        return None
+    if {(r["seed"], r["survivor"]) for r in rows} != {(seed, b) for seed, _ in openings for b in DEFAULT_BODIES}:
+        return None
+    streak = paid = matched = 0
+    for row in rows:
+        stages = row["stages"]
+        duration = stages[1]["charge"] if len(stages) == 2 else None
+        streak = streak + 1 if duration is not None and 0 < duration < 120 else 0
+        paid += sum(s["paid_chests"] for s in stages)
+        matched += sum(s["matched_rewards"] for s in stages)
+    return dict(first=sum(r["stages"][0]["cleared"] for r in rows),
+                both=sum(r["status"] == "pass" for r in rows),
+                charge_streak=streak, paid=paid, matched=matched)
 
 
 def cleaned(value, clean):
@@ -260,7 +286,9 @@ def subsets(data):
 def export_stages(dest, data):
     fields = ["scene", "cleared", "duration", "to_charge", "fight_before_charge", "charge", "boss",
               "boss_target", "boss_visible", "zone_samples", "outside_samples", "longest_charge_stall_s",
-              "pickups", "reward_windows", "rewards_picked_up", "reward_median_s", "falls", "killer"]
+              "pickups", "reward_windows", "rewards_picked_up", "reward_median_s", "falls", "killer",
+              "last_goal", "final_retreat_s", "cover_attempts", "fall_near_death", "boss_fire_s",
+              "boss_damage", "last_boss_hp", "paid_chests", "matched_rewards", "issues", "follow_up"]
     labels = ["trial", "survivor", "seed", "start", "goal", "speed", "status", "stage", *fields,
               "preferred_range", "range_source", "flags", "result"]
     write_csv(dest / "stages.csv", labels,
@@ -332,6 +360,17 @@ def dashboard(rows, total, stopped, plans, cases):
     parts.append(table(["Survivor", "Preferred range", "Scored / planned", "Stage 1 clears", "Full passes", "Median first clear (s)"], stats))
     parts.append("<small>Ranges show the distance the pilot tries to keep. Open a trial to see what informed its choice. "
                  "Older results may lack range data.</small>")
+    score = scorecard(rows) if total == 30 and not stopped else None
+    if score:
+        parts.append("<h2>Reliability targets</h2>")
+        parts.append(table(["Measure", "Observed", "Target"], [
+            ["First stage cleared", score["first"], "27 of 30"],
+            ["Both stages cleared", score["both"], "24 of 30"],
+            ["Current stage-two streak under 120 s", score["charge_streak"], "10 consecutive trials"],
+            ["Confirmed matches / all paid chests", "%d / %d" % (score["matched"], score["paid"])
+             if score["paid"] else None, "Verify 95% of reachable rewards"]]))
+        parts.append("<p>Review unmatched rewards for reachability. Check ledge deaths separately in the "
+                     "nine regression trials. These totals alone cannot certify a release.</p>")
     parts.append("<h2>By starting map</h2>")
     by_map = []
     maps = Counter(c["scene"] for c in cases)
@@ -348,7 +387,7 @@ def dashboard(rows, total, stopped, plans, cases):
     parts.append("<p>Repeated flags have local issue drafts. No issues were posted.</p></section>"
                  "<section><h2>Trials</h2><p>Times are game seconds. Boss time overlaps charging. "
                  "Boss target time estimates selection while visible. Zone observations are sampled about every ten "
-                 "game seconds. Reward windows count nearby pickups without identifying the item.</p>")
+                 "game seconds. Matched rewards require the expected item and a player pickup. An unknown item stays unverified.</p>")
     parts.append(FILTERS)
     for i, r in enumerate(rows, 1):
         tags = r["status"] + (" flagged" if findings([r]) else "")
@@ -367,6 +406,18 @@ def dashboard(rows, total, stopped, plans, cases):
                            [[s["scene"], "%d / %d" % (s["outside_samples"], s["zone_samples"]) if s["zone_samples"] else None,
                              s["longest_charge_stall_s"], "%d / %d" % (s["rewards_picked_up"], s["reward_windows"])
                              if s["reward_windows"] else None, s["reward_median_s"]] for s in r["stages"]]))
+        if r["status"] != "incomplete":
+            parts.append(table(["Scene", "Last goal", "Final retreat (s)", "Cover attempts", "Boss fire (s)",
+                                "Boss damage", "Last visible boss HP", "Matched / paid"],
+                               [[s["scene"], s["last_goal"], s["final_retreat_s"], s["cover_attempts"],
+                                 s["boss_fire_s"], s["boss_damage"],
+                                 "%.1f%%" % (100*s["last_boss_hp"]) if s["last_boss_hp"] is not None else None,
+                                 "%d / %d" % (s["matched_rewards"], s["paid_chests"]) if s["paid_chests"] else None]
+                                for s in r["stages"]]))
+            for s in r["stages"]:
+                if s["follow_up"]:
+                    refs = " ".join("#%d" % n for n in s["issues"])
+                    parts.append("<p><b>%s %s</b> %s</p>" % (cell(s["scene"]), cell(refs), cell(s["follow_up"])))
         parts.append("<small>Lab result %s · game %s · plugin %s · core %s</small></details>" %
                      tuple(cell(r.get(k)) for k in ("result", "game", "plugin", "core")))
     return "\n".join(parts) + "</section>" + FILTER_SCRIPT + "</body></html>"
@@ -375,7 +426,9 @@ def dashboard(rows, total, stopped, plans, cases):
 def write(dest, cases, rows, stopped, clean):
     """Only the fixed, cleaned evidence fields leave the runner. Drafts are local text."""
     data = cleaned(rows, clean)
-    jsonio.write_atomic(dest / "results.json", dict(trials=data, requested=len(cases), stopped=stopped, mixed_builds=mixed(data)))
+    score = scorecard(data) if len(cases) == 30 and not stopped else None
+    jsonio.write_atomic(dest / "results.json", dict(trials=data, requested=len(cases), stopped=stopped,
+                                                   mixed_builds=mixed(data), reliability=score))
     plans = subsets(data)
     for name, plan in plans.items():
         if plan:
@@ -399,6 +452,9 @@ def write(dest, cases, rows, stopped, clean):
                     lines.append("  - Game %s, plugin %s, core %s. Stage time %s s, charge %s s, falls %d, killer %s." %
                                  (r["game"], r["plugin"][:10], r["core"][:10], s["duration"],
                                   s["charge"] if s["charge"] is not None else "unconfirmed", s["falls"], s["killer"] or "none recorded"))
+                    if s["follow_up"]:
+                        refs = " ".join("#%d" % n for n in s["issues"])
+                        lines.append("  - Investigate %s. %s" % (refs or "the trace", s["follow_up"]))
                     lines.append("  - `rp benchmark --seed %d --survivors %s --maps %s --stages %d --speed %d`" %
                                  (r["seed"], r["survivor"], r["scene"], r["stages_requested"], r["speed"]))
         path = dest / ("draft-" + flag.replace(" ", "-") + ".md")
