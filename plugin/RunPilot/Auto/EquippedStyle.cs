@@ -14,6 +14,7 @@ namespace RunPilot
         CharacterBody owner;
         SkillDef primary, secondary, utility, special;
         CombatStyle current;
+        public bool DashSpecial => special && special.activationState.stateType == typeof(EntityStates.Merc.EvisDash);
 
         public CombatStyle Read(CharacterBody body)
         {

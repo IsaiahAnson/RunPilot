@@ -42,6 +42,43 @@ namespace RunPilot.Core.Tests
                 T.Check("huntress_fires_while_evading_" + danger, kiting.fire && !kiting.sprint &&
                     (kiting.radial < 0 || kiting.strafe != 0));
             }
+            foreach (var style in new[] { CombatStyle.For("MercBody"), CombatStyle.Resolve("Custom", AttackRange.Melee) })
+            {
+                var chase = new FightView { style = style, dist = 3, retreat = true, hpFrac = .3 };
+                var evade = new FightMove().Next(chase);
+                T.Check("melee_retaliates_while_backing_off_" + style.Name,
+                    evade.fire && !evade.sprint && evade.radial == -1 && evade.strafe != 0);
+                chase.targetDistance = 18;
+                T.Check("melee_enemy_overhead_" + style.Name, new FightMove().Next(chase).sprint);
+                T.Check("counter_flat_" + style.Name, Escape.CounterDash(style, 3, Danger.None, true));
+                T.Check("counter_ledge_" + style.Name, !Escape.CounterDash(style, 3, Danger.None, false));
+                T.Check("counter_far_" + style.Name, !Escape.CounterDash(style, 24, Danger.None, true));
+                T.Check("counter_nova_" + style.Name, !Escape.CounterDash(style, 3, Danger.Nova, true));
+                chase.targetDistance = 0;
+                chase.dist = style.Far + .25;
+                evade = new FightMove().Next(chase);
+                T.Check("melee_keeps_sprinting_outside_reach_" + style.Name, !evade.fire && evade.sprint);
+                chase.dist = 3;
+                chase.danger = Danger.Nova;
+                evade = new FightMove().Next(chase);
+                T.Check("melee_prioritizes_nova_" + style.Name, evade.sprint && !evade.fire && evade.radial < 0);
+                chase.danger = Danger.Laser;
+                evade = new FightMove().Next(chase);
+                T.Check("melee_prioritizes_laser_" + style.Name, evade.sprint && !evade.fire && evade.strafe != 0);
+            }
+            var hybrid = CombatStyle.Resolve("MercBody", AttackRange.Melee, AttackRange.Melee,
+                AttackRange.Ranged, movement: MovementSkill.Engage);
+            var mixed = new FightView { retreat = true, dist = 10, style = hybrid, hpFrac = .2, specialReady = true };
+            var answer = new FightMove().Next(mixed);
+            T.Check("ranged_special_not_suppressed_between_bands", answer.fire && answer.radial < 0 && !answer.sprint);
+            mixed.specialReady = false;
+            T.Check("counter_sprints_during_cooldown", new FightMove().Next(mixed).sprint);
+            mixed.secondaryReady = true;
+            T.Check("counter_ignores_melee_secondary_out_of_range", new FightMove().Next(mixed).sprint);
+            mixed.style = CombatStyle.Resolve("Custom", AttackRange.Melee, AttackRange.Long);
+            T.Check("counter_long_secondary", new FightMove().Next(mixed).fire);
+            mixed.danger = Danger.Laser;
+            T.Check("counter_does_not_override_laser", !new FightMove().Next(mixed).fire);
             var far = new FightView { retreat = true, style = CombatStyle.Huntress, dist = 29, hpFrac = .38 };
             var band = new FightMove().Next(far);
             T.Check("escape_does_not_outrun_primary", band.radial == 0 && band.strafe != 0 && band.fire);

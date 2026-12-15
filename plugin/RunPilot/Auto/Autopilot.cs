@@ -578,6 +578,9 @@ namespace RunPilot
                         {
                             bool special = skills.special != null && sight.Style.SpecialInReach(sight.TargetDistance)
                                 && skills.special.IsReady() && !buttons.Pending(Btn.Special);
+                            if (special && goal == Goal.Retreat && sight.Equipped.DashSpecial)
+                                special = sight.Enemy && Escape.CounterDash(sight.Style, sight.TargetDistance,
+                                    sight.Danger, mover.ClearForDash(body, sight.Enemy.transform.position, sight.Style.UtilityLook));
                             bool secondary = skills.secondary != null && sight.Style.SecondaryInReach(sight.TargetDistance)
                                 && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary);
                             if (special && sight.Style.SpecialFirst(sight.TargetDistance, sight.TargetBoss)) buttons.Tap(Btn.Special);
