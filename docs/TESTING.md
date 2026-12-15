@@ -136,7 +136,10 @@ python -B -I bridge/rp.py benchmark --resume $study --limit 4
   and a normal teleporter charge. `--speed` defaults to 1. Values 2 and 3 are for faster checks and can change timing.
 - The normal offline scenario runner handles profile preparation, launch checks, input control and cleanup.
   The benchmark scores confirmed boss defeats, charges, stage changes and deaths. A 100% meter on its own
-  does not prove a clear. A missing or mismatched record is incomplete. A held game stops the benchmark.
+  does not prove a clear. The in-game 300-second no-progress guard also counts as a gameplay loss when its
+  event, stage, exact scenario error, clean game exit and safety checks agree. The scenario remains failed.
+  This keeps a stalled attempt in the denominator on resume. Generic timeouts and missing or mismatched
+  records stay incomplete. A held game stops the benchmark.
 
 ### Read the results
 
@@ -155,7 +158,30 @@ a game, use `python -B -I bridge/rp.py benchmark --report $study`. This writes a
 
 Zone samples are about ten game seconds apart. A flat charge spans consecutive samples with the same
 rounded meter reading. The outside count uses recorded distances beyond one zone radius. A pickup during
-a reward window shows timing only. It cannot prove which chest supplied the item.
+a reward window is a timing observation. A confirmed match also needs a known chest item, a player pickup
+with the same item name during the window and a matching reward event. Two identical items can still be
+ambiguous. Inspect unmatched purchases for reachability before grading the 95% target.
+
+### Investigate failures and check reliability
+
+Each scored stage includes the last goal, final retreat duration, cover attempts, last visible boss health,
+primary fire time against the boss and sampled player damage to the teleporter squad. These use different
+signals. Issuing fire can miss, and reported damage may include overkill. Older traces show blanks for
+unknown measurements. Follow-up suggestions link symptoms to issue numbers. A fall shortly before death
+needs manual review before attributing the death to movement. A long charge alone cannot identify a route bug.
+
+Run the fixed nine-case regression suite before the longer study. Inspect the final report even after
+a nonzero exit. A scored player loss is a valid observation. Resolve incomplete runs before continuing.
+
+```powershell
+python -B -I bridge/rp.py benchmark --replay scenarios/autopilot-benchmark.json
+python -B -I bridge/rp.py benchmark --seeds 10 --stages 2 --speed 1
+```
+
+The dashboard and `results.json` include milestone totals for a complete two-stage, single-build study
+of the core trio on ten matched seeds at normal speed. Expect at least 27 first-stage clears and 24 full
+passes. A missing or slow second charge breaks the current streak of ten charges under 120 seconds.
+Review ledge deaths in the regression set separately. Keep the saved plan for comparisons.
 
 ### Compare two builds
 

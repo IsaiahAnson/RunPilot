@@ -1,0 +1,115 @@
+"""Trace-backed follow-up suggestions. No model calls, network access or automatic issue edits."""
+import math
+
+
+def number(n):
+    return type(n) in (int, float) and math.isfinite(n) and n >= 0
+
+
+def engagement(events, start, end):
+    if start is None or end is None or end < start:
+        return None, None, None
+    firing = damage = hp = None
+    held_since = None
+    for e in events:
+        t, d = e["gt"], e["data"]
+        if not start <= t <= end:
+            continue
+        if e["kind"] == "autopilot.combat" and d.get("bossVisible") and number(d.get("bossHp")):
+            hp = d["bossHp"]
+        if e["kind"] == "damage.summary" and number(d.get("bossDealt")):
+            damage = (damage or 0) + d["bossDealt"]
+        if e["kind"] == "autopilot.bossFire" and type(d.get("held")) is bool:
+            if firing is None:
+                firing = 0
+            if held_since is not None:
+                firing += max(0, t - held_since)
+            held_since = t if d["held"] else None
+    if held_since is not None:
+        firing += end - held_since
+    return (round(firing, 2) if firing is not None else None,
+            round(damage, 2) if damage is not None else None, hp)
+
+
+def rewards(events):
+    # Count every payment, even a window cut short by death. Require both
+    # the expected item name and an intervening player pickup to match it.
+    paid = matched = 0
+    expected = None
+    collected = False
+    for e in events:
+        k, d = e["kind"], e["data"]
+        if k == "purchase" and d.get("player") and "chest" in str(d.get("object")).lower():
+            paid += 1
+            expected = d.get("reward")
+            collected = False
+        elif k == "item.pickup" and d.get("player") and expected and expected == d.get("item"):
+            collected = True
+        elif k == "autopilot.reward":
+            # A new purchase can cause the *previous* reward to close in the same frame.
+            if d.get("why") == "next purchase":
+                continue
+            if collected and expected and expected == d.get("expected") and d.get("why") == "pickup":
+                matched += 1
+            expected = None
+            collected = False
+    return paid, matched
+
+
+def explain(events, stage_number, charge, charged, end, death, flags):
+    """Limit advice to the observed stage, and stop at death even if the run keeps logging."""
+    before = [e for e in events if end is None or e["gt"] <= end]
+    goals = [e for e in before if e["kind"] == "autopilot.goal"]
+    last = goals[-1]["data"].get("goal") if goals else None
+    retreat = round(end - goals[-1]["gt"], 1) if last == "Retreat" and end is not None else None
+    recent = death is not None and any(e["kind"] == "autopilot.fall" and 0 <= death-e["gt"] <= 6 for e in before)
+    cover = sum(e["kind"] == "autopilot.cover" and e["data"].get("seeking") is True for e in before)
+    fire, damage, hp = engagement(before, charge, charged if charged is not None else end)
+    paid, matched = rewards(before)
+    suggestions = {}
+
+    if "no progress timeout" in flags:
+        if (last == "HoldZone" and charge is not None and charged is None and
+                any(e["kind"] == "autopilot.where" and e["gt"] >= charge and e["data"].get("charge") == 1
+                    for e in before) and not any(e["kind"] == "boss.defeated" and e["gt"] >= charge for e in before)):
+            suggestions[120] = "The meter read full without a boss defeat. Check the last sighting and position."
+    if recent or "fall after edge warning" in flags or "large hit after fall" in flags:
+        suggestions[106] = "Review the fall against the commanded direction, velocity and preceding hits."
+    if retreat is not None and death is not None:
+        suggestions[110] = "Check the retreat destination, incoming hits and whether cover was reached."
+    for i in range(6, len(goals)):
+        window = goals[i-6:i+1]
+        if (window[-1]["gt"]-window[0]["gt"] <= 3 and
+                {e["data"].get("goal") for e in window} == {"HoldZone", "Retreat"}):
+            suggestions[110] = "Inspect repeated retreat and zone changes against health and visibility."
+            break
+    if "boss seldom targeted" in flags:
+        suggestions[111] = "Compare visible boss time, nearby threats, primary fire and boss damage."
+    if charge is not None and any(g["gt"] <= charge and g["data"].get("goal") == "StartTeleporter" and
+                                  g["data"].get("noGear") and number(g["data"].get("level")) and
+                                  g["data"]["level"] < 3 for g in goals):
+        suggestions[107] = "Check the preparation deadline and the last available chest route."
+    if "unconfirmed chest reward" in flags or paid > sum(e["kind"] == "autopilot.reward" for e in before):
+        suggestions[109] = "Check delayed drops, path availability and interrupted pickups."
+    slow = "charge took at least 120s" in flags
+    flat = "charge stopped advancing" in flags
+    # The game can report a full meter long before the boss dies. A late
+    # charged event alone does not show the pilot left the radius (#108).
+    waiting = (slow and charged is not None and charge is not None and
+               any(e["kind"] == "autopilot.where" and e["data"].get("charge") == 1
+                   and charge <= e["gt"] < charge + 120 for e in before) and
+               any(e["kind"] == "boss.defeated" and abs(charged - e["gt"]) <= 1 for e in before))
+    if stage_number == 2 and (flat or slow):
+        suggestions[49] = "Compare zone exits and return paths with boss defeat time."
+    elif stage_number == 1 and (flat or (slow and not waiting)):
+        suggestions[108] = "Check the return path and the time spent outside the charging radius."
+    advice = " ".join(suggestions.values())
+    if waiting:
+        advice = (advice + " The meter read full before the boss fell. Check engagement time.").strip()
+    if not advice and "no progress timeout" in flags:
+        advice = "Check the last goal and progress samples before the in-game timeout."
+    if not advice and death is not None:
+        advice = "Inspect the damage and movement before death. The trace does not isolate a cause."
+    return dict(last_goal=last, final_retreat_s=retreat, fall_near_death=recent, cover_attempts=cover,
+                boss_fire_s=fire, boss_damage=damage, last_boss_hp=hp, paid_chests=paid,
+                matched_rewards=matched, issues=list(suggestions), follow_up=advice)
