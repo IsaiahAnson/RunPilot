@@ -89,6 +89,15 @@ namespace RunPilot
             public CombatStyle Style;
             public bool TargetBoss;
             public HurtBox LastTarget, Boss;
+            public Collider Shape;
+            public double ContactRange()
+            {
+                if (!Body || !Enemy) return 0;
+                var at = Body.corePosition;
+                double center = Vector3.Distance(at, Enemy.transform.position);
+                if (!Shape || !Shape.enabled) return center;
+                return Style.Contact(center, Vector3.Distance(at, Shape.ClosestPoint(at)));
+            }
             public bool LastBossVisible;
             public float NextCombat;
             public readonly Reward Reward = new Reward();
@@ -493,12 +502,13 @@ namespace RunPilot
                         }
                     }
 
+                    double metres = body && body == sight.Body ? sight.ContactRange() : 0;
                     // After the walker has had its say: in a fight the mover sets the move, every frame.
                     if (fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
                         var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger,
-                            sight.Contacts, sight.Recovery.Reason == "pressure" || sight.Recovery.Reason == "burst");
+                            sight.Contacts, sight.Recovery.Reason == "pressure" || sight.Recovery.Reason == "burst", sight.Style.Melee ? metres : 0);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
@@ -572,7 +582,6 @@ namespace RunPilot
                     }
 
                     var buttons = VirtualInput.Buttons;
-                    double metres = body && sight.Enemy ? Vector3.Distance(body.corePosition, sight.Enemy.transform.position) : 0;
                     bool primary = fire && sight.Style.UsePrimary(metres);
                     if (primary) buttons.Hold(Btn.Primary); else buttons.Release(Btn.Primary);
                     bool chargingNow = sight.View.tpState == TpState.Charging;
@@ -821,6 +830,11 @@ namespace RunPilot
                 w.Name("target"); w.Value(target ? BodyCatalog.GetBodyName(target.bodyIndex) : "");
                 w.Name("bossVisible"); w.Value(visible);
                 w.Name("bossTarget"); w.Value(s.TargetBoss);
+                if (s.Enemy && s.Body && s.Style.Melee)
+                {
+                    w.Name("aimDistance"); w.Value(Math.Round(Vector3.Distance(s.Body.corePosition, s.Enemy.transform.position), 2));
+                    w.Name("contactDistance"); w.Value(Math.Round(s.ContactRange(), 2));
+                }
                 if (visible) { w.Name("bossHp"); w.Value(Math.Round(s.Boss.healthComponent.combinedHealthFraction, 3)); }
                 w.Name("danger"); w.Value(s.Danger.ToString());
                 w.Name("hp"); w.Value(Math.Round(v.hpFrac, 2));
@@ -935,6 +949,11 @@ namespace RunPilot
             else if (!threat && Objectives.PreferBoss(group != null, s.Boss != null, v.nearestEnemyDist, v.hpFrac, v.recovering))
                 s.Enemy = s.Boss;
             s.TargetBoss = s.Boss && s.Enemy == s.Boss;
+            // Use the selected hurtbox only, without seeking targets through obstacles.
+            // ClosestPoint is supported on primitive and convex collision shapes.
+            var shape = s.Style.Melee && s.Enemy ? s.Enemy.GetComponent<Collider>() : null;
+            s.Shape = shape is BoxCollider || shape is SphereCollider || shape is CapsuleCollider ||
+                (shape is MeshCollider mesh && mesh.convex) ? shape : null;
             v.noGear = !HasGear(body.inventory);
 
             if (now >= s.NextLoot)

@@ -31,7 +31,7 @@ namespace RunPilot
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
         public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger,
-            List<Vector3> contacts, bool pressure)
+            List<Vector3> contacts, bool pressure, double contact)
         {
             float now = Time.time;
             if (body != bound)
@@ -60,7 +60,7 @@ namespace RunPilot
             var view = new FightView
             {
                 dist = dist,
-                targetDistance = Vector3.Distance(body.corePosition, enemyAt),
+                targetDistance = contact > 0 ? contact : Vector3.Distance(body.corePosition, enemyAt),
                 style = style,
                 danger = danger,
                 hpFrac = body.healthComponent != null ? body.healthComponent.combinedHealthFraction : 1,

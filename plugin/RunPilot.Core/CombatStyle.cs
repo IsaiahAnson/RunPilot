@@ -135,6 +135,11 @@ namespace RunPilot.Core
             range == AttackRange.Melee ? metres <= 6 : range != AttackRange.Close || metres <= 16;
         // Keep the primary free on approach so an equipped ranged opener can start.
         // Check the next slot sooner for the brief period in contact.
+        // A boss can be in contact while its aim point is several metres away.
+        // Zero means no target to the input planner, so preserve actual overlap.
+        public double Contact(double center, double? surface) =>
+            Melee && surface >= 0 && surface < center ? Math.Max(.01, surface.Value) : center;
+
         public bool UsePrimary(double metres) => !Melee || (metres > 0 && metres <= Far);
         static bool Ranged(AttackRange skill) => skill == AttackRange.Ranged || skill == AttackRange.Long;
         public bool RangedReady(bool secondary, bool special) =>
