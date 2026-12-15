@@ -13,6 +13,13 @@ namespace RunPilot.Core
             return !v.inZone || v.zoneFrac > 1;
         }
 
+        // Keep the HoldZone goal. Under fire, use the local fight mover inside the
+        // sphere instead of standing still or taking a long route to its center.
+        public static bool EvadeInZone(in WorldView v)
+        {
+            return v.tpState == TpState.Charging && !WalkToZone(v) && v.enemiesInRange > 0;
+        }
+
         public static bool Prepare(in WorldView v, bool inReach = false)
         {
             return v.loot == LootMode.Full && v.tpState == TpState.Idle &&
@@ -28,7 +35,14 @@ namespace RunPilot.Core
     {
         double paidAt;
         public bool Pending { get; private set; }
-        public void Paid(double now) { paidAt = now; Pending = true; }
+        public string Expected { get; private set; }
+        public void Paid(double now, string expected = null)
+        {
+            paidAt = now;
+            Expected = expected;
+            Pending = true;
+        }
+        public bool Accepts(string item) => Pending && (string.IsNullOrEmpty(Expected) || Expected == item);
         public void Close() { Pending = false; }
         public double Age(double now) { return now - paidAt; }
         public bool Expired(double now) { return Pending && Age(now) >= 14; }

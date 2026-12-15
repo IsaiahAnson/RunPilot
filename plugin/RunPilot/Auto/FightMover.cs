@@ -20,6 +20,10 @@ namespace RunPilot
         FightStep step;
         bool sprinting, active;
         V3 lastMove;
+        Vector3? refuge;
+        float coverUntil;
+        public bool SeekingCover => refuge.HasValue;
+        public bool Redirected { get; private set; }
 
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
@@ -31,6 +35,8 @@ namespace RunPilot
                 bound = body;
                 local.SetBody(body);
                 nextPlan = 0f;
+                lastMove = default;
+                refuge = null;
             }
             if (!active) { active = true; nextPlan = 0f; lastPlan = now - PlanEveryS; }
             if (now < nextPlan)
@@ -65,13 +71,13 @@ namespace RunPilot
             view.utilityReady = skills != null && skills.utility != null && skills.utility.IsReady();
             if (zone != null)
             {
-                Vector3 toZone = zone.transform.position - at;
-                toZone.y = 0f;
+                Vector3 toZone = zone.transform.position - body.corePosition;
                 view.zoneRadius = zone.currentRadius;
                 view.zoneDist = toZone.magnitude;
             }
             step = move.Next(view);
 
+            if (!retreat || now >= coverUntil) refuge = null;
             Vector3 target;
             if (step.toZone && zone != null) target = zone.transform.position;
             else
@@ -80,15 +86,18 @@ namespace RunPilot
                 Vector3 side = Vector3.Cross(Vector3.up, ahead);
                 Vector3 dir = side * step.strafe + ahead * step.radial;
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
-                if (danger == Danger.Nova && retreat)
+                if (!refuge.HasValue && Escape.SeekCover(retreat, danger))
                 {
-                    var cover = Cover(body, enemyAt, dir);
-                    if (cover.HasValue)
-                    {
-                        target = cover.Value;
-                        step.sprint = true;
-                        step.fire = false;
-                    }
+                    refuge = Cover(body, enemyAt, dir);
+                    coverUntil = now + 1.2f;
+                }
+                // Keep the same destination briefly if the threat disappears behind cover.
+                if (refuge.HasValue)
+                {
+                    target = refuge.Value;
+                    step.sprint = true;
+                    step.fire = false;
+                    step.jump = step.dodge = false;
                 }
             }
             local.targetPosition = target;
@@ -100,11 +109,27 @@ namespace RunPilot
             if (float.IsNaN(mv.x) || float.IsNaN(mv.z)) mv = Vector3.zero;
             // Test the navigator's actual output before sending it. Suppressing only jumps
             // and rolls left ordinary strafes free to walk over the rim (#106).
-            bool blocked = mv.sqrMagnitude > 0.0001f && EdgeAhead(body, mv, 4);
-            if (blocked)
+            var motor = body.characterMotor;
+            bool grounded = motor == null || motor.isGrounded;
+            var drift = motor ? motor.velocity : Vector3.zero;
+            drift.y = 0;
+            double probe = Escape.Probe(drift.magnitude);
+            // A turn does not instantly cancel lateral velocity. Check both directions
+            // while there is still ground to brake against, including a return to zone.
+            bool braking = Escape.Brake(drift.magnitude, grounded && drift.sqrMagnitude > 16 &&
+                EdgeAhead(body, drift, probe), grounded);
+            bool blocked = mv.sqrMagnitude > 0.0001f && EdgeAhead(body, mv, probe);
+            Redirected = blocked || braking;
+            if (braking)
+            {
+                var reverse = -drift.normalized;
+                mv = EdgeAhead(body, reverse, probe) ? Vector3.zero : reverse;
+                step.sprint = step.jump = step.dodge = false;
+            }
+            else if (blocked)
             {
                 var left = Vector3.Cross(Vector3.up, mv);
-                int turn = Escape.Turn(false, !EdgeAhead(body, left, 4), !EdgeAhead(body, -left, 4), !EdgeAhead(body, -mv, 4));
+                int turn = Escape.Turn(false, !EdgeAhead(body, left, probe), !EdgeAhead(body, -left, probe), !EdgeAhead(body, -mv, probe));
                 mv = turn == 90 ? left : turn == -90 ? -left : turn == 180 ? -mv : Vector3.zero;
                 step.dodge = step.jump = false;
             }
@@ -114,7 +139,7 @@ namespace RunPilot
             // enemy when it stands (a dodge with no move goes the way it looks).
             bool edgeNow = EdgeAhead(body, mv.sqrMagnitude > 0.0001f ? mv : to);
             if (edgeNow) step.jump = step.dodge = false;
-            LastEdge = blocked || view.edgeAhead || edgeNow;
+            LastEdge = Redirected || view.edgeAhead || edgeNow;
 
             var buttons = VirtualInput.Buttons;
             if (step.sprint != sprinting)
@@ -122,9 +147,7 @@ namespace RunPilot
                 if (step.sprint) buttons.Hold(Btn.Sprint); else buttons.Release(Btn.Sprint);
                 sprinting = step.sprint;
             }
-            var motor = body.characterMotor;
-            bool grounded = motor == null || motor.isGrounded;
-            if ((step.jump || (local.jumpSpeed > 0f && !LastEdge)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
+            if ((step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
             if (step.dodge)
             {
                 // The camera can still point at the enemy as a retreat begins. Do not let
@@ -147,18 +170,19 @@ namespace RunPilot
         /// <summary>Whether the last plan saw a ledge ahead.</summary>
         public bool LastEdge { get; private set; }
 
-        // During the short nova windup, prefer nearby cover on the same floor to
+        // During a nova or laser windup, prefer nearby cover on the same floor to
         // running straight over the rim. Only try points with an unobstructed walk.
         static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away)
         {
             if (away.sqrMagnitude < 0.0001f) return null;
             var at = body.corePosition;
             int mask = LayerIndex.world.mask;
-            for (int i = 0; i < 7; i++)
+            for (int i = 0; i < 9; i++)
             {
-                int degrees = ((i + 1) / 2) * (i % 2 == 0 ? 35 : -35);
+                int degrees = ((i + 1) / 2) * (i % 2 == 0 ? 45 : -45);
                 var dir = Quaternion.Euler(0, degrees, 0) * away.normalized;
                 var point = at + dir * 10;
+                if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f) continue;
                 if (!Physics.Linecast(boss, point, mask, QueryTriggerInteraction.Ignore)) continue;
                 if (Physics.Linecast(at, point, mask, QueryTriggerInteraction.Ignore)) continue;
                 if (!EdgeAhead(body, dir, 10)) return point;
@@ -213,6 +237,8 @@ namespace RunPilot
         {
             if (!active) return;
             active = false;
+            refuge = null;
+            Redirected = false;
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
             sprinting = false;
         }

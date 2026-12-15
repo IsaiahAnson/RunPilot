@@ -141,7 +141,10 @@ namespace RunPilot
             var zoneReturn = new ZoneReturn();
             var ledge = new LedgeFall();
             string leftAs = null, leftStep = null;
-            Vector3 leftVel = Vector3.zero;
+            Vector3 leftVel = Vector3.zero, leftIntent = Vector3.zero;
+            bool leftRedirected = false, wasCovering = false;
+            bool? shootingBoss = null;
+            float retreatAt = -1;
             bool leftJump = false, leftDodge = false, leftEdge = false, wasGrounded = true;
             CharacterBody ledgeBody = null;
             string lootSaid = null, fetchSaid = null;
@@ -189,10 +192,10 @@ namespace RunPilot
                         if (run.StageChests > opened && options.Loot != LootMode.None)
                         {
                             EndReward(sight, "next purchase", Time.time);
-                            sight.Reward.Paid(Time.time);
+                            sight.Reward.Paid(Time.time, (e.Data as JsonObject)?.Str("reward"));
                             sight.NextLoot = sight.NextSense = 0;
                         }
-                        if (e.Kind == "item.pickup" && e.Data is JsonObject pickup && pickup.Bool("player"))
+                        if (e.Kind == "item.pickup" && e.Data is JsonObject pickup && pickup.Bool("player") && sight.Reward.Accepts(pickup.Str("item")))
                         {
                             EndReward(sight, "pickup", Time.time);
                             sight.NextSense = 0;
@@ -206,6 +209,9 @@ namespace RunPilot
                             stageBegan = Time.time;
                             nav.Release();
                             mover.Release();
+                            retreatAt = -1;
+                            wasCovering = false;
+                            shootingBoss = null;
                             sight = new Sight();
                             zoneReturn.Drop();
                             tpProgress.Reset();
@@ -269,7 +275,20 @@ namespace RunPilot
                         Events.Emit("autopilot.goal", w =>
                         {
                             w.Name("goal"); w.Value(goal.ToString());
-                            if (goal == Goal.Retreat) { w.Name("why"); w.Value(sight.Recovery.Reason ?? "health"); }
+                            if (goal == Goal.Retreat)
+                            {
+                                retreatAt = now;
+                                w.Name("why"); w.Value(sight.Recovery.Reason ?? "health");
+                                w.Name("hp"); w.Value(Math.Round(sight.View.hpFrac, 3));
+                            }
+                            else if (retreatAt >= 0)
+                            {
+                                w.Name("retreatSeconds"); w.Value(Math.Round(now - retreatAt, 2));
+                                w.Name("retreatEnd"); w.Value(sight.View.noBody ? "body lost" :
+                                    sight.View.hpFrac >= .60 ? "recovered" : "lost sight");
+                                w.Name("exitHp"); w.Value(Math.Round(sight.View.hpFrac, 3));
+                                retreatAt = -1;
+                            }
                             if (goal == Goal.Prepare || goal == Goal.StartTeleporter)
                             {
                                 w.Name("hp"); w.Value(Math.Round(sight.View.hpFrac, 2));
@@ -332,6 +351,12 @@ namespace RunPilot
                             if (sight.Teleporter) use = new SceneTargets.Found { Object = sight.Teleporter.gameObject, Info = new Candidate { Id = "teleporter", Name = "Teleporter", Kind = "teleporter" } };
                             break;
                         case Goal.HoldZone:
+                            if (sight.Enemy && Objectives.EvadeInZone(sight.View))
+                            {
+                                aimEnemy = sight.Enemy;
+                                fightAt = sight.Enemy.transform.position;
+                                break;
+                            }
                             if (sight.Teleporter && Objectives.WalkToZone(sight.View)) { walkTo = sight.Teleporter.transform.position; within = 3; }
                             // On the way back into the zone it still shoots what it can see.
                             if (sight.Enemy != null)
@@ -468,6 +493,16 @@ namespace RunPilot
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
                     }
+                    bool covering = fightAt.HasValue && mover.SeekingCover;
+                    if (covering != wasCovering)
+                    {
+                        wasCovering = covering;
+                        Events.Emit("autopilot.cover", w =>
+                        {
+                            w.Name("seeking"); w.Value(covering);
+                            w.Name("danger"); w.Value(sight.Danger.ToString());
+                        });
+                    }
                     if (aimEnemy != null)
                     {
                         var enemy = aimEnemy;
@@ -528,6 +563,13 @@ namespace RunPilot
 
                     var buttons = VirtualInput.Buttons;
                     if (fire) buttons.Hold(Btn.Primary); else buttons.Release(Btn.Primary);
+                    bool chargingNow = sight.View.tpState == TpState.Charging;
+                    bool firingAtBoss = chargingNow && fire && sight.TargetBoss;
+                    if (shootingBoss != firingAtBoss && (chargingNow || shootingBoss == true))
+                    {
+                        Events.Emit("autopilot.bossFire", w => { w.Name("held"); w.Value(firingAtBoss); });
+                        shootingBoss = firingAtBoss;
+                    }
                     if (fire && body != null && now >= nextTap)
                     {
                         nextTap = now + TapEveryS;
@@ -566,6 +608,8 @@ namespace RunPilot
                         {
                             leftAs = goal.ToString();
                             leftVel = m.velocity;
+                            leftIntent = new Vector3((float)mover.LastMove.X, 0, (float)mover.LastMove.Z);
+                            leftRedirected = fightAt.HasValue && mover.Redirected;
                             leftJump = mover.JumpAt >= 0f && now - mover.JumpAt < 0.5f;
                             leftDodge = mover.DodgeAt >= 0f && now - mover.DodgeAt < 1.5f;
                             leftEdge = fightAt != null && mover.LastEdge;
@@ -585,6 +629,11 @@ namespace RunPilot
                             {
                                 w.Name("goal"); w.Value(fellAs); w.Name("from"); EventHooks.Vec(w, from); w.Name("pos"); EventHooks.Vec(w, foot);
                                 w.Name("move"); w.Value(how); w.Name("vel"); EventHooks.Vec(w, vel);
+                                if (how != "walk")
+                                {
+                                    w.Name("intent"); EventHooks.Vec(w, leftIntent);
+                                    w.Name("redirected"); w.Value(leftRedirected);
+                                }
                                 w.Name("jumped"); w.Value(jumped); w.Name("dodged"); w.Value(dodged); w.Name("dodgedInAir"); w.Value(dodgedInAir); w.Name("sawEdge"); w.Value(sawEdge); w.Name("airS"); w.Value(airS);
                                 if (zoneAt > 0) { w.Name("zone"); w.Value(zoneAt); }
                             });
@@ -710,6 +759,7 @@ namespace RunPilot
             Events.Emit("autopilot.reward", w =>
             {
                 w.Name("why"); w.Value(reason);
+                if (!string.IsNullOrEmpty(sight.Reward.Expected)) { w.Name("expected"); w.Value(sight.Reward.Expected); }
                 w.Name("seconds"); w.Value(Math.Round(sight.Reward.Age(now), 2));
             });
         }
