@@ -1,0 +1,113 @@
+name: wildborn-beast
+# Wildborn's regression checks: the beast going down, free play and Void Fields. Ported from Wildborn's tools/wildborn_checks.txt (the old test bot's sections).
+# The steps only play; Wildborn's own trace (BepInEx/WildbornSpike/trace-*.jsonl in the lab profile) carries the numbers,
+# and its tools/wildborn_watch.py grades it. wildborn_god covers only the player, so the beast can go down.
+profile:
+  name: wildborn
+  kind: minimal
+  source: ItemConcepts Test
+  packages: [RiskofThunder-R2API_Core, RiskofThunder-R2API_ContentManagement, RiskofThunder-R2API_Language,
+             RiskofThunder-R2API_Networking, RiskofThunder-R2API_Prefab, RiskofThunder-RoR2BepInExPack,
+             IHarbHD-DebugToolkit]
+  sideload:
+    - from: "%USERPROFILE%/Projects/wildborn-worktrees/round-60/mod/WildbornSpike/bin/Release/WildbornSpike.dll"
+      to: plugins/Mentalize-WildbornSpike
+      md5: 5f731deee8525e0be22ffed006dbe55d
+    - from: "%USERPROFILE%/Projects/GameGuards/bin/Release/netstandard2.1/GameGuards.dll"
+      to: patchers/Mentalize-GameGuards
+      md5: fa1f099b908e3cf62ea85f20b573f1f0
+    # The artwork: the Chief (him) and the Brute (the beast). Without these files both play as stand-ins.
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/WildbornLooks.dll"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 7355f38095d763138f1769eb6d732f17
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 73afd99beea0bf86b81cb717b91310d0
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: d7e365dd2849e9cb50f4286820fb0e38
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 6c6c6be1840b82aa94b257970dc497e4
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 09bdb3e395a746dc4decc2d84aec53b1
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: a9346a9950f864326b53a6168ac608f6
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 63cc4e9d9061274df658d7c8b3bfce84
+run: {survivor: WildbornBody, seed: 4242, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: "off"}
+console_allow: [wildborn_endless, wildborn_god, wildborn_hurt, wildborn_refresh]
+phases:
+  setup:
+    - call: {command: director.set, args: {combat: "off"}}
+    - wait: {seconds: 4}
+    - console: wildborn_god
+    - console: wildborn_endless
+    - capture: {name: artwork, hud: true}
+  the-beast-goes-down-under-you:   # the beast goes down under you
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: the-beast-goes-down-under-you
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}]
+    - console: wildborn_god
+    - spawn: {master: LemurianMaster, count: 2, distance: 12, spread: 3}
+    - act: [{wait: {s: 0.5}}, {wait: {s: 5}}]
+    - console: wildborn_hurt 0.01
+    - act: [{wait: {s: 3}}]
+    - console: wildborn_god
+    - act: [{tap: special}, {wait: {s: 2}}, {hold: utility, for_s: 3.4}, {wait: {s: 4}}]
+  free-play-3-minutes-of-autoplay:   # free play: 3 minutes of autoplay with monsters
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: free-play-3-minutes-of-autoplay
+    - spawn: {master: JellyfishMaster, count: 2, distance: 14, spread: 4}
+    - act: [{wait: {s: 0.8}}, {look: {yaw: 202, pitch: 5}}, {hold: primary, for_s: 1.6}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: utility}, {move: {x: 1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.2}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: 0, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}]
+    - spawn: {master: BellMaster, count: 3, distance: 14, spread: 4}
+    - act: [{wait: {s: 0.8}}]
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {yaw: 30, pitch: 5}}, {hold: primary, for_s: 1.2}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.2}, {move: {x: -1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.2}, {move: {x: -1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: jump}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}]
+    - spawn: {master: GolemMaster, count: 2, distance: 14, spread: 4}
+    - act: [{wait: {s: 0.8}}, {tap: special}, {wait: {s: 1.5}}, {look: {yaw: 52, pitch: 5}}, {hold: primary, for_s: 1.2}, {move: {x: 1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: utility}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.2}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: jump}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: utility}, {move: {x: 0, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}]
+    - spawn: {master: JellyfishMaster, count: 3, distance: 14, spread: 4}
+    - act: [{wait: {s: 0.8}}, {look: {yaw: 127, pitch: 5}}, {tap: secondary}, {move: {x: 1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.2}, {move: {x: 0, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: jump}, {move: {x: 0, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}]
+    - spawn: {master: WispMaster, count: 3, distance: 14, spread: 4}
+    - act: [{wait: {s: 0.8}}]
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {yaw: 77, pitch: 5}}, {tap: jump}, {move: {x: 0, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: utility}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.2}, {move: {x: 0, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: -1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}]
+    - spawn: {master: VultureMaster, count: 2, distance: 14, spread: 4}
+    - act: [{wait: {s: 0.8}}, {tap: special}, {wait: {s: 1.5}}, {look: {yaw: 31, pitch: 5}}, {tap: utility}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: utility}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: utility}, {move: {x: -1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: utility}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: jump}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}]
+    - spawn: {master: GolemMaster, count: 2, distance: 14, spread: 4}
+    - act: [{wait: {s: 0.8}}, {look: {yaw: 126, pitch: 5}}, {tap: jump}, {move: {x: 0, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: -1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: jump}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: secondary}, {move: {x: 0, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: jump}, {move: {x: 0, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}]
+    - spawn: {master: ImpMaster, count: 2, distance: 14, spread: 4}
+    - act: [{wait: {s: 0.8}}]
+    - console: wildborn_refresh
+    - act: [{wait: {s: 0.3}}, {release: all}, {tap: special}, {wait: {s: 2.5}}, {look: {yaw: 42, pitch: 5}}, {tap: secondary}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: secondary}, {move: {x: -1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.2}, {move: {x: -1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: utility}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: jump}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}]
+    - spawn: {master: JellyfishMaster, count: 2, distance: 14, spread: 4}
+    - act: [{wait: {s: 0.8}}, {tap: special}, {wait: {s: 1.5}}, {look: {yaw: 353, pitch: 5}}, {hold: primary, for_s: 1.2}, {move: {x: 1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: jump}, {move: {x: 1, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {tap: jump}, {move: {x: 0, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: 0, y: 1}, for_s: 1.2}, {wait: {s: 0.6}}, {hold: primary, for_s: 1.6}, {move: {x: -1, y: 0}, for_s: 1.2}, {wait: {s: 0.6}}]
+  void-fields:   # Void Fields
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: void-fields
+    - call: {command: stage.set, args: {scene: arena}}
+    - wait_for: {event: stage.start, timeout_s: 120}
+    - act: [{wait: {s: 15}}, {wait: {s: 15}}]
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - plugin_loaded: {guid: com.Mentalize.WildbornSpike}
+    - plugin_loaded: {guid: com.Mentalize.WildbornLooks}
+    - log: {source: WildbornLooks, contains: "chief on WildbornBody", min: 1}
+    - log: {source: WildbornLooks, contains: "brute on WildbornSpikeCompanionBody", min: 1}
+    - log: {contains_any: ["WildbornSpike."], level: error, max: 0}

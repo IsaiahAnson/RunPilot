@@ -1,0 +1,112 @@
+name: wildborn-foot
+# Wildborn's regression checks: his moves on foot. Ported from Wildborn's tools/wildborn_checks.txt (the old test bot's sections).
+# The steps only play; Wildborn's own trace (BepInEx/WildbornSpike/trace-*.jsonl in the lab profile) carries the numbers,
+# and its tools/wildborn_watch.py grades it. wildborn_god covers only the player, so the beast can go down.
+profile:
+  name: wildborn
+  kind: minimal
+  source: ItemConcepts Test
+  packages: [RiskofThunder-R2API_Core, RiskofThunder-R2API_ContentManagement, RiskofThunder-R2API_Language,
+             RiskofThunder-R2API_Networking, RiskofThunder-R2API_Prefab, RiskofThunder-RoR2BepInExPack,
+             IHarbHD-DebugToolkit]
+  sideload:
+    - from: "%USERPROFILE%/Projects/wildborn-worktrees/round-60/mod/WildbornSpike/bin/Release/WildbornSpike.dll"
+      to: plugins/Mentalize-WildbornSpike
+      md5: 5f731deee8525e0be22ffed006dbe55d
+    - from: "%USERPROFILE%/Projects/GameGuards/bin/Release/netstandard2.1/GameGuards.dll"
+      to: patchers/Mentalize-GameGuards
+      md5: fa1f099b908e3cf62ea85f20b573f1f0
+    # The artwork: the Chief (him) and the Brute (the beast). Without these files both play as stand-ins.
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/WildbornLooks.dll"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 7355f38095d763138f1769eb6d732f17
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 73afd99beea0bf86b81cb717b91310d0
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: d7e365dd2849e9cb50f4286820fb0e38
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 6c6c6be1840b82aa94b257970dc497e4
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 09bdb3e395a746dc4decc2d84aec53b1
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: a9346a9950f864326b53a6168ac608f6
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 63cc4e9d9061274df658d7c8b3bfce84
+run: {survivor: WildbornBody, seed: 4242, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: "off"}
+console_allow: [wildborn_endless, wildborn_god, wildborn_hurt, wildborn_noclip, wildborn_onyou, wildborn_refresh]
+phases:
+  setup:
+    - call: {command: director.set, args: {combat: "off"}}
+    - wait: {seconds: 4}
+    - console: wildborn_god
+    - console: wildborn_endless
+    - capture: {name: artwork, hud: true}
+  half-speed-while-you-hold-shift:   # half speed while you hold Shift for Recall
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: half-speed-while-you-hold-shift
+    - act: [{move: {x: 0, y: 1}}, {hold: utility, for_s: 1.6}, {wait: {s: 2}}]
+  the-beast-steps-off-you-96:   # round 36: the beast steps off you (#96)
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: the-beast-steps-off-you-96
+    - act: [{wait: {s: 2}}]
+    - console: wildborn_onyou
+    - act: [{wait: {s: 5}}, {move: {x: 1, y: 0}, for_s: 1}, {wait: {s: 2}}]
+    - console: wildborn_onyou
+    - act: [{wait: {s: 5}}]
+  javelin-and-vault:   # javelin and Vault
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: javelin-and-vault
+    - act: [{look: {yaw: 0, pitch: 8}}, {wait: {s: 0.2}}, {tap: secondary}, {wait: {s: 1}}, {hold: secondary, for_s: 0.6}, {wait: {s: 3}}]
+  fetch:   # Fetch
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: fetch
+    - act: [{look: {yaw: 0, pitch: 10}}, {wait: {s: 0.2}}]
+    - console: create_pickup Syringe
+    - act: [{move: {x: 0, y: -1}, for_s: 1.5}, {wait: {s: 1}}, {look: {target: pickup, track: true}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 8}}]
+  fetch-while-shift-recharges:   # Fetch while Shift recharges
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: fetch-while-shift-recharges
+    - act: [{look: {yaw: 120, pitch: 10}}, {wait: {s: 0.2}}]
+    - console: create_pickup Syringe
+    - act: [{move: {x: 0, y: -1}, for_s: 1.5}, {wait: {s: 1}}, {look: {yaw: 120, pitch: -30}}, {wait: {s: 0.2}}, {tap: utility}, {look: {target: pickup, track: true}}, {wait: {s: 0.3}}, {tap: utility}, {wait: {s: 8}}]
+  noclip:   # noclip
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [63.3, -130, 115.2]}
+    - console: wildborn_hurt 1
+    - act: [{wait: {s: 2}}]
+    - mark: noclip
+    - console: wildborn_noclip
+    - act: [{move: {x: 0, y: 1}, for_s: 1}]
+    - console: wildborn_noclip
+    - act: [{wait: {s: 2}}]
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - plugin_loaded: {guid: com.Mentalize.WildbornSpike}
+    - plugin_loaded: {guid: com.Mentalize.WildbornLooks}
+    - log: {source: WildbornLooks, contains: "chief on WildbornBody", min: 1}
+    - log: {source: WildbornLooks, contains: "brute on WildbornSpikeCompanionBody", min: 1}
+    - log: {contains_any: ["WildbornSpike."], level: error, max: 0}

@@ -76,7 +76,7 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **A dirty save check fails a variant even when the scenario has no `saves_unchanged` check,** and `rp scenario run` prints one `<variant> saves:` line per game.
 - **A variant that didn't run makes the whole set INCONCLUSIVE,** not PASS. Running one variant with `--variant` gives that on purpose.
 - **Two `wait_for` steps in a row need two events.** Before, the second one matched the event the first had already used.
-- **`rp report --ring` never overwrites a ring page:** a second export of the same set is written as `<slug>-2`. Move it over the old page by hand when it replaces your own earlier export.
+- **`rp report --ring` preserves existing pages.** The default name includes the date and minute. With `--keep` it stays the same across minutes. If that name already holds an identical page, only its JSON sidecar is refreshed. Different content under the same name gets a suffix such as `-2` or `-3`.
 - **MCP: while a launch or scenario job runs, other tools answer `busy:`** and `status` reports the job without touching its game. A held run keeps its lease when the server exits.
 
 ## Walker (LIVE D1, 2026-12-09)
@@ -187,3 +187,9 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **A stand-in for the game has to be as strict as the game.** Four faults got through every test and showed in the first live run: `state.wait` refused the conditions it lists, the type that was found twice, the repeated log line, and a field of `state.get` that only the test's game had. Play each new command once in the real game before it counts.
 - **A new command, argument, event or event field also goes into `bridge/runpilot/catalog.py`.** The scenario check reads that copy, because it runs without a game. `test_lint` compares it with the plugin's source and names what is missing. An event whose kind is a variable in the source (`stage.start`, `buff.added`, `boss.start`) isn't compared: add it by hand.
 - **A fight can use the walker.** A distant enemy sends the pilot along the ground graph. A fall marked `Fight` and `walk` therefore needs a check in the pursuit path as well as the local fight mover. Preserve planned jump links and intentional drops on fixed routes.
+
+## Wildborn scenarios (2026-12-12)
+
+- **Tracking an enemy that stands against the player swings the aim round.** Symptom: Wildborn's watcher failed "the saddle never aims back through the beast" with samples up to 171 degrees off, in 3 of 3 riding runs. Cause: `look` with `track: true` kept the camera on an enemy less than 2 m from the rider, and the game's aim direction (from the body to the point under the crosshair) flipped from tick to tick. Aimed once, without `track`, 2 of 2 runs had no flip. From the saddle, use `look` without `track`.
+- **A mod can load without its artwork.** The first Wildborn runs played on stand-in models, because the art is a separate plugin with its own files. Sideload every file of it, and add a `log` check for the line it writes when a model goes on.
+- **Wildborn's `wildborn_god` is a toggle.** A second one turns god mode off, and the player can die before the phase ends. Use it once in `setup`.

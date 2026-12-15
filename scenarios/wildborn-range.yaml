@@ -1,0 +1,177 @@
+name: wildborn-range
+# Wildborn round 60 (#156): how far from the player the beast fights, and when it teleports back.
+# The same script at three settings: 60/90 m (round 59), 120/120 m (round 60) and 120/135 m (wildborn_blink 135).
+# The ground is a 150 m strip of Titanic Plains. Golems without a brain stand at its south end; the player starts 102 m
+# from them and steps or walks away. Wildborn's own trace carries the numbers: each setting starts at its leash_cmd line.
+profile:
+  name: wildborn
+  kind: minimal
+  source: ItemConcepts Test
+  packages: [RiskofThunder-R2API_Core, RiskofThunder-R2API_ContentManagement, RiskofThunder-R2API_Language,
+             RiskofThunder-R2API_Networking, RiskofThunder-R2API_Prefab, RiskofThunder-RoR2BepInExPack,
+             IHarbHD-DebugToolkit]
+  sideload:
+    - from: "%USERPROFILE%/Projects/wildborn-worktrees/round-60/mod/WildbornSpike/bin/Release/WildbornSpike.dll"
+      to: plugins/Mentalize-WildbornSpike
+      md5: 5f731deee8525e0be22ffed006dbe55d
+    - from: "%USERPROFILE%/Projects/GameGuards/bin/Release/netstandard2.1/GameGuards.dll"
+      to: patchers/Mentalize-GameGuards
+      md5: fa1f099b908e3cf62ea85f20b573f1f0
+    # The artwork: the Chief (him) and the Brute (the beast). Without these files both play as stand-ins.
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/WildbornLooks.dll"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 7355f38095d763138f1769eb6d732f17
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 73afd99beea0bf86b81cb717b91310d0
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: d7e365dd2849e9cb50f4286820fb0e38
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/brute_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 6c6c6be1840b82aa94b257970dc497e4
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief.wbm"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 09bdb3e395a746dc4decc2d84aec53b1
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_albedo.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: a9346a9950f864326b53a6168ac608f6
+    - from: "%USERPROFILE%/Projects/ror2-item-concepts/mod/dist/WildbornLooks/chief_emit.png"
+      to: plugins/Mentalize-WildbornLooks
+      md5: 63cc4e9d9061274df658d7c8b3bfce84
+run: {survivor: WildbornBody, seed: 4242, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: "off"}
+console_allow: [wildborn_god, wildborn_hurt, wildborn_refresh, wildborn_leash, wildborn_blink]
+phases:
+  setup:
+    - call: {command: director.set, args: {combat: "off"}}
+    - wait: {seconds: 4}
+    - console: wildborn_god
+    - teleport: {pos: [120, -112, -12]}
+    - wait: {seconds: 6}
+    - capture: {name: artwork, hud: true}
+  fight-old-60-90:
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [120, -112, -12]}   # 102 m from the Golems' spot
+    - wait: {seconds: 4}
+    - console: wildborn_leash 60
+    - console: wildborn_blink 90
+    - console: wildborn_hurt 1
+    - mark: fight-old-60-90
+    - spawn: {master: GolemMaster, count: 4, at: [126, -113, -114], spread: 6, braindead: true}
+    - wait: {seconds: 14}
+    - teleport: {pos: [120, -112, 0]}   # 114 m
+    - wait: {seconds: 5}
+    - spawn: {master: GolemMaster, count: 3, at: [126, -113, -114], spread: 6, braindead: true}
+    - teleport: {pos: [120, -112, 11]}   # 125 m
+    - wait: {seconds: 8}
+    - teleport: {pos: [120, -112, 18]}   # 132 m
+    - wait: {seconds: 8}
+    - teleport: {pos: [120, -112, -12]}   # back to 102 m
+    - wait: {seconds: 7}
+  walk-off-old-60-90:
+    - call: {command: enemies.kill_all}
+    - wait: {seconds: 7}
+    - mark: walk-off-old-60-90
+    - spawn: {master: GolemMaster, count: 5, at: [126, -113, -114], spread: 6, braindead: true}
+    - wait: {seconds: 13}
+    - act: [{look: {yaw: 0, pitch: 5}}, {move: {x: 0, y: 1}, for_s: 6.5}, {wait: {s: 7}}]
+  follow-old-60-90:   # no enemies: only the distance to the player counts
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [120, -112, -12]}   # start
+    - wait: {seconds: 8}
+    - mark: follow-old-60-90
+    - teleport: {pos: [126, -111, -114]}   # 102 m away from the beast
+    - wait: {seconds: 11}
+    - teleport: {pos: [120, -112, 14]}   # 128 m away
+    - wait: {seconds: 12}
+    - teleport: {pos: [132, -111, -132]}   # 146 m away
+    - wait: {seconds: 5}
+  fight-new-120-120:
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [120, -112, -12]}   # 102 m from the Golems' spot
+    - wait: {seconds: 4}
+    - console: wildborn_leash 120
+    - console: wildborn_blink 120
+    - console: wildborn_hurt 1
+    - mark: fight-new-120-120
+    - spawn: {master: GolemMaster, count: 4, at: [126, -113, -114], spread: 6, braindead: true}
+    - wait: {seconds: 14}
+    - teleport: {pos: [120, -112, 0]}   # 114 m
+    - wait: {seconds: 5}
+    - spawn: {master: GolemMaster, count: 3, at: [126, -113, -114], spread: 6, braindead: true}
+    - teleport: {pos: [120, -112, 11]}   # 125 m
+    - wait: {seconds: 8}
+    - teleport: {pos: [120, -112, 18]}   # 132 m
+    - wait: {seconds: 8}
+    - teleport: {pos: [120, -112, -12]}   # back to 102 m
+    - wait: {seconds: 7}
+  walk-off-new-120-120:
+    - call: {command: enemies.kill_all}
+    - wait: {seconds: 7}
+    - mark: walk-off-new-120-120
+    - spawn: {master: GolemMaster, count: 5, at: [126, -113, -114], spread: 6, braindead: true}
+    - wait: {seconds: 13}
+    - act: [{look: {yaw: 0, pitch: 5}}, {move: {x: 0, y: 1}, for_s: 6.5}, {wait: {s: 7}}]
+  follow-new-120-120:   # no enemies: only the distance to the player counts
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [120, -112, -12]}   # start
+    - wait: {seconds: 8}
+    - mark: follow-new-120-120
+    - teleport: {pos: [126, -111, -114]}   # 102 m away from the beast
+    - wait: {seconds: 11}
+    - teleport: {pos: [120, -112, 14]}   # 128 m away
+    - wait: {seconds: 12}
+    - teleport: {pos: [132, -111, -132]}   # 146 m away
+    - wait: {seconds: 5}
+  fight-wide-120-135:
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [120, -112, -12]}   # 102 m from the Golems' spot
+    - wait: {seconds: 4}
+    - console: wildborn_leash 120
+    - console: wildborn_blink 135
+    - console: wildborn_hurt 1
+    - mark: fight-wide-120-135
+    - spawn: {master: GolemMaster, count: 4, at: [126, -113, -114], spread: 6, braindead: true}
+    - wait: {seconds: 14}
+    - teleport: {pos: [120, -112, 0]}   # 114 m
+    - wait: {seconds: 5}
+    - spawn: {master: GolemMaster, count: 3, at: [126, -113, -114], spread: 6, braindead: true}
+    - teleport: {pos: [120, -112, 11]}   # 125 m
+    - wait: {seconds: 8}
+    - teleport: {pos: [120, -112, 18]}   # 132 m
+    - wait: {seconds: 8}
+    - teleport: {pos: [120, -112, -12]}   # back to 102 m
+    - wait: {seconds: 7}
+  walk-off-wide-120-135:
+    - call: {command: enemies.kill_all}
+    - wait: {seconds: 7}
+    - mark: walk-off-wide-120-135
+    - spawn: {master: GolemMaster, count: 5, at: [126, -113, -114], spread: 6, braindead: true}
+    - wait: {seconds: 13}
+    - act: [{look: {yaw: 0, pitch: 5}}, {move: {x: 0, y: 1}, for_s: 6.5}, {wait: {s: 7}}]
+  follow-wide-120-135:   # no enemies: only the distance to the player counts
+    - call: {command: enemies.kill_all}
+    - teleport: {pos: [120, -112, -12]}   # start
+    - wait: {seconds: 8}
+    - mark: follow-wide-120-135
+    - teleport: {pos: [126, -111, -114]}   # 102 m away from the beast
+    - wait: {seconds: 11}
+    - teleport: {pos: [120, -112, 14]}   # 128 m away
+    - wait: {seconds: 12}
+    - teleport: {pos: [132, -111, -132]}   # 146 m away
+    - wait: {seconds: 5}
+  put-back:
+    - call: {command: enemies.kill_all}
+    - console: wildborn_leash 120
+    - console: wildborn_blink 120
+    - wait: {seconds: 1}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - plugin_loaded: {guid: com.Mentalize.WildbornSpike}
+    - plugin_loaded: {guid: com.Mentalize.WildbornLooks}
+    - log: {source: WildbornLooks, contains: "chief on WildbornBody", min: 1}
+    - log: {source: WildbornLooks, contains: "brute on WildbornSpikeCompanionBody", min: 1}
+    - log: {contains_any: ["WildbornSpike."], level: error, max: 0}

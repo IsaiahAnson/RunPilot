@@ -33,10 +33,27 @@ jobs:
         with:
           fetch-depth: 1
 
+      # This action accepts a local directory, but its URL validator requires
+      # the .git suffix. Fetch an exact revision outside the proposed changes.
+      - name: Check out the pinned review marketplace
+        id: marketplace
+        env:
+          REVISION: 13c93bde72a6e3b1d001eab1bec73f9177f4fe1c
+        shell: bash
+        run: |
+          set -euo pipefail
+          path="$(mktemp -d "$RUNNER_TEMP/review-marketplace.XXXXXXXX")"
+          git init --quiet "$path"
+          git -C "$path" fetch --quiet --depth=1 https://github.com/anthropics/claude-plugins-official.git "$REVISION"
+          git -C "$path" checkout --quiet --detach "$REVISION"
+          test -f "$path/.claude-plugin/marketplace.json"
+          test -f "$path/plugins/code-review/commands/code-review.md"
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
       - uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
+          plugin_marketplaces: "${{ steps.marketplace.outputs.path }}"
           plugins: "code-review@claude-plugins-official"
           prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
           claude_args: '--model claude-opus-5-5 --effort medium --allowedTools "mcp__github_inline_comment__create_inline_comment"'

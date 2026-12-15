@@ -61,6 +61,10 @@ RunPilot copies packages into the lab. The [build script](../tools/build.ps1) wr
 - Before launching, RunPilot prepares the profile, enables packages unless a variant controls them, installs the current lab build, and checks game members as needed. The report lists each change. Use `--as-is` to stop on a mismatch.
 - To collect files written by a mod, set `collect: ['BepInEx/trace*.json']`. The file snapshot spans the whole game process. Use fresh launches to separate traces from individual runs.
 
+`tools/wildborn_lab.py run <wildborn worktree> scenarios/wildborn-<part>.yaml` plays a Wildborn scenario and grades the mod's own trace with that worktree's watcher. `tools/wildborn_lab.py table` lists every check that any of those runs failed or flagged. The scenarios fail if the artwork mod isn't on the bodies, so a run never counts with stand-in models.
+
+Both commands fail on missing, unreadable or ungraded evidence and failed checks. The watcher lists checks for every scenario. A report can include `NO DATA` for unrelated checks, but must include a real observation. A failed watcher or an interrupted launch leaves an `incomplete` marker under the configured lab. The runner restores an existing lab config only after verified shutdown. If the lab is still locked or a save check is inconclusive, the batch stops without touching the running game.
+
 ### Iterate and verify
 
 Pass these options to `scenario run`.
@@ -310,5 +314,21 @@ powershell -NoProfile -File tools/run_tests.ps1
 The core, member, guard, and bridge suites finish with `All suites passed` on success. Add `-Files test_scenario,test_rounds` to run just those bridge files. The separate `selftest <profile>` command exercises the safeguards in a real lab session.
 
 Before committing, run `python -B -I tools/redact_check.py --staged` and confirm `0 hits`.
+
+## What GitHub Actions can change
+
+Local test reports and issue drafts stay on the PC. These workflows run separately on GitHub. The key column refers to `ANTHROPIC_API_KEY`.
+
+| Workflow | When it runs | What it can write | Key |
+|---|---|---|---|
+| [Tests](../.github/workflows/tests.yml) | Pull request, push to main or manual | Windows bridge test results in the run log | No |
+| [Review](../.github/workflows/claude-review.yml) | A non-draft pull request opens, reopens or becomes ready | Review comments on the pull request | Yes |
+| [Mention](../.github/workflows/claude.yml) | A trusted mention in a new issue comment, review or review comment | Replies, issue or pull request updates and commits on eligible branches | Yes |
+| [CI fix](../.github/workflows/claude-ci-fix.yml) | A named check workflow fails on an eligible same-repo pull request | A fix on the pull request branch and a comment, or an explanation | Yes |
+| [Conflict fix](../.github/workflows/claude-conflict-fix.yml) | Default branch push or manual dispatch for one pull request | Discovery queues up to three fixes. A fix may merge the default branch into an eligible pull request branch and comment | Fix only |
+| [Issue review](../.github/workflows/claude-issue-review.yml) | Issue opened, Monday at 14:00 UTC or manual | Comments on eligible issues with new activity | Yes |
+| [Repo audit](../.github/workflows/claude-audit.yml) | Monday at 13:00 UTC or manual | An audit issue or a follow-up comment | Yes |
+
+Review uses a pinned checkout of the official marketplace under the runner's temporary directory. To update it, inspect the upstream marketplace entry and the local `plugins/code-review` command at the proposed revision, update `REVISION` and verify the next review run. The action has its own independent pin.
 
 [Game API](PROTOCOL.md) · [Bridge](../bridge) · [Scenarios](../scenarios) · [Workflows](../.github/workflows)
