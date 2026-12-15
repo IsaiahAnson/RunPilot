@@ -51,6 +51,8 @@ namespace RunPilot.Core
         // Allow two planning intervals and a body-length margin for momentum.
         public static double Probe(double speed) => System.Math.Clamp(2 + .30 * speed, 4, FightMove.EdgeLookM);
         public static bool Brake(double speed, bool driftingOff, bool grounded) => grounded && speed > 4 && driftingOff;
+        public static bool CounterDash(CombatStyle style, double metres, Danger danger, bool clear) =>
+            clear && danger == Danger.None && style.Melee && metres > 0 && metres <= style.Far;
         public static bool SeekCover(bool retreat, Danger danger) =>
             retreat && (danger == Danger.Nova || danger == Danger.Laser);
 

@@ -9,6 +9,8 @@ namespace RunPilot.Core
         public CombatStyle style;
         public Danger danger;
         public double dist, hpFrac, now;
+        // True distance to the target including height. Movement uses the ground plane.
+        public double targetDistance;
         public bool obstructed, utilityReady, retreat;
         public double zoneRadius, zoneDist;
         /// <summary>The ground drops away within FightMove.EdgeLookM along the way it is moving.</summary>
@@ -83,7 +85,11 @@ namespace RunPilot.Core
                 // Huntress can keep moving while attacking. Facing away for the whole
                 // retreat used up the boss windup without returning fire. A route to
                 // actual cover can still ask for a sprint in the game adapter.
-                s.sprint = !style.FireRetreat && (v.danger != Danger.None || v.dist < FleeM);
+                // A melee survivor cannot shake a close pursuer by withholding every
+                // attack. Strike while backing away, without chasing or interrupting a warning.
+                double reach = v.targetDistance > 0 ? v.targetDistance : v.dist;
+                bool counter = style.Melee && reach > 0 && reach <= style.Far && v.danger == Danger.None;
+                s.sprint = !style.FireRetreat && !counter && (v.danger != Danger.None || v.dist < FleeM);
                 s.fire = !s.sprint;
                 return s;
             }

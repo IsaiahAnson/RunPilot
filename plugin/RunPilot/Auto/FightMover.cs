@@ -56,6 +56,7 @@ namespace RunPilot
             var view = new FightView
             {
                 dist = dist,
+                targetDistance = Vector3.Distance(body.corePosition, enemyAt),
                 style = style,
                 danger = danger,
                 hpFrac = body.healthComponent != null ? body.healthComponent.combinedHealthFraction : 1,
@@ -169,6 +170,17 @@ namespace RunPilot
         public V3 LastMove { get { return lastMove; } }
         /// <summary>Whether the last plan saw a ledge ahead.</summary>
         public bool LastEdge { get; private set; }
+
+        // A movement special can follow the previous aim while the look controller turns.
+        // Probe both rays and reject a dash from midair or a known edge.
+        public bool ClearForDash(CharacterBody body, Vector3 target, double look)
+        {
+            if (LastEdge || !body.characterMotor || !body.characterMotor.isGrounded || !body.inputBank) return false;
+            Vector3 dir = target - body.corePosition;
+            dir.y = 0;
+            return dir.sqrMagnitude > .001f && !EdgeAhead(body, dir, look) &&
+                !EdgeAhead(body, body.inputBank.aimDirection, look);
+        }
 
         // During a nova or laser windup, prefer nearby cover on the same floor to
         // running straight over the rim. Only try points with an unobstructed walk.
