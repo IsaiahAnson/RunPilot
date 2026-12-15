@@ -4,6 +4,10 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 
 ## Autopilot benchmarks
 
+- A body name alone can give the wrong range after a skill swap. Check `autopilot.style` for the active band and its source. A melee secondary on a ranged survivor should wait for a close target without changing the primary's spacing.
+- Huntress can temporarily replace her primary while aiming. Replacing a skill definition does not always change the attack type. Preserve her 16–28 m spacing through same-role overrides.
+- Loadouts use the skill family's variant name. Bandit's long-range primary is `Bandit2Blast` in a scenario even though the equipped skill reports `Bandit2Rifle`.
+
 - A charge fraction rounded to 1 can appear before the boss is dead. Require the charged event, boss defeat, stage completion and next stage start. A long path toward the center can also leave the zone while the charge is increasing. Check the radius before walking.
 - Reusing a process shares its boot events. Score each scenario from its own stage boundaries and verify the seed the game read. A completed first stage and a failed two-stage trial can both be true.
 - An incomplete trial can precede a confirmed loss in the same batch. Resume verifies every saved slot and retries only the gaps. Comparing a resumed study to its parent would count reused evidence twice. Use an independent replay.

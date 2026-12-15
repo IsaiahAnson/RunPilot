@@ -1,0 +1,22 @@
+name: autopilot-bandit-close
+profile: {name: smoke, kind: minimal, source: Default, packages: []}
+run:
+  survivor: Bandit2Body
+  loadout: {primary: FireShotgun2, secondary: SlashBlade}
+  seed: 905095
+  stage: golemplains
+  difficulty: Easy
+  level: L0
+  pod: false
+phases:
+  play:
+    - wait: {seconds: 2}
+    - autopilot: {until: {seconds: 20}, timeout_s: 90, loot: full}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: input.owner, match: {owner: Autopilot}, min: 1}
+    - event: {kind: autopilot.style, match: {source: primary, band: Close, near: 6, far: 15, secondary: Melee}, min: 1}
+    - event: {kind: run.gameover, max: 0}

@@ -81,22 +81,34 @@ For a fix, reproduce the failure on the original build, rebuild the patch, then 
 
 ## Benchmark the autopilot
 
-Use the same seed and opening scene for each survivor. These commands run from the repository root.
+The standard study uses **three survivors** on the same seed and opening scene.
+Commando covers mid-range play, Huntress covers mobile ranged play and Mercenary covers melee.
+From the repository root, run the trio on a random seed with one command.
 
 ```powershell
-python -B -I bridge/rp.py benchmark --replay scenarios/autopilot-benchmark.json --dry-run
-python -B -I bridge/rp.py benchmark --seeds 3 --survivors all --limit 4
-python -B -I bridge/rp.py benchmark --list
+python -B -I bridge/rp.py benchmark
 ```
 
-The first command previews the nine cases behind issues #106 through #111 without launching.
-The second starts a new randomized study. With 20 survivors it schedules **60 trials** and pauses after four.
-The first Commando trial supplies the live roster and counts toward the results. A preview of `all` can
-only show Commando until the game supplies the roster. The third command lists saved studies and progress.
+Use `--survivors` to replace the trio, or include `core` to add an optional fourth.
+These examples preview the selection. Remove `--dry-run` to play.
+
+```powershell
+python -B -I bridge/rp.py benchmark --survivors Commando Mercenary --seed 905095 --dry-run
+python -B -I bridge/rp.py benchmark --survivors core Bandit --seed 905095 --dry-run
+python -B -I bridge/rp.py benchmark --survivors Loader "Void Fiend" --dry-run
+```
+
+Names are case-insensitive. Exact body IDs such as `MercBody` also work. Only survivors installed in the
+benchmark's minimal lab profile can play. To exercise a modded survivor in another profile, run an
+autopilot scenario in that profile. The same skill detection applies.
+
+For a repeatable three-survivor regression check, use `--replay scenarios/autopilot-benchmark.json`.
+It contains the nine cases behind issues #106 through #111. Saved plans retain their original selection.
 
 ### Continue a study
 
-Copy the latest ID printed at the pause. Resume checks each archived result against the original plan,
+Use `python -B -I bridge/rp.py benchmark --list` to find a study or copy the ID printed at the pause.
+Resume checks each archived result against the original plan,
 keeps confirmed wins and losses, and retries gaps. Each invocation writes a new folder. Use the newest ID
 next time and keep the original lab results. A limit counts only new trials. Omitting it runs the remainder.
 
@@ -110,6 +122,8 @@ python -B -I bridge/rp.py benchmark --resume $study --limit 4
 
 - `--seeds N` draws distinct random seeds. Repeat `--seed N` to specify them yourself. Defaults are one random
   seed and three survivors (Commando, Huntress and Mercenary).
+- `--survivors all` explicitly requests the complete live catalog. The first Commando trial supplies the
+  roster and counts toward the results. A preview can only show Commando before discovery.
 - `--repeat N` repeats the entire new matrix in order using the same seeds. For example,
   `--seed 708035 --survivors HuntressBody MercBody --repeat 3` gives six trials. The plan limit is 1,000 trials.
 - `--maps` takes starting scene names. By default the command rotates golemplains, blackbeach and snowyforest
@@ -170,11 +184,31 @@ the first stage. A negative change means fewer game seconds. Repeat a study befo
 
 ### How the pilot chooses
 
-Combat presets live in [CombatStyle.cs](../plugin/RunPilot.Core/CombatStyle.cs). They assume each survivor's usual loadout.
-Commando keeps 12–25 m, Huntress favors 16–28 m, and Mercenary closes to 1.5–4 m.
-Huntress keeps firing while backing away or strafing and can sprint for cover during a nova.
-Unknown bodies fall back to Commando. Alternate skills and transformations can need different tuning.
-The pilot favors a visible teleporter boss unless a nearby enemy or a retreat takes priority.
+[EquippedStyle.cs](../plugin/RunPilot/Auto/EquippedStyle.cs) reads the equipped skills on spawn and again
+when a skill or body changes. [CombatStyle.cs](../plugin/RunPilot.Core/CombatStyle.cs) chooses a preferred
+distance. The dashboard shows that choice and its source. A preferred band is a movement target, so it
+doesn't measure maximum skill reach or guarantee the best build.
+
+| Evidence | What the pilot does |
+| --- | --- |
+| Recognized primary attack | Closes directly for melee, keeps a shorter gap for close-range attacks, or keeps space for ranged attacks. Compatible survivor tuning still applies. |
+| Short-range secondary or special | Waits for the target to come within reach. The primary still determines spacing. |
+| Recognized alternate utility | Uses Blink for evasion or Focused Assault to close a gap while healthy. A ledge warning blocks both. |
+| Unrecognized primary | Uses the known default when available. Otherwise it looks for a finite primary-use distance in the game's matching AI settings. |
+| No reliable range information | Uses the survivor preset or a 12–25 m fallback. Unrecognized utility skills on new loadouts stay manual. |
+
+Commando normally keeps 12–25 m, Huntress 16–28 m and Mercenary 1.5–4 m. Huntress keeps firing while
+backing away or strafing and can sprint for cover during a nova. The pilot favors a visible teleporter
+boss unless a nearby enemy or a retreat takes priority.
+
+To check range selection without playing a whole stage, run these two 20-second scenarios together.
+They use the same Bandit, melee secondary, opening scene and seed. Changing only the primary should
+move the preferred band from 6–15 m to 20–36 m. The checks read the selected policy, so they don't
+claim the player stayed in that band throughout combat.
+
+```powershell
+python -B -I bridge/rp.py scenario run scenarios/autopilot-bandit-close.yaml scenarios/autopilot-bandit-long.yaml
+```
 
 A heavy hit, low health or a recognized attack can start a retreat. The pilot tries to cross the Stone
 Titan's beam and move away from the Wandering Vagrant's nova. A brief loss of sight no longer cancels an

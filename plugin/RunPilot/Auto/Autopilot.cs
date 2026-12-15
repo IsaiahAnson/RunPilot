@@ -85,6 +85,7 @@ namespace RunPilot
         sealed class Sight
         {
             public WorldView View;
+            public readonly EquippedStyle Equipped = new EquippedStyle();
             public CombatStyle Style;
             public bool TargetBoss;
             public double TargetDistance;
@@ -533,8 +534,10 @@ namespace RunPilot
                         var skills = body.skillLocator;
                         if (skills != null)
                         {
-                            bool special = skills.special != null && skills.special.IsReady() && !buttons.Pending(Btn.Special);
-                            bool secondary = skills.secondary != null && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary);
+                            bool special = skills.special != null && sight.Style.SpecialInReach(sight.TargetDistance)
+                                && skills.special.IsReady() && !buttons.Pending(Btn.Special);
+                            bool secondary = skills.secondary != null && sight.Style.SecondaryInReach(sight.TargetDistance)
+                                && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary);
                             if (special && sight.Style.SpecialFirst(sight.TargetDistance, sight.TargetBoss)) buttons.Tap(Btn.Special);
                             else if (secondary) buttons.Tap(Btn.Secondary);
                             else if (special) buttons.Tap(Btn.Special);
@@ -785,7 +788,7 @@ namespace RunPilot
             v.hpFrac = body.healthComponent.combinedHealthFraction;
             v.money = body.master != null ? body.master.money : 0;
             v.level = body.level;
-            s.Style = CombatStyle.For(BodyCatalog.GetBodyName(body.bodyIndex));
+            s.Style = s.Equipped.Read(body);
 
             var search = new BullseyeSearch
             {

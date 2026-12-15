@@ -12,6 +12,14 @@ from . import benchmark_compare, benchmark_report, config, jsonio, report, round
 from .fsutil import plain_dir, plain_file
 
 DEFAULT_BODIES = ("CommandoBody", "HuntressBody", "MercBody")
+SURVIVORS = {
+    "commando": "CommandoBody", "huntress": "HuntressBody", "mercenary": "MercBody",
+    "bandit": "Bandit2Body", "mul-t": "ToolbotBody", "engineer": "EngiBody", "artificer": "MageBody",
+    "rex": "TreebotBody", "loader": "LoaderBody", "acrid": "CrocoBody", "captain": "CaptainBody",
+    "railgunner": "RailgunnerBody", "void fiend": "VoidSurvivorBody", "chef": "ChefBody",
+    "false son": "FalseSonBody", "seeker": "SeekerBody", "drifter": "DrifterBody",
+    "operator": "DroneTechBody", "acolyte": "AcolyteBody", "enforcer": "Enforcer2Body",
+}
 DEFAULT_MAPS = ("golemplains", "blackbeach", "snowyforest")
 MAX_TRIALS = 1000
 BENCH_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{8}")
@@ -22,7 +30,8 @@ def arguments(parser):
     seeds = s.add_mutually_exclusive_group()
     seeds.add_argument("--seeds", type=int, metavar="N", help="draw N distinct random seeds (default 1)")
     seeds.add_argument("--seed", type=int, action="append", help="exact seed, repeat for a list")
-    s.add_argument("--survivors", nargs="+", help="body names or all for the live survivor catalog")
+    s.add_argument("--survivors", nargs="+", help="default core = Commando, Huntress and Mercenary. "
+                   "Use names or body IDs, e.g. core Bandit. Use all alone for the live catalog")
     s.add_argument("--maps", nargs="+", help="opening scenes, rotated across seeds")
     s.add_argument("--cross", action="store_true", help="try every map for each seed and survivor")
     s.add_argument("--stages", type=int, choices=range(1, 6), help="number of stages to clear (default 1)")
@@ -64,6 +73,7 @@ class Case:
         goal = self.stages + 1
         checks = [{"saves_unchanged": {}}, {"single_player": {}}, {"pc_untouched": {}},
                   {"event": {"kind": "input.owner", "match": {"owner": "Autopilot"}, "min": 1}},
+                  {"event": {"kind": "autopilot.style", "min": 1}},
                   {"event": {"kind": "stage.start", "min": goal}},
                   {"event": {"kind": "stage.complete", "min": self.stages}},
                   {"event": {"kind": "boss.defeated", "min": self.stages}},
@@ -98,7 +108,15 @@ def plan(ns, saved=None):
         need(1 <= count <= MAX_TRIALS, "choose 1 to %d seeds" % MAX_TRIALS)
         seeds = random.SystemRandom().sample(range(10000, 1000000), count)
     maps = ns.maps or DEFAULT_MAPS
-    bodies = ns.survivors or DEFAULT_BODIES
+    bodies = []
+    for name in ns.survivors or ["core"]:
+        key = name.casefold()
+        if key == "core":
+            bodies.extend(DEFAULT_BODIES)
+        else:
+            bodies.append("all" if key == "all" else SURVIVORS.get(key, name))
+    # Repetition is explicit with --repeat. Adding a core survivor to core shouldn't weight it twice.
+    bodies = list(dict.fromkeys(bodies))
     discover = bodies == ["all"]
     need(discover or "all" not in bodies, "use all on its own")
     if discover:

@@ -80,7 +80,7 @@ namespace RunPilot.Core
                 // Huntress can keep moving while attacking. Facing away for the whole
                 // retreat used up the boss windup without returning fire. A route to
                 // actual cover can still ask for a sprint in the game adapter.
-                s.sprint = v.style != CombatStyle.Huntress && (v.danger != Danger.None || v.dist < FleeM);
+                s.sprint = !style.FireRetreat && (v.danger != Danger.None || v.dist < FleeM);
                 s.fire = !s.sprint;
                 return s;
             }

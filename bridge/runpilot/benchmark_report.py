@@ -49,6 +49,26 @@ def diagnostics(events, flags):
                 reward_median_s=round(median(delays), 2) if delays else None)
 
 
+def styles(events):
+    """Keep observed transitions only. Older archives have no evidence of equipped reach."""
+    history = []
+    for event in events_of(events, "autopilot.style"):
+        info = event["data"]
+        fields = ("style", "band", "source", "secondary", "special", "utility")
+        if not all(isinstance(info.get(k), str) for k in fields):
+            continue
+        if not all(type(info.get(k)) in (int, float) for k in ("near", "far")) or not 0 < info["near"] < info["far"] <= 60:
+            continue
+        sample = {k: info[k] for k in (*fields, "near", "far")}
+        if not history or history[-1] != sample:
+            history.append(sample)
+    return history
+
+
+def preferred(sample):
+    return "%s %g–%g m" % (sample["band"], sample["near"], sample["far"])
+
+
 def stage(events, next_scene):
     """A charge and boss fight overlap. Never infer success from a rounded meter reading."""
     start = events[0]["gt"]
@@ -105,7 +125,7 @@ def stage(events, next_scene):
         if visible >= 20 and target < visible / 2:
             flags.add("boss seldom targeted")
     deaths = events_of(events, "character.death", player=True)
-    return dict(scene=scene, cleared=cleared, died=death is not None, duration=seconds(end, start),
+    return dict(scene=scene, cleared=cleared, died=death is not None, duration=seconds(end, start), styles=styles(events),
                 fight_before_charge=round(fight, 1) if charge is not None else None,
                 killer=deaths[0]["data"].get("killer") if deaths else None,
                 to_charge=seconds(charge, start), charge=seconds(charged, charge), boss=seconds(boss, charge),
@@ -148,6 +168,10 @@ def measure(case, rs):
         if not timed or timed[0] is not chunk[0]:
             return row
         row["stages"].append(stage(timed, entered))
+    # Old benchmark plans did not ask for skill evidence. For new ones a missing
+    # or malformed observation is an instrumentation failure even if the player died.
+    if any(c.get("name") == "event: autopilot.style" for c in checks) and not row["stages"][0]["styles"]:
+        return row
     verdict = (rs.get("verdicts") or {}).get("default")
     if (len(starts) == case["stages"] + 1 and len(row["stages"]) == case["stages"] and all(s["cleared"] for s in row["stages"])
             and not events_of(events, "run.gameover") and verdict == "PASS"):
@@ -237,10 +261,12 @@ def export_stages(dest, data):
     fields = ["scene", "cleared", "duration", "to_charge", "fight_before_charge", "charge", "boss",
               "boss_target", "boss_visible", "zone_samples", "outside_samples", "longest_charge_stall_s",
               "pickups", "reward_windows", "rewards_picked_up", "reward_median_s", "falls", "killer"]
-    labels = ["trial", "survivor", "seed", "start", "goal", "speed", "status", "stage", *fields, "flags", "result"]
+    labels = ["trial", "survivor", "seed", "start", "goal", "speed", "status", "stage", *fields,
+              "preferred_range", "range_source", "flags", "result"]
     write_csv(dest / "stages.csv", labels,
               ([i, r["survivor"], r["seed"], r["scene"], r["stages_requested"], r["speed"], r["status"],
-                n, *(s[k] for k in fields), ", ".join(s["flags"]), r["result"]]
+                n, *(s[k] for k in fields), " → ".join(preferred(p) for p in s["styles"]),
+                " → ".join(p["source"] for p in s["styles"]), ", ".join(s["flags"]), r["result"]]
                for i, r in enumerate(data, 1) if r["status"] != "incomplete"
                for n, s in enumerate(r["stages"], 1)))
 
@@ -300,9 +326,12 @@ def dashboard(rows, total, stopped, plans, cases):
     for name in sorted(wanted):
         group = [r for r in scored if r["survivor"] == name]
         times = [r["stages"][0]["duration"] for r in group if r["stages"][0]["cleared"]]
-        stats.append([name, "%d / %d" % (len(group), wanted[name]), len(times) if group else None,
+        bands = dict.fromkeys(preferred(p) for r in group for stage in r["stages"] for p in stage["styles"])
+        stats.append([name, ", ".join(bands) or None, "%d / %d" % (len(group), wanted[name]), len(times) if group else None,
                       sum(r["status"]=="pass" for r in group) if group else None, round(median(times), 1) if times else None])
-    parts.append(table(["Survivor", "Scored / planned", "Stage 1 clears", "Full passes", "Median first clear (s)"], stats))
+    parts.append(table(["Survivor", "Preferred range", "Scored / planned", "Stage 1 clears", "Full passes", "Median first clear (s)"], stats))
+    parts.append("<small>Ranges show the distance the pilot tries to keep. Open a trial to see what informed its choice. "
+                 "Older results may lack range data.</small>")
     parts.append("<h2>By starting map</h2>")
     by_map = []
     maps = Counter(c["scene"] for c in cases)
@@ -326,6 +355,10 @@ def dashboard(rows, total, stopped, plans, cases):
         parts.append('<details data-tags="%s"><summary class="%s">%d · <b>%s</b> · %s · seed %d · %dx · %d stage(s) · %s</summary>' %
                      (cell(tags), cell(r["status"]), i, cell(r["status"]).upper(), cell(r["survivor"]), r["seed"], r["speed"],
                       r["stages_requested"], cell(r["scene"])))
+        decisions = [[s["scene"], preferred(p), p["source"], p["secondary"], p["special"], p["utility"]]
+                     for s in r["stages"] for p in s["styles"]]
+        if decisions:
+            parts.append(table(["Scene", "Preferred range", "Based on", "Secondary", "Special", "Utility"], decisions))
         parts.append(table(["Scene", "Cleared", "Time", "To charge", "Fight before charge", "Charge", "Boss", "Target / visible", "Items", "Killer", "Flags"],
                            [[s["scene"], s["cleared"], s["duration"], s["to_charge"], s["fight_before_charge"], s["charge"], s["boss"],
                              ("%s / %s" % (s["boss_target"], s["boss_visible"])) if s["boss_target"] is not None else None,

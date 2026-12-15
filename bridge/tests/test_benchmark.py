@@ -65,6 +65,23 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(3, len({s.split(" seed ")[1].split(",")[0] for s in output.splitlines()}))
             play.assert_not_called()
 
+    def test_core_study_is_three_and_extra_survivors_are_opt_in(self):
+        with mock.patch.object(bench.rounds, "play") as play:
+            for options in ([], ["--survivors", "core"]):
+                code, lines = self.command("--seed", "18", *options, "--dry-run")
+                self.assertEqual(0, code, lines)
+                self.assertEqual(["CommandoBody", "HuntressBody", "MercBody"],
+                                 [s.split(" on ")[0].split()[-1] for s in lines.splitlines()])
+            code, lines = self.command("--seed", "18", "--survivors", "core", "Bandit", "--dry-run")
+            self.assertEqual(0, code, lines)
+            self.assertEqual(4, len(lines.splitlines()))
+            self.assertIn("Bandit2Body", lines)
+            code, lines = self.command("--seed", "18", "--survivors", "mercenary", "MUL-T", "CustomBody", "--dry-run")
+            self.assertEqual(0, code, lines)
+            for body in ("MercBody", "ToolbotBody", "CustomBody"):
+                self.assertIn(body + " on ", lines)
+            play.assert_not_called()
+
     def test_replay_is_data_only(self):
         path = self.root / "plan.json"
         for bad in ({"speed": 9}, {"seed": True}, {"seed": 0}, {"scene": "../escape"}, {"stages": -1},
@@ -151,6 +168,31 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(5, s["zone_samples"])
         self.assertIn("charge stopped advancing", s["flags"])
 
+    def test_style_changes_are_visible_in_reports_without_guessing_for_old_archives(self):
+        rs = example(self.case)
+        old = report.measure(asdict(self.case), rs)
+        self.assertEqual([], old["stages"][0]["styles"])
+        data = dict(style="Adaptive", source="primary", band="Melee", near=1.5, far=4,
+                    secondary="Ranged", special="Unknown", utility="Manual")
+        events = rs["variants"][0]["events"]
+        events[3:3] = [event("autopilot.style", 2, **data), event("autopilot.style", 3, **data),
+                       event("autopilot.style", 4, **dict(data, band="Long", near=20, far=36))]
+        row = report.measure(asdict(self.case), rs)
+        self.assertEqual(["Melee", "Long"], [d["band"] for d in row["stages"][0]["styles"]])
+        report.write(self.root, [self.case], [row], None, str)
+        html = (self.root / "index.html").read_text(encoding="utf8")
+        self.assertIn("Melee 1.5–4 m", html)
+        self.assertIn("Long 20–36 m", html)
+        with (self.root / "stages.csv").open(encoding="utf-8-sig", newline="") as f:
+            self.assertIn("Melee 1.5–4 m", next(csv.DictReader(f))["preferred_range"])
+
+    def test_missing_requested_style_evidence_is_incomplete_even_after_death(self):
+        for died in (True, False):
+            rs = example(self.case, loss=died)
+            rs["rows"]["default"].append({"kind": "event", "name": "event: autopilot.style", "status": "PASS"})
+            rs["variants"][0]["events"].insert(3, event("autopilot.style", 3, near=12, far=4))
+            self.assertEqual("incomplete", report.measure(asdict(self.case), rs)["status"])
+
     def test_replay_subsets_and_spreadsheet_safe_stage_export(self):
         rs = example(self.case, True)
         next(e for e in rs["variants"][0]["events"] if e["kind"] == "character.death")["data"]["killer"] = "=1+2"
@@ -184,7 +226,7 @@ class BenchmarkTests(unittest.TestCase):
                 spec = job.sc
                 case = bench.Case(spec.run["survivor"], 12, "golemplains", 1, 1)
                 job.rs = example(case)
-                self.assertEqual(8, spec.check_count)
+                self.assertEqual(9, spec.check_count)
             return [j.rs for j in jobs], None
         with mock.patch.object(bench.rounds, "play", side_effect=play):
             code, output = self.command("--survivors", "all", "--seed", "12")
