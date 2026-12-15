@@ -11,7 +11,7 @@ namespace RunPilot.Core
         public double dist, hpFrac, now;
         // True distance to the target including height. Movement uses the ground plane.
         public double targetDistance;
-        public bool obstructed, utilityReady, retreat;
+        public bool obstructed, utilityReady, retreat, specialReady, secondaryReady;
         public double zoneRadius, zoneDist;
         /// <summary>The ground drops away within FightMove.EdgeLookM along the way it is moving.</summary>
         public bool edgeAhead;
@@ -49,6 +49,8 @@ namespace RunPilot.Core
         int side = 1;
         double lastFlip, lastJump = double.NegativeInfinity, lastDodge = double.NegativeInfinity;
         bool started;
+
+        static bool Ranged(AttackRange skill) => skill == AttackRange.Ranged || skill == AttackRange.Long;
 
         public FightStep Next(in FightView v)
         {
@@ -88,7 +90,10 @@ namespace RunPilot.Core
                 // A melee survivor cannot shake a close pursuer by withholding every
                 // attack. Strike while backing away, without chasing or interrupting a warning.
                 double reach = v.targetDistance > 0 ? v.targetDistance : v.dist;
-                bool counter = style.Melee && reach > 0 && reach <= style.Far && v.danger == Danger.None;
+                // An equipped ranged skill can answer a pursuer beyond the primary
+                // band. Resume sprinting as soon as that skill goes on cooldown.
+                bool ranged = (v.specialReady && Ranged(style.Special)) || (v.secondaryReady && Ranged(style.Secondary));
+                bool counter = style.Melee && reach > 0 && (reach <= style.Far || ranged) && v.danger == Danger.None;
                 s.sprint = !style.FireRetreat && !counter && (v.danger != Danger.None || v.dist < FleeM);
                 s.fire = !s.sprint;
                 return s;
