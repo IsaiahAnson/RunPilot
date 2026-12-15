@@ -145,7 +145,7 @@ namespace RunPilot
             var ledge = new LedgeFall();
             string leftAs = null, leftStep = null;
             Vector3 leftVel = Vector3.zero, leftIntent = Vector3.zero;
-            bool leftRedirected = false, wasCovering = false;
+            bool leftRedirected = false, wasCovering = false, leftFallback = false, leftDrop = false;
             bool? shootingBoss = null;
             float retreatAt = -1;
             bool leftJump = false, leftDodge = false, leftEdge = false, wasGrounded = true;
@@ -463,7 +463,7 @@ namespace RunPilot
                     {
                         // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
                         if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
-                        var res = nav.Step(body, walkTo.Value, within, !chasing);
+                        var res = nav.Step(body, walkTo.Value, within, !chasing, guardFallback: true);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
@@ -639,6 +639,8 @@ namespace RunPilot
                             leftIntent = fightAt.HasValue
                                 ? new Vector3((float)mover.LastMove.X, 0, (float)mover.LastMove.Z) : nav.LastMove;
                             leftRedirected = fightAt.HasValue ? mover.Redirected : nav.Redirected;
+                            leftFallback = walkTo.HasValue && nav.Fallback;
+                            leftDrop = walkTo.HasValue && nav.PlannedDrop;
                             leftJump = mover.JumpAt >= 0f && now - mover.JumpAt < 0.5f;
                             leftDodge = mover.DodgeAt >= 0f && now - mover.DodgeAt < 1.5f;
                             leftEdge = fightAt.HasValue ? mover.LastEdge : nav.Redirected;
@@ -660,6 +662,8 @@ namespace RunPilot
                                 w.Name("move"); w.Value(how); w.Name("vel"); EventHooks.Vec(w, vel);
                                 w.Name("intent"); EventHooks.Vec(w, leftIntent);
                                 w.Name("redirected"); w.Value(leftRedirected);
+                                w.Name("fallback"); w.Value(leftFallback);
+                                w.Name("plannedDrop"); w.Value(leftDrop);
                                 w.Name("jumped"); w.Value(jumped); w.Name("dodged"); w.Value(dodged); w.Name("dodgedInAir"); w.Value(dodgedInAir); w.Name("sawEdge"); w.Value(sawEdge); w.Name("airS"); w.Value(airS);
                                 if (zoneAt > 0) { w.Name("zone"); w.Value(zoneAt); }
                             });

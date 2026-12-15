@@ -61,11 +61,14 @@ namespace RunPilot.Core
     {
         // Allow two planning intervals and a body-length margin for momentum.
         public static double Probe(double speed) => Math.Clamp(2 + .30 * speed, 4, FightMove.EdgeLookM);
-        // Ground graph jumps and intentional drops on the route to a fixed
-        // objective must still work. A chase gets no such exception for walking.
-        public static bool GuardWalk(bool fixedGoal, bool grounded, double jump) =>
-            !fixedGoal && grounded && jump <= 0;
-        public static bool Brake(double speed, bool driftingOff, bool grounded) => grounded && speed > 4 && driftingOff;
+        // A fixed destination is not proof of a usable route. At Wetland Aspect
+        // the unplanned walk lost ground even while slowing to 1.67 m/s (#131).
+        public static bool GuardWalk(bool fixedGoal, bool grounded, double jump, bool routed = true, bool dropping = false) =>
+            grounded && jump <= 0 && !dropping && (!fixedGoal || !routed);
+        public static bool CanSprint(bool fallback, bool dropping, double jump) => !fallback || dropping || jump > 0;
+        public const double MinDrift = 1;
+        public static bool Brake(double speed, bool driftingOff, bool grounded) =>
+            grounded && speed > MinDrift && driftingOff;
         public static bool CounterDash(CombatStyle style, double metres, Danger danger, bool clear) =>
             clear && danger == Danger.None && style.Melee && metres > 0 && metres <= style.Far;
         public static bool SeekCover(bool retreat, Danger danger) =>

@@ -16,6 +16,16 @@ namespace RunPilot.Core.Tests
             T.Check("pressure_heal_breaks_trend", !trend.Note(4.5, .49, true, Danger.None, rifle));
             var rifleStep = new FightMove().Next(new FightView { style = rifle, retreat = true, dist = 16, hpFrac = .35 });
             T.Check("retreat_fires_inside_rifle_band", rifleStep.fire && !rifleStep.sprint && rifleStep.strafe != 0);
+            T.Check("brake_slow_arrival_drift", Escape.Brake(1.67, true, true));
+            T.Check("do_not_brake_at_rest", !Escape.Brake(.05, true, true));
+            T.Check("guard_unrouted_teleporter", Escape.GuardWalk(true, true, 0, routed: false, dropping: false));
+            T.Check("preserve_fixed_graph_walk", !Escape.GuardWalk(true, true, 0, routed: true, dropping: false));
+            T.Check("preserve_allowed_drop", !Escape.GuardWalk(true, true, 0, routed: false, dropping: true));
+            T.Check("preserve_jump_without_path", !Escape.GuardWalk(true, true, 9, routed: false, dropping: false));
+            T.Check("slow_unplanned_approach", !Escape.CanSprint(true, false, 0));
+            T.Check("keep_planned_jump_speed", Escape.CanSprint(true, false, 10));
+            T.Check("keep_planned_route_speed", Escape.CanSprint(false, false, 0));
+            T.Check("keep_deliberate_drop_speed", Escape.CanSprint(true, true, 0));
             T.Check("guard_chase_walk", Escape.GuardWalk(false, true, 0));
             T.Check("keep_planned_jump_link", !Escape.GuardWalk(false, true, 11));
             T.Check("do_not_block_deliberate_drop", !Escape.GuardWalk(true, true, 0));

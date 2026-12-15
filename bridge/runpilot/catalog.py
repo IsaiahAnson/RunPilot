@@ -75,7 +75,7 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.cover": "seeking danger",
     "autopilot.melee": "tap metres retreat boss",
     "autopilot.drop": "target why",
-    "autopilot.fall": "goal from pos move vel jumped dodged dodgedInAir sawEdge zone airS intent redirected",
+    "autopilot.fall": "goal from pos move vel jumped dodged dodgedInAir sawEdge zone airS intent redirected fallback plannedDrop",
     "autopilot.fetch": "target name dist how item",
     "autopilot.goal": "goal why hp level noGear retreatEnd retreatSeconds exitHp",
     "autopilot.combat": "target bossVisible bossTarget bossHp danger hp style",
