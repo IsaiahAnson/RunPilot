@@ -23,7 +23,11 @@ namespace RunPilot
         bool hasAgent;
         CharacterBody agentBody, noAgentFor;
         readonly StuckDetector stuck = new StuckDetector();
-        bool sprinting;
+        bool sprinting, walking;
+        // A pause keeps the current agent. Count explicit invalidations and
+        // agent replacements separately from a change in the requested move.
+        public int WalkStops { get; private set; }
+        public int PathResets { get; private set; }
         // With no path the walk is a straight line; the game's local navigator keeps that line off cliffs.
         readonly LocalNavigator local = new LocalNavigator();
         CharacterBody localBody;
@@ -198,6 +202,7 @@ namespace RunPilot
             if (!hasAgent) return;
             agent.maxJumpHeight = on ? Mathf.Max(body.maxJumpHeight, BoldJumpM) : body.maxJumpHeight;
             agent.InvalidatePath();
+            PathResets++;
         }
 
         /// <summary>How many times the walk has been stuck since it last moved on.</summary>
@@ -332,6 +337,7 @@ namespace RunPilot
             }
             else nextGuard = 0;
             lastDir = dir;
+            walking = true;
             aheadBody = body;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
@@ -372,7 +378,7 @@ namespace RunPilot
             {
                 // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
                 if (hasAgent && reachable) Replan(body);
-                else if (hasAgent) agent.InvalidatePath();
+                else if (hasAgent) { agent.InvalidatePath(); PathResets++; }
                 if (grounded && !VirtualInput.Buttons.Pending(Btn.Jump)) VirtualInput.Buttons.Tap(Btn.Jump);
                 // At a ledge over the goal it waits for the drop: giving up there, and starting over, would
                 // set the wait back to nought every time.
@@ -413,6 +419,8 @@ namespace RunPilot
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
         {
+            if (walking) WalkStops++;
+            walking = false;
             Redirected = false;
             nextGuard = 0;
             lastDir = Vector3.zero;
@@ -458,6 +466,7 @@ namespace RunPilot
         void Return()
         {
             if (!hasAgent) return;
+            PathResets++;
             hasAgent = false;
             agentBody = null;
             try { BaseAI.nodeGraphNavigationSystem.ReturnAgent(ref agent); } catch (Exception) { }

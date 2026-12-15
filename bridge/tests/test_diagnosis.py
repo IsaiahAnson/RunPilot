@@ -18,6 +18,61 @@ class DiagnosisTests(unittest.TestCase):
         events.sort(key=lambda e: e["gt"])
         return report.measure(asdict(self.case), raw)
 
+    def burst(self, n=7, gap=.5):
+        return [event("autopilot.goal", 15+i*gap, goal=("Fight", "Loot")[i % 2],
+                      pos=[i, 0, 0], visible=not i % 2, aimChanges=i+1, pathResets=1, walkStops=i//2)
+                for i in range(n)]
+
+    def test_switch_burst_measures_movement_and_actual_resets(self):
+        s = self.row(*self.burst())["stages"][0]
+        self.assertIn(123, s["issues"])
+        b, = s["switch_bursts"]
+        self.assertEqual(b["goals"], ["Fight", "Loot"])
+        self.assertEqual((b["start"], b["end"], b["movement_m"], b["net_m"]), (15, 18, 6, 6))
+        self.assertEqual((b["visibility_changes"], b["aim_changes"], b["path_resets"], b["walk_stops"]),
+                         (6, 6, 0, 3))
+
+    def test_overlapping_windows_count_once_and_record_backtracking(self):
+        samples = self.burst(10, .25)
+        samples[-1]["data"]["pos"] = [1, 0, 0]
+        b, = self.row(*samples)["stages"][0]["switch_bursts"]
+        self.assertEqual((b["samples"], b["net_m"], b["movement_m"]), (10, 1, 15))
+
+    def test_legacy_burst_keeps_unknowns(self):
+        samples = self.burst()
+        samples[2]["data"] = {"goal": "Fight"}
+        b, = self.row(*samples)["stages"][0]["switch_bursts"]
+        for field in ("visibility_changes", "movement_m", "aim_changes", "path_resets", "walk_stops"):
+            self.assertIsNone(b[field])
+
+    def test_counter_reset_does_not_produce_negative_switch_count(self):
+        samples = self.burst()
+        samples[4]["data"]["aimChanges"] = 0
+        samples[3]["data"]["pos"] = [0, float("nan"), 1]
+        b, = self.row(*samples)["stages"][0]["switch_bursts"]
+        self.assertIsNone(b["aim_changes"])
+        self.assertIsNone(b["movement_m"])
+
+    def test_separate_switch_pairs_and_ignore_late_events(self):
+        slow = self.burst(7, .51)
+        self.assertFalse(self.row(*slow)["stages"][0]["switch_bursts"])
+        later = self.burst()
+        for e in later:
+            e["gt"] += 60
+        self.assertFalse(self.row(*later)["stages"][0]["switch_bursts"])
+        other = self.burst()
+        for e in other:
+            e["gt"] += 6
+            if e["data"]["goal"] == "Loot":
+                e["data"]["goal"] = "HoldZone"
+        self.assertEqual(len(self.row(*self.burst(), *other)["stages"][0]["switch_bursts"]), 2)
+
+    def test_start_tap_includes_direct_walk_up(self):
+        tap = event("autopilot.activate", 46, hp=.71, level=3, noGear=False, bought=2)
+        s = self.row(tap, event("autopilot.activate", 55, hp=.9))["stages"][0]
+        self.assertEqual(s["activation"], dict(hp=.71, level=3, noGear=False, bought=2))
+        self.assertIsNone(self.row()["stages"][0]["activation"])
+
     def test_samples_distinguish_commands_damage_and_hp(self):
         s = self.row(event("autopilot.bossFire", 50, held=False),
                      event("autopilot.bossFire", 51, held=True),
