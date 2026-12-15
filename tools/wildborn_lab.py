@@ -19,7 +19,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "bridge"))
-from runpilot import config, profiles, scenario as scenarios  # noqa: E402
+from runpilot import config, lab, launcher, profiles, scenario as scenarios  # noqa: E402
 ROW = re.compile(r"\| (\d+) \| (.*?) \| \*\*(PASS|LOOK|FAIL|NO DATA)\*\* \| ?(.*?) ?\|$")
 KINDS = ("PASS", "LOOK", "FAIL", "NO DATA")
 SAVES_OK = "Your saves and settings didn't change"
@@ -59,27 +59,21 @@ def files(folder, pattern):
     return set(folder.glob(pattern)) if folder.exists() else set()
 
 
-def saves_clean(rp, run):
-    """Whether this run's saves are unchanged, by `rp status <run>`: the check at its end and, after a crash, the later one
-    when Steam has settled. A game can close slowly, so a check that is still to come is waited for (IsaiahAnson/RunPilot#73).
-    Anything but a plain yes is a no."""
-    deadline = time.time() + LATE_WAIT_S
+def saves_clean(paths, run):
+    """Use the same shutdown verdict as rp status. The CLI redacts profile names
+    in run IDs, so the displayed text cannot be used to identify a run."""
+    deadline = time.monotonic() + LATE_WAIT_S
     while True:
-        result = python(["bridge/rp.py", "status", run], cwd=rp)
-        if result.returncode:
-            return False
-        said = [x.split("M ", 1)[-1] for x in result.stdout.splitlines()]
-        ended = next((i for i, x in enumerate(said) if x.startswith("run %s ended" % run)), None)
-        waiting = (ended is None or any("is still to come" in x or "registry check is missing" in x for x in said)
-                   or any(x.startswith("the lab is locked by run %s " % run) for x in said))
-        if not waiting:
-            break
-        if time.time() >= deadline:
+        lock = lab.lock_info(paths)
+        if lock is None:
+            report = launcher.ended_report(paths, run)
+            return report is not None and report[1] is True
+        # After a crash the watcher holds the lab through the later Steam check.
+        # Never stop a held game or proceed on an unreadable or unrelated lock.
+        if (lock.get("runId") != run or not lock.get("alive") or launcher.held_info(paths, run)
+                or time.monotonic() >= deadline):
             return False
         time.sleep(5)
-    rest = said[ended + 1:] if ended is not None else []
-    return (ended is not None and said[ended].endswith(SAVES_OK)
-            and all(x == "After Steam settled: still nothing changed." for x in rest))
 
 
 def run_one(rp, watcher, scenario, paths):
@@ -106,7 +100,7 @@ def run_one(rp, watcher, scenario, paths):
     print("\n".join((r.stdout + r.stderr).strip().splitlines()[-12:]), flush=True)
     # every launch made a folder, also one the scenario replaced with a second attempt: 20261212-223627-wildborn-default
     played = sorted(x for x in files(runs, "*") - games if "-%s-" % profile in x.name)
-    unclean = [x.name for x in played if not saves_clean(rp, x.name)]
+    unclean = [x.name for x in played if not saves_clean(paths, x.name)]
     if unclean or not played:
         print("stopped: no clean save check after %s (%s). Read %s before anything else"
               % (out.name, ", ".join(unclean) or "nothing was launched", out / "rp.txt"), flush=True)

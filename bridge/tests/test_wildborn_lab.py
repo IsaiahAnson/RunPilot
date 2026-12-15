@@ -52,15 +52,34 @@ class EvidenceTests(unittest.TestCase):
         (folder / "a.report.md").write_text(PASS, encoding="utf-8")
         self.assertEqual(runner.table(self.lab, []), 1)
 
-    def test_status_exit_and_lock(self):
-        ended = "run test ended: " + runner.SAVES_OK
-        for text, code, clean in ((ended, 0, True), (ended, 1, False),
-                                  ("the lab is locked by run test (watcher running)\n" + ended, 0, False),
-                                  (ended + "\nAfter Steam settled: still nothing changed.", 0, True),
-                                  (ended + "\nAfter Steam settled: changed", 0, False)):
-            with self.subTest(status=text, code=code), patch.object(runner, "LATE_WAIT_S", -1), \
-                    patch.object(runner, "python", return_value=subprocess.CompletedProcess([], code, text, "")):
-                self.assertEqual(runner.saves_clean(ROOT, "test"), clean)
+    def test_structured_shutdown_ignores_display_redaction(self):
+        paths = self.paths()
+        # Matching the run name in CLI output used to time out on this result.
+        clean = ("run <profile name> ended", True)
+        for report, lock, expected in ((clean, None, True), (None, None, False),
+                                       (("unchanged at first, changed later", False), None, False),
+                                       (clean, {"runId": "test", "alive": True}, False),
+                                       (clean, {"unreadable": True}, False),
+                                       (clean, {"runId": "other", "alive": True}, False)):
+            with self.subTest(report=report, lock=lock), patch.object(runner, "LATE_WAIT_S", -1), \
+                    patch.object(runner.launcher, "ended_report", return_value=report), \
+                    patch.object(runner.launcher, "held_info", return_value=None), \
+                    patch.object(runner.lab, "lock_info", return_value=lock):
+                self.assertEqual(runner.saves_clean(paths, "test"), expected)
+
+    def test_waits_for_watcher_to_finish(self):
+        with patch.object(runner.lab, "lock_info", side_effect=[{"runId": "test", "alive": True}, None]), \
+                patch.object(runner.launcher, "ended_report", return_value=("verified", True)), \
+                patch.object(runner.launcher, "held_info", return_value=None), patch.object(runner.time, "sleep") as wait:
+            self.assertTrue(runner.saves_clean(self.paths(), "test"))
+            wait.assert_called_once()
+
+    def test_held_run_never_proceeds(self):
+        with patch.object(runner.lab, "lock_info", return_value={"runId": "test", "alive": True}), \
+                patch.object(runner.launcher, "held_info", return_value={"owner": "tester"}), \
+                patch.object(runner.time, "sleep") as wait:
+            self.assertFalse(runner.saves_clean(self.paths(), "test"))
+            wait.assert_not_called()
 
     def paths(self):
         return config.load({"USERPROFILE": str(self.lab), "RUNPILOT_STEAM_ID3": "1",
