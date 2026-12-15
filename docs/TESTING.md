@@ -132,7 +132,10 @@ python -B -I bridge/rp.py benchmark --resume $study --limit 4
   and a normal teleporter charge. `--speed` defaults to 1. Values 2 and 3 are for faster checks and can change timing.
 - The normal offline scenario runner handles profile preparation, launch checks, input control and cleanup.
   The benchmark scores confirmed boss defeats, charges, stage changes and deaths. A 100% meter on its own
-  does not prove a clear. A missing or mismatched record is incomplete. A held game stops the benchmark.
+  does not prove a clear. The in-game 300-second no-progress guard also counts as a gameplay loss when its
+  event, stage, exact scenario error, clean game exit and safety checks agree. The scenario remains failed.
+  This keeps a stalled attempt in the denominator on resume. Generic timeouts and missing or mismatched
+  records stay incomplete. A held game stops the benchmark.
 
 ### Read the results
 

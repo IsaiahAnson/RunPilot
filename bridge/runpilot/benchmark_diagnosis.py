@@ -68,6 +68,11 @@ def explain(events, stage_number, charge, charged, end, death, flags):
     paid, matched = rewards(before)
     suggestions = {}
 
+    if "no progress timeout" in flags:
+        if (last == "HoldZone" and charge is not None and charged is None and
+                any(e["kind"] == "autopilot.where" and e["gt"] >= charge and e["data"].get("charge") == 1
+                    for e in before) and not any(e["kind"] == "boss.defeated" and e["gt"] >= charge for e in before)):
+            suggestions[120] = "The meter read full without a boss defeat. Check the last sighting and position."
     if recent or "fall after edge warning" in flags or "large hit after fall" in flags:
         suggestions[106] = "Review the fall against the commanded direction, velocity and preceding hits."
     if retreat is not None and death is not None:
@@ -101,6 +106,8 @@ def explain(events, stage_number, charge, charged, end, death, flags):
     advice = " ".join(suggestions.values())
     if waiting:
         advice = (advice + " The meter read full before the boss fell. Check engagement time.").strip()
+    if not advice and "no progress timeout" in flags:
+        advice = "Check the last goal and progress samples before the in-game timeout."
     if not advice and death is not None:
         advice = "Inspect the damage and movement before death. The trace does not isolate a cause."
     return dict(last_goal=last, final_retreat_s=retreat, fall_near_death=recent, cover_attempts=cover,

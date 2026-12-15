@@ -98,6 +98,57 @@ class DiagnosisTests(unittest.TestCase):
             report.write(p, [self.case], [r], "incomplete", lambda x: x)
             self.assertNotIn("Review the fall", (p / "index.html").read_text(encoding="utf-8"))
 
+    def stall(self):
+        raw = example(self.case, loss=True)
+        v = raw["variants"][0]
+        why = ("nothing moved forward for 300 game seconds: no chest, item, level, boss or charge, "
+               "and no shorter way to the teleporter")
+        v["events"] = v["events"][:7] + [
+            event("autopilot.goal", 100, goal="HoldZone"),
+            event("autopilot.where", 140, charge=1, zone=.9),
+            event("autopilot.hopeless", 440, stage=1, goal="HoldZone", why=why)]
+        v["error"] = ("phase play step 3 (autopilot): autopilot.start failed: timeout (504): "
+                      "the round got nowhere any more (HoldZone on stage 1): " + why)
+        v["exit"] = {"reason": "quit-requested", "code": 0}
+        return raw
+
+    def test_stalled_attempt_is_a_loss_without_a_player_death(self):
+        r = report.measure(asdict(self.case), self.stall())
+        self.assertEqual("loss", r["status"])
+        s = r["stages"][0]
+        self.assertFalse(s["died"])
+        self.assertEqual(440, s["duration"])
+        self.assertIn("no progress timeout", s["flags"])
+        self.assertIn(120, s["issues"])
+        self.assertIsNone(s["charge"])
+
+    def test_no_progress_never_rescues_incomplete_or_contradictory_evidence(self):
+        for key, value in (("error", "timeout"), ("pending", True), ("events_dropped", 1),
+                           ("exit", {"reason": "crash", "code": 1}), ("error", None)):
+            raw = self.stall()
+            raw["variants"][0][key] = value
+            self.assertEqual("incomplete", report.measure(asdict(self.case), raw)["status"], key)
+        for invalid in ("missing", "safety", "stage", "time", "pass", "death", "held", "different reason"):
+            raw = self.stall()
+            events = raw["variants"][0]["events"]
+            if invalid == "missing":
+                events.pop()
+            elif invalid == "safety":
+                raw["rows"]["default"].pop()
+            elif invalid == "stage":
+                events[-1]["data"]["stage"] = 2
+            elif invalid == "time":
+                events[-1]["gt"] = 150
+            elif invalid == "pass":
+                raw["verdicts"]["default"] = "PASS"
+            elif invalid == "death":
+                events.append(event("character.death", 441, player=True))
+            elif invalid == "held":
+                raw["held"] = {"run_id": "held"}
+            else:
+                events[-1]["data"]["why"] = "clock paused"
+            self.assertEqual("incomplete", report.measure(asdict(self.case), raw)["status"], invalid)
+
     def study(self):
         rows = []
         for seed in range(1, 11):
