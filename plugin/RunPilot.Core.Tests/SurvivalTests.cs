@@ -66,6 +66,19 @@ namespace RunPilot.Core.Tests
                 evade = new FightMove().Next(chase);
                 T.Check("melee_prioritizes_laser_" + style.Name, evade.sprint && !evade.fire && evade.strafe != 0);
             }
+            var hybrid = CombatStyle.Resolve("MercBody", AttackRange.Melee, AttackRange.Melee,
+                AttackRange.Ranged, movement: MovementSkill.Engage);
+            var mixed = new FightView { retreat = true, dist = 10, style = hybrid, hpFrac = .2, specialReady = true };
+            var answer = new FightMove().Next(mixed);
+            T.Check("ranged_special_not_suppressed_between_bands", answer.fire && answer.radial < 0 && !answer.sprint);
+            mixed.specialReady = false;
+            T.Check("counter_sprints_during_cooldown", new FightMove().Next(mixed).sprint);
+            mixed.secondaryReady = true;
+            T.Check("counter_ignores_melee_secondary_out_of_range", new FightMove().Next(mixed).sprint);
+            mixed.style = CombatStyle.Resolve("Custom", AttackRange.Melee, AttackRange.Long);
+            T.Check("counter_long_secondary", new FightMove().Next(mixed).fire);
+            mixed.danger = Danger.Laser;
+            T.Check("counter_does_not_override_laser", !new FightMove().Next(mixed).fire);
             var far = new FightView { retreat = true, style = CombatStyle.Huntress, dist = 29, hpFrac = .38 };
             var band = new FightMove().Next(far);
             T.Check("escape_does_not_outrun_primary", band.radial == 0 && band.strafe != 0 && band.fire);
