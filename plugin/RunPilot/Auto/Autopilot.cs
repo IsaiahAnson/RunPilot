@@ -89,6 +89,15 @@ namespace RunPilot
             public CombatStyle Style;
             public bool TargetBoss;
             public HurtBox LastTarget, Boss;
+            public Collider Shape;
+            public double ContactRange()
+            {
+                if (!Body || !Enemy) return 0;
+                var at = Body.corePosition;
+                double center = Vector3.Distance(at, Enemy.transform.position);
+                if (!Shape || !Shape.enabled) return center;
+                return Style.Contact(center, Vector3.Distance(at, Shape.ClosestPoint(at)));
+            }
             public bool LastBossVisible;
             public float NextCombat;
             public readonly Reward Reward = new Reward();
@@ -145,7 +154,7 @@ namespace RunPilot
             var ledge = new LedgeFall();
             string leftAs = null, leftStep = null;
             Vector3 leftVel = Vector3.zero, leftIntent = Vector3.zero;
-            bool leftRedirected = false, wasCovering = false;
+            bool leftRedirected = false, wasCovering = false, leftFallback = false, leftDrop = false;
             bool? shootingBoss = null;
             float retreatAt = -1;
             bool leftJump = false, leftDodge = false, leftEdge = false, wasGrounded = true;
@@ -482,7 +491,7 @@ namespace RunPilot
                     {
                         // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
                         if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
-                        var res = nav.Step(body, walkTo.Value, within, !chasing);
+                        var res = nav.Step(body, walkTo.Value, within, !chasing, guardFallback: true);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
@@ -512,12 +521,13 @@ namespace RunPilot
                         }
                     }
 
+                    double metres = body && body == sight.Body ? sight.ContactRange() : 0;
                     // After the walker has had its say: in a fight the mover sets the move, every frame.
                     if (fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
                         var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger,
-                            sight.Contacts, sight.Recovery.Reason == "pressure" || sight.Recovery.Reason == "burst");
+                            sight.Contacts, sight.Recovery.Reason == "pressure" || sight.Recovery.Reason == "burst", sight.Style.Melee ? metres : 0);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
@@ -591,7 +601,6 @@ namespace RunPilot
                     }
 
                     var buttons = VirtualInput.Buttons;
-                    double metres = body && sight.Enemy ? Vector3.Distance(body.corePosition, sight.Enemy.transform.position) : 0;
                     bool primary = fire && sight.Style.UsePrimary(metres);
                     if (primary) buttons.Hold(Btn.Primary); else buttons.Release(Btn.Primary);
                     bool chargingNow = sight.View.tpState == TpState.Charging;
@@ -660,6 +669,8 @@ namespace RunPilot
                             leftIntent = fightAt.HasValue
                                 ? new Vector3((float)mover.LastMove.X, 0, (float)mover.LastMove.Z) : nav.LastMove;
                             leftRedirected = fightAt.HasValue ? mover.Redirected : nav.Redirected;
+                            leftFallback = walkTo.HasValue && nav.Fallback;
+                            leftDrop = walkTo.HasValue && nav.PlannedDrop;
                             leftJump = mover.JumpAt >= 0f && now - mover.JumpAt < 0.5f;
                             leftDodge = mover.DodgeAt >= 0f && now - mover.DodgeAt < 1.5f;
                             leftEdge = fightAt.HasValue ? mover.LastEdge : nav.Redirected;
@@ -681,6 +692,8 @@ namespace RunPilot
                                 w.Name("move"); w.Value(how); w.Name("vel"); EventHooks.Vec(w, vel);
                                 w.Name("intent"); EventHooks.Vec(w, leftIntent);
                                 w.Name("redirected"); w.Value(leftRedirected);
+                                w.Name("fallback"); w.Value(leftFallback);
+                                w.Name("plannedDrop"); w.Value(leftDrop);
                                 w.Name("jumped"); w.Value(jumped); w.Name("dodged"); w.Value(dodged); w.Name("dodgedInAir"); w.Value(dodgedInAir); w.Name("sawEdge"); w.Value(sawEdge); w.Name("airS"); w.Value(airS);
                                 if (zoneAt > 0) { w.Name("zone"); w.Value(zoneAt); }
                             });
@@ -838,6 +851,11 @@ namespace RunPilot
                 w.Name("target"); w.Value(target ? BodyCatalog.GetBodyName(target.bodyIndex) : "");
                 w.Name("bossVisible"); w.Value(visible);
                 w.Name("bossTarget"); w.Value(s.TargetBoss);
+                if (s.Enemy && s.Body && s.Style.Melee)
+                {
+                    w.Name("aimDistance"); w.Value(Math.Round(Vector3.Distance(s.Body.corePosition, s.Enemy.transform.position), 2));
+                    w.Name("contactDistance"); w.Value(Math.Round(s.ContactRange(), 2));
+                }
                 if (visible) { w.Name("bossHp"); w.Value(Math.Round(s.Boss.healthComponent.combinedHealthFraction, 3)); }
                 w.Name("danger"); w.Value(s.Danger.ToString());
                 w.Name("hp"); w.Value(Math.Round(v.hpFrac, 2));
@@ -952,6 +970,11 @@ namespace RunPilot
             else if (!threat && Objectives.PreferBoss(group != null, s.Boss != null, v.nearestEnemyDist, v.hpFrac, v.recovering))
                 s.Enemy = s.Boss;
             s.TargetBoss = s.Boss && s.Enemy == s.Boss;
+            // Use the selected hurtbox only, without seeking targets through obstacles.
+            // ClosestPoint is supported on primitive and convex collision shapes.
+            var shape = s.Style.Melee && s.Enemy ? s.Enemy.GetComponent<Collider>() : null;
+            s.Shape = shape is BoxCollider || shape is SphereCollider || shape is CapsuleCollider ||
+                (shape is MeshCollider mesh && mesh.convex) ? shape : null;
             v.noGear = !HasGear(body.inventory);
 
             if (now >= s.NextLoot)

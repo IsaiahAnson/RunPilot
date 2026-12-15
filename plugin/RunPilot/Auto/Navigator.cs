@@ -52,6 +52,8 @@ namespace RunPilot
         Vector3 fallGoal;
         bool lastGrounded = true;
         public bool Redirected { get; private set; }
+        public bool Fallback { get; private set; }
+        public bool PlannedDrop => dropping;
         public Vector3 LastMove => lastDir;
         float nextGuard;
         Vector3 guardedDir;
@@ -234,7 +236,8 @@ namespace RunPilot
 
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
-        public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true)
+        public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true,
+            bool guardFallback = false)
         {
             if (body == null) { Release(); return NavResult.Moving; }
             bool wasRedirected = Redirected;
@@ -278,6 +281,7 @@ namespace RunPilot
             lastFoot = foot;
             Vector3 next = goal;
             bool reachable = true;
+            Fallback = true;
             float jump = 0f;
             if (hasAgent)
             {
@@ -286,6 +290,7 @@ namespace RunPilot
                 var o = agent.output;
                 if (o.nextPosition.HasValue) next = o.nextPosition.Value;
                 reachable = o.targetReachable;
+                Fallback = !reachable || !o.nextPosition.HasValue;
                 jump = o.desiredJumpVelocity;
             }
             LastReachable = reachable;
@@ -321,7 +326,8 @@ namespace RunPilot
             if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
             var motor = body.characterMotor;
             bool grounded = motor == null || motor.isGrounded;
-            if (Escape.GuardWalk(fixedGoal, grounded, jump))
+            bool cautious = guardFallback && Fallback;
+            if (Escape.GuardWalk(fixedGoal, grounded, jump, !cautious, dropping))
             {
                 if (now >= nextGuard)
                 {
@@ -341,7 +347,8 @@ namespace RunPilot
             aheadBody = body;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
-            bool far = !Redirected && flat.magnitude > SprintBeyondM;
+            // Leave room to stop when following a local direction without a path.
+            bool far = !Redirected && Escape.CanSprint(cautious, dropping, jump) && flat.magnitude > SprintBeyondM;
             if (far != sprinting)
             {
                 if (far) VirtualInput.Buttons.Hold(Btn.Sprint); else VirtualInput.Buttons.Release(Btn.Sprint);

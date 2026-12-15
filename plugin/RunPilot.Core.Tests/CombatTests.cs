@@ -40,6 +40,17 @@ namespace RunPilot.Core.Tests
         {
             var sword = CombatStyle.Resolve("MercBody", AttackRange.Melee, AttackRange.Melee, AttackRange.Ranged,
                 movement: MovementSkill.Engage);
+            T.Check("melee_reaches_near_side_of_large_target", sword.UsePrimary(sword.Contact(9, 2.4)));
+            T.Check("contact_inside_collider", sword.UsePrimary(sword.Contact(6, 0)));
+            T.Check("no_contact_from_missing_shape", sword.Contact(9, null) == 9);
+            T.Check("no_contact_from_bad_shape", sword.Contact(9, double.NaN) == 9 && sword.Contact(9, -1) == 9);
+            T.Check("no_range_extension_for_rifle", CombatStyle.Commando.Contact(17, 1) == 17);
+            T.Check("no_infinite_reach", !sword.UsePrimary(sword.Contact(20, 15)));
+            var large = new FightView { style = sword, dist = 9, targetDistance = 3, hpFrac = 1, utilityReady = true };
+            var orbit = new FightMove().Next(large);
+            T.Check("orbit_in_contact_instead_of_pushing", orbit.strafe != 0 && orbit.radial == 0 && !orbit.dodge);
+            large.retreat = true;
+            T.Check("counter_at_surface", new FightMove().Next(large).fire);
             T.Check("melee_contact_before_projectile", !sword.SpecialFirst(3, true));
             T.Check("melee_projectile_outside_contact", sword.SpecialFirst(10, false));
             T.Check("melee_defers_primary_on_approach", !sword.UsePrimary(12));

@@ -16,7 +16,7 @@ namespace RunPilot
             drift.y = 0;
             double speed = drift.magnitude;
             double probe = Escape.Probe(speed);
-            if (Escape.Brake(speed, speed > 4 && EdgeAhead(body, drift, probe), !motor || motor.isGrounded))
+            if (Escape.Brake(speed, speed > Escape.MinDrift && EdgeAhead(body, drift, probe), !motor || motor.isGrounded))
             {
                 var reverse = -drift.normalized;
                 move = EdgeAhead(body, reverse, probe) ? Vector3.zero : reverse;

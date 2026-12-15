@@ -9,7 +9,7 @@ namespace RunPilot.Core
         public CombatStyle style;
         public Danger danger;
         public double dist, hpFrac, now;
-        // True distance to the target including height. Movement uses the ground plane.
+        // Distance including height, to the visible surface for melee when available.
         public double targetDistance;
         public bool obstructed, utilityReady, retreat, specialReady, secondaryReady;
         public double zoneRadius, zoneDist;
@@ -109,7 +109,11 @@ namespace RunPilot.Core
             s.strafe = side;
             s.radial = v.dist < style.Near ? -1 : v.dist > style.Far ? 1 : 0;
             // A melee survivor closes straight in instead of orbiting just out of reach.
-            if (s.radial > 0 && style.Melee) s.strafe = 0;
+            if (s.radial > 0 && style.Melee)
+            {
+                if (reach <= style.Far) s.radial = 0;
+                else s.strafe = 0;
+            }
             return s;
         }
     }
