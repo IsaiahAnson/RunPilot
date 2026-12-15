@@ -29,6 +29,30 @@ namespace RunPilot.Core
         }
     }
 
+    public enum SearchPoint { None, LastSight, Center }
+
+    /// <summary>When a full meter is waiting for an unseen boss, try a short walk to
+    /// the last known vantage point, alternating with the center. Never track through walls.</summary>
+    public sealed class BossSearch
+    {
+        double missingSince = -1;
+        const double WaitS = 5, WalkS = 8;
+
+        public SearchPoint Note(double now, double charge, bool bossAlive, bool visible, bool hasVantage)
+        {
+            if (!(charge >= 1) || !bossAlive || visible)
+            {
+                missingSince = -1;
+                return SearchPoint.None;
+            }
+            if (missingSince < 0) missingSince = now;
+            double elapsed = now - missingSince;
+            if (elapsed % (WaitS + WalkS) < WaitS) return SearchPoint.None;
+            bool first = (int)(elapsed / (WaitS + WalkS)) % 2 == 0;
+            return first && hasVantage ? SearchPoint.LastSight : SearchPoint.Center;
+        }
+    }
+
     /// <summary>Leave time for a paid chest to open, then prefer a short fetch while firing.
     /// The deadline is absolute. Changing goals or losing the path never extends it.</summary>
     public sealed class Reward
