@@ -163,6 +163,7 @@ namespace RunPilot
             var leftSaid = new HashSet<string>(StringComparer.Ordinal);
             var sight = new Sight();
             object aimed = null;
+            int aimChanges = 0;
             float nextSkill = 0f, nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
             string usingId = null;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
@@ -282,11 +283,21 @@ namespace RunPilot
                     else if (!AutopilotPolicy.ChestsCount(sight.View.tpState)) EndReward(sight, "teleporter active", now);
                     sight.Reward.Update(ref sight.View, now);
                     var goal = AutopilotPolicy.Choose(sight.View);
+                    object priorAim = aimed;
                     if (run.SetGoal(goal, now))
                     {
                         Events.Emit("autopilot.goal", w =>
                         {
                             w.Name("goal"); w.Value(goal.ToString());
+                            // Counters describe the interval ending just before this decision.
+                            if (body)
+                            {
+                                w.Name("pos"); EventHooks.Vec(w, body.footPosition);
+                                w.Name("visible"); w.Value(sight.View.enemiesInRange > 0);
+                                w.Name("aimChanges"); w.Value(aimChanges);
+                                w.Name("walkStops"); w.Value(nav.WalkStops);
+                                w.Name("pathResets"); w.Value(nav.PathResets);
+                            }
                             if (goal == Goal.Retreat)
                             {
                                 retreatAt = now;
@@ -405,6 +416,14 @@ namespace RunPilot
                             {
                                 VirtualInput.Buttons.Tap(Btn.Interact);
                                 nextTap = now + TapEveryS;
+                                if (use.Info.Id == "teleporter" && sight.View.tpState == TpState.Idle)
+                                    Events.Emit("autopilot.activate", w =>
+                                    {
+                                        w.Name("hp"); w.Value(Math.Round(sight.View.hpFrac, 3));
+                                        w.Name("level"); w.Value(sight.View.level);
+                                        w.Name("noGear"); w.Value(sight.View.noGear);
+                                        w.Name("bought"); w.Value(run.StageChests);
+                                    });
                             }
                         }
                         else { walkTo = go.transform.position; within = 1; }
@@ -623,6 +642,8 @@ namespace RunPilot
                         }
                     }
                     if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
+
+                    if (!ReferenceEquals(priorAim, aimed)) aimChanges++;
 
                     // Off a ledge: where it stood, and what it was doing when it left the ground. Rounds kept ending
                     // up under the teleporter's plateau in the middle of a charge, and nothing said how.
