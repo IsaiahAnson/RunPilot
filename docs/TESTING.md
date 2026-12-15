@@ -81,21 +81,37 @@ For a fix, reproduce the failure on the original build, rebuild the patch, then 
 
 ## Benchmark the autopilot
 
-Use the same seed and opening scene for each survivor before comparing their results. From the repo root:
+Use the same seed and opening scene for each survivor. These commands run from the repository root.
 
 ```powershell
-python -B -I bridge/rp.py benchmark --seed 708035 --survivors CommandoBody HuntressBody MercBody --stages 2
-python -B -I bridge/rp.py benchmark --replay scenarios/autopilot-benchmark.json
-python -B -I bridge/rp.py benchmark --seeds 20 --survivors all --stages 2 --dry-run
+python -B -I bridge/rp.py benchmark --replay scenarios/autopilot-benchmark.json --dry-run
+python -B -I bridge/rp.py benchmark --seeds 3 --survivors all --limit 4
+python -B -I bridge/rp.py benchmark --list
 ```
 
-The first command runs three trials. The replay uses the nine cases behind issues #106 through #111.
-The last command previews a large study. Remove `--dry-run` to start it. With 20 survivors this is 400 trials
-and can take days. A dry run shows the Commando cases for `all`. The first real Commando trial supplies
-the game's visible survivor catalog, counts toward the results and expands the saved plan.
+The first command previews the nine cases behind issues #106 through #111 without launching.
+The second starts a new randomized study. With 20 survivors it schedules **60 trials** and pauses after four.
+The first Commando trial supplies the live roster and counts toward the results. A preview of `all` can
+only show Commando until the game supplies the roster. The third command lists saved studies and progress.
+
+### Continue a study
+
+Copy the latest ID printed at the pause. Resume checks each archived result against the original plan,
+keeps confirmed wins and losses, and retries gaps. Each invocation writes a new folder. Use the newest ID
+next time and keep the original lab results. A limit counts only new trials. Omitting it runs the remainder.
+
+```powershell
+$study = Read-Host "Latest benchmark ID"
+python -B -I bridge/rp.py benchmark --resume $study --limit 4 --dry-run
+python -B -I bridge/rp.py benchmark --resume $study --limit 4
+```
+
+### Design a study
 
 - `--seeds N` draws distinct random seeds. Repeat `--seed N` to specify them yourself. Defaults are one random
   seed and three survivors (Commando, Huntress and Mercenary).
+- `--repeat N` repeats the entire new matrix in order using the same seeds. For example,
+  `--seed 708035 --survivors HuntressBody MercBody --repeat 3` gives six trials. The plan limit is 1,000 trials.
 - `--maps` takes starting scene names. By default the command rotates golemplains, blackbeach and snowyforest
   across seeds. Add `--cross` to test every seed on every listed map. The game picks subsequent stages.
 - `--stages N` asks for one to five stage clears. The default is one. Each uses Easy, L0, no pod, full loot
@@ -103,18 +119,58 @@ the game's visible survivor catalog, counts toward the results and expands the s
 - The normal offline scenario runner handles profile preparation, launch checks, input control and cleanup.
   The benchmark scores confirmed boss defeats, charges, stage changes and deaths. A 100% meter on its own
   does not prove a clear. A missing or mismatched record is incomplete. A held game stops the benchmark.
-- Look under the lab's `benchmarks/<id>/` for `index.html`, `results.json`, `plan.json`, the generated scenarios
-  and local Markdown issue drafts for patterns seen in two or more scored trials. Nothing is posted.
-  The dashboard updates after each batch of up to four games. Exit 0 requires every trial to pass on a
-  consistent build. Gameplay losses, incomplete results and mixed builds exit 1. A held run exits 3.
-- Use `rp benchmark --replay <path-to-plan.json>` for a fresh run. To continue after a batch, use
-  `rp benchmark --resume <id>`. This rechecks saved results, keeps losses, and starts a new folder for
-  the combined report. Keep the original lab result sets available. The lab's normal hold rules apply.
-  Use `--dry-run` with either option to preview the remaining work.
+
+### Read the results
+
+Open `index.html` in the lab's `benchmarks/<id>/` folder. It updates after each batch of up to four trials.
+Search by survivor, scene, seed or flag and filter by outcome. Scores exclude unfinished trials. The coverage
+table includes every planned survivor and map. To rebuild a report from archived evidence without starting
+a game, use `python -B -I bridge/rp.py benchmark --report $study`. This writes a new snapshot.
+
+| File | What it contains |
+| --- | --- |
+| `plan.json` | Every requested trial in replay order, including repeats and pending cases |
+| `results.json` | Trial outcomes, game and plugin builds, result IDs, timing and flags |
+| `stages.csv` | One row per attempted stage in scored trials, with timings in game seconds |
+| `losses.json`, `flagged.json` | Replay plans for losses and flagged trials, including flagged passes. Empty subsets are omitted. |
+| `draft-*.md` | Local issue drafts for a flag seen in two or more scored trials. Nothing is posted. |
+
+Zone samples are about ten game seconds apart. A flat charge spans consecutive samples with the same
+rounded meter reading. The outside count uses recorded distances beyond one zone radius. A pickup during
+a reward window shows timing only. It cannot prove which chest supplied the item.
+
+### Compare two builds
+
+For an independent comparison, replay the baseline plan on the new build. Set `$lab` to the lab directory
+if you use a custom location. Replace `plan.json` with `losses.json` or `flagged.json` for a targeted retest.
+
+```powershell
+$lab = Join-Path $env:USERPROFILE RoR2TestLab
+$before = Read-Host "Baseline benchmark ID"
+$plan = Join-Path $lab "benchmarks\$before\plan.json"
+python -B -I bridge/rp.py benchmark --replay $plan --limit 4
+$after = Read-Host "Replay benchmark ID"
+python -B -I bridge/rp.py benchmark --compare $before $after
+```
+
+Comparison runs offline. It rechecks archived evidence and matches survivor, seed, opening scene, stage goal,
+speed and occurrence in plan order. Use full plans to preserve repeat numbers. A subset starts numbering
+repeats from one again. Unmatched or incomplete cases are counted separately. The report rejects shared
+results, mixed builds within a study and different game versions between studies.
+
+The comparison writes `index.html`, `comparison.csv` and `comparison.json`. Clearing fewer stages is a
+regression and produces a `regressions.json` replay plan. Timing changes use only pairs that both cleared
+the first stage. A negative change means fewer game seconds. Repeat a study before drawing conclusions.
+
+| Operation | Exit codes |
+| --- | --- |
+| Play or resume | 0 for all passes on one build, 1 for losses, incomplete or mixed builds, 3 for a held game, 4 for an intentional pause with work left |
+| Compare | 0 for no regressions among matched cases, 1 for regressions or an invalid comparison |
+| List, preview or rebuild a report | 0 when successful, independent of recorded gameplay outcomes |
 
 ### How the pilot chooses
 
-Combat presets live in `plugin/RunPilot.Core/CombatStyle.cs`. They assume each survivor's usual loadout.
+Combat presets live in [CombatStyle.cs](../plugin/RunPilot.Core/CombatStyle.cs). They assume each survivor's usual loadout.
 Commando keeps 12–25 m, Huntress favors 16–28 m, and Mercenary closes to 1.5–4 m.
 Huntress keeps firing while backing away or strafing and can sprint for cover during a nova.
 Unknown bodies fall back to Commando. Alternate skills and transformations can need different tuning.

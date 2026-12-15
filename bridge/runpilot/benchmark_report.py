@@ -1,5 +1,6 @@
 """Measure benchmark results from the game evidence, keeping identifiers and logs out of drafts."""
 from collections import Counter
+import csv
 from html import escape
 import math
 from statistics import median
@@ -22,6 +23,30 @@ def when(events, kind, **match):
 def seconds(end, start):
     if end is not None and start is not None and end >= start:
         return round(end - start, 1)
+
+
+def diagnostics(events, flags):
+    # Breadcrumbs are about ten game seconds apart. Report observed spans, never extrapolate time in the zone.
+    samples = [e for e in events_of(events, "autopilot.where") if 0 < e["data"].get("charge", 0) < 1]
+    zones = [e["data"]["zone"] for e in samples if "zone" in e["data"]]
+    longest = None
+    anchor = None
+    for e in samples:
+        if anchor is None or anchor["data"]["charge"] != e["data"]["charge"]:
+            anchor = e
+        elif e["gt"] >= anchor["gt"]:
+            longest = max(longest or 0, e["gt"] - anchor["gt"])
+    if longest is not None and longest >= 15:
+        flags.add("charge stopped advancing")
+    windows = events_of(events, "autopilot.reward")
+    pickups = [e["data"].get("seconds") for e in windows if e["data"].get("why") == "pickup"]
+    if len(pickups) < len(windows):
+        flags.add("unconfirmed chest reward")
+    delays = [x for x in pickups if isinstance(x, (int, float)) and math.isfinite(x) and x >= 0]
+    return dict(longest_charge_stall_s=round(longest, 1) if longest is not None else None,
+                zone_samples=len(zones), outside_samples=sum(z > 1 for z in zones),
+                reward_windows=len(windows), rewards_picked_up=len(pickups),
+                reward_median_s=round(median(delays), 2) if delays else None)
 
 
 def stage(events, next_scene):
@@ -55,13 +80,7 @@ def stage(events, next_scene):
         flags.add("large hit after fall")
     if (seconds(charged, charge) or 0) >= 120:
         flags.add("charge took at least 120s")
-    samples = [e for e in events_of(events, "autopilot.where") if 0 < e["data"].get("charge", 0) < 1]
-    if any(a["data"]["charge"] == b["data"]["charge"] and b["gt"] - a["gt"] >= 15
-           for a, b in zip(samples, samples[2:])):
-        flags.add("charge stopped advancing")
-    for e in events_of(events, "autopilot.reward"):
-        if e["data"].get("why") != "pickup":
-            flags.add("unconfirmed chest reward")
+    details = diagnostics(events, flags)
     for i in range(6, len(goals)):
         if goals[i]["gt"] - goals[i-6]["gt"] <= 3 and len({g["data"]["goal"] for g in goals[i-6:i+1]}) == 2:
             flags.add("rapid goal switching")
@@ -91,13 +110,14 @@ def stage(events, next_scene):
                 killer=deaths[0]["data"].get("killer") if deaths else None,
                 to_charge=seconds(charge, start), charge=seconds(charged, charge), boss=seconds(boss, charge),
                 boss_visible=round(visible, 1) if samples else None, boss_target=round(target, 1) if samples else None,
-                pickups=len(events_of(events, "item.pickup", player=True)), falls=len(falls), flags=sorted(flags))
+                pickups=len(events_of(events, "item.pickup", player=True)), falls=len(falls), flags=sorted(flags), **details)
 
 
 def measure(case, rs):
     """Missing or unreliable evidence is incomplete, never a win or a player loss."""
     row = dict(case, result=rs.get("set_id"), status="incomplete", stages_requested=case["stages"], stages=[])
-    if not rs.get("variants") or rs.get("held") or rs.get("ended_early") or rs.get("comparable") is False:
+    if (not isinstance(row["result"], str) or not row["result"] or len(rs.get("variants") or []) != 1
+            or rs.get("held") or rs.get("ended_early") or rs.get("comparable") is False):
         return row
     v = rs["variants"][0]
     m = v.get("manifest") or {}
@@ -150,21 +170,41 @@ def mixed(rows):
     return len({(r["game"], r["plugin"], r["core"]) for r in rows if r["status"] != "incomplete"}) > 1
 
 
-def dashboard(rows, total, stopped):
-    def cell(value):
-        return escape(str(value if value is not None else "—"))
+def cleaned(value, clean):
+    if isinstance(value, list):
+        return [cleaned(v, clean) for v in value]
+    if isinstance(value, dict):
+        return {k: cleaned(v, clean) for k, v in value.items()}
+    return clean(value) if isinstance(value, str) else value
 
-    def table(labels, data):
-        head = "".join("<th>%s</th>" % cell(x) for x in labels)
-        body = "".join("<tr>" + "".join("<td>%s</td>" % cell(x) for x in row) + "</tr>" for row in data)
-        return '<div><table><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>' % (head, body)
 
-    counts = Counter(r["status"] for r in rows)
-    scored = [r for r in rows if r["status"] != "incomplete"]
-    clears = sum(r["stages"][0]["cleared"] for r in scored)
-    title = "%d of %d requested trials passed" % (counts["pass"], total)
-    parts = ['<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">',
-             "<title>RunPilot benchmark</title><style>body{font:16px/1.5 system-ui;color:#173e40;background:#f5faf9;"
+def write_csv(path, labels, records):
+    def field(v):
+        # Quoting alone doesn't keep spreadsheet programs from evaluating a mod's text as a formula.
+        if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")):
+            return "'" + v
+        return v
+
+    with path.open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(labels)
+        writer.writerows([field(v) for v in row] for row in records)
+
+
+def cell(value):
+    return escape(str(value if value is not None else "—"))
+
+
+def table(labels, data):
+    head = "".join("<th scope=\"col\">%s</th>" % cell(x) for x in labels)
+    body = "".join("<tr>" + "".join("<td>%s</td>" % cell(x) for x in row) + "</tr>" for row in data)
+    return '<div><table><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>' % (head, body)
+
+
+def header(title):
+    return ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+             '<title>RunPilot benchmark</title><link rel="icon" href="data:,">'
+             "<style>body{font:16px/1.5 system-ui;color:#173e40;background:#f5faf9;"
              "max-width:1040px;margin:3em auto;padding:0 1em}section{background:white;border-radius:12px;padding:1em;"
              "margin:1em 0}div{overflow:auto}table{width:100%;border-collapse:collapse}td,th{padding:8px;"
              "border-bottom:1px solid #dbe7e5;text-align:left}th{background:#d8f5eb}small{overflow-wrap:anywhere}"
@@ -173,60 +213,143 @@ def dashboard(rows, total, stopped):
              ".loss{color:#933515}.pass{color:#05614a}.incomplete{color:#715400}"
              "h1,h2{line-height:1.15;letter-spacing:-.03em}small{color:#395453}meter{width:100%;height:1.3em}"
              "body{font-variant-numeric:tabular-nums}section{box-shadow:0 1px 6px #143f3610}"
-             "</style><body><b>RunPilot · Autopilot benchmark</b><h1>" + title + "</h1>",
-             '<meter value="%d" min="0" max="%d" aria-label="Full passes"></meter>' % (counts["pass"], total),
+             "a{color:#006451}code{overflow-wrap:anywhere}strong{color:#923c1d}"
+             "form{display:flex;gap:1em;align-items:center;flex-wrap:wrap;margin:1em 0}"
+             "input,select{padding:.45em;font:inherit;color:inherit;border:1px solid #799995;border-radius:6px;max-width:100%}"
+             "form label{display:grid;gap:.3em;min-width:0}form label:first-child{flex:1 1 14em}"
+             "form[hidden],details[hidden]{display:none}"
+             "@media(max-width:600px){body{margin:1.4em auto;padding:0 .6em}section{padding:.8em}h1{font-size:1.7em}}"
+             "</style><body><b>RunPilot · Autopilot benchmark</b><h1>" + cell(title) + "</h1>")
+
+
+def replay_case(row):
+    return dict(survivor=row["survivor"], seed=row["seed"], scene=row["scene"],
+                stages=row["stages_requested"], speed=row["speed"])
+
+
+def subsets(data):
+    scored = [r for r in data if r["status"] != "incomplete"]
+    return {"losses": [replay_case(r) for r in scored if r["status"] == "loss"],
+            "flagged": [replay_case(r) for r in scored if any(s["flags"] for s in r["stages"])]}
+
+
+def export_stages(dest, data):
+    fields = ["scene", "cleared", "duration", "to_charge", "fight_before_charge", "charge", "boss",
+              "boss_target", "boss_visible", "zone_samples", "outside_samples", "longest_charge_stall_s",
+              "pickups", "reward_windows", "rewards_picked_up", "reward_median_s", "falls", "killer"]
+    labels = ["trial", "survivor", "seed", "start", "goal", "speed", "status", "stage", *fields, "flags", "result"]
+    write_csv(dest / "stages.csv", labels,
+              ([i, r["survivor"], r["seed"], r["scene"], r["stages_requested"], r["speed"], r["status"],
+                n, *(s[k] for k in fields), ", ".join(s["flags"]), r["result"]]
+               for i, r in enumerate(data, 1) if r["status"] != "incomplete"
+               for n, s in enumerate(r["stages"], 1)))
+
+
+# The report also works as plain HTML. No settings, paths or game values go into the script.
+FILTERS = """<form hidden role="search" id="filter">
+<label>Find a trial<input type="search" placeholder="Survivor, scene, seed or flag"></label>
+<label>Outcome<select><option value="">All outcomes</option><option value="pass">Passed</option>
+<option value="loss">Lost</option><option value="incomplete">Incomplete</option>
+<option value="flagged">Flagged</option></select></label>
+<output aria-live="polite"></output></form>"""
+FILTER_SCRIPT = r"""<script>
+const form = document.querySelector('#filter');
+const trials = Array.from(document.querySelectorAll('details'), node => ({
+  node, text: node.textContent.toLowerCase(), tags: node.dataset.tags.split(' ')
+}));
+function filterTrials() {
+  const terms = form.querySelector('input').value.toLowerCase().trim().split(/\s+/);
+  const outcome = form.querySelector('select').value;
+  let shown = 0;
+  for (const {node, text, tags} of trials) {
+    node.hidden = !terms.every(word => text.includes(word)) || !!outcome && !tags.includes(outcome);
+    if (!node.hidden) shown++;
+  }
+  form.querySelector('output').textContent = shown + ' of ' + trials.length + ' shown';
+}
+form.addEventListener('submit', event => event.preventDefault());
+form.addEventListener('input', filterTrials);
+form.addEventListener('change', filterTrials);
+form.hidden = false;
+filterTrials();
+</script>"""
+
+
+def dashboard(rows, total, stopped, plans, cases):
+    counts = Counter(r["status"] for r in rows)
+    scored = [r for r in rows if r["status"] != "incomplete"]
+    clears = sum(r["stages"][0]["cleared"] for r in scored)
+    title = "%d of %d scored trials passed" % (counts["pass"], len(scored)) if scored else "No scored trials yet"
+    parts = [header(title),
+             '<p>%d of %d planned trials scored</p>' % (len(scored), total),
+             '<meter value="%d" min="0" max="%d" aria-label="Trials scored"></meter>' % (len(scored), total),
              "<p><b>%d of %d scored trials cleared stage one.</b> Easy · full loot · full charge</p>" % (clears, len(scored)),
              "<p>%d gameplay losses · %d incomplete · %d outstanding · %s</p>" %
              (counts["loss"], counts["incomplete"], total-len(rows), cell(stopped or ("finished" if len(rows)==total else "running")))]
     if mixed(rows):
         parts.append("<strong>Builds changed during this benchmark. Treat the combined scores as inconclusive.</strong>")
+    parts.append('<p><a href="stages.csv">Stage data</a> · <a href="results.json">Results</a> · '
+                 '<a href="plan.json">Full plan</a>')
+    for name, plan in plans.items():
+        if plan:
+            parts.append(' · <a href="%s.json">Replay %s (%d)</a>' % (name, name, len(plan)))
+    parts.append("</p>")
     parts.append("<section><h2>By survivor</h2>")
     stats = []
-    for name in sorted({r["survivor"] for r in rows}):
-        group = [r for r in rows if r["survivor"] == name and r["status"] != "incomplete"]
+    wanted = Counter(c["survivor"] for c in cases)
+    for name in sorted(wanted):
+        group = [r for r in scored if r["survivor"] == name]
         times = [r["stages"][0]["duration"] for r in group if r["stages"][0]["cleared"]]
-        stats.append([name, len(group), len(times), sum(r["status"]=="pass" for r in group),
-                      round(median(times), 1) if times else None])
-    parts.append(table(["Survivor", "Scored", "Stage 1 clears", "Full passes", "Median first clear (s)"], stats))
+        stats.append([name, "%d / %d" % (len(group), wanted[name]), len(times) if group else None,
+                      sum(r["status"]=="pass" for r in group) if group else None, round(median(times), 1) if times else None])
+    parts.append(table(["Survivor", "Scored / planned", "Stage 1 clears", "Full passes", "Median first clear (s)"], stats))
     parts.append("<h2>By starting map</h2>")
     by_map = []
-    for name in sorted({r["scene"] for r in scored}):
+    maps = Counter(c["scene"] for c in cases)
+    for name in sorted(maps):
         group = [r for r in scored if r["scene"] == name]
-        by_map.append([name, len(group), sum(r["stages"][0]["cleared"] for r in group),
-                       sum(r["status"] == "pass" for r in group)])
-    parts.append(table(["Scene", "Scored", "Stage 1 clears", "Full passes"], by_map))
+        by_map.append([name, "%d / %d" % (len(group), maps[name]),
+                       sum(r["stages"][0]["cleared"] for r in group) if group else None,
+                       sum(r["status"] == "pass" for r in group) if group else None])
+    parts.append(table(["Scene", "Scored / planned", "Stage 1 clears", "Full passes"], by_map))
     parts.append("</section><section><h2>Patterns to investigate</h2>")
     flags = findings(rows)
     parts.append(table(["Observation", "Trials"], sorted(flags.items(), key=lambda pair: (-pair[1], pair[0])))
                  if flags else "<p>No flags in scored trials.</p>")
     parts.append("<p>Repeated flags have local issue drafts. No issues were posted.</p></section>"
                  "<section><h2>Trials</h2><p>Times are game seconds. Boss time overlaps charging. "
-                 "Boss target time estimates selection while visible, not damage dealt.</p>")
+                 "Boss target time estimates selection while visible. Zone observations are sampled about every ten "
+                 "game seconds. Reward windows count nearby pickups without identifying the item.</p>")
+    parts.append(FILTERS)
     for i, r in enumerate(rows, 1):
-        parts.append('<details><summary class="%s">%d · <b>%s</b> · %s · seed %d · %dx · %d stage(s) · %s</summary>' %
-                     (cell(r["status"]), i, cell(r["status"]).upper(), cell(r["survivor"]), r["seed"], r["speed"],
+        tags = r["status"] + (" flagged" if findings([r]) else "")
+        parts.append('<details data-tags="%s"><summary class="%s">%d · <b>%s</b> · %s · seed %d · %dx · %d stage(s) · %s</summary>' %
+                     (cell(tags), cell(r["status"]), i, cell(r["status"]).upper(), cell(r["survivor"]), r["seed"], r["speed"],
                       r["stages_requested"], cell(r["scene"])))
         parts.append(table(["Scene", "Cleared", "Time", "To charge", "Fight before charge", "Charge", "Boss", "Target / visible", "Items", "Killer", "Flags"],
                            [[s["scene"], s["cleared"], s["duration"], s["to_charge"], s["fight_before_charge"], s["charge"], s["boss"],
                              ("%s / %s" % (s["boss_target"], s["boss_visible"])) if s["boss_target"] is not None else None,
                              s["pickups"], s["killer"], ", ".join(s["flags"])] for s in r["stages"]]))
+        parts.append(table(["Scene", "Outside / zone samples", "Longest flat charge (s)", "Pickups / windows", "Median wait (s)"],
+                           [[s["scene"], "%d / %d" % (s["outside_samples"], s["zone_samples"]) if s["zone_samples"] else None,
+                             s["longest_charge_stall_s"], "%d / %d" % (s["rewards_picked_up"], s["reward_windows"])
+                             if s["reward_windows"] else None, s["reward_median_s"]] for s in r["stages"]]))
         parts.append("<small>Lab result %s · game %s · plugin %s · core %s</small></details>" %
                      tuple(cell(r.get(k)) for k in ("result", "game", "plugin", "core")))
-    return "\n".join(parts) + "</section></body></html>"
+    return "\n".join(parts) + "</section>" + FILTER_SCRIPT + "</body></html>"
 
 
 def write(dest, cases, rows, stopped, clean):
     """Only the fixed, cleaned evidence fields leave the runner. Drafts are local text."""
-    def safe(value):
-        if isinstance(value, list):
-            return [safe(v) for v in value]
-        if isinstance(value, dict):
-            return {k: safe(v) for k, v in value.items()}
-        return clean(value) if isinstance(value, str) else value
-
-    data = safe(rows)
+    data = cleaned(rows, clean)
     jsonio.write_atomic(dest / "results.json", dict(trials=data, requested=len(cases), stopped=stopped, mixed_builds=mixed(data)))
-    (dest / "index.html").write_text(dashboard(data, len(cases), stopped), encoding="utf-8")
+    plans = subsets(data)
+    for name, plan in plans.items():
+        if plan:
+            jsonio.write_atomic(dest / (name + ".json"), plan)
+    export_stages(dest, data)
+    planned = [{"survivor": clean(c.survivor), "scene": clean(c.scene)} for c in cases]
+    (dest / "index.html").write_text(dashboard(data, len(cases), stopped, plans, planned), encoding="utf-8")
     for flag, count in findings(data).items():
         if count < 2:
             continue

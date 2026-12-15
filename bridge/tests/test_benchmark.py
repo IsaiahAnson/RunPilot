@@ -1,4 +1,5 @@
 """Autopilot benchmark planning, safety and measurement, without a game."""
+import csv
 from dataclasses import asdict
 import io
 from pathlib import Path
@@ -129,6 +130,54 @@ class BenchmarkTests(unittest.TestCase):
         self.assertTrue({"unconfirmed chest reward", "fall after edge warning", "charge took at least 120s"}
                         <= set(result["stages"][0]["flags"]))
 
+    def test_stage_diagnostics_preserve_unknowns_and_measure_stalls(self):
+        plain = report.measure(asdict(self.case), example(self.case))["stages"][0]
+        self.assertIsNone(plain["reward_median_s"])
+        self.assertIsNone(plain["longest_charge_stall_s"])
+        rs = example(self.case)
+        ev = rs["variants"][0]["events"]
+        ev.extend([event("autopilot.where", t, zone=zone, charge=charge) for t, zone, charge in
+                   [(60, 0.6, .1), (70, 1.2, .2), (80, 1.4, .2), (90, 1.1, .2), (100, 0.8, .3)]])
+        ev.extend([event("autopilot.reward", 20, why="pickup", seconds=3.4),
+                   event("autopilot.reward", 25, why="deadline", seconds=10.0),
+                   event("autopilot.reward", 28, why="pickup", seconds=1.2)])
+        ev.sort(key=lambda e: e["gt"])
+        s = report.measure(asdict(self.case), rs)["stages"][0]
+        self.assertEqual(2.3, s["reward_median_s"])
+        self.assertEqual(2, s["rewards_picked_up"])
+        self.assertEqual(3, s["reward_windows"])
+        self.assertEqual(20, s["longest_charge_stall_s"])
+        self.assertEqual(3, s["outside_samples"])
+        self.assertEqual(5, s["zone_samples"])
+        self.assertIn("charge stopped advancing", s["flags"])
+
+    def test_replay_subsets_and_spreadsheet_safe_stage_export(self):
+        rs = example(self.case, True)
+        next(e for e in rs["variants"][0]["events"] if e["kind"] == "character.death")["data"]["killer"] = "=1+2"
+        loss = report.measure(asdict(self.case), rs)
+        extra = bench.Case("MercBody", 31, "blackbeach", 1, 1)
+        rs = example(extra)
+        rs["variants"][0]["events"].insert(3, event("autopilot.fall", 12, sawEdge=True))
+        flagged = report.measure(asdict(extra), rs)
+        pending = report.measure(asdict(extra), {})
+        report.write(self.root, [self.case, extra, extra], [loss, flagged, pending], "incomplete", str)
+        self.assertEqual([asdict(self.case)], jsonio.read(self.root / "losses.json"))
+        self.assertEqual([asdict(self.case), asdict(extra)], jsonio.read(self.root / "flagged.json"))
+        with (self.root / "stages.csv").open(encoding="utf-8-sig", newline="") as f:
+            first, second = csv.DictReader(f)
+        self.assertEqual("'=1+2", first["killer"])
+        self.assertEqual("fall after edge warning", second["flags"])
+        self.assertEqual("pass", second["status"])
+        html = (self.root / "index.html").read_text(encoding="utf8")
+        self.assertIn("losses.json", html)
+        self.assertIn("1 of 2 scored trials passed", html)
+
+    def test_missing_result_or_extra_variants_are_never_scored(self):
+        for key, value in (("set_id", None), ("variants", example(self.case)["variants"] * 2)):
+            rs = example(self.case)
+            rs[key] = value
+            self.assertEqual("incomplete", report.measure(asdict(self.case), rs)["status"])
+
     def test_all_uses_live_roster_once_and_retains_checks(self):
         def play(paths, jobs, say):
             for job in jobs:
@@ -187,3 +236,192 @@ class BenchmarkTests(unittest.TestCase):
         a = report.measure(asdict(self.case), example(self.case))
         self.assertFalse(report.mixed([a, a]))
         self.assertTrue(report.mixed([a, dict(a, core="other")]))
+
+    def test_bounded_roster_resume_keeps_the_whole_plan(self):
+        played = []
+        archived = {}
+
+        def play(paths, jobs, say):
+            for job in jobs:
+                run = job.sc.run
+                c = bench.Case(run["survivor"], run["seed"], run["stage"], 1, 1)
+                played.append(c)
+                key = "run-%d" % len(played)
+                job.rs = archived[key] = dict(example(c, loss=len(played) == 1), set_id=key)
+            return list(archived.values()), None
+
+        with mock.patch.object(bench.rounds, "play", side_effect=play), \
+                mock.patch.object(bench.report, "load", side_effect=lambda paths, key: archived[key]):
+            code, output = self.command("--survivors", "all", "--seed", "22", "--repeat", "2", "--limit", "1")
+            self.assertEqual(4, code, output)
+            dest, = (self.paths.lab_root / "benchmarks").iterdir()
+            self.assertEqual(4, len(jsonio.read(dest / "plan.json")))
+            self.assertEqual(1, len(played))
+            self.assertEqual("paused", jsonio.read(dest / "results.json")["stopped"])
+            self.assertIn(dest.name, self.command("--list")[1])
+            code, output = self.command("--resume", dest.name, "--limit", "2")
+            self.assertEqual(4, code, output)
+            self.assertEqual(["CommandoBody", "MercBody", "CommandoBody"], [sc.survivor for sc in played])
+            newer, = (d for d in dest.parent.iterdir() if d != dest)
+            code, output = self.command("--resume", newer.name)
+            self.assertEqual(1, code, output)   # first loss counts
+            self.assertEqual(4, len(played))
+            self.assertEqual("MercBody", played[-1].survivor)
+
+    def test_resume_only_retries_missing_evidence_even_mid_batch(self):
+        ident = "20260201-010101-abcd1234"
+        source = self.paths.lab_root / "benchmarks" / ident
+        source.mkdir(parents=True)
+        second = bench.Case("MercBody", 42, "blackbeach", 1, 1)
+        jsonio.write_atomic(source / "plan.json", [asdict(self.case), asdict(second)])
+        jsonio.write_atomic(source / "results.json", {"trials": [
+            {"status": "incomplete"}, {"status": "pass", "result": "trial"}]})
+        with mock.patch.object(bench.report, "load", return_value=example(second, True)), \
+                mock.patch.object(bench.rounds, "play") as play:
+            code, output = self.command("--resume", ident, "--dry-run")
+            self.assertEqual(0, code, output)
+            self.assertIn("seed 37", output)
+            self.assertNotIn("seed 42", output)
+            play.assert_not_called()
+
+    def test_bad_batches_never_launch(self):
+        with mock.patch.object(bench.rounds, "play") as play:
+            for args in (["--limit", "0"], ["--repeat", "-1"], ["--repeat", "334"], ["--list", "--seed", "1"],
+                         ["--compare", "a", "b", "--limit", "4"]):
+                self.assertNotEqual(0, self.command(*args)[0])
+            play.assert_not_called()
+
+    def test_offline_report_on_a_partial_batch_rechecks_evidence_and_cannot_launch(self):
+        source = self.paths.lab_root / "benchmarks" / "20260201-010101-abcd1234"
+        source.mkdir(parents=True)
+        jsonio.write_atomic(source / "plan.json", [asdict(self.case)] * 2)
+        saved = {"trials": [{"status": "incomplete", "result": "trial"}], "requested": 2}
+        jsonio.write_atomic(source / "results.json", saved)
+        with mock.patch.object(bench.report, "load", return_value=example(self.case, True)), \
+                mock.patch.object(bench.rounds, "play") as play:
+            code, output = self.command("--report", source.name)
+            self.assertEqual(0, code, output)
+            self.assertNotEqual(0, self.command("--report", source.name, "--limit", "3")[0])
+            play.assert_not_called()
+        dest, = (d for d in source.parent.iterdir() if d != source)
+        self.assertEqual(saved, jsonio.read(source / "results.json"))
+        fresh = jsonio.read(dest / "results.json")
+        self.assertEqual(2, fresh["requested"])
+        self.assertEqual("loss", fresh["trials"][0]["status"])
+        self.assertEqual("paused", fresh["stopped"])
+        self.assertEqual([asdict(self.case)], jsonio.read(dest / "losses.json"))
+        self.assertEqual(0, self.command("--replay", str(dest / "losses.json"), "--dry-run")[0])
+
+    def test_unfinished_discovery_cannot_resume_as_a_commando_only_study(self):
+        def play(paths, jobs, say):
+            jobs[0].refused = "first launch refused"
+            return [], "halt"
+        with mock.patch.object(bench.rounds, "play", side_effect=play):
+            self.assertEqual(1, self.command("--survivors", "all")[0])
+        source, = (self.paths.lab_root / "benchmarks").iterdir()
+        with mock.patch.object(bench.rounds, "play") as second:
+            self.assertNotEqual(0, self.command("--resume", source.name)[0])
+            second.assert_not_called()
+
+
+class ComparisonTests(unittest.TestCase):
+    old = "20261210-123456-001122aa"
+    new = "20261211-234500-ffee1234"
+    a = bench.Case("HuntressBody", 37, "golemplains", 1, 1)
+    b = bench.Case("MercBody", 47, "blackbeach", 1, 1)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.paths = make_lab(Path(tmp.name), "smoke")
+        self.base = self.paths.lab_root / "benchmarks"
+        self.evidence = {}
+
+    def save(self, ident, *items):
+        dest = self.base / ident
+        dest.mkdir(parents=True)
+        trials = []
+        for i, (case, outcome) in enumerate(items):
+            if outcome is None:
+                trials.append({"status": "incomplete"})
+                continue
+            key = ident + "-%d" % i
+            rs = dict(example(case, loss=outcome == "loss"), set_id=key)
+            rs["variants"][0]["build"]["runpilot"]["RunPilot.dll"] = ident[-8:]
+            self.evidence[key] = rs
+            trials.append({"status": "pass", "result": key})  # the archived events decide
+        jsonio.write_atomic(dest / "plan.json", [asdict(c) for c, _ in items])
+        jsonio.write_atomic(dest / "results.json", {"trials": trials, "requested": len(items)})
+
+    def compare(self):
+        out = io.StringIO()
+        with mock.patch.object(bench.config, "load", return_value=self.paths), \
+                mock.patch.object(bench.report, "load", side_effect=lambda paths, key: self.evidence[key]), \
+                mock.patch.object(bench.rounds, "play") as play:
+            code = cli.main(["benchmark", "--compare", self.old, self.new], out=out, messages=out)
+            play.assert_not_called()
+        return code, out.getvalue()
+
+    def test_regrades_matches_by_case_and_exports_regressions(self):
+        self.save(self.old, (self.a, "pass"), (self.b, "loss"), (self.a, "loss"))
+        self.save(self.new, (self.b, "pass"), (self.a, "loss"), (self.a, "loss"))
+        code, output = self.compare()
+        self.assertEqual(1, code, output)
+        report_dir, = (p.parent for p in self.base.glob("*/comparison.json"))
+        data = jsonio.read(report_dir / "comparison.json")
+        self.assertEqual(["regressed", "improved", "unchanged"], [p["change"] for p in data["pairs"]])
+        self.assertEqual([asdict(self.a)], jsonio.read(report_dir / "regressions.json"))
+        with (report_dir / "comparison.csv").open(encoding="utf-8-sig", newline="") as f:
+            self.assertEqual(3, len(list(csv.DictReader(f))))
+        self.assertIn("HuntressBody", (report_dir / "index.html").read_text(encoding="utf8"))
+
+    def test_pairs_do_not_slide_over_incomplete_repeats_or_count_unmatched_wins(self):
+        self.save(self.old, (self.a, None), (self.a, "loss"), (self.b, "pass"))
+        self.save(self.new, (self.a, "loss"), (self.a, "pass"))
+        code, output = self.compare()
+        self.assertEqual(0, code, output)
+        path, = self.base.glob("*/comparison.json")
+        data = jsonio.read(path)
+        pair, = data["pairs"]
+        self.assertEqual("improved", pair["change"])
+        self.assertEqual(2, pair["occurrence"])
+        self.assertEqual([2, 1], data["excluded"])
+        self.assertFalse((path.parent / "regressions.json").exists())
+
+    def test_shared_results_cannot_serve_as_an_independent_replay(self):
+        self.save(self.old, (self.a, "pass"))
+        self.save(self.new, (self.a, "pass"))
+        jsonio.write_atomic(self.base / self.new / "results.json", jsonio.read(self.base / self.old / "results.json"))
+        self.assertNotEqual(0, self.compare()[0])
+        self.assertFalse(list(self.base.glob("*/comparison.json")))
+
+    def test_no_pairs_across_speeds_maps_seeds_survivors_or_build_mismatches(self):
+        self.save(self.old, (self.a, "pass"))
+        changed = [bench.Case(**dict(asdict(self.a), **kw)) for kw in
+                   (dict(seed=900), dict(speed=2), dict(survivor="MercBody"), dict(scene="blackbeach"))]
+        self.save(self.new, *((c, "pass") for c in changed))
+        self.assertNotEqual(0, self.compare()[0])
+        self.assertFalse(list(self.base.glob("*/comparison.json")))
+
+    def test_mixed_or_different_game_builds_refused_even_with_matches(self):
+        self.save(self.old, (self.a, "pass"), (self.b, "pass"))
+        self.save(self.new, (self.a, "pass"), (self.b, "pass"))
+        for key, rs in self.evidence.items():
+            if key.startswith(self.new):
+                rs["variants"][0]["manifest"]["game"]["buildId"] = "987"
+                self.assertNotEqual(0, self.compare()[0])
+        self.assertFalse(list(self.base.glob("*/comparison.json")))
+
+    def test_time_differences_only_compare_completed_first_stages(self):
+        self.save(self.old, (self.a, "pass"), (self.b, "loss"))
+        self.save(self.new, (self.a, "pass"), (self.b, "pass"))
+        for e in self.evidence[self.new + "-0"]["variants"][0]["events"]:
+            if e["gt"] >= 140:
+                e["gt"] += 12
+        code, output = self.compare()
+        self.assertEqual(0, code, output)
+        path, = self.base.glob("*/comparison.json")
+        a, b = jsonio.read(path)["pairs"]
+        self.assertEqual(12, a["first_clear_deltas"]["charge"])
+        self.assertEqual(12, a["first_clear_deltas"]["duration"])
+        self.assertEqual({}, b["first_clear_deltas"])

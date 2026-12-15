@@ -6,6 +6,8 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 
 - A charge fraction rounded to 1 can appear before the boss is dead. Require the charged event, boss defeat, stage completion and next stage start. A long path toward the center can also leave the zone while the charge is increasing. Check the radius before walking.
 - Reusing a process shares its boot events. Score each scenario from its own stage boundaries and verify the seed the game read. A completed first stage and a failed two-stage trial can both be true.
+- An incomplete trial can precede a confirmed loss in the same batch. Resume verifies every saved slot and retries only the gaps. Comparing a resumed study to its parent would count reused evidence twice. Use an independent replay.
+- A bounded benchmark exits 4 on a deliberate pause. Check the scored count and use the newest ID for the next batch. The live roster expands after the first Commando trial.
 
 ## Boot and timing (LIVE A, 2026-12-09)
 
