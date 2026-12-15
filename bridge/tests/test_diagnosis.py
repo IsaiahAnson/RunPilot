@@ -65,6 +65,15 @@ class DiagnosisTests(unittest.TestCase):
             s = self.row(*(event("autopilot.goal", 51+i*.25, goal=pair[i % 2]) for i in range(8)), loss=False)["stages"][0]
             self.assertEqual(expected, 110 in s["issues"])
 
+    def test_waiting_for_a_late_boss_is_not_evidence_of_a_zone_detour(self):
+        events = [event("stage.start", 0, scene="blackbeach"), event("teleporter.state", 10, state="charging"),
+                  event("autopilot.where", 104, zone=.65, charge=1),
+                  event("boss.defeated", 157), event("teleporter.state", 157, state="charged")]
+        s = report.stage(events, True)
+        self.assertNotIn(108, s["issues"])
+        self.assertIn("boss", s["follow_up"])
+        self.assertIn(49, report.stage(events, True, stage_number=2)["issues"])
+
     def test_paid_chest_needs_matching_player_pickup(self):
         pay = event("purchase", 25, player=True, object="Chest1", reward="A")
         reward = event("autopilot.reward", 27, why="pickup", seconds=2, expected="A")

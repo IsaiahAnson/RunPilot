@@ -86,9 +86,21 @@ def explain(events, stage_number, charge, charged, end, death, flags):
         suggestions[107] = "Check the preparation deadline and the last available chest route."
     if "unconfirmed chest reward" in flags or paid > sum(e["kind"] == "autopilot.reward" for e in before):
         suggestions[109] = "Check delayed drops, path availability and interrupted pickups."
-    if stage_number in (1, 2) and {"charge stopped advancing", "charge took at least 120s"} & flags:
-        suggestions[108 if stage_number == 1 else 49] = "Compare zone exits and return paths with boss defeat time."
+    slow = "charge took at least 120s" in flags
+    flat = "charge stopped advancing" in flags
+    # The game can report a full meter long before the boss dies. A late
+    # charged event alone does not show the pilot left the radius (#108).
+    waiting = (slow and charged is not None and charge is not None and
+               any(e["kind"] == "autopilot.where" and e["data"].get("charge") == 1
+                   and charge <= e["gt"] < charge + 120 for e in before) and
+               any(e["kind"] == "boss.defeated" and abs(charged - e["gt"]) <= 1 for e in before))
+    if stage_number == 2 and (flat or slow):
+        suggestions[49] = "Compare zone exits and return paths with boss defeat time."
+    elif stage_number == 1 and (flat or (slow and not waiting)):
+        suggestions[108] = "Check the return path and the time spent outside the charging radius."
     advice = " ".join(suggestions.values())
+    if waiting:
+        advice = (advice + " The meter read full before the boss fell. Check engagement time.").strip()
     if not advice and death is not None:
         advice = "Inspect the damage and movement before death. The trace does not isolate a cause."
     return dict(last_goal=last, final_retreat_s=retreat, fall_near_death=recent, cover_attempts=cover,
