@@ -2,6 +2,17 @@
 
 The running list for the `ror2-runpilot` skill. Each entry gives the symptom, the cause and the fix or rule.
 
+## Autopilot benchmarks
+
+- A body name alone can give the wrong range after a skill swap. Check `autopilot.style` for the active band and its source. A melee secondary on a ranged survivor should wait for a close target without changing the primary's spacing.
+- Huntress can temporarily replace her primary while aiming. Replacing a skill definition does not always change the attack type. Preserve her 16–28 m spacing through same-role overrides.
+- Loadouts use the skill family's variant name. Bandit's long-range primary is `Bandit2Blast` in a scenario even though the equipped skill reports `Bandit2Rifle`.
+
+- A charge fraction rounded to 1 can appear before the boss is dead. Require the charged event, boss defeat, stage completion and next stage start. A long path toward the center can also leave the zone while the charge is increasing. Check the radius before walking.
+- Reusing a process shares its boot events. Score each scenario from its own stage boundaries and verify the seed the game read. A completed first stage and a failed two-stage trial can both be true.
+- An incomplete trial can precede a confirmed loss in the same batch. Resume verifies every saved slot and retries only the gaps. Comparing a resumed study to its parent would count reused evidence twice. Use an independent replay.
+- A bounded benchmark exits 4 on a deliberate pause. Check the scored count and use the newest ID for the next batch. The live roster expands after the first Commando trial.
+
 ## Boot and timing (LIVE A, 2026-12-09)
 
 - **Guard boot time.** From the game process start to `guard.json` with `finished: true`: 9.7 s on the first boot after a profile refresh, 6.1 s for a run without RunPilot.dll, and 1.6–2.0 s for the fail-dead runs that end before Steamworks. `launcher.GUARD_DEADLINE_S` is `max(10 s, 3 × the slowest boot)` = 30 s. The earlier 15 s left too little room over a cold 9.7 s boot.

@@ -6,6 +6,8 @@ namespace RunPilot.Core
     /// zoneRadius is 0 when no teleporter zone holds the body.</summary>
     public struct FightView
     {
+        public CombatStyle style;
+        public Danger danger;
         public double dist, hpFrac, now;
         public bool obstructed, utilityReady, retreat;
         public double zoneRadius, zoneDist;
@@ -50,6 +52,7 @@ namespace RunPilot.Core
         {
             if (!started) { started = true; lastFlip = v.now; }
             var s = new FightStep();
+            var style = v.style ?? CombatStyle.Commando;
 
             // A wall or a cliff turns it round at once, but not back and forth every tick.
             if (v.now - lastFlip >= (v.obstructed ? BlockedFlipS : FlipEveryS))
@@ -58,13 +61,12 @@ namespace RunPilot.Core
                 lastFlip = v.now;
             }
 
-            bool close = v.dist > 0 && v.dist < CloseM;
-            if (!v.edgeAhead && v.utilityReady && (close || v.retreat || v.hpFrac < DodgeHp) && v.now - lastDodge >= DodgeEveryS)
+            if (!v.edgeAhead && v.utilityReady && style.UseUtility(v.dist, v.retreat, v.hpFrac) && v.now - lastDodge >= DodgeEveryS)
             {
                 s.dodge = true;
                 lastDodge = v.now;
             }
-            if (!v.edgeAhead && v.dist > 0 && v.dist < NearM && v.now - lastJump >= JumpEveryS)
+            if (!v.edgeAhead && v.dist > 0 && v.dist < style.Near && v.now - lastJump >= JumpEveryS)
             {
                 s.jump = true;
                 lastJump = v.now;
@@ -72,9 +74,13 @@ namespace RunPilot.Core
 
             if (v.retreat)
             {
-                s.radial = -1;
-                s.strafe = side;
-                s.sprint = v.dist < FleeM;
+                // Cross a Titan beam. Open distance from a Vagrant charging its nova.
+                s.radial = v.danger == Danger.Laser ? 0 : -1;
+                s.strafe = v.danger == Danger.Nova ? 0 : side;
+                // Huntress can keep moving while attacking. Facing away for the whole
+                // retreat used up the boss windup without returning fire. A route to
+                // actual cover can still ask for a sprint in the game adapter.
+                s.sprint = !style.FireRetreat && (v.danger != Danger.None || v.dist < FleeM);
                 s.fire = !s.sprint;
                 return s;
             }
@@ -86,7 +92,9 @@ namespace RunPilot.Core
                 return s;
             }
             s.strafe = side;
-            s.radial = v.dist < NearM ? -1 : v.dist > FarM ? 1 : 0;
+            s.radial = v.dist < style.Near ? -1 : v.dist > style.Far ? 1 : 0;
+            // A melee survivor closes straight in instead of orbiting just out of reach.
+            if (s.radial > 0 && style.Melee) s.strafe = 0;
             return s;
         }
     }

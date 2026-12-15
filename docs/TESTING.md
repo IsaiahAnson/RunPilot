@@ -79,6 +79,144 @@ Compatible runs can share a game. Startup logs then apply to every run in that p
 
 For a fix, reproduce the failure on the original build, rebuild the patch, then rerun the complete scenario with `--fresh`. Compare the recorded build hashes, settings, and failed check across runs.
 
+## Benchmark the autopilot
+
+The standard study uses **three survivors** on the same seed and opening scene.
+Commando covers mid-range play, Huntress covers mobile ranged play and Mercenary covers melee.
+From the repository root, run the trio on a random seed with one command.
+
+```powershell
+python -B -I bridge/rp.py benchmark
+```
+
+Use `--survivors` to replace the trio, or include `core` to add an optional fourth.
+These examples preview the selection. Remove `--dry-run` to play.
+
+```powershell
+python -B -I bridge/rp.py benchmark --survivors Commando Mercenary --seed 905095 --dry-run
+python -B -I bridge/rp.py benchmark --survivors core Bandit --seed 905095 --dry-run
+python -B -I bridge/rp.py benchmark --survivors Loader "Void Fiend" --dry-run
+```
+
+Names are case-insensitive. Exact body IDs such as `MercBody` also work. Only survivors installed in the
+benchmark's minimal lab profile can play. To exercise a modded survivor in another profile, run an
+autopilot scenario in that profile. The same skill detection applies.
+
+For a repeatable three-survivor regression check, use `--replay scenarios/autopilot-benchmark.json`.
+It contains the nine cases behind issues #106 through #111. Saved plans retain their original selection.
+
+### Continue a study
+
+Use `python -B -I bridge/rp.py benchmark --list` to find a study or copy the ID printed at the pause.
+Resume checks each archived result against the original plan,
+keeps confirmed wins and losses, and retries gaps. Each invocation writes a new folder. Use the newest ID
+next time and keep the original lab results. A limit counts only new trials. Omitting it runs the remainder.
+
+```powershell
+$study = Read-Host "Latest benchmark ID"
+python -B -I bridge/rp.py benchmark --resume $study --limit 4 --dry-run
+python -B -I bridge/rp.py benchmark --resume $study --limit 4
+```
+
+### Design a study
+
+- `--seeds N` draws distinct random seeds. Repeat `--seed N` to specify them yourself. Defaults are one random
+  seed and three survivors (Commando, Huntress and Mercenary).
+- `--survivors all` explicitly requests the complete live catalog. The first Commando trial supplies the
+  roster and counts toward the results. A preview can only show Commando before discovery.
+- `--repeat N` repeats the entire new matrix in order using the same seeds. For example,
+  `--seed 708035 --survivors HuntressBody MercBody --repeat 3` gives six trials. The plan limit is 1,000 trials.
+- `--maps` takes starting scene names. By default the command rotates golemplains, blackbeach and snowyforest
+  across seeds. Add `--cross` to test every seed on every listed map. The game picks subsequent stages.
+- `--stages N` asks for one to five stage clears. The default is one. Each uses Easy, L0, no pod, full loot
+  and a normal teleporter charge. `--speed` defaults to 1. Values 2 and 3 are for faster checks and can change timing.
+- The normal offline scenario runner handles profile preparation, launch checks, input control and cleanup.
+  The benchmark scores confirmed boss defeats, charges, stage changes and deaths. A 100% meter on its own
+  does not prove a clear. A missing or mismatched record is incomplete. A held game stops the benchmark.
+
+### Read the results
+
+Open `index.html` in the lab's `benchmarks/<id>/` folder. It updates after each batch of up to four trials.
+Search by survivor, scene, seed or flag and filter by outcome. Scores exclude unfinished trials. The coverage
+table includes every planned survivor and map. To rebuild a report from archived evidence without starting
+a game, use `python -B -I bridge/rp.py benchmark --report $study`. This writes a new snapshot.
+
+| File | What it contains |
+| --- | --- |
+| `plan.json` | Every requested trial in replay order, including repeats and pending cases |
+| `results.json` | Trial outcomes, game and plugin builds, result IDs, timing and flags |
+| `stages.csv` | One row per attempted stage in scored trials, with timings in game seconds |
+| `losses.json`, `flagged.json` | Replay plans for losses and flagged trials, including flagged passes. Empty subsets are omitted. |
+| `draft-*.md` | Local issue drafts for a flag seen in two or more scored trials. Nothing is posted. |
+
+Zone samples are about ten game seconds apart. A flat charge spans consecutive samples with the same
+rounded meter reading. The outside count uses recorded distances beyond one zone radius. A pickup during
+a reward window shows timing only. It cannot prove which chest supplied the item.
+
+### Compare two builds
+
+For an independent comparison, replay the baseline plan on the new build. Set `$lab` to the lab directory
+if you use a custom location. Replace `plan.json` with `losses.json` or `flagged.json` for a targeted retest.
+
+```powershell
+$lab = Join-Path $env:USERPROFILE RoR2TestLab
+$before = Read-Host "Baseline benchmark ID"
+$plan = Join-Path $lab "benchmarks\$before\plan.json"
+python -B -I bridge/rp.py benchmark --replay $plan --limit 4
+$after = Read-Host "Replay benchmark ID"
+python -B -I bridge/rp.py benchmark --compare $before $after
+```
+
+Comparison runs offline. It rechecks archived evidence and matches survivor, seed, opening scene, stage goal,
+speed and occurrence in plan order. Use full plans to preserve repeat numbers. A subset starts numbering
+repeats from one again. Unmatched or incomplete cases are counted separately. The report rejects shared
+results, mixed builds within a study and different game versions between studies.
+
+The comparison writes `index.html`, `comparison.csv` and `comparison.json`. Clearing fewer stages is a
+regression and produces a `regressions.json` replay plan. Timing changes use only pairs that both cleared
+the first stage. A negative change means fewer game seconds. Repeat a study before drawing conclusions.
+
+| Operation | Exit codes |
+| --- | --- |
+| Play or resume | 0 for all passes on one build, 1 for losses, incomplete or mixed builds, 3 for a held game, 4 for an intentional pause with work left |
+| Compare | 0 for no regressions among matched cases, 1 for regressions or an invalid comparison |
+| List, preview or rebuild a report | 0 when successful, independent of recorded gameplay outcomes |
+
+### How the pilot chooses
+
+[EquippedStyle.cs](../plugin/RunPilot/Auto/EquippedStyle.cs) reads the equipped skills on spawn and again
+when a skill or body changes. [CombatStyle.cs](../plugin/RunPilot.Core/CombatStyle.cs) chooses a preferred
+distance. The dashboard shows that choice and its source. A preferred band is a movement target, so it
+doesn't measure maximum skill reach or guarantee the best build.
+
+| Evidence | What the pilot does |
+| --- | --- |
+| Recognized primary attack | Closes directly for melee, keeps a shorter gap for close-range attacks, or keeps space for ranged attacks. Compatible survivor tuning still applies. |
+| Short-range secondary or special | Waits for the target to come within reach. The primary still determines spacing. |
+| Recognized alternate utility | Uses Blink for evasion or Focused Assault to close a gap while healthy. A ledge warning blocks both. |
+| Unrecognized primary | Uses the known default when available. Otherwise it looks for a finite primary-use distance in the game's matching AI settings. |
+| No reliable range information | Uses the survivor preset or a 12–25 m fallback. Unrecognized utility skills on new loadouts stay manual. |
+
+Commando normally keeps 12–25 m, Huntress 16–28 m and Mercenary 1.5–4 m. Huntress keeps firing while
+backing away or strafing and can sprint for cover during a nova. The pilot favors a visible teleporter
+boss unless a nearby enemy or a retreat takes priority.
+
+To check range selection without playing a whole stage, run these two 20-second scenarios together.
+They use the same Bandit, melee secondary, opening scene and seed. Changing only the primary should
+move the preferred band from 6–15 m to 20–36 m. The checks read the selected policy, so they don't
+claim the player stayed in that band throughout combat.
+
+```powershell
+python -B -I bridge/rp.py scenario run scenarios/autopilot-bandit-close.yaml scenarios/autopilot-bandit-long.yaml
+```
+
+A heavy hit, low health or a recognized attack can start a retreat. The pilot tries to cross the Stone
+Titan's beam and move away from the Wandering Vagrant's nova. A brief loss of sight no longer cancels an
+escape. Movement checks the proposed direction for a drop before committing a step. Inside a charging
+zone the pilot can wait in place. A recently bought chest gets a short pickup window when safe.
+At an idle teleporter a full-loot pilot below level 3 with no visible gear, or one low on health,
+can wait for preparation until 150 game seconds into the stage.
+
 ## Inspect a live run
 
 For a manual session, launch the lab and read its state.

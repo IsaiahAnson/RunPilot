@@ -1,3 +1,4 @@
+using System;
 using RoR2;
 using RunPilot.Core;
 using UnityEngine;
@@ -22,7 +23,7 @@ namespace RunPilot
 
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
-        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone)
+        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger)
         {
             float now = Time.time;
             if (body != bound)
@@ -49,6 +50,8 @@ namespace RunPilot
             var view = new FightView
             {
                 dist = dist,
+                style = style,
+                danger = danger,
                 hpFrac = body.healthComponent != null ? body.healthComponent.combinedHealthFraction : 1,
                 now = now,
                 obstructed = local.wasObstructedLastUpdate,
@@ -77,6 +80,16 @@ namespace RunPilot
                 Vector3 side = Vector3.Cross(Vector3.up, ahead);
                 Vector3 dir = side * step.strafe + ahead * step.radial;
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
+                if (danger == Danger.Nova && retreat)
+                {
+                    var cover = Cover(body, enemyAt, dir);
+                    if (cover.HasValue)
+                    {
+                        target = cover.Value;
+                        step.sprint = true;
+                        step.fire = false;
+                    }
+                }
             }
             local.targetPosition = target;
             local.allowWalkOffCliff = false;
@@ -85,13 +98,23 @@ namespace RunPilot
             mv.y = 0f;
             // NaN comes back when the target is the body's own position.
             if (float.IsNaN(mv.x) || float.IsNaN(mv.z)) mv = Vector3.zero;
+            // Test the navigator's actual output before sending it. Suppressing only jumps
+            // and rolls left ordinary strafes free to walk over the rim (#106).
+            bool blocked = mv.sqrMagnitude > 0.0001f && EdgeAhead(body, mv, 4);
+            if (blocked)
+            {
+                var left = Vector3.Cross(Vector3.up, mv);
+                int turn = Escape.Turn(false, !EdgeAhead(body, left, 4), !EdgeAhead(body, -left, 4), !EdgeAhead(body, -mv, 4));
+                mv = turn == 90 ? left : turn == -90 ? -left : turn == 180 ? -mv : Vector3.zero;
+                step.dodge = step.jump = false;
+            }
             lastMove = new V3(mv.x, 0, mv.z);
             VirtualInput.SetMoveWorld(lastMove);
             // The plan may have turned since the look ahead: the new way is looked along too, or the way to the
             // enemy when it stands (a dodge with no move goes the way it looks).
             bool edgeNow = EdgeAhead(body, mv.sqrMagnitude > 0.0001f ? mv : to);
             if (edgeNow) step.jump = step.dodge = false;
-            LastEdge = view.edgeAhead || edgeNow;
+            LastEdge = blocked || view.edgeAhead || edgeNow;
 
             var buttons = VirtualInput.Buttons;
             if (step.sprint != sprinting)
@@ -101,8 +124,17 @@ namespace RunPilot
             }
             var motor = body.characterMotor;
             bool grounded = motor == null || motor.isGrounded;
-            if ((step.jump || (local.jumpSpeed > 0f && !view.edgeAhead && !edgeNow)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
-            if (step.dodge && !buttons.Pending(Btn.Utility)) { buttons.Tap(Btn.Utility); DodgeAt = now; }
+            if ((step.jump || (local.jumpSpeed > 0f && !LastEdge)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
+            if (step.dodge)
+            {
+                // The camera can still point at the enemy as a retreat begins. Do not let
+                // a dash carry the player over the edge in either direction.
+                bool unsafeDash = !grounded || mv.sqrMagnitude < 0.0001f ||
+                    (style.UtilityLook > FightMove.EdgeLookM && EdgeAhead(body, mv, style.UtilityLook)) ||
+                    (body.inputBank && EdgeAhead(body, body.inputBank.aimDirection, style.UtilityLook));
+                if (unsafeDash) step.dodge = false;
+                else if (!buttons.Pending(Btn.Utility)) { buttons.Tap(Btn.Utility); DodgeAt = now; }
+            }
             return step;
         }
 
@@ -115,12 +147,31 @@ namespace RunPilot
         /// <summary>Whether the last plan saw a ledge ahead.</summary>
         public bool LastEdge { get; private set; }
 
+        // During the short nova windup, prefer nearby cover on the same floor to
+        // running straight over the rim. Only try points with an unobstructed walk.
+        static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away)
+        {
+            if (away.sqrMagnitude < 0.0001f) return null;
+            var at = body.corePosition;
+            int mask = LayerIndex.world.mask;
+            for (int i = 0; i < 7; i++)
+            {
+                int degrees = ((i + 1) / 2) * (i % 2 == 0 ? 35 : -35);
+                var dir = Quaternion.Euler(0, degrees, 0) * away.normalized;
+                var point = at + dir * 10;
+                if (!Physics.Linecast(boss, point, mask, QueryTriggerInteraction.Ignore)) continue;
+                if (Physics.Linecast(at, point, mask, QueryTriggerInteraction.Ignore)) continue;
+                if (!EdgeAhead(body, dir, 10)) return point;
+            }
+            return null;
+        }
+
         /// <summary>Whether the ground drops away within FightMove.EdgeLookM of the body along dir: no ground
-        /// within EdgeDropM below the body's feet at one of four points on the way. A wall or ground that rises
+        /// within EdgeDropM below the body's feet at a sample on the way. A wall or ground that rises
         /// past head height on the way ends the look: it stops a roll too, and a ray that starts inside rock sees
         /// no ground under it. Something low on the way (the teleporter's rim, a rock) does not: a roll from the
         /// middle of the teleporter went over the plateau's edge 9 m off when it did.</summary>
-        static bool EdgeAhead(CharacterBody body, Vector3 dir)
+        static bool EdgeAhead(CharacterBody body, Vector3 dir, double look = FightMove.EdgeLookM)
         {
             dir.y = 0f;
             if (dir.sqrMagnitude < 0.0001f) return false;
@@ -128,9 +179,10 @@ namespace RunPilot
             Vector3 foot = body.footPosition;
             const float up = 3f;
             Vector3 knee = foot + Vector3.up, head = foot + Vector3.up * up;
-            for (int i = 1; i <= 4; i++)
+            int samples = Math.Max(4, (int)Math.Ceiling(look / 4));
+            for (int i = 1; i <= samples; i++)
             {
-                float d = (float)(FightMove.EdgeLookM * i / 4);
+                float d = (float)(look * i / samples);
                 if (Physics.Linecast(knee, knee + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
                     && Physics.Linecast(head, head + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return false;
                 Vector3 from = foot + dir * d + Vector3.up * up;

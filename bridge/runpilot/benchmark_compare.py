@@ -1,0 +1,130 @@
+"""Compare independent replays of the same planned cases using verified lab results."""
+from collections import Counter
+from dataclasses import asdict
+from statistics import median
+
+from . import jsonio
+from .benchmark_report import cell, cleaned, findings, header, mixed, table, write_csv
+from .scenario import ScenarioError
+
+
+def indexed(cases, rows):
+    # Count occurrences in the plan, including holes. Never pair repeat 2 with repeat 1.
+    seen = Counter()
+    scored = {}
+    for case, row in zip(cases, rows):
+        seen[case] += 1
+        if row["status"] != "incomplete":
+            scored[case, seen[case]] = row
+    return scored
+
+
+def clears(row):
+    return sum(s["cleared"] for s in row["stages"])
+
+
+def pair(case, occurrence, before, after):
+    difference = clears(after) - clears(before)
+    change = "improved" if difference > 0 else "regressed" if difference < 0 else "unchanged"
+    old, new = set(findings([before])), set(findings([after]))
+    a, b = before["stages"][0], after["stages"][0]
+    deltas = {}
+    if a["cleared"] and b["cleared"]:
+        for field in ("duration", "to_charge", "charge", "boss"):
+            if a[field] is not None and b[field] is not None:
+                deltas[field] = round(b[field] - a[field], 1)
+    return dict(case=asdict(case), occurrence=occurrence, change=change, before=before, after=after,
+                flags_added=sorted(new - old), flags_removed=sorted(old - new), first_clear_deltas=deltas)
+
+
+def compare(ids, before, after):
+    if mixed(before[1]) or mixed(after[1]):
+        raise ScenarioError("a benchmark contains multiple builds, replay on one build before comparing")
+    left, right = indexed(*before), indexed(*after)
+    if {r["result"] for r in left.values()} & {r["result"] for r in right.values()}:
+        raise ScenarioError("both benchmarks use the same evidence, use an independent replay")
+    pairs = [pair(*key, row, right[key]) for key, row in left.items() if key in right]
+    if not pairs:
+        raise ScenarioError("no matching scored cases in these benchmarks")
+    if pairs[0]["before"]["game"] != pairs[0]["after"]["game"]:
+        raise ScenarioError("game builds differ, replay both plans on the same game version")
+    counts = Counter(p["change"] for p in pairs)
+    return dict(benchmarks=ids, pairs=pairs, counts=dict(counts),
+                excluded=[len(cases) - len(pairs) for cases, _ in (before, after)])
+
+
+def metrics(pairs, side):
+    rows = [p[side] for p in pairs]
+    return [side.capitalize(), sum(r["status"] == "pass" for r in rows),
+            sum(r["stages"][0]["cleared"] for r in rows), sum(clears(r) for r in rows),
+            sum(r["status"] == "loss" for r in rows)]
+
+
+def dashboard(data):
+    pairs, counts = data["pairs"], data["counts"]
+    parts = [header("Comparison of %d matched trials" % len(pairs)),
+             "<p><b>%d improved · %d regressed · %d unchanged</b> by number of stages cleared.</p>" %
+             tuple(counts.get(label, 0) for label in ("improved", "regressed", "unchanged")),
+             "<p>%d earlier and %d later cases excluded because they were unmatched or unscored.</p>" %
+             tuple(data["excluded"]),
+             "<section><h2>Matched results</h2>",
+             table(["Run", "Full passes", "First clears", "All stages cleared", "Losses"],
+                   [metrics(pairs, side) for side in ("before", "after")]),
+             "<p>Pairs share a survivor, seed, starting scene, stage goal, game speed and repeat number. "
+             "Results describe these runs only. Replay the plan to check whether a change holds up.</p>"]
+    for side, ident in zip(("before", "after"), data["benchmarks"]):
+        r = pairs[0][side]
+        parts.append("<small>%s · %s · game %s · plugin %s · core %s</small><br>" %
+                     (side.capitalize(), cell(ident), cell(r["game"]), cell(r["plugin"][:12]), cell(r["core"][:12])))
+    parts.append("</section><section><h2>First-stage timing</h2>")
+    timings = [p["first_clear_deltas"] for p in pairs if p["first_clear_deltas"]]
+    if timings:
+        parts.append("<p>Median change in game seconds for %d pairs that both cleared stage one. "
+                     "A negative number means less time. Boss and charge times overlap.</p>" % len(timings))
+        parts.append(table(["Stage", "To charge", "Charge", "Boss"],
+                           [[round(median(t[k] for t in timings), 1) for k in ("duration", "to_charge", "charge", "boss")]]))
+    else:
+        parts.append("<p>No pair cleared stage one in both runs.</p>")
+    parts.append("</section><section><h2>Cases</h2>")
+    for p in pairs:
+        c = p["case"]
+        parts.append("<details open><summary><b>%s · %s</b> · %s · seed %d · %dx · goal %d · repeat %d</summary>" %
+                     (cell(p["change"].capitalize()), cell(c["survivor"]), cell(c["scene"]), c["seed"],
+                      c["speed"], c["stages"], p["occurrence"]))
+        rows = []
+        for side in ("before", "after"):
+            r = p[side]
+            first = r["stages"][0]
+            rows.append([side.capitalize(), r["status"], clears(r), first["duration"], first["charge"],
+                         first["boss"], r["stages"][-1]["killer"], r["result"]])
+        parts.append(table(["Run", "Result", "Clears", "Stage 1 (s)", "Charge (s)", "Boss (s)", "Killer", "Result ID"], rows))
+        for label, flags in (("New flags", p["flags_added"]), ("Flags no longer seen", p["flags_removed"])):
+            if flags:
+                parts.append("<p><b>%s</b> · %s</p>" % (label, cell(", ".join(flags))))
+        parts.append("</details>")
+    parts.append('</section><a href="comparison.csv">CSV</a> · <a href="comparison.json">Evidence summary</a>')
+    if counts.get("regressed"):
+        parts.append(' · <a href="regressions.json">Regression replay plan</a>')
+    return "\n".join(parts) + "</body></html>"
+
+
+def records(pairs):
+    for p in pairs:
+        c, a, b = p["case"], p["before"], p["after"]
+        yield [c["survivor"], c["seed"], c["scene"], c["stages"], c["speed"], p["occurrence"],
+               p["change"], a["status"], b["status"], clears(a), clears(b),
+               *(p["first_clear_deltas"].get(k) for k in ("duration", "to_charge", "charge", "boss")),
+               ", ".join(p["flags_added"]), ", ".join(p["flags_removed"]), a["result"], b["result"]]
+
+
+def write(dest, result, clean):
+    data = cleaned(result, clean)
+    jsonio.write_atomic(dest / "comparison.json", data)
+    write_csv(dest / "comparison.csv",
+              ["survivor", "seed", "scene", "stages", "speed", "repeat", "change", "before", "after",
+               "clears_before", "clears_after", "first_stage_delta_s", "to_charge_delta_s", "charge_delta_s",
+               "boss_delta_s", "flags_added", "flags_removed", "result_before", "result_after"], records(data["pairs"]))
+    regressions = [p["case"] for p in data["pairs"] if p["change"] == "regressed"]
+    if regressions:
+        jsonio.write_atomic(dest / "regressions.json", regressions)
+    (dest / "index.html").write_text(dashboard(data), encoding="utf-8")
