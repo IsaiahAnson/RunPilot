@@ -71,13 +71,28 @@ namespace RunPilot.Core
         public static bool SeekCover(bool retreat, Danger danger) =>
             retreat && (danger == Danger.Nova || danger == Danger.Laser);
 
+        // Ordinary shelter changes the route, not the attack decision. During a
+        // warning turn toward the refuge to sprint. A dash could overshoot either.
+        public static FightStep Shelter(FightStep step, Danger danger)
+        {
+            if (danger != Danger.None)
+            {
+                step.sprint = true;
+                step.fire = false;
+            }
+            step.dodge = step.jump = false;
+            return step;
+        }
+
         // Compare short walks on the same floor. Positive alignment follows the planned
         // dodge. Room is distance to the nearest other enemy at the destination.
         public static double Score(Danger danger, bool sheltered, double alignment, double gain, double room, double zone)
         {
+            if (danger == Danger.None && (alignment < 0 || gain < -1)) return double.NegativeInfinity;
             if (room < 2 || (!sheltered && (alignment < .25 || (danger == Danger.Nova && gain <= 0))))
                 return double.NegativeInfinity;
-            return (sheltered ? 12 : 0) + 4 * alignment + Math.Clamp(gain, -6, 6) * .3
+            double cover = danger == Danger.None ? 3 : 12;
+            return (sheltered ? cover : 0) + 4 * alignment + Math.Clamp(gain, -6, 6) * .3
                 - Math.Max(0, 10 - room) - 10 * Math.Max(0, zone - .8);
         }
 

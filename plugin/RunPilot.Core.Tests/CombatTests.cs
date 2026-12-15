@@ -43,6 +43,10 @@ namespace RunPilot.Core.Tests
             T.Check("melee_contact_before_projectile", !sword.SpecialFirst(3, true));
             T.Check("melee_projectile_outside_contact", sword.SpecialFirst(10, false));
             T.Check("melee_defers_primary_on_approach", !sword.UsePrimary(12));
+            T.Check("hybrid_can_answer_from_range", sword.CanAnswer(20, false, true));
+            T.Check("hybrid_melee_secondary_only", !sword.CanAnswer(20, true, false));
+            T.Check("archer_does_not_target_far_boss", !CombatStyle.Huntress.CanAnswer(75, false, false));
+            T.Check("rifle_can_answer", CombatStyle.Commando.CanAnswer(24, false, false));
             T.Check("melee_connects_in_reach", sword.UsePrimary(3));
             T.Check("ranged_primary_stays_available", CombatStyle.Huntress.UsePrimary(24));
             T.Check("short_window_for_melee_followup", sword.TapInterval < .5 && CombatStyle.Huntress.TapInterval == 1);

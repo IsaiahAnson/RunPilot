@@ -136,6 +136,13 @@ namespace RunPilot.Core
         // Keep the primary free on approach so an equipped ranged opener can start.
         // Check the next slot sooner for the brief period in contact.
         public bool UsePrimary(double metres) => !Melee || (metres > 0 && metres <= Far);
+        static bool Ranged(AttackRange skill) => skill == AttackRange.Ranged || skill == AttackRange.Long;
+        public bool RangedReady(bool secondary, bool special) =>
+            (secondary && Ranged(Secondary)) || (special && Ranged(Special));
+
+        public bool CanAnswer(double metres, bool secondary, bool special) =>
+            metres > 0 && (metres <= Far || (metres <= 40 && RangedReady(secondary, special)));
+
         public double TapInterval => Melee ? .3 : 1;
         public bool SecondaryInReach(double metres) => InReach(Secondary, metres);
         public bool SpecialInReach(double metres) => InReach(Special, metres);

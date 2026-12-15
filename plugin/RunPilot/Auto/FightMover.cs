@@ -105,14 +105,9 @@ namespace RunPilot
                     plannedDanger = danger;
                     coverUntil = now + (sheltered ? 1.2f : .55f);
                 }
-                // Open routes keep the survivor's attack plan. Sprint only to real shelter.
+                // Only an active warning can interrupt a counter to reach shelter.
                 if (refuge.HasValue) target = refuge.Value;
-                if (SeekingCover)
-                {
-                    step.sprint = true;
-                    step.fire = false;
-                    step.jump = step.dodge = false;
-                }
+                if (SeekingCover) step = Escape.Shelter(step, danger);
             }
             local.targetPosition = target;
             local.allowWalkOffCliff = false;

@@ -20,6 +20,19 @@ namespace RunPilot.Core.Tests
             T.Check("keep_planned_jump_link", !Escape.GuardWalk(false, true, 11));
             T.Check("do_not_block_deliberate_drop", !Escape.GuardWalk(true, true, 0));
             T.Check("keep_air_control", !Escape.GuardWalk(false, false, 0));
+            var firing = new FightStep { fire = true, dodge = true, jump = true, radial = -1 };
+            var ordinary = Escape.Shelter(firing, Danger.None);
+            T.Check("shelter_keeps_counter", ordinary.fire && !ordinary.sprint && ordinary.radial == -1);
+            T.Check("shelter_no_move_skill", !ordinary.dodge && !ordinary.jump);
+            var sprint = Escape.Shelter(new FightStep { sprint = true }, Danger.None);
+            T.Check("shelter_keeps_sprint", sprint.sprint && !sprint.fire);
+            foreach (var warning in new[] { Danger.Nova, Danger.Laser })
+            {
+                var urgent = Escape.Shelter(firing, warning);
+                T.Check("shelter_urgent_" + warning, !urgent.fire && urgent.sprint && !urgent.dodge && !urgent.jump);
+            }
+            T.Check("ordinary_cover_cannot_reverse_escape",
+                double.IsNegativeInfinity(Escape.Score(Danger.None, true, -1, -5, 10, .2)));
             var open = Escape.Score(Danger.Laser, false, 1, 0, 15, .6);
             T.Check("laser_prefers_shelter", Escape.Score(Danger.Laser, true, .6, 0, 15, .6) > open);
             T.Check("escape_avoids_crowd", Escape.Score(Danger.Laser, false, 1, 0, 2, .6) < open);

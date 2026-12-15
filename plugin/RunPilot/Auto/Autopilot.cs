@@ -327,7 +327,7 @@ namespace RunPilot
                                     chasing = true;
                                     within = sight.Style.Far;
                                 }
-                                else fightAt = enemy.transform.position;
+                                else fightAt = goal == Goal.Retreat ? sight.LastThreat : enemy.transform.position;
                             }
                             else if (goal == Goal.Retreat) fightAt = sight.LastThreat;
                             break;
@@ -916,9 +916,20 @@ namespace RunPilot
 
             v.recovering = s.Recovery.Note(now, v.hpFrac, s.Enemy != null, s.Danger, s.Style);
             if (threat) s.Enemy = threat;
-            else if (Objectives.PreferBoss(group != null, s.Boss != null, v.nearestEnemyDist, v.hpFrac, v.recovering))
-                s.Enemy = s.Boss;
             if (s.Enemy) s.LastThreat = s.Enemy.transform.position;
+            // A ranged opening during recovery changes only aim. The nearest threat
+            // still determines escape direction, spacing, and when to sprint.
+            if (v.recovering && s.Boss && !threat)
+            {
+                var skills = body.skillLocator;
+                bool canAnswer = s.Style.CanAnswer(Vector3.Distance(body.corePosition, s.Boss.transform.position),
+                    skills && skills.secondary && skills.secondary.IsReady(),
+                    skills && skills.special && skills.special.IsReady());
+                if (Objectives.RecoveryTarget(v.recovering, true, v.nearestEnemyDist, s.Danger, canAnswer))
+                    s.Enemy = s.Boss;
+            }
+            else if (!threat && Objectives.PreferBoss(group != null, s.Boss != null, v.nearestEnemyDist, v.hpFrac, v.recovering))
+                s.Enemy = s.Boss;
             s.TargetBoss = s.Boss && s.Enemy == s.Boss;
             v.noGear = !HasGear(body.inventory);
 

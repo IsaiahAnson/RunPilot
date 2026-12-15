@@ -41,6 +41,12 @@ namespace RunPilot.Core.Tests
             edge.inZone = true;
             edge.enemiesInRange = 0;
             T.Check("back_inside_no_detour", AutopilotPolicy.Choose(edge) == Goal.HoldZone && !Objectives.WalkToZone(edge) && !Objectives.EvadeInZone(edge));
+            T.Check("recover_can_pressure_visible_boss", Objectives.RecoveryTarget(true, true, 18, Danger.None, true));
+            T.Check("recover_does_not_chase", !Objectives.RecoveryTarget(true, true, 18, Danger.None, false));
+            T.Check("recover_ignores_hidden_boss", !Objectives.RecoveryTarget(true, false, 18, Danger.None, true));
+            T.Check("recover_close_add_first", !Objectives.RecoveryTarget(true, true, 9, Danger.None, true));
+            T.Check("recover_telegraph_first", !Objectives.RecoveryTarget(true, true, 18, Danger.Laser, true));
+            T.Check("recover_no_switch_outside_retreat", !Objectives.RecoveryTarget(false, true, 18, Danger.None, true));
             var search = new BossSearch();
             T.Check("search_never_interferes_with_charge", search.Note(0, .99, true, false, true) == SearchPoint.None);
             T.Check("search_waits_for_lost_sight", search.Note(10, 1, true, false, true) == SearchPoint.None);
