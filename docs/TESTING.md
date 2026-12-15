@@ -278,4 +278,20 @@ The core, member, guard, and bridge suites finish with `All suites passed` on su
 
 Before committing, run `python -B -I tools/redact_check.py --staged` and confirm `0 hits`.
 
+## What GitHub Actions can change
+
+Local test reports and issue drafts stay on the PC. These workflows run separately on GitHub. The key column refers to `ANTHROPIC_API_KEY`.
+
+| Workflow | When it runs | What it can write | Key |
+|---|---|---|---|
+| [Tests](../.github/workflows/tests.yml) | Pull request, push to main or manual | Windows bridge test results in the run log | No |
+| [Review](../.github/workflows/claude-review.yml) | A non-draft pull request opens, reopens or becomes ready | Review comments on the pull request | Yes |
+| [Mention](../.github/workflows/claude.yml) | A trusted mention in a new issue comment, review or review comment | Replies, issue or pull request updates and commits on eligible branches | Yes |
+| [CI fix](../.github/workflows/claude-ci-fix.yml) | A named check workflow fails on an eligible same-repo pull request | A fix on the pull request branch and a comment, or an explanation | Yes |
+| [Conflict fix](../.github/workflows/claude-conflict-fix.yml) | Default branch push or manual dispatch for one pull request | Discovery queues up to three fixes. A fix may merge the default branch into an eligible pull request branch and comment | Fix only |
+| [Issue review](../.github/workflows/claude-issue-review.yml) | Issue opened, Monday at 14:00 UTC or manual | Comments on eligible issues with new activity | Yes |
+| [Repo audit](../.github/workflows/claude-audit.yml) | Monday at 13:00 UTC or manual | An audit issue or a follow-up comment | Yes |
+
+Review uses a pinned checkout of the official marketplace under the runner's temporary directory. To update it, inspect the upstream marketplace entry and the local `plugins/code-review` command at the proposed revision, update `REVISION` and verify the next review run. The action has its own independent pin.
+
 [Game API](PROTOCOL.md) · [Bridge](../bridge) · [Scenarios](../scenarios) · [Workflows](../.github/workflows)
