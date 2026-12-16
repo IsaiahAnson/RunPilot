@@ -469,6 +469,7 @@ namespace RunPilot
                         {
                             w.Name("target"); w.Value(chest); w.Name("name"); w.Value(chestName);
                             w.Name("dist"); w.Value(path); w.Name("how"); w.Value(how);
+                            w.Name("paired"); w.Value(sight.View.nearbyPair);
                             // 0 is a chest that lies on the way; null is a detour nobody measured.
                             w.Name("detour"); if (known) w.Value(detour); else w.Null();
                         });
@@ -1101,7 +1102,8 @@ namespace RunPilot
                         s.ShortDists.Add(d);
                     }
                     else s.Affordable++;
-                    survey.Offer(f.Info.Id, d, saving, p.cost);
+                    Vector3 at = f.Object.transform.position;
+                    survey.Offer(f.Info.Id, d, saving, p.cost, new V3(at.x, at.y, at.z));
                     s.Offers[f.Info.Id] = f;
                 }
             }
@@ -1168,13 +1170,14 @@ namespace RunPilot
                 // nothing walks the whole graph: that is enough path finding for one frame.
                 if (canMeasure && (kind == RouteProgress.Bold || double.IsInfinity(metres))) break;
             }
-            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought, spend: v.money > 0);
+            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought, spend: v.money > 0, cash: v.money);
             s.Opportunity = survey.Nearest;
             SceneTargets.Found picked;
             if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))
             {
                 s.Chest = picked;
                 s.ChestKind = pick.kind;
+                v.nearbyPair = pick.paired;
                 v.chestRoute = pick.kind == RouteProgress.Careful && v.money > 0;
                 v.affordableChestDist = Math.Max(pick.dist, 0.01);
                 v.chestDetourM = pick.detour;

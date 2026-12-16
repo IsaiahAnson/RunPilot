@@ -61,6 +61,21 @@ namespace RunPilot.Core.Tests
             price.Offer("dear", 60, price: 50);
             price.Offer("cheap", 65, price: 25);
             T.Check("prefer_two_purchases_to_one", price.Pick(true, early, LootMode.Full, 0, true).id == "cheap");
+            ChestPick Cluster(double cash = 60, double height = 0, double apart = 32,
+                double second = 235, double now = 130, int purchases = 2)
+            {
+                var routes = Make(150, "a", 120, 210, 420, "b", 148, second, 430);
+                routes.Offer("a", 120, price: 30, position: new V3(5, 0, 15));
+                routes.Offer("b", 148, price: 30, position: new V3(5 + apart, height, 15));
+                return routes.Pick(true, now, LootMode.Full, purchases, true, cash);
+            }
+            T.Check("affordable_pair_worth_one_trip", Cluster().paired && Cluster().id == "a");
+            T.Check("keep_buying_when_efficient", Cluster(purchases: 4).id == "a");
+            T.Check("cash_for_one_only", Cluster(cash: 55).id == null);
+            T.Check("ignore_other_floor", Cluster(height: 16).id == null);
+            T.Check("ignore_adjacent_shop_choices", Cluster(apart: 2).id == null);
+            T.Check("respect_route_difference", Cluster(second: 500).id == null);
+            T.Check("respect_late_budget", Cluster(now: 230).id == null);
             // What to measure next. One reading is a run of the path finder, so they are taken a few a second.
             var s = new ChestSurvey();
             s.Begin(false);

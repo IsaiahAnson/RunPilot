@@ -16,7 +16,7 @@ namespace RunPilot.Core
     public struct WorldView
     {
         public bool noBody, recovering;
-        public bool chestRoute;
+        public bool chestRoute, nearbyPair;
         public int bought;
         public bool noGear, waitForDrop, preferDrop;
         public double hpFrac;
@@ -185,10 +185,10 @@ namespace RunPilot.Core
 
         // Spend remaining loot time on an affordable, measured route. Requiring
         // both legs avoids a short straight line leading back across the map (#46).
-        public static bool ExtraChest(LootMode loot, int bought, double seconds, double path, double detour) =>
-            loot == LootMode.Full && bought < 4 && path > 0 && path <= 300 &&
-            detour > 0 && detour <= (bought < FewChests ? 420 : LongDetourM) &&
-            seconds + path / WalkMps < LootBudgetS;
+        public static bool ExtraChest(LootMode loot, int bought, double seconds, double path, double detour, bool paired = false) =>
+            loot == LootMode.Full && (paired || bought < 4) && path > 0 && path <= (paired ? 460 : 300) &&
+            detour > 0 && detour <= (paired ? 700 : bought < FewChests ? 420 : LongDetourM) &&
+            seconds + (path + (paired ? 75 : 0)) / WalkMps < LootBudgetS;
 
         public static Goal Choose(in WorldView v)
         {
@@ -214,7 +214,7 @@ namespace RunPilot.Core
             bool anyChest = full && !teleporterWaits;
             if (v.affordableChestDist > 0 && ChestsCount(v.tpState) &&
                 (anyChest || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting, v.loot) ||
-                 (v.chestRoute && ExtraChest(v.loot, v.bought, v.stageSeconds, v.affordableChestDist, v.chestDetourM))))
+                 (v.chestRoute && ExtraChest(v.loot, v.bought, v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.nearbyPair))))
                 return Goal.Loot;
             if (full && teleporterWaits && v.saveUpChestDist > (enemies ? 12 : 0) &&
                 v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalkByLine(v, v.saveUpChestDist, v.saving))
