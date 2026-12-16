@@ -13,6 +13,48 @@ namespace RunPilot.Core.Tests
 
         public static void Run()
         {
+            var funded = new WorldView { hpFrac = .92, tpState = TpState.Idle, tpDist = 90,
+                stageSeconds = 140, money = 75, level = 3, affordableChestDist = 115, chestDetourM = 160,
+                chestRoute = true, bought = 1, enemiesInRange = 2, nearestEnemyDist = 22 };
+            Eq("loot_while_returning_fire", Goal.Loot, funded);
+            funded.pickupDist = 18;
+            Eq("collect_under_distant_fire", Goal.Pickup, funded);
+            funded.nearestEnemyDist = 7;
+            Eq("close_enemy_interrupts_loot", Goal.Fight, funded);
+            funded.nearestEnemyDist = 18;
+            funded.recovering = true;
+            Eq("retreat_before_supplies", Goal.Retreat, funded);
+            funded.recovering = false;
+            funded.hpFrac = .52;
+            Eq("hurt_fights_first", Goal.Fight, funded);
+            funded.hpFrac = 1;
+            funded.pickupDist = 0;
+            funded.tpState = TpState.Charging;
+            Eq("charging_before_supplies", Goal.HoldZone, funded);
+            funded.tpState = TpState.Idle;
+            funded.loot = LootMode.Near;
+            Eq("near_still_fights_first", Goal.Fight, funded);
+            funded.loot = LootMode.Full;
+            funded.enemiesInRange = 0;
+            Eq("spend_money_on_short_route", Goal.Loot, funded);
+            funded.chestRoute = false;
+            Eq("do_not_commit_to_unmeasured_detour", Goal.GoToTeleporter, funded);
+            funded.chestRoute = true;
+            funded.stageSeconds = 239;
+            Eq("finish_within_budget", Goal.GoToTeleporter, funded);
+            funded.stageSeconds = 140;
+            funded.bought = 4;
+            Eq("no_late_extra_detour_with_gear", Goal.GoToTeleporter, funded);
+            funded.bought = 1;
+            funded.enemiesInRange = 1;
+            funded.affordableChestDist = 0;
+            funded.saveUpChestDist = 60;
+            funded.level = 1;
+            Eq("move_to_chest_while_earning", Goal.SaveUp, funded);
+            funded.saveUpChestDist = 3;
+            Eq("fight_when_already_at_chest", Goal.Fight, funded);
+            funded.saveUpChestDist = 0;
+            Eq("fight_when_no_loot_target", Goal.Fight, funded);
             Eq("ap_retreat_low_hp", Goal.Retreat, new WorldView { hpFrac = 0.2, enemiesInRange = 3 });
             Eq("ap_low_hp_alone_is_not_retreat", Goal.Wander, new WorldView { hpFrac = 0.2 });
             Eq("ap_fight", Goal.Fight, new WorldView { hpFrac = 0.9, enemiesInRange = 1 });

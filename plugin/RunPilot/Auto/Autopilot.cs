@@ -397,6 +397,16 @@ namespace RunPilot
                             break;
                     }
 
+                    // Keep interacting by camera ray at close range. Further away
+                    // let the walker set direction while the player aims at threats.
+                    if (sight.Enemy && body && (goal == Goal.SaveUp ||
+                        (goal == Goal.Loot && use != null && use.Object &&
+                         Vector3.Distance(body.footPosition, use.Object.transform.position) > LookAtWithinM)))
+                    {
+                        aimEnemy = sight.Enemy;
+                        fire = true;
+                    }
+
                     if (use != null && use.Object && body != null)
                     {
                         var go = use.Object;
@@ -423,6 +433,8 @@ namespace RunPilot
                                         w.Name("level"); w.Value(sight.View.level);
                                         w.Name("noGear"); w.Value(sight.View.noGear);
                                         w.Name("bought"); w.Value(run.StageChests);
+                                        w.Name("money"); w.Value(sight.View.money);
+                                        w.Name("affordable"); w.Value(sight.Offers.Count);
                                     });
                             }
                         }
@@ -491,7 +503,9 @@ namespace RunPilot
                     {
                         // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
                         if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
-                        var res = nav.Step(body, walkTo.Value, within, !chasing, guardFallback: true);
+                        bool shootingOnRoute = fire && (goal == Goal.SaveUp || goal == Goal.Loot || goal == Goal.Pickup);
+                        var res = nav.Step(body, walkTo.Value, within, !chasing, guardFallback: true,
+                            allowSprint: !shootingOnRoute);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
@@ -713,6 +727,13 @@ namespace RunPilot
                         Events.Emit("autopilot.where", w =>
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
+                            if (sight.View.tpState == TpState.Idle)
+                            {
+                                w.Name("money"); w.Value(sight.View.money);
+                                w.Name("affordable"); w.Value(sight.Offers.Count);
+                                w.Name("chestPath"); w.Value(Math.Round(sight.View.affordableChestDist));
+                                w.Name("enemies"); w.Value(sight.View.enemiesInRange);
+                            }
                             if (zoneFrac > 0) { w.Name("zone"); w.Value(zoneFrac); }
                             if (charging) { w.Name("charge"); w.Value(charge); }
                             if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); if (pathLeft != null) { w.Name("pathLeft"); w.Value(Math.Round(pathLeft.Value)); } }
@@ -877,7 +898,7 @@ namespace RunPilot
 
         static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds, LootMode loot, int bought)
         {
-            var v = new WorldView { loot = loot };
+            var v = new WorldView { loot = loot, bought = bought };
             double itemRange = AutopilotPolicy.ItemRangeM(loot);
             s.Enemy = null;
             var savingFor = s.SaveChest != null ? s.SaveChest.Object : null;
@@ -1131,12 +1152,13 @@ namespace RunPilot
                 // nothing walks the whole graph: that is enough path finding for one frame.
                 if (canMeasure && (kind == RouteProgress.Bold || double.IsInfinity(metres))) break;
             }
-            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought);
+            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought, spend: v.money > 0);
             SceneTargets.Found picked;
             if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))
             {
                 s.Chest = picked;
                 s.ChestKind = pick.kind;
+                v.chestRoute = pick.kind == RouteProgress.Careful && v.money > 0;
                 v.affordableChestDist = Math.Max(pick.dist, 0.01);
                 v.chestDetourM = pick.detour;
                 v.looting = pick.kept;

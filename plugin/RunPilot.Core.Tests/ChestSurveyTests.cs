@@ -40,6 +40,10 @@ namespace RunPilot.Core.Tests
         {
             const double early = 10, mid = AutopilotPolicy.FreeLootS + 20, late = AutopilotPolicy.LootBudgetS + 1;
 
+            var funded = Make(100, "nearby", 90, 115, 145);
+            T.Check("survey_funded_route", funded.Pick(true, mid, LootMode.Full, 1, true).id == "nearby");
+            T.Check("survey_does_not_extend_budget", funded.Pick(true, late, LootMode.Full, 1, true).id == null);
+            T.Check("survey_declines_spawn_loop", Make(110, "far", 90, 240, 400).Pick(true, mid, LootMode.Full, 1, true).id == null);
             // What to measure next. One reading is a run of the path finder, so they are taken a few a second.
             var s = new ChestSurvey();
             s.Begin(false);

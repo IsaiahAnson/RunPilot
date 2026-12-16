@@ -237,7 +237,7 @@ namespace RunPilot
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true,
-            bool guardFallback = false)
+            bool guardFallback = false, bool allowSprint = true)
         {
             if (body == null) { Release(); return NavResult.Moving; }
             bool wasRedirected = Redirected;
@@ -348,7 +348,7 @@ namespace RunPilot
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
             // Leave room to stop when following a local direction without a path.
-            bool far = !Redirected && Escape.CanSprint(cautious, dropping, jump) && flat.magnitude > SprintBeyondM;
+            bool far = allowSprint && !Redirected && Escape.CanSprint(cautious, dropping, jump) && flat.magnitude > SprintBeyondM;
             if (far != sprinting)
             {
                 if (far) VirtualInput.Buttons.Hold(Btn.Sprint); else VirtualInput.Buttons.Release(Btn.Sprint);
