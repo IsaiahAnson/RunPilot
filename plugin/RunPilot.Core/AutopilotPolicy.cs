@@ -25,6 +25,8 @@ namespace RunPilot.Core
         /// <summary>How far the chest is that it would buy now (ChestSurvey.Pick): metres of path, or the straight
         /// line when no path leads there.</summary>
         public double affordableChestDist;
+        /// <summary>Remaining active route to the current chest only. Zero if not walking to it.</summary>
+        public double walkingLeft;
         /// <summary>How many metres longer the way to the teleporter is through that chest. 0: not measured.</summary>
         public double chestDetourM;
         public TpState tpState;
@@ -190,10 +192,10 @@ namespace RunPilot.Core
 
         // Spend remaining loot time on an affordable, measured route. Requiring
         // both legs avoids a short straight line leading back across the map (#46).
-        public static bool ExtraChest(LootMode loot, int bought, double seconds, double path, double detour, bool paired = false) =>
+        public static bool ExtraChest(LootMode loot, int bought, double seconds, double path, double detour, bool paired = false, double walkingLeft = 0) =>
             loot == LootMode.Full && (paired || bought < 4) && path > 0 && path <= (paired ? 460 : 300) &&
             detour > 0 && detour <= (paired ? 700 : bought < FewChests ? 420 : LongDetourM) &&
-            seconds + (path + (paired ? 75 : 0)) / WalkMps < LootBudgetS;
+            seconds + ((walkingLeft > 0 ? walkingLeft : path) + (paired ? 75 : 0)) / WalkMps < LootBudgetS;
 
         public static Goal Choose(in WorldView v)
         {
@@ -219,7 +221,7 @@ namespace RunPilot.Core
             bool anyChest = full && !teleporterWaits;
             if (v.affordableChestDist > 0 && ChestsCount(v.tpState) &&
                 (anyChest || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting, v.loot) ||
-                 (v.chestRoute && ExtraChest(v.loot, v.bought, v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.nearbyPair))))
+                 (v.chestRoute && ExtraChest(v.loot, v.bought, v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.nearbyPair, v.looting ? v.walkingLeft : 0))))
                 return Goal.Loot;
             if (full && teleporterWaits && v.hpFrac >= .70 && v.sparePath > 0 && v.stageSeconds < LootBudgetS)
                 return Goal.Loot;

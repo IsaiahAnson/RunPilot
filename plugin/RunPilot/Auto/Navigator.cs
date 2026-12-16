@@ -76,6 +76,11 @@ namespace RunPilot
             return pathLeft;
         }
 
+        /// <summary>A current reading for a fixed target. Never extend a trip on a fallback or after a stop.</summary>
+        public double WalkingLeft(Vector3 goal) =>
+            walking && !Fallback && LastReachable && !pathLeftPending && (lastGoal - goal).sqrMagnitude < .01f
+                ? PathLeftTo(goal) ?? 0 : 0;
+
         /// <summary>What was measured no longer holds (another goal, another jump limit, another place): no
         /// reading until the next one, which comes within half a second and not at once, so a goal that keeps
         /// moving can't make the path finder run every frame.</summary>

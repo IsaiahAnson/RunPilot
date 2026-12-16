@@ -79,6 +79,13 @@ namespace RunPilot.Core.Tests
             T.Check("shrine_skips_long_return_trip", final.SparePath("back", 1, 140) == 0);
             final.Put(Here("shrine"), 210, Bold, 1);
             T.Check("shrine_skips_risky_path", final.SparePath("shrine", 1, 134) == 0);
+            var onPair = Make(200, "a", 210, 403, 407, "b", 231, 431, 438);
+            onPair.Offer("a", 210, price: 30, position: new V3(5, 0, 15));
+            onPair.Offer("b", 231, price: 30, position: new V3(44, 0, 15));
+            T.Check("walk_estimate_never_starts_new_trip", onPair.Pick(true, 180, LootMode.Full, 2, true, 75, 234).id == null);
+            T.Check("take_pair_with_time_to_spare", onPair.Pick(true, 145, LootMode.Full, 2, true, 75).id == "a");
+            T.Check("keep_progressing_pair_on_actual_path", onPair.Pick(true, 180, LootMode.Full, 2, true, 75, 234).id == "a");
+            T.Check("walker_too_late_to_finish", onPair.Pick(true, 205, LootMode.Full, 2, true, 75, 234).id == null);
             var barrels = Make(190, "near", 55, 69, 210, "far", 50, 310, 420, "ledge", 11, 30, 175);
             foreach (string id in new[] { "near", "far", "ledge" })
                 barrels.Offer(id, 55, saving: true);

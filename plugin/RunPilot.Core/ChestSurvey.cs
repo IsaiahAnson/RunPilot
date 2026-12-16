@@ -302,7 +302,7 @@ namespace RunPilot.Core
         /// path to it counts only when it is close by in a straight line: that is a ledge above it, and the
         /// walker steps off those. With less than full looting a chest has to be worth the walk either way.
         /// bought: how many chests were bought on this stage, for the ones that are a last resort.</summary>
-        public ChestPick Pick(bool teleporterWaits, double stageSeconds, LootMode loot = LootMode.Full, int bought = 0, bool spend = false, double cash = 0)
+        public ChestPick Pick(bool teleporterWaits, double stageSeconds, LootMode loot = LootMode.Full, int bought = 0, bool spend = false, double cash = 0, double walkingLeft = 0)
         {
             Nearest = default;
             var best = new ChestPick();
@@ -322,7 +322,7 @@ namespace RunPilot.Core
                 if (!noPath && (Nearest.id == null || c.dist < Nearest.dist)) Nearest = c;
                 c.paired = spend && loot == LootMode.Full && legs && HasNeighbour(r, cash);
                 bool extra = spend && c.kind == RouteProgress.Careful && legs &&
-                    AutopilotPolicy.ExtraChest(loot, bought, stageSeconds, c.dist, c.detour, c.paired);
+                    AutopilotPolicy.ExtraChest(loot, bought, stageSeconds, c.dist, c.detour, c.paired, isCurrent ? walkingLeft : 0);
                 if (!extra && (teleporterWaits || loot != LootMode.Full) &&
                     !AutopilotPolicy.WorthTheWalk(stageSeconds, c.dist, c.detour, isCurrent, loot)) continue;
                 r.resort = teleporterWaits && AutopilotPolicy.LastResort(c.dist, c.detour, isCurrent);

@@ -39,6 +39,14 @@ namespace RunPilot.Core.Tests
             spare.recovering = false;
             spare.tpState = TpState.Charging;
             Eq("no_chance_once_started", Goal.HoldZone, spare);
+            var pairWalk = new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 25,
+                nearbyPair = true, chestRoute = true, bought = 2, affordableChestDist = 403, chestDetourM = 610,
+                stageSeconds = 180, walkingLeft = 234 };
+            Eq("walker_cannot_start_a_late_detour", Goal.GoToTeleporter, pairWalk);
+            pairWalk.looting = true;
+            Eq("walker_can_complete_current_trip", Goal.Loot, pairWalk);
+            pairWalk.stageSeconds = 230;
+            Eq("walker_cannot_extend_budget", Goal.GoToTeleporter, pairWalk);
             var funded = new WorldView { hpFrac = .92, tpState = TpState.Idle, tpDist = 90,
                 stageSeconds = 140, money = 75, level = 3, affordableChestDist = 115, chestDetourM = 160,
                 chestRoute = true, bought = 1, enemiesInRange = 2, nearestEnemyDist = 22 };

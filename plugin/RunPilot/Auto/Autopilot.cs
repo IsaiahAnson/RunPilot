@@ -1230,7 +1230,11 @@ namespace RunPilot
                 // nothing walks the whole graph: that is enough path finding for one frame.
                 if (canMeasure && (kind == RouteProgress.Bold || double.IsInfinity(metres))) break;
             }
-            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought, spend: v.money > 0, cash: v.money);
+            // The survey estimates a careful route. Once moving, the walker
+            // may have a shorter one. Only use it to time this same trip.
+            double left = survey.Current != null && s.Offers.TryGetValue(survey.Current, out var currentChest) &&
+                currentChest.Object ? nav.WalkingLeft(currentChest.Object.transform.position) : 0;
+            var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought, spend: v.money > 0, cash: v.money, walkingLeft: left);
             s.Opportunity = survey.Nearest;
             SceneTargets.Found picked;
             if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))
@@ -1242,6 +1246,7 @@ namespace RunPilot
                 v.affordableChestDist = Math.Max(pick.dist, 0.01);
                 v.chestDetourM = pick.detour;
                 v.looting = pick.kept;
+                v.walkingLeft = pick.kept ? left : 0;
             }
 
             // A chance shrine is a fallback. Never take a chest's place or
