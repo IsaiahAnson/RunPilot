@@ -412,6 +412,11 @@ namespace RunPilot.Core
         Patience patience;
         string last;
 
+        // A 112 m route on snowyforest consumed two half-minute waits with
+        // no progress. Allow three full survey refreshes before switching.
+        public static ChestPatience ForLoot(LootMode loot) =>
+            new ChestPatience(loot == LootMode.Full ? 3 * ChestSurvey.FreshS : 30);
+
         public ChestPatience(double maxS)
         {
             this.maxS = maxS;

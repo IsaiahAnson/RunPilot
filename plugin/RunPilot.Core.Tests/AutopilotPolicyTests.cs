@@ -243,6 +243,16 @@ namespace RunPilot.Core.Tests
             // chest survey, read as a line, a careful path or a bold path; the three differ in length, so each
             // has its own nearest point.
             const int careful = RouteProgress.Careful, bold = RouteProgress.Bold, line = RouteProgress.Line;
+            var trying = ChestPatience.ForLoot(LootMode.Full);
+            T.Check("flat_loot_route_does_not_give_up_on_first_read", !trying.Spend("stuck", false, 8, careful, 112));
+            T.Check("combat_pauses_loot_clock", !trying.Spend(null, true, 11, line, 0));
+            T.Check("flat_loot_route_takes_another_option", trying.Spend("stuck", false, 5, careful, 112));
+            T.Check("near_keeps_its_original_clock", !ChestPatience.ForLoot(LootMode.Near).Spend("n", false, 13, careful, 20));
+            var movingLoot = ChestPatience.ForLoot(LootMode.Full);
+            bool dropped = false;
+            for (int i = 0; i < 45; i++)
+                dropped |= movingLoot.Spend("progress", false, 1, careful, 350 - 8 * (i / 4));
+            T.Check("loot_allows_long_walk_with_real_progress", !dropped);
             var cp = new ChestPatience(30);
             bool outOf = false;
             for (int i = 0; i < 29; i++) outOf |= cp.Spend("a", false, 1, careful, 50);

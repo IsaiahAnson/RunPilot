@@ -162,7 +162,7 @@ namespace RunPilot
             var tpProgress = new RouteProgress(TargetPatienceS);
             var errand = new ChestErrand();
             var survey = new ChestSurvey();
-            var chestPatience = new ChestPatience(TargetPatienceS);
+            var chestPatience = ChestPatience.ForLoot(options.Loot);
             var items = new ItemErrand();
             var zoneReturn = new ZoneReturn();
             var ledge = new LedgeFall();
@@ -611,7 +611,7 @@ namespace RunPilot
                         : chestPatience.Spend(null, onTheWay, Time.deltaTime, RouteProgress.Line, 0) | patience.Spend(after, Time.deltaTime, afterDist);
                     if (outOfPatience)
                     {
-                        // Half a minute after one chest or item without getting it: leave it for a while.
+                        // Temporarily leave this route. The teleporter has its own clock.
                         run.Stucks++;
                         string name = goal == Goal.Pickup ? sight.Pickup.Info.Name : use.Info.Name, gaveUpOn = after;
                         Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(name); w.Name("id"); w.Value(gaveUpOn); w.Name("why"); w.Value("out of patience"); });
