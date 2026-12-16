@@ -52,6 +52,17 @@ class BenchmarkTests(unittest.TestCase):
             code = cli.main(["benchmark", *args], out=out, messages=out)
         return code, out.getvalue()
 
+    def test_reuse_after_loss_is_an_execution_option(self):
+        with mock.patch.object(bench.rounds, "play", return_value=([], None)) as play:
+            code, output = self.command("--seed", "123", "--survivors", "Mercenary", "Huntress", "--reuse-after-loss")
+            self.assertTrue(play.called, output)
+            self.assertTrue(all(j.reuse_after_loss for j in play.call_args.args[1]))
+            self.command("--seed", "123")
+            self.assertFalse(any(j.reuse_after_loss for j in play.call_args.args[1]))
+            play.reset_mock()
+            self.assertNotEqual(0, self.command("--list", "--reuse-after-loss")[0])
+            play.assert_not_called()
+
     def test_planning_is_offline_and_reproducible(self):
         with mock.patch.object(bench.rounds, "play") as play:
             code, output = self.command("--seed", "17", "--seed", "20", "--survivors", "HuntressBody", "MercBody",
