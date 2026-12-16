@@ -120,6 +120,9 @@ restored settings and unchanged unlocks. Uncertain resets require a new launch. 
 final save checks still apply to every result. A held game stops the batch.
 
 A later trial's raw result records `game.nth` and, after a verified loss reset, `game.afterLoss`.
+The benchmark page counts launches and same-game starts, including starts after verified losses.
+It reports median launch, return attempt and run start times in wall seconds. Each trial with a known slot
+keeps its own measurements in `results.json` under `session`. Missing times stay empty.
 Use the same option for both sides of a timing comparison. Repeat it on `--resume` or `--replay` if desired.
 
 For a repeatable three-survivor regression check, use `--replay scenarios/autopilot-benchmark.json`.
