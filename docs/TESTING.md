@@ -322,6 +322,6 @@ Local test reports and issue drafts stay on the PC. These workflows run separate
 | [Issue review](../.github/workflows/claude-issue-review.yml) | Issue opened, Monday at 14:00 UTC or manual | Comments on eligible issues with new activity | Yes |
 | [Repo audit](../.github/workflows/claude-audit.yml) | Monday at 13:00 UTC or manual | An audit issue or a follow-up comment | Yes |
 
-Review uses a pinned checkout of the official marketplace under the runner's temporary directory. To update it, inspect the upstream marketplace entry and the local `plugins/code-review` command at the proposed revision, update `REVISION` and verify the next review run. The action has its own independent pin.
+Review checks out a pinned revision in the runner's temporary directory. Its local marketplace, `runpilot-review`, contains only the upstream `code-review` plugin and its license. The official marketplace name is reserved for GitHub sources. To update it, inspect the upstream marketplace entry and the local `plugins/code-review` command at the proposed revision, update `REVISION` and verify the next review run. The action has its own independent pin.
 
 [Game API](PROTOCOL.md) · [Bridge](../bridge) · [Scenarios](../scenarios) · [Workflows](../.github/workflows)
