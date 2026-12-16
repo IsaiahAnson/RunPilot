@@ -76,6 +76,11 @@ namespace RunPilot
             return pathLeft;
         }
 
+        /// <summary>A current reading for a fixed target. Never extend a trip on a fallback or after a stop.</summary>
+        public double WalkingLeft(Vector3 goal) =>
+            walking && !Fallback && LastReachable && !pathLeftPending && (lastGoal - goal).sqrMagnitude < .01f
+                ? PathLeftTo(goal) ?? 0 : 0;
+
         /// <summary>What was measured no longer holds (another goal, another jump limit, another place): no
         /// reading until the next one, which comes within half a second and not at once, so a goal that keeps
         /// moving can't make the path finder run every frame.</summary>
@@ -237,7 +242,7 @@ namespace RunPilot
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true,
-            bool guardFallback = false)
+            bool guardFallback = false, bool allowSprint = true)
         {
             if (body == null) { Release(); return NavResult.Moving; }
             bool wasRedirected = Redirected;
@@ -348,7 +353,7 @@ namespace RunPilot
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
             // Leave room to stop when following a local direction without a path.
-            bool far = !Redirected && Escape.CanSprint(cautious, dropping, jump) && flat.magnitude > SprintBeyondM;
+            bool far = allowSprint && !Redirected && Escape.CanSprint(cautious, dropping, jump) && flat.magnitude > SprintBeyondM;
             if (far != sprinting)
             {
                 if (far) VirtualInput.Buttons.Hold(Btn.Sprint); else VirtualInput.Buttons.Release(Btn.Sprint);

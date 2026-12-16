@@ -47,7 +47,7 @@ namespace RunPilot
             for (int i = 1; i <= samples; i++)
             {
                 float d = (float)(look * i / samples);
-                if (Physics.Linecast(knee, knee + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
+                if (Escape.WallEndsProbe(look) && Physics.Linecast(knee, knee + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
                     && Physics.Linecast(head, head + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return false;
                 Vector3 from = foot + dir * d + Vector3.up * up;
                 if (!Physics.Raycast(from, Vector3.down, up + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return true;

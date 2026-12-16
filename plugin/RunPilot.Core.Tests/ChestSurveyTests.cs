@@ -40,6 +40,86 @@ namespace RunPilot.Core.Tests
         {
             const double early = 10, mid = AutopilotPolicy.FreeLootS + 20, late = AutopilotPolicy.LootBudgetS + 1;
 
+            var funded = Make(100, "nearby", 90, 115, 145);
+            T.Check("survey_funded_route", funded.Pick(true, mid, LootMode.Full, 1, true).id == "nearby");
+            T.Check("survey_does_not_extend_budget", funded.Pick(true, late, LootMode.Full, 1, true).id == null);
+            T.Check("survey_declines_spawn_loop", Make(110, "far", 90, 240, 400).Pick(true, mid, LootMode.Full, 1, true).id == null);
+            var returnTrip = Make(100, "extra", 110, 204, 246);
+            T.Check("funded_third_before_budget", returnTrip.Pick(true, mid, LootMode.Full, 2, true).id == "extra");
+            T.Check("no_fourth_long_detour", returnTrip.Pick(true, mid, LootMode.Full, 3, true).id == null);
+            T.Check("report_cost_of_declined_detour", returnTrip.Nearest.dist == 204 && returnTrip.Nearest.detour == 350);
+            returnTrip.Begin(true);
+            returnTrip.Pick(true, mid);
+            T.Check("no_stale_opportunities", returnTrip.Nearest.id == null);
+            var saving = Make(100, "long", 60, 1127, 200, "short", 75, 140, 70);
+            saving.Offer("long", 60, saving: true);
+            saving.Offer("short", 75, saving: true);
+            T.Check("cant_buy_for_savings", saving.Pick(true, early).id == null);
+            T.Check("decline_kilometre_saving_trip", double.IsInfinity(saving.SavingDistance("long", 60)));
+            T.Check("measure_saving_trip_by_route", saving.SavingDistance("short", 75) == 140);
+            var idle = Make(220, "spot", 3, 4, 219, "across", 85, 105, 230, "remote", 40, 560, 670);
+            idle.Offer("spot", 3, true, 30);
+            idle.Offer("across", 85, true, 30);
+            idle.Offer("remote", 40, true, 30);
+            T.Check("no_scout_before_wait", idle.Scout(10, "spot", true) == null);
+            T.Check("enemy_breaks_idle_streak", idle.Scout(15, "spot", false) == null);
+            T.Check("short_idle_no_change", idle.Scout(16, "spot", true) == null);
+            idle.Put(Here("across"), 105, Careful, 22);
+            T.Check("idle_saving_explores_another_region", idle.Scout(23, "spot", true) == "across");
+            T.Check("keep_walking_to_scout", idle.Scout(25, "spot", true) == "across");
+            T.Check("buyable_chest_ends_scout", idle.Scout(26, null, false) == null);
+            T.Check("no_back_and_forth", idle.Scout(34, "spot", true) == null);
+            idle.Reset();
+            T.Check("stage_does_not_inherit_route", idle.Scout(0, "spot", true) == null);
+            var final = Make(200, "shrine", 100, 215, 320, "back", 80, 302, 552);
+            final.Offer("shrine", 100, saving: true);
+            final.Offer("back", 80, saving: true);
+            T.Check("spend_gold_when_path_is_measured", final.SparePath("shrine", 1, 134) == 215);
+            T.Check("shrine_before_budget_end_only", final.SparePath("shrine", 1, 210) == 0);
+            T.Check("shrine_skips_long_return_trip", final.SparePath("back", 1, 140) == 0);
+            T.Check("one_long_shrine_trip_per_stage", final.SparePath("shrine", 1, 145, 2) == 0);
+            var local = Make(160, "near", 48, 56, 138, "ahead", 130, 151, 30);
+            local.Offer("near", 48, saving: true);
+            local.Offer("ahead", 130, saving: true);
+            T.Check("another_nearby_shrine", local.SparePath("near", 1, 170, 2) == 56);
+            T.Check("another_shrine_on_the_way", local.SparePath("ahead", 1, 170, 2) == 151);
+            final.Put(Here("shrine"), 210, Bold, 1);
+            T.Check("shrine_skips_risky_path", final.SparePath("shrine", 1, 134) == 0);
+            var onPair = Make(200, "a", 210, 403, 407, "b", 231, 431, 438);
+            onPair.Offer("a", 210, price: 30, position: new V3(5, 0, 15));
+            onPair.Offer("b", 231, price: 30, position: new V3(44, 0, 15));
+            T.Check("walk_estimate_never_starts_new_trip", onPair.Pick(true, 180, LootMode.Full, 2, true, 75, 234).id == null);
+            T.Check("take_pair_with_time_to_spare", onPair.Pick(true, 145, LootMode.Full, 2, true, 75).id == "a");
+            T.Check("keep_progressing_pair_on_actual_path", onPair.Pick(true, 180, LootMode.Full, 2, true, 75, 234).id == "a");
+            T.Check("walker_too_late_to_finish", onPair.Pick(true, 205, LootMode.Full, 2, true, 75, 234).id == null);
+            var barrels = Make(190, "near", 55, 69, 210, "far", 50, 310, 420, "ledge", 11, 30, 175);
+            foreach (string id in new[] { "near", "far", "ledge" })
+                barrels.Offer(id, 55, saving: true);
+            barrels.Put(Here("ledge"), 30, Bold, 0);
+            T.Check("funding_requires_careful_path", barrels.Funding("ledge", 0) == 0);
+            T.Check("take_gold_instead_of_waiting", barrels.Funding("near", 0) == 69);
+            T.Check("no_long_funding_trips", barrels.Funding("far", 0) == 0);
+            T.Check("stale_barrel_no_longer_counts", barrels.Funding("near", 10) == 0);
+            T.Check("gold_never_competes_with_paid_items", barrels.Pick(true, early).id == null);
+            var price = Make(150, "dear", 60, 70, 90, "cheap", 65, 80, 90);
+            price.Offer("dear", 60, price: 50);
+            price.Offer("cheap", 65, price: 25);
+            T.Check("prefer_two_purchases_to_one", price.Pick(true, early, LootMode.Full, 0, true).id == "cheap");
+            ChestPick Cluster(double cash = 60, double height = 0, double apart = 32,
+                double second = 235, double now = 130, int purchases = 2)
+            {
+                var routes = Make(150, "a", 120, 210, 420, "b", 148, second, 430);
+                routes.Offer("a", 120, price: 30, position: new V3(5, 0, 15));
+                routes.Offer("b", 148, price: 30, position: new V3(5 + apart, height, 15));
+                return routes.Pick(true, now, LootMode.Full, purchases, true, cash);
+            }
+            T.Check("affordable_pair_worth_one_trip", Cluster().paired && Cluster().id == "a");
+            T.Check("keep_buying_when_efficient", Cluster(purchases: 4).id == "a");
+            T.Check("cash_for_one_only", Cluster(cash: 55).id == null);
+            T.Check("ignore_other_floor", Cluster(height: 16).id == null);
+            T.Check("ignore_adjacent_shop_choices", Cluster(apart: 2).id == null);
+            T.Check("respect_route_difference", Cluster(second: 500).id == null);
+            T.Check("respect_late_budget", Cluster(now: 230).id == null);
             // What to measure next. One reading is a run of the path finder, so they are taken a few a second.
             var s = new ChestSurvey();
             s.Begin(false);

@@ -143,6 +143,12 @@ python -B -I bridge/rp.py benchmark --resume $study --limit 4
 
 ### Read the results
 
+The trial tables and `stages.csv` show named player pickups before charging or dying, the game seconds to
+the first such pickup, and the number of gold payments at Shrines of Chance. A shrine can pay nothing.
+Gold and affordable offers at activation come from the last recorded tap before the charge starts. They
+remain unknown for earlier builds without those readings and for runs that never reach charging. A shop
+can have several offers and a distant offer can be unreachable.
+
 Open `index.html` in the lab's `benchmarks/<id>/` folder. It updates after each batch of up to four trials.
 Search by survivor, scene, seed or flag and filter by outcome. Scores exclude unfinished trials. The coverage
 table includes every planned survivor and map. To rebuild a report from archived evidence without starting

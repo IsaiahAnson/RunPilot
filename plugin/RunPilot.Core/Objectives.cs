@@ -1,7 +1,60 @@
 namespace RunPilot.Core
 {
+    // The camera and player can keep moving between selecting a shop face
+    // and the game's next input tick. Only tap after a continuous hold.
+    public sealed class ShopFocus
+    {
+        string target;
+        double since;
+
+        public bool Ready(string id, double now)
+        {
+            if (id != target || now < since) { target = id; since = now; }
+            return id != null && now - since >= .20;
+        }
+    }
+
+    // The game clears a sold terminal before the purchase callback. Hold one
+    // visible offer for less than the interval between interact button taps.
+    public sealed class ShopReceipt
+    {
+        int terminal;
+        double at;
+        string offer;
+
+        public void Remember(int id, string item, double now)
+        {
+            terminal = id;
+            offer = item;
+            at = now;
+        }
+
+        public string Paid(int id, bool player, double now)
+        {
+            if (!player || terminal != id) return null;
+            string item = now >= at && now - at <= .75 ? offer : null;
+            offer = null;
+            return item;
+        }
+    }
+
     public static class Objectives
     {
+        public static bool ItemOffer(in Candidate offer, LootMode loot) =>
+            offer.Kind == "purchase" && offer.Paid && (offer.Name?.IndexOf("Chest", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (loot == LootMode.Full && offer.Name == "MultiShopTerminal"));
+
+        // Only the ordinary coin-operated variants. A payment may yield nothing.
+        public static bool ChanceName(string name) => name == "ShrineChance" ||
+            name == "ShrineChanceSnowy Variant" || name == "ShrineChanceSandy Variant";
+
+        public static bool ChanceOffer(in Candidate offer, LootMode loot) =>
+            loot == LootMode.Full && offer.Kind == "purchase" && offer.Paid && ChanceName(offer.Name);
+
+        public const int MaxAttempts = 4;
+        public static bool SpareGold(double balance, double price, double reserve, int attempts) =>
+            price > 0 && reserve >= 0 && balance >= price + reserve && attempts < MaxAttempts;
+
         public static bool PreferBoss(bool charging, bool visible, double nearest, double hp, bool retreat)
         {
             return charging && visible && !retreat && nearest > (hp < 0.6 ? 10 : 5);
@@ -71,13 +124,16 @@ namespace RunPilot.Core
         double paidAt;
         public bool Pending { get; private set; }
         public string Expected { get; private set; }
-        public void Paid(double now, string expected = null)
+        public bool Chance { get; private set; }
+        public void Paid(double now, string expected = null, bool chance = false)
         {
+            Chance = chance;
             paidAt = now;
             Expected = expected;
             Pending = true;
         }
-        public bool Accepts(string item) => Pending && (string.IsNullOrEmpty(Expected) || Expected == item);
+        public bool Accepts(string item) => Pending && (Chance ? !string.IsNullOrEmpty(item) :
+            string.IsNullOrEmpty(Expected) || Expected == item);
         public void Close() { Pending = false; }
         public double Age(double now) { return now - paidAt; }
         public bool Expired(double now) { return Pending && Age(now) >= 14; }

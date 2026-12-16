@@ -138,6 +138,14 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual(0, self.row(pay, reward)["stages"][0]["matched_rewards"])
         self.assertIn(109, self.row(pay)["stages"][0]["issues"])
 
+    def test_shop_needs_matching_player_reward(self):
+        paid = event("purchase", 25, player=True, object="MultiShopTerminal", reward="A")
+        picked = event("item.pickup", 26, player=True, item="A")
+        proof = event("autopilot.reward", 27, why="pickup", expected="A")
+        for tail, hits in (([], 0), ([picked], 0), ([proof], 0), ([picked, proof], 1)):
+            stage = self.row(paid, *tail)["stages"][0]
+            self.assertEqual((1, hits), (stage["paid_chests"], stage["matched_rewards"]))
+
     def test_output_regrades_and_escapes_diagnosis(self):
         r = self.row(event("autopilot.fall", 68.5, sawEdge=True),
                      event("autopilot.goal", 69, goal="<script>bad</script>"))

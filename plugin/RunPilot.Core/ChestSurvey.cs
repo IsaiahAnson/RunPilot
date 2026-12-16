@@ -22,7 +22,7 @@ namespace RunPilot.Core
         /// <summary>How many metres longer the way to the teleporter is through this chest. 0: not known.</summary>
         public double detour;
         /// <summary>It is the chest picked the last time.</summary>
-        public bool kept;
+        public bool kept, paired;
         /// <summary>How dist was read: RouteProgress.Line, Careful or Bold.</summary>
         public int kind;
     }
@@ -79,7 +79,9 @@ namespace RunPilot.Core
         sealed class Row
         {
             public string id;
-            public bool offered;
+            public bool offered, saving;
+            public double price;
+            public V3? position;
             public double line;
             public double here = double.NaN, hereAt = double.NegativeInfinity;
             public int hereKind;
@@ -101,14 +103,20 @@ namespace RunPilot.Core
         /// <summary>The last way to the teleporter that was a way.</summary>
         double tpKnown;
         string recheck;
+        string idleAt, scout;
+        bool explored;
+        double idleSince;
 
         /// <summary>The chest picked the last time, or null.</summary>
         public string Current { get; private set; }
+        public ChestPick Nearest { get; private set; }
 
         /// <summary>A new stage: every reading is forgotten.</summary>
         public void Reset()
         {
             rows.Clear();
+            idleAt = scout = null;
+            explored = false;
             teleporter = false;
             tpHere = double.NaN;
             tpAt = double.NegativeInfinity;
@@ -130,13 +138,79 @@ namespace RunPilot.Core
             }
         }
 
-        /// <summary>A closed chest it can pay for, and how far it is in a straight line.</summary>
-        public void Offer(string id, double line)
+        // Waiting in an empty area earns nothing. Try another inexpensive chest
+        // once per stage, keeping it while walking away from the first.
+        // Buying, taking a drop or responding to a threat interrupts the trip.
+        public string Scout(double now, string preferred, bool safe)
+        {
+            if (!safe || preferred == null || !rows.TryGetValue(preferred, out var here) || !here.offered || !here.saving)
+            {
+                idleAt = scout = null;
+                return null;
+            }
+            if (scout != null)
+            {
+                var target = rows[scout];
+                if (target.offered && target.saving && target.hereKind == RouteProgress.Careful &&
+                    target.here <= 200 && now - target.hereAt <= FreshS && double.IsNaN(target.missAt)) return scout;
+                scout = null;
+            }
+            if (explored) return null;
+            if (here.line > 6) { idleAt = null; return null; }
+            if (preferred != idleAt) { idleAt = preferred; idleSince = now; }
+            if (now - idleSince < 6) return null;
+            Row best = null;
+            foreach (var r in rows.Values)
+            {
+                if (!r.offered || !r.saving || r.price <= 0 || r.price > here.price * SaveUpChest.DearerBy ||
+                    r.hereKind != RouteProgress.Careful || r.line < 25 || !(r.here <= 180) ||
+                    now - r.hereAt > FreshS || !double.IsNaN(r.missAt)) continue;
+                if (best == null || r.here < best.here) best = r;
+            }
+            if (best == null) return null;
+            explored = true;
+            return scout = best.id;
+        }
+
+        // Only use surplus on a route measured both ways. Leave enough
+        // time to wait for a reward even if the payment does not give one.
+        public double SparePath(string id, double now, double seconds, int attempts = 0)
+        {
+            if (!rows.TryGetValue(id, out var r) || !r.offered || !r.saving ||
+                r.hereKind != RouteProgress.Careful || r.toTpKind != RouteProgress.Careful ||
+                now - r.hereAt > FreshS || !double.IsNaN(r.missAt) || !(r.here >= 0 && r.here <= 350) ||
+                !(r.tpThen > 0) || double.IsInfinity(r.tpThen) ||
+                !(r.here + r.toTp - r.tpThen <= 480) ||
+                (attempts > 0 && r.here > 120 && r.here + r.toTp - r.tpThen > AutopilotPolicy.DetourM) ||
+                !(seconds + r.here / AutopilotPolicy.WalkMps + 5 < AutopilotPolicy.LootBudgetS)) return 0;
+            return Math.Max(.01, r.here);
+        }
+
+        // Gold barrels use the same fixed pathfinding budget as items. An
+        // unmeasured or risky route is never a reason to leave a chest.
+        public double Funding(string id, double now)
+        {
+            if (!rows.TryGetValue(id, out var r) || !r.offered || !r.saving ||
+                r.hereKind != RouteProgress.Careful || now - r.hereAt > FreshS || !double.IsNaN(r.missAt)) return 0;
+            return r.here >= 0 && r.here <= 120 ? Math.Max(.01, r.here) : 0;
+        }
+
+        /// <summary>Walking distance to a chest it cannot afford yet. Reject paths over 75 seconds.</summary>
+        public double SavingDistance(string id, double line)
+        {
+            if (!rows.TryGetValue(id, out var r) || !r.offered || double.IsNaN(r.here)) return line;
+            return r.here > AutopilotPolicy.WalkMps * 75 ? double.PositiveInfinity : r.here;
+        }
+
+        public void Offer(string id, double line, bool saving = false, double price = 0, V3? position = null)
         {
             if (id == null) return;
             Row r;
             if (!rows.TryGetValue(id, out r)) rows[id] = r = new Row { id = id };
             r.offered = true;
+            r.saving = saving;
+            r.price = price;
+            r.position = position;
             r.line = line;
         }
 
@@ -205,29 +279,60 @@ namespace RunPilot.Core
             r.tpThen = teleporter && now - tpAt <= PairS ? tpHere : double.NaN;
         }
 
+        // Two purchases can share the expensive part of a trip. Require evidence
+        // for both routes and enough money now. Adjacent faces of one multishop
+        // are a single choice. Items on another floor do not count here.
+        bool HasNeighbour(Row a, double cash)
+        {
+            if (!a.position.HasValue || a.hereKind != RouteProgress.Careful || a.price <= 0 || a.price >= cash)
+                return false;
+            V3 p = a.position.Value;
+            foreach (var b in rows.Values)
+            {
+                if (b == a || !b.offered || b.saving || !b.position.HasValue || b.hereKind != RouteProgress.Careful ||
+                    b.price <= 0 || a.price + b.price > cash || !(Math.Abs(b.here - a.here) <= 90)) continue;
+                V3 q = b.position.Value;
+                double dx = p.X - q.X, dz = p.Z - q.Z, separation = dx * dx + dz * dz;
+                if (Math.Abs(p.Y - q.Y) <= 8 && separation >= 64 && separation <= 75 * 75) return true;
+            }
+            return false;
+        }
+
         /// <summary>The chest to go for now. teleporterWaits: there is an idle teleporter to go to instead, so
         /// a chest has to be worth the walk; without one every chest with a way to it counts. A chest with no
         /// path to it counts only when it is close by in a straight line: that is a ledge above it, and the
         /// walker steps off those. With less than full looting a chest has to be worth the walk either way.
         /// bought: how many chests were bought on this stage, for the ones that are a last resort.</summary>
-        public ChestPick Pick(bool teleporterWaits, double stageSeconds, LootMode loot = LootMode.Full, int bought = 0)
+        public ChestPick Pick(bool teleporterWaits, double stageSeconds, LootMode loot = LootMode.Full, int bought = 0, bool spend = false, double cash = 0, double walkingLeft = 0)
         {
+            Nearest = default;
             var best = new ChestPick();
             var mine = new ChestPick();
             Row bestRow = null, mineRow = null;
             foreach (var r in rows.Values)
             {
-                if (!r.offered || double.IsNaN(r.here)) continue;
+                if (!r.offered || r.saving || double.IsNaN(r.here)) continue;
                 bool isCurrent = r.id == Current;
                 bool noPath = double.IsInfinity(r.here);
                 if (noPath && r.line > (isCurrent ? AutopilotPolicy.KeepLootM : AutopilotPolicy.NearLootM)) continue;
                 var c = new ChestPick { id = r.id, dist = noPath ? r.line : r.here, kind = noPath ? RouteProgress.Line : r.hereKind, kept = isCurrent };
                 bool legs = !noPath && !double.IsNaN(r.tpThen) && !double.IsInfinity(r.tpThen) && !double.IsNaN(r.toTp) && !double.IsInfinity(r.toTp);
                 if (legs) c.detour = Math.Max(r.here + r.toTp - r.tpThen, 0.01);
-                if ((teleporterWaits || loot != LootMode.Full) && !AutopilotPolicy.WorthTheWalk(stageSeconds, c.dist, c.detour, isCurrent, loot)) continue;
+                // A listed offer is not evidence of a usable route. Preserve the
+                // shortest measured path even if the time or detour filter rejects it.
+                if (!noPath && (Nearest.id == null || c.dist < Nearest.dist)) Nearest = c;
+                c.paired = spend && loot == LootMode.Full && legs && HasNeighbour(r, cash);
+                bool extra = spend && c.kind == RouteProgress.Careful && legs &&
+                    AutopilotPolicy.ExtraChest(loot, bought, stageSeconds, c.dist, c.detour, c.paired, isCurrent ? walkingLeft : 0);
+                if (!extra && (teleporterWaits || loot != LootMode.Full) &&
+                    !AutopilotPolicy.WorthTheWalk(stageSeconds, c.dist, c.detour, isCurrent, loot)) continue;
                 r.resort = teleporterWaits && AutopilotPolicy.LastResort(c.dist, c.detour, isCurrent);
-                if (r.resort && bought >= AutopilotPolicy.FewChests) continue;
+                if (r.resort && bought >= AutopilotPolicy.FewChests && !(extra && c.paired)) continue;
                 r.way = 2 * c.dist + (teleporterWaits ? WayOn(r) : 0);
+                // Prefer an extra item over a small shortcut when two routes
+                // are close. Cap the price term as chest costs grow by stage.
+                if (spend && loot == LootMode.Full) r.way += Math.Min(120, 2 * r.price);
+                if (c.paired) r.way -= 100;
                 if (isCurrent) { mine = c; mineRow = r; }
                 if (bestRow == null || (r.resort == bestRow.resort ? r.way < bestRow.way : bestRow.resort)) { best = c; bestRow = r; }
             }

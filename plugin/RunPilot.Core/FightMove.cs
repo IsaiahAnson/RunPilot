@@ -15,6 +15,8 @@ namespace RunPilot.Core
         public double zoneRadius, zoneDist;
         /// <summary>The ground drops away within FightMove.EdgeLookM along the way it is moving.</summary>
         public bool edgeAhead;
+        public bool airTarget;
+        public double height, alignment;
     }
 
     /// <summary>How to move in a fight. strafe is -1 or 1 (sideways around the enemy) or 0; radial is 1 toward
@@ -22,7 +24,7 @@ namespace RunPilot.Core
     public struct FightStep
     {
         public int strafe, radial;
-        public bool toZone, jump, dodge, sprint, fire;
+        public bool toZone, jump, dodge, sprint, fire, airDash;
     }
 
     /// <summary>The autopilot's fight movement (issue 37): never stand still. It circles the enemy at a middle
@@ -66,12 +68,20 @@ namespace RunPilot.Core
             double reach = v.targetDistance > 0 ? v.targetDistance : v.dist;
             bool overhead = style.Melee && reach > style.Far && v.dist < style.Far;
             double utilityDistance = style.Melee && !v.retreat ? reach : v.dist;
-            if (!v.edgeAhead && !overhead && v.utilityReady && style.UseUtility(utilityDistance, v.retreat, v.hpFrac) && v.now - lastDodge >= DodgeEveryS)
+            // Use Shift toward an elevated flyer only after the aim catches up.
+            // For a tall grounded enemy keep the ordinary contact-range rule.
+            bool flyer = v.airTarget && style.Name == "Mercenary" && style.Melee && v.height >= 2.5 && !v.retreat;
+            bool engage = flyer
+                ? v.hpFrac >= .60 && v.danger == Danger.None && v.alignment >= .985 &&
+                    reach > style.Far && reach <= 20 && (v.zoneRadius <= 0 || v.zoneDist <= v.zoneRadius * ZoneEdge)
+                : !overhead && style.UseUtility(utilityDistance, v.retreat, v.hpFrac);
+            if (!v.edgeAhead && v.utilityReady && engage && v.now - lastDodge >= DodgeEveryS)
             {
                 s.dodge = true;
+                s.airDash = flyer;
                 lastDodge = v.now;
             }
-            if (!v.edgeAhead && !overhead && v.dist > 0 && v.dist < style.Near && v.now - lastJump >= JumpEveryS)
+            if (!s.airDash && !v.edgeAhead && !overhead && v.dist > 0 && v.dist < style.Near && v.now - lastJump >= JumpEveryS)
             {
                 s.jump = true;
                 lastJump = v.now;

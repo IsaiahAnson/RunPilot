@@ -147,6 +147,37 @@ class BenchmarkTests(unittest.TestCase):
         self.assertTrue({"unconfirmed chest reward", "fall after edge warning", "charge took at least 120s"}
                         <= set(result["stages"][0]["flags"]))
 
+    def test_preparation_evidence_separates_items_from_shrine_attempts(self):
+        rs = example(self.case)
+        ev = rs["variants"][0]["events"]
+        ev.extend([event("purchase", 6, object="ShrineChanceSnowy Variant", player=True, costType="Money"),
+                   event("autopilot.chance", 10, why="deadline", seconds=4),
+                   event("item.pickup", 11, player=False, item="ItemIndex.A"),
+                   event("item.pickup", 12, player=True, item=None),
+                   event("item.pickup", 17, player=True, item="ItemIndex.B"),
+                   event("autopilot.activate", 49, bought=0, money=65, affordable=2),
+                   event("item.pickup", 71, player=True, item="ItemIndex.C")])
+        ev.sort(key=lambda e: e["gt"])
+        row = report.measure(asdict(self.case), rs)
+        s = row["stages"][0]
+        self.assertEqual((1, 17, 65, 2, 1), (s["prep_items"], s["first_item_s"], s["activation_gold"],
+                                               s["activation_offers"], s["chance_payments"]))
+        self.assertEqual(0, s["reward_windows"])
+        self.assertNotIn("unconfirmed chest reward", s["flags"])
+        report.write(self.root, [self.case], [row], None, str)
+        self.assertIn("Items before charge", (self.root / "index.html").read_text(encoding="utf8"))
+        with (self.root / "stages.csv").open(encoding="utf-8-sig", newline="") as f:
+            self.assertEqual("65", next(csv.DictReader(f))["activation_gold"])
+
+    def test_preparation_includes_losses_without_inventing_an_activation(self):
+        s = report.stage([event("stage.start", 100, scene="snowyforest"),
+                          event("item.pickup", 103, player=True, item="ItemIndex.A"),
+                          event("character.death", 136, player=True),
+                          event("item.pickup", 139, player=True, item="ItemIndex.B")], False)
+        self.assertEqual((1, 3), (s["prep_items"], s["first_item_s"]))
+        self.assertIsNone(s["activation_gold"])
+        self.assertIsNone(s["activation_offers"])
+
     def test_stage_diagnostics_preserve_unknowns_and_measure_stalls(self):
         plain = report.measure(asdict(self.case), example(self.case))["stages"][0]
         self.assertIsNone(plain["reward_median_s"])

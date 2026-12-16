@@ -39,8 +39,8 @@ namespace RunPilot
             return found;
         }
 
-        /// <summary>The autopilot's cheaper list, read about once a second: purchases and pickups only.</summary>
-        public static List<Found> Loot(CharacterBody body)
+        /// <summary>The autopilot's cheaper list, read about once a second: purchases, pickups and optional free barrels.</summary>
+        public static List<Found> Loot(CharacterBody body, bool funding)
         {
             var found = new List<Found>();
             Vector3 from = body != null ? body.footPosition : Vector3.zero;
@@ -50,6 +50,19 @@ namespace RunPilot
                 var f = Make(p.gameObject, "purchase", from, p.available);
                 f.Info.Paid = p.costType == CostTypeIndex.Money && p.cost > 0;
                 found.Add(f);
+            }
+            if (funding && body)
+            {
+                var driver = body.GetComponent<InteractionDriver>();
+                var actor = driver ? driver.interactor : null;
+                if (actor)
+                    foreach (var barrel in Object.FindObjectsOfType<BarrelInteraction>())
+                    {
+                        if (!barrel || barrel.GetComponent<PurchaseInteraction>()) continue;
+                        var action = barrel.GetComponent<IInteractable>();
+                        if (action != null && action.GetInteractability(actor) == Interactability.Available)
+                            found.Add(Make(barrel.gameObject, "barrel", from, true));
+                    }
             }
             foreach (var g in Object.FindObjectsOfType<GenericPickupController>())
                 if (g != null) found.Add(Make(g.gameObject, "pickup", from, true));

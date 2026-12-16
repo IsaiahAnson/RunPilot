@@ -59,6 +59,9 @@ namespace RunPilot.Core
 
     public static class Escape
     {
+        // A roll meets the wall. An upward dash can clear it, so a long
+        // dash still needs floor samples on the far side.
+        public static bool WallEndsProbe(double distance) => distance < 40;
         // Allow two planning intervals and a body-length margin for momentum.
         public static double Probe(double speed) => Math.Clamp(2 + .30 * speed, 4, FightMove.EdgeLookM);
         // A fixed destination is not proof of a usable route. At Wetland Aspect

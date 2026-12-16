@@ -31,7 +31,7 @@ namespace RunPilot
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
         public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger,
-            List<Vector3> contacts, bool pressure, double contact)
+            List<Vector3> contacts, bool pressure, double contact, HurtBox flyer)
         {
             float now = Time.time;
             if (body != bound)
@@ -85,6 +85,13 @@ namespace RunPilot
                 view.zoneRadius = zone.currentRadius;
                 view.zoneDist = toZone.magnitude;
             }
+            if (flyer && body.inputBank)
+            {
+                var offset = flyer.transform.position - body.corePosition;
+                view.airTarget = true;
+                view.height = offset.y;
+                view.alignment = Vector3.Dot(offset.normalized, body.inputBank.aimDirection.normalized);
+            }
             step = move.Next(view);
 
             if (!retreat || now >= coverUntil || (danger != Danger.None && plannedDanger != danger)
@@ -137,7 +144,7 @@ namespace RunPilot
                 if (step.sprint) buttons.Hold(Btn.Sprint); else buttons.Release(Btn.Sprint);
                 sprinting = step.sprint;
             }
-            if ((step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
+            if (!step.airDash && (step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
             if (step.dodge)
             {
                 // The camera can still point at the enemy as a retreat begins. Do not let
@@ -145,8 +152,26 @@ namespace RunPilot
                 bool unsafeDash = !grounded || mv.sqrMagnitude < 0.0001f ||
                     (style.UtilityLook > FightMove.EdgeLookM && CliffGuard.EdgeAhead(body, mv, style.UtilityLook)) ||
                     (body.inputBank && CliffGuard.EdgeAhead(body, body.inputBank.aimDirection, style.UtilityLook));
-                if (unsafeDash) step.dodge = false;
-                else if (!buttons.Pending(Btn.Utility)) { buttons.Tap(Btn.Utility); DodgeAt = now; }
+                if (step.airDash && (!flyer || !ClearForDash(body, flyer.transform.position, style.UtilityLook)))
+                    unsafeDash = true;
+                if (unsafeDash || buttons.Pending(Btn.Utility)) step.dodge = false;
+                else
+                {
+                    buttons.Tap(Btn.Utility);
+                    DodgeAt = now;
+                    if (step.airDash)
+                    {
+                        step.fire = false;
+                        var targetBody = flyer.healthComponent ? flyer.healthComponent.body : null;
+                        Events.Emit("autopilot.airDash", w =>
+                        {
+                            w.Name("target"); w.Value(targetBody ? BodyCatalog.GetBodyName(targetBody.bodyIndex) : "");
+                            w.Name("distance"); w.Value(Math.Round(view.targetDistance, 1));
+                            w.Name("height"); w.Value(Math.Round(view.height, 1));
+                            w.Name("alignment"); w.Value(Math.Round(view.alignment, 3));
+                        });
+                    }
+                }
             }
             return step;
         }
@@ -224,7 +249,7 @@ namespace RunPilot
         FightStep Held()
         {
             var s = step;
-            s.jump = s.dodge = false;
+            s.airDash = s.jump = s.dodge = false;
             return s;
         }
 

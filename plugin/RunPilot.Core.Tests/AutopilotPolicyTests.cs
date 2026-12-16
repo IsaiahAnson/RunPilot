@@ -13,6 +13,82 @@ namespace RunPilot.Core.Tests
 
         public static void Run()
         {
+            var saving = new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 120,
+                saveUpChestDist = 3, stageSeconds = 30, fundingPath = 80, money = 15, level = 1 };
+            Eq("cash_before_waiting_at_unaffordable_chest", Goal.Loot, saving);
+            saving.enemiesInRange = 1;
+            saving.nearestEnemyDist = 9;
+            Eq("earn_from_close_enemies_first", Goal.Fight, saving);
+            saving.enemiesInRange = 0;
+            saving.stageSeconds = 130;
+            Eq("no_late_cash_runs", Goal.SaveUp, saving);
+            saving.stageSeconds = 30;
+            saving.saveUpChestDist = 0;
+            Eq("do_not_farm_when_store_empty", Goal.GoToTeleporter, saving);
+            saving.loot = LootMode.Near;
+            saving.saveUpChestDist = 5;
+            Eq("near_skips_gold", Goal.GoToTeleporter, saving);
+            var spare = new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 2,
+                sparePath = 95, stageSeconds = 175, money = 112, bought = 2 };
+            Eq("spend_before_boss", Goal.Loot, spare);
+            spare.hpFrac = .45;
+            Eq("avoid_spending_detour_when_hurt", Goal.StartTeleporter, spare);
+            spare.hpFrac = 1;
+            spare.recovering = true;
+            Eq("survival_before_spare_gold", Goal.Retreat, spare);
+            spare.recovering = false;
+            spare.tpState = TpState.Charging;
+            Eq("no_chance_once_started", Goal.HoldZone, spare);
+            var pairWalk = new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 25,
+                nearbyPair = true, chestRoute = true, bought = 2, affordableChestDist = 403, chestDetourM = 610,
+                stageSeconds = 180, walkingLeft = 234 };
+            Eq("walker_cannot_start_a_late_detour", Goal.GoToTeleporter, pairWalk);
+            pairWalk.looting = true;
+            Eq("walker_can_complete_current_trip", Goal.Loot, pairWalk);
+            pairWalk.stageSeconds = 230;
+            Eq("walker_cannot_extend_budget", Goal.GoToTeleporter, pairWalk);
+            var funded = new WorldView { hpFrac = .92, tpState = TpState.Idle, tpDist = 90,
+                stageSeconds = 140, money = 75, level = 3, affordableChestDist = 115, chestDetourM = 160,
+                chestRoute = true, bought = 1, enemiesInRange = 2, nearestEnemyDist = 22 };
+            Eq("loot_while_returning_fire", Goal.Loot, funded);
+            funded.pickupDist = 18;
+            Eq("collect_under_distant_fire", Goal.Pickup, funded);
+            funded.nearestEnemyDist = 7;
+            Eq("close_enemy_interrupts_loot", Goal.Fight, funded);
+            funded.nearestEnemyDist = 18;
+            funded.recovering = true;
+            Eq("retreat_before_supplies", Goal.Retreat, funded);
+            funded.recovering = false;
+            funded.hpFrac = .52;
+            Eq("hurt_fights_first", Goal.Fight, funded);
+            funded.hpFrac = 1;
+            funded.pickupDist = 0;
+            funded.tpState = TpState.Charging;
+            Eq("charging_before_supplies", Goal.HoldZone, funded);
+            funded.tpState = TpState.Idle;
+            funded.loot = LootMode.Near;
+            Eq("near_still_fights_first", Goal.Fight, funded);
+            funded.loot = LootMode.Full;
+            funded.enemiesInRange = 0;
+            Eq("spend_money_on_short_route", Goal.Loot, funded);
+            funded.chestRoute = false;
+            Eq("do_not_commit_to_unmeasured_detour", Goal.GoToTeleporter, funded);
+            funded.chestRoute = true;
+            funded.stageSeconds = 239;
+            Eq("finish_within_budget", Goal.GoToTeleporter, funded);
+            funded.stageSeconds = 140;
+            funded.bought = 4;
+            Eq("no_late_extra_detour_with_gear", Goal.GoToTeleporter, funded);
+            funded.bought = 1;
+            funded.enemiesInRange = 1;
+            funded.affordableChestDist = 0;
+            funded.saveUpChestDist = 60;
+            funded.level = 1;
+            Eq("move_to_chest_while_earning", Goal.SaveUp, funded);
+            funded.saveUpChestDist = 3;
+            Eq("fight_when_already_at_chest", Goal.Fight, funded);
+            funded.saveUpChestDist = 0;
+            Eq("fight_when_no_loot_target", Goal.Fight, funded);
             Eq("ap_retreat_low_hp", Goal.Retreat, new WorldView { hpFrac = 0.2, enemiesInRange = 3 });
             Eq("ap_low_hp_alone_is_not_retreat", Goal.Wander, new WorldView { hpFrac = 0.2 });
             Eq("ap_fight", Goal.Fight, new WorldView { hpFrac = 0.9, enemiesInRange = 1 });
@@ -167,6 +243,16 @@ namespace RunPilot.Core.Tests
             // chest survey, read as a line, a careful path or a bold path; the three differ in length, so each
             // has its own nearest point.
             const int careful = RouteProgress.Careful, bold = RouteProgress.Bold, line = RouteProgress.Line;
+            var trying = ChestPatience.ForLoot(LootMode.Full);
+            T.Check("flat_loot_route_does_not_give_up_on_first_read", !trying.Spend("stuck", false, 8, careful, 112));
+            T.Check("combat_pauses_loot_clock", !trying.Spend(null, true, 11, line, 0));
+            T.Check("flat_loot_route_takes_another_option", trying.Spend("stuck", false, 5, careful, 112));
+            T.Check("near_keeps_its_original_clock", !ChestPatience.ForLoot(LootMode.Near).Spend("n", false, 13, careful, 20));
+            var movingLoot = ChestPatience.ForLoot(LootMode.Full);
+            bool dropped = false;
+            for (int i = 0; i < 45; i++)
+                dropped |= movingLoot.Spend("progress", false, 1, careful, 350 - 8 * (i / 4));
+            T.Check("loot_allows_long_walk_with_real_progress", !dropped);
             var cp = new ChestPatience(30);
             bool outOf = false;
             for (int i = 0; i < 29; i++) outOf |= cp.Spend("a", false, 1, careful, 50);

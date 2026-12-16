@@ -337,7 +337,8 @@ namespace RunPilot.Core
 
         static bool OwnChest(JsonValue data)
         {
-            return data is JsonObject o && o.Bool("player") && (o.Str("object") ?? "").IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0;
+            return data is JsonObject o && o.Bool("player") &&
+                (o.Str("object") == "MultiShopTerminal" || (o.Str("object") ?? "").IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
         static bool EnemyDeath(JsonValue data)
