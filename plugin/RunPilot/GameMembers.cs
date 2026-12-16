@@ -299,6 +299,7 @@ namespace RunPilot
         public static readonly GameMember AgentGoal = Prop(R, Agent, "goalPosition", "walker: where it is going");
         public static readonly GameMember AgentSpeed = Prop(R, Agent, "maxWalkSpeed", "walker: paths planned at sprint speed");
         public static readonly GameMember AgentJumpHeight = Prop(R, Agent, "maxJumpHeight", "walker: a bold plan asks for a higher jump");
+        public static readonly GameMember BodyFlying = Prop(R, "RoR2.CharacterBody", "isFlying", "autopilot: aim Mercenary utility at a flyer");
         public static readonly GameMember BodyJumpHeight = Prop(R, "RoR2.CharacterBody", "maxJumpHeight", "walker: the honest jump height");
         public static readonly GameMember BodyJumpPower = Prop(R, "RoR2.CharacterBody", "jumpPower", "walker: whether a jump link needs a boost");
         public static readonly GameMember BodyMoveSpeed = Prop(R, "RoR2.CharacterBody", "moveSpeed", "walker: paths are planned at sprint speed");
@@ -537,7 +538,7 @@ namespace RunPilot
             CameraRigEarlyUpdate, CameraRigGetCameraRay, CameraRigTargetParams, CameraRigModeContext, CameraRigMode, CameraRigLerpTime, HudShouldDisplay, FadeAmount,
             CameraModeApplyLookInput, CameraModeCollectLookInput, TargetParamsPivot, TargetParamsCurrentData,
             NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, BodyLevel, SceneInfoInstance, SceneInfoGraph, GraphComputePath, GraphNodePosition, PathReqStart, PathReqEnd, PathReqHull, PathReqJump, PathReqSlope, PathReqSpeed, PathReqPath, PathTaskReachable, PathCtor, PathReqCtor, PathCount, PathItem, PathDispose, WaypointNode, BodyHull, AgentSlope, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
-            AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
+            AgentNext, AgentJump, AgentReachable, BodyFlying, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
             BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
             TpIdle, TpIdleToCharging, TpCharging, TpCharged, TpFinal, TpZone, ZoneHasBody, RunStageClears,

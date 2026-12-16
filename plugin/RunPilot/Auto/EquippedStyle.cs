@@ -14,6 +14,7 @@ namespace RunPilot
         CharacterBody owner;
         SkillDef primary, secondary, utility, special;
         CombatStyle current;
+        public bool MercDash { get; private set; }
         public bool DashSpecial => special && special.activationState.stateType == typeof(EntityStates.Merc.EvisDash);
 
         public CombatStyle Read(CharacterBody body)
@@ -37,6 +38,8 @@ namespace RunPilot
                 ? DriverDistance(body.bodyIndex, p, standard) : 0;
             var move = u && slots.utility.skillFamily && u == slots.utility.defaultSkillDef && CombatStyle.Known(name)
                 ? MovementSkill.Default : Movement(u);
+            MercDash = name == "MercBody" && u && (move == MovementSkill.Default ||
+                u.activationState.stateType == typeof(EntityStates.Merc.FocusedAssaultPrep));
             current = CombatStyle.Resolve(name, attack, Range(s), Range(x), hint, standard, move);
             Events.Emit("autopilot.style", w =>
             {

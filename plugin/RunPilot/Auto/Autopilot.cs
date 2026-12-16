@@ -87,7 +87,7 @@ namespace RunPilot
             public WorldView View;
             public readonly EquippedStyle Equipped = new EquippedStyle();
             public CombatStyle Style;
-            public bool TargetBoss;
+            public bool TargetBoss, AirTarget;
             public HurtBox LastTarget, Boss;
             public Collider Shape;
             public double ContactRange()
@@ -341,7 +341,7 @@ namespace RunPilot
                                 fire = true;
                                 // Far off, it walks the ground graph toward the enemy. In range it never stands
                                 // still: the fight mover circles, backs off, dodges and stays in the zone.
-                                if (goal == Goal.Fight && sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > Math.Max(14, sight.Style.Far))
+                                if (goal == Goal.Fight && sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > Math.Max(sight.AirTarget ? 20 : 14, sight.Style.Far))
                                 {
                                     walkTo = enemy.transform.position;
                                     chasing = true;
@@ -541,7 +541,8 @@ namespace RunPilot
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
                         var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger,
-                            sight.Contacts, sight.Recovery.Reason == "pressure" || sight.Recovery.Reason == "burst", sight.Style.Melee ? metres : 0);
+                            sight.Contacts, sight.Recovery.Reason == "pressure" || sight.Recovery.Reason == "burst", sight.Style.Melee ? metres : 0,
+                            sight.AirTarget && goal == Goal.Fight && sight.Enemy ? sight.Enemy : null);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
@@ -991,6 +992,9 @@ namespace RunPilot
             else if (!threat && Objectives.PreferBoss(group != null, s.Boss != null, v.nearestEnemyDist, v.hpFrac, v.recovering))
                 s.Enemy = s.Boss;
             s.TargetBoss = s.Boss && s.Enemy == s.Boss;
+            var candidate = s.Equipped.MercDash && s.Style.Melee && s.Enemy && s.Enemy.healthComponent
+                ? s.Enemy.healthComponent.body : null;
+            s.AirTarget = candidate && candidate.isFlying;
             // Use the selected hurtbox only, without seeking targets through obstacles.
             // ClosestPoint is supported on primitive and convex collision shapes.
             var shape = s.Style.Melee && s.Enemy ? s.Enemy.GetComponent<Collider>() : null;
