@@ -62,10 +62,49 @@ jobs:
           MANIFEST
           echo "path=$local" >> "$GITHUB_OUTPUT"
 
-      - uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1
+      - id: claude
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           plugin_marketplaces: "${{ steps.marketplace.outputs.path }}"
           plugins: "code-review@runpilot-review"
           prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
           claude_args: '--model claude-opus-5-5 --effort medium --allowedTools "mcp__github_inline_comment__create_inline_comment"'
+
+      # Never send the model transcript, input, or raw error to the Actions log.
+      # The original step still fails even when classification succeeds.
+      - name: Classify review failure
+        id: review_failure
+        if: failure() && steps.claude.outcome == 'failure'
+        shell: python -B -I {0}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+
+          def category():
+              path = Path(os.environ["RUNNER_TEMP"]) / "claude-execution-output.json"
+              try:
+                  if path.is_symlink() or not path.is_file() or path.stat().st_size > 8_000_000:
+                      return "unknown"
+                  records = json.loads(path.read_text(encoding="utf-8"))
+              except (OSError, ValueError, RecursionError):
+                  return "unknown"
+              final = records[-1] if isinstance(records, list) and records else records
+              if not isinstance(final, dict) or final.get("type") != "result" or final.get("is_error") is not True:
+                  return "unknown"
+              message = final.get("result")
+              if not isinstance(message, str):
+                  return "unknown"
+              text = message.lower()
+              for label, markers in (
+                  ("billing", ("credit balance is too low", "billing_error", "insufficient credits")),
+                  ("authentication", ("authentication_error", "invalid x-api-key", "api error: 401")),
+                  ("rate limit", ("rate_limit_error", "api error: 429")),
+                  ("service unavailable", ("overloaded_error", "api error: 529", "api error: 503")),
+              ):
+                  if any(marker in text for marker in markers):
+                      return label
+              return "unknown"
+
+          print("Claude review failure category =", category())
