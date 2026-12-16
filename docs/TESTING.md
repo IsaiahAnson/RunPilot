@@ -122,6 +122,15 @@ python -B -I bridge/rp.py benchmark --resume $study --limit 4 --dry-run
 python -B -I bridge/rp.py benchmark --resume $study --limit 4
 ```
 
+### Screen an autopilot change quickly
+
+Run `rp benchmark --quick --dry-run` to preview four one-stage trials on three maps. Run
+`rp benchmark --quick --limit 1` to try Mercenary first, or `rp benchmark --quick` for all four.
+This uses the ordinary safety checks and normal loot and charge rules at 3x. The two Mercenary
+cases exercise different routes. Huntress and Commando provide ranged comparisons. A given
+enemy, drop or boss is never guaranteed. Compare only with the same plan at the same speed.
+Replay any promising change at 1x before the release study. The short run cannot satisfy a release gate.
+
 ### Design a study
 
 - `--seeds N` draws distinct random seeds. Repeat `--seed N` to specify them yourself. Defaults are one random
