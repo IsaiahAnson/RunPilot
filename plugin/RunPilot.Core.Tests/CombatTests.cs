@@ -10,6 +10,9 @@ namespace RunPilot.Core.Tests
             T.Check("commando_keeps_band", normal.radial == -1 && !normal.dodge);
             v.style = CombatStyle.For("MercBody");
             var close = new FightMove().Next(v);
+            T.Check("wall_stops_ground_probe", Escape.WallEndsProbe(FightMove.EdgeLookM));
+            T.Check("wall_does_not_prove_landing", !Escape.WallEndsProbe(v.style.UtilityLook));
+            T.Check("merc_clear_past_observed_45m", v.style.UtilityLook >= 50);
             T.Check("merc_dash_checks_full_escape", v.style.UtilityLook >= 42);
             T.Check("huntress_blink_checks_beyond_roll", CombatStyle.Huntress.UtilityLook > CombatStyle.Commando.UtilityLook);
             T.Check("merc_closes_gap", close.radial == 1 && close.strafe == 0 && close.dodge);

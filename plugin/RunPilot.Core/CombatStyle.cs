@@ -154,7 +154,7 @@ namespace RunPilot.Core
 
         // The Mercenary replay crossed over 40 m during a single escape. Probe the
         // movement and aim directions before tapping a long travel skill.
-        public double UtilityLook => Melee ? 44 : utilityLook;
+        public double UtilityLook => Melee ? (Name == "Mercenary" ? 52 : 44) : utilityLook;
 
         public bool UseUtility(double metres, bool retreat, double hp)
         {
