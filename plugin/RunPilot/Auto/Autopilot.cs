@@ -114,6 +114,7 @@ namespace RunPilot
             public SceneTargets.Found Chest, Pickup, SaveChest;
             /// <summary>How the distance to Chest was read: RouteProgress.Line, Careful or Bold.</summary>
             public int ChestKind;
+            public ChestPick Opportunity;
             /// <summary>The same for Pickup.</summary>
             public int PickupKind;
             /// <summary>The items in sight this look, by id.</summary>
@@ -733,6 +734,14 @@ namespace RunPilot
                                 w.Name("money"); w.Value(sight.View.money);
                                 w.Name("affordable"); w.Value(sight.Offers.Count);
                                 w.Name("chestPath"); w.Value(Math.Round(sight.View.affordableChestDist));
+                                var offer = sight.Opportunity;
+                                if (offer.id != null)
+                                {
+                                    w.Name("nearestPath"); w.Value(Math.Round(offer.dist));
+                                    if (offer.detour > 0) { w.Name("detour"); w.Value(Math.Round(offer.detour)); }
+                                    w.Name("how"); w.Value(offer.kind == RouteProgress.Careful ? "careful" :
+                                        offer.kind == RouteProgress.Bold ? "bold" : "line");
+                                }
                                 w.Name("enemies"); w.Value(sight.View.enemiesInRange);
                             }
                             if (zoneFrac > 0) { w.Name("zone"); w.Value(zoneFrac); }
@@ -1157,6 +1166,7 @@ namespace RunPilot
                 if (canMeasure && (kind == RouteProgress.Bold || double.IsInfinity(metres))) break;
             }
             var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought, spend: v.money > 0);
+            s.Opportunity = survey.Nearest;
             SceneTargets.Found picked;
             if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))
             {

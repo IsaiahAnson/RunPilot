@@ -104,6 +104,7 @@ namespace RunPilot.Core
 
         /// <summary>The chest picked the last time, or null.</summary>
         public string Current { get; private set; }
+        public ChestPick Nearest { get; private set; }
 
         /// <summary>A new stage: every reading is forgotten.</summary>
         public void Reset()
@@ -212,6 +213,7 @@ namespace RunPilot.Core
         /// bought: how many chests were bought on this stage, for the ones that are a last resort.</summary>
         public ChestPick Pick(bool teleporterWaits, double stageSeconds, LootMode loot = LootMode.Full, int bought = 0, bool spend = false)
         {
+            Nearest = default;
             var best = new ChestPick();
             var mine = new ChestPick();
             Row bestRow = null, mineRow = null;
@@ -224,6 +226,9 @@ namespace RunPilot.Core
                 var c = new ChestPick { id = r.id, dist = noPath ? r.line : r.here, kind = noPath ? RouteProgress.Line : r.hereKind, kept = isCurrent };
                 bool legs = !noPath && !double.IsNaN(r.tpThen) && !double.IsInfinity(r.tpThen) && !double.IsNaN(r.toTp) && !double.IsInfinity(r.toTp);
                 if (legs) c.detour = Math.Max(r.here + r.toTp - r.tpThen, 0.01);
+                // A listed offer is not evidence of a usable route. Preserve the
+                // shortest measured path even if the time or detour filter rejects it.
+                if (!noPath && (Nearest.id == null || c.dist < Nearest.dist)) Nearest = c;
                 bool extra = spend && c.kind == RouteProgress.Careful && legs &&
                     AutopilotPolicy.ExtraChest(loot, bought, stageSeconds, c.dist, c.detour);
                 if (!extra && (teleporterWaits || loot != LootMode.Full) &&

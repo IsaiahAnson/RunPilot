@@ -44,6 +44,13 @@ namespace RunPilot.Core.Tests
             T.Check("survey_funded_route", funded.Pick(true, mid, LootMode.Full, 1, true).id == "nearby");
             T.Check("survey_does_not_extend_budget", funded.Pick(true, late, LootMode.Full, 1, true).id == null);
             T.Check("survey_declines_spawn_loop", Make(110, "far", 90, 240, 400).Pick(true, mid, LootMode.Full, 1, true).id == null);
+            var returnTrip = Make(100, "extra", 110, 204, 246);
+            T.Check("funded_third_before_budget", returnTrip.Pick(true, mid, LootMode.Full, 2, true).id == "extra");
+            T.Check("no_fourth_long_detour", returnTrip.Pick(true, mid, LootMode.Full, 3, true).id == null);
+            T.Check("report_cost_of_declined_detour", returnTrip.Nearest.dist == 204 && returnTrip.Nearest.detour == 350);
+            returnTrip.Begin(true);
+            returnTrip.Pick(true, mid);
+            T.Check("no_stale_opportunities", returnTrip.Nearest.id == null);
             // What to measure next. One reading is a run of the path finder, so they are taken a few a second.
             var s = new ChestSurvey();
             s.Begin(false);

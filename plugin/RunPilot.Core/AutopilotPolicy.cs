@@ -187,7 +187,8 @@ namespace RunPilot.Core
         // both legs avoids a short straight line leading back across the map (#46).
         public static bool ExtraChest(LootMode loot, int bought, double seconds, double path, double detour) =>
             loot == LootMode.Full && bought < 4 && path > 0 && path <= 300 &&
-            detour > 0 && detour <= LongDetourM && seconds + path / WalkMps < LootBudgetS;
+            detour > 0 && detour <= (bought < FewChests ? 420 : LongDetourM) &&
+            seconds + path / WalkMps < LootBudgetS;
 
         public static Goal Choose(in WorldView v)
         {
