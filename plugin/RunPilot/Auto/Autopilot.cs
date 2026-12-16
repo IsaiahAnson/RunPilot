@@ -14,6 +14,14 @@ namespace RunPilot
     /// It calls no game method that changes state: it walks, aims and presses buttons like a player.</summary>
     internal static class Autopilot
     {
+        static string VisibleItem(GameObject source)
+        {
+            var shop = source.GetComponent<ShopTerminalBehavior>();
+            if (!shop || shop.pickupIndexIsHidden) return null;
+            var item = PickupCatalog.GetPickupDef(shop.CurrentPickup().pickupIndex)?.internalName;
+            return item != null && item.StartsWith("ItemIndex.", StringComparison.Ordinal) ? item : null;
+        }
+
         /// <summary>What a dropped pickup is, by the game's internal name ("ItemIndex.Mushroom"), or "".</summary>
         static string PickupName(GameObject pickup)
         {
@@ -426,6 +434,8 @@ namespace RunPilot
                                 sight.NextSense = 0;
                             else if (now >= nextTap && !VirtualInput.Buttons.Pending(Btn.Interact))
                             {
+                                if (use.Info.Name == "MultiShopTerminal")
+                                    EventHooks.LastOffer.Remember(go.GetInstanceID(), VisibleItem(go), now);
                                 VirtualInput.Buttons.Tap(Btn.Interact);
                                 nextTap = now + TapEveryS;
                                 if (use.Info.Id == "teleporter" && sight.View.tpState == TpState.Idle)
@@ -1092,6 +1102,7 @@ namespace RunPilot
                     var p = f.Object.GetComponent<PurchaseInteraction>();
                     if (p == null || !p.available) continue;
                     if (loot == LootMode.None || !AutopilotPolicy.ChestsCount(v.tpState)) continue;
+                    if (f.Info.Name == "MultiShopTerminal" && VisibleItem(f.Object) == null) continue;
                     bool saving = p.cost > v.money;
                     if (saving)
                     {

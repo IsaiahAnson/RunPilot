@@ -16,6 +16,7 @@ namespace RunPilot
     internal static class EventHooks
     {
         const double BigHitFraction = 0.2;
+        internal static readonly ShopReceipt LastOffer = new ShopReceipt();
 
         static readonly object warnGate = new object();
         static readonly HashSet<string> warned = new HashSet<string>(StringComparer.Ordinal);
@@ -350,7 +351,7 @@ namespace RunPilot
             if (context == null) return;
             string obj = context.purchasedObject != null ? Clean(context.purchasedObject.name) : null;
             string reward = null;
-            try { reward = ChestReward(context.purchasedObject); }
+            try { reward = ChestReward(context.purchasedObject, IsPlayer(context.activatorBody)); }
             catch (Exception e) { Warn("purchase.reward", e); }
             string costType = context.costTypeDef?.name;
             long cost = context.cost;
@@ -376,14 +377,10 @@ namespace RunPilot
 
         // A game update or a modded chest must not suppress the purchase event.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static string ChestReward(GameObject source)
+        static string ChestReward(GameObject source, bool player)
         {
-            // Read the reward only after payment. The planner never inspects a hidden offer.
             if (source && Clean(source.name) == "MultiShopTerminal")
-            {
-                var terminal = source.GetComponent<ShopTerminalBehavior>();
-                return terminal ? PickupCatalog.GetPickupDef(terminal.CurrentPickup().pickupIndex)?.internalName : null;
-            }
+                return LastOffer.Paid(source.GetInstanceID(), player, Time.time);
             var chest = source ? source.GetComponent<ChestBehavior>() : null;
             return chest ? PickupCatalog.GetPickupDef(chest.currentPickup.pickupIndex)?.internalName : null;
         }

@@ -1,5 +1,29 @@
 namespace RunPilot.Core
 {
+    // The game clears a sold terminal before the purchase callback. Hold one
+    // visible offer for less than the interval between interact button taps.
+    public sealed class ShopReceipt
+    {
+        int terminal;
+        double at;
+        string offer;
+
+        public void Remember(int id, string item, double now)
+        {
+            terminal = id;
+            offer = item;
+            at = now;
+        }
+
+        public string Paid(int id, bool player, double now)
+        {
+            if (!player || terminal != id) return null;
+            string item = now >= at && now - at <= .75 ? offer : null;
+            offer = null;
+            return item;
+        }
+    }
+
     public static class Objectives
     {
         public static bool ItemOffer(in Candidate offer, LootMode loot) =>

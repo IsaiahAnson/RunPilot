@@ -5,6 +5,17 @@ namespace RunPilot.Core.Tests
     {
         public static void Run()
         {
+            var receipt = new ShopReceipt();
+            receipt.Remember(3, "ItemIndex.A", 5);
+            T.Check("other_terminal_is_not_proof", receipt.Paid(4, true, 5.1) == null);
+            T.Check("other_buyer_is_not_proof", receipt.Paid(3, false, 5.1) == null);
+            T.Check("same_visible_offer", receipt.Paid(3, true, 5.2) == "ItemIndex.A");
+            T.Check("offer_used_only_once", receipt.Paid(3, true, 5.3) == null);
+            receipt.Remember(3, "ItemIndex.A", 8);
+            T.Check("no_stale_terminal_proof", receipt.Paid(3, true, 10) == null);
+            receipt.Remember(3, "ItemIndex.A", 12);
+            receipt.Remember(3, null, 12.1);
+            T.Check("no_hidden_terminal_proof", receipt.Paid(3, true, 12.2) == null);
             var terminal = new Candidate { Kind = "purchase", Paid = true, Name = "MultiShopTerminal" };
             T.Check("full_includes_item_shop", Objectives.ItemOffer(terminal, LootMode.Full));
             T.Check("near_keeps_chest_route", !Objectives.ItemOffer(terminal, LootMode.Near));
