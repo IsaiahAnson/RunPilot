@@ -65,6 +65,22 @@ RunPilot copies packages into the lab. The [build script](../tools/build.ps1) wr
 
 Both commands fail on missing, unreadable or ungraded evidence and failed checks. The watcher lists checks for every scenario. A report can include `NO DATA` for unrelated checks, but must include a real observation. A failed watcher or an interrupted launch leaves an `incomplete` marker under the configured lab. The runner restores an existing lab config only after verified shutdown. If the lab is still locked or a save check is inconclusive, the batch stops without touching the running game.
 
+For a specific Wildborn regression, pass `--require-check N` once per required row from that build's
+watcher. In the riding scenario, 150 checks the mounted leap, 152 checks the automatic timeout
+and 153 checks the early dismount. Verify the row titles when switching watcher versions.
+
+```powershell
+python -B -I tools/wildborn_lab.py run ..\wildborn-worktrees\round-60 scenarios/wildborn-ride.yaml --require-check 150 --require-check 152 --require-check 153
+python -B -I tools/wildborn_lab.py table wildborn-ride- --require-check 152
+```
+
+Every selected check must appear exactly once with `PASS` in **each trace**. `LOOK` requires human
+review. A missing, duplicated or unobserved row fails the requested check. Other unrelated rows can
+still lack data. A failing watcher, a failed row anywhere or an incomplete run still fails the test.
+The runner saves the requested numbers with the result under `required-checks.json`. The table adds
+its own requirements to the saved ones, so a later summary cannot silently drop an earlier requirement.
+Without a selection, existing smoke tests keep their general coverage rules.
+
 ### Iterate and verify
 
 Pass these options to `scenario run`.
