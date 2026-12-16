@@ -563,6 +563,27 @@ class BuiltInTests(unittest.TestCase):
         self.assertEqual(row.status, "FAIL")
         self.assertIn("no data", row.evidence[0])
 
+    def test_copied_focus_failure_counts_once_per_observation(self):
+        item = {"kind": "harness.focus_stolen", "t": "2026-12-15T13:00:01.002Z",
+                "data": {"pid": 14, "hwnd": 1}}
+        for events, recorded, count in (
+                ([dict(item, source="watch")], [item], 1),
+                ([dict(item, source="watch")], [item, item], 2),
+                ([dict(item, source="watch")] * 2, [item], 2),
+                ([dict(item, source="plugin")], [item], 2),
+                ([dict(item, source="watch")], [dict(item, t="2026-12-15T13:00:01.003Z")], 2),
+                ([dict(item, source="watch")], [dict(item, data={"pid": 14, "hwnd": 2})], 2),
+                ([dict(item, source="watch", t=None)], [dict(item, t=None)], 2)):
+            with self.subTest(events=events, recorded=recorded):
+                vr = V(events=events)
+                vr["stop"]["focus"] = recorded
+                original = copy.deepcopy(vr)
+                row = ev("pc_untouched", vr)
+                self.assertEqual(row.status, "FAIL")
+                self.assertEqual(row.data["count"], count)
+                self.assertEqual(len(row.evidence), count)
+                self.assertEqual(vr, original)
+
     def test_pc_untouched_fails_on_focus_stolen(self):
         self.assertEqual(ev("pc_untouched", V(events=[E("focus_user", source="watch")])).status, "PASS")
         row = ev("pc_untouched", V(events=[E("harness.focus_stolen", source="watch", hwnd=1)]))

@@ -830,7 +830,17 @@ def _pc_untouched(args, vr):
     if not isinstance(stop, dict):
         return _no_data(name, expect, "the run has no watcher record")
     seen = [e for e in vr.get("events") or [] if e.get("kind") in PC_KINDS]
-    seen += [f for f in stop.get("focus") or [] if isinstance(f, dict) and f.get("kind") in PC_KINDS]
+    # The stop record repeats the watcher's events without the source tag.
+    # Pair identical copies one for one. Any occurrence still fails the check.
+    copies = [{k: v for k, v in e.items() if k != "source"} for e in seen
+              if e.get("source") == "watch" and e.get("t") and isinstance(e.get("data"), dict)]
+    for record in stop.get("focus") or []:
+        if not isinstance(record, dict) or record.get("kind") not in PC_KINDS:
+            continue
+        if record in copies:
+            copies.remove(record)
+        else:
+            seen.append(record)
     if seen:
         return Row(name, "FAIL", expect, ["%s at %s" % (e.get("kind"), _at(e)) for e in seen[:EVIDENCE_MAX]],
                    {"count": len(seen)})
