@@ -19,6 +19,12 @@ namespace RunPilot.Core.Tests
             T.Check("keep_cash_for_chest", !Objectives.SpareGold(35, 17, 30, 0));
             T.Check("no_unaffordable_shrine", !Objectives.SpareGold(15, 17, 0, 0));
             T.Check("spend_cap_each_stage", !Objectives.SpareGold(112, 24, 0, 4));
+            var focus = new ShopFocus();
+            T.Check("no_shop_tap_while_approaching", !focus.Ready("left", 4));
+            T.Check("shop_focus_resets_on_terminal_change", !focus.Ready("right", 4.3));
+            T.Check("stable_shop_tap", focus.Ready("right", 4.55));
+            T.Check("shop_focus_lost_while_fighting", !focus.Ready(null, 4.56) && !focus.Ready("right", 5));
+            T.Check("no_shop_tap_on_brief_focus", !focus.Ready("right", 5.05));
             var receipt = new ShopReceipt();
             receipt.Remember(3, "ItemIndex.A", 5);
             T.Check("other_terminal_is_not_proof", receipt.Paid(4, true, 5.1) == null);

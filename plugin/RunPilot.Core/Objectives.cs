@@ -1,5 +1,19 @@
 namespace RunPilot.Core
 {
+    // The camera and player can keep moving between selecting a shop face
+    // and the game's next input tick. Only tap after a continuous hold.
+    public sealed class ShopFocus
+    {
+        string target;
+        double since;
+
+        public bool Ready(string id, double now)
+        {
+            if (id != target || now < since) { target = id; since = now; }
+            return id != null && now - since >= .20;
+        }
+    }
+
     // The game clears a sold terminal before the purchase callback. Hold one
     // visible offer for less than the interval between interact button taps.
     public sealed class ShopReceipt

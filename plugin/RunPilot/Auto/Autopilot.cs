@@ -109,6 +109,7 @@ namespace RunPilot
             public bool LastBossVisible;
             public float NextCombat;
             public readonly Reward Reward = new Reward();
+            public readonly ShopFocus ShopFocus = new ShopFocus();
             public BossSearch Search = new BossSearch();
             public Vector3? Vantage;
             public readonly List<Vector3> Contacts = new List<Vector3>(12);
@@ -429,6 +430,7 @@ namespace RunPilot
                         fire = true;
                     }
 
+                    bool shopInReach = false;
                     if (use != null && use.Object && body != null)
                     {
                         var go = use.Object;
@@ -442,11 +444,15 @@ namespace RunPilot
                             arrivedAt = -1f;
                             // The walker can enter reach between two looks. Do not tap on
                             // the stale GoToTeleporter goal before checking readiness (#107).
+                            shopInReach = use.Info.Name == "MultiShopTerminal";
                             if (use.Info.Id == "teleporter" && Objectives.Prepare(sight.View, inReach: true))
                                 sight.NextSense = 0;
-                            else if (now >= nextTap && !VirtualInput.Buttons.Pending(Btn.Interact))
+                            else if (shopInReach && VisibleItem(go) == null)
+                                sight.NextSense = 0;
+                            else if ((!shopInReach || sight.ShopFocus.Ready(use.Info.Id, now)) &&
+                                now >= nextTap && !VirtualInput.Buttons.Pending(Btn.Interact))
                             {
-                                if (use.Info.Name == "MultiShopTerminal")
+                                if (shopInReach)
                                     EventHooks.LastOffer.Remember(go.GetInstanceID(), VisibleItem(go), now);
                                 VirtualInput.Buttons.Tap(Btn.Interact);
                                 nextTap = now + TapEveryS;
@@ -465,6 +471,8 @@ namespace RunPilot
                         }
                         else { walkTo = go.transform.position; within = 1; }
                     }
+
+                    if (!shopInReach) sight.ShopFocus.Ready(null, now);
 
                     // A new chest or item starts with a clean slate, even under the same goal.
                     string target = use != null ? use.Info.Id : goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id
