@@ -103,6 +103,9 @@ namespace RunPilot.Core
         /// <summary>The last way to the teleporter that was a way.</summary>
         double tpKnown;
         string recheck;
+        string idleAt, scout;
+        bool explored;
+        double idleSince;
 
         /// <summary>The chest picked the last time, or null.</summary>
         public string Current { get; private set; }
@@ -112,6 +115,8 @@ namespace RunPilot.Core
         public void Reset()
         {
             rows.Clear();
+            idleAt = scout = null;
+            explored = false;
             teleporter = false;
             tpHere = double.NaN;
             tpAt = double.NegativeInfinity;
@@ -133,7 +138,50 @@ namespace RunPilot.Core
             }
         }
 
-        /// <summary>A closed chest it can pay for, and how far it is in a straight line.</summary>
+        // Waiting in an empty area earns nothing. Try another inexpensive chest
+        // once per stage, keeping it while walking away from the first.
+        // Buying, taking a drop or responding to a threat interrupts the trip.
+        public string Scout(double now, string preferred, bool safe)
+        {
+            if (!safe || preferred == null || !rows.TryGetValue(preferred, out var here) || !here.offered || !here.saving)
+            {
+                idleAt = scout = null;
+                return null;
+            }
+            if (scout != null)
+            {
+                var target = rows[scout];
+                if (target.offered && target.saving && target.hereKind == RouteProgress.Careful &&
+                    target.here <= 200 && now - target.hereAt <= FreshS && double.IsNaN(target.missAt)) return scout;
+                scout = null;
+            }
+            if (explored) return null;
+            if (here.line > 6) { idleAt = null; return null; }
+            if (preferred != idleAt) { idleAt = preferred; idleSince = now; }
+            if (now - idleSince < 6) return null;
+            Row best = null;
+            foreach (var r in rows.Values)
+            {
+                if (!r.offered || !r.saving || r.price <= 0 || r.price > here.price * SaveUpChest.DearerBy ||
+                    r.hereKind != RouteProgress.Careful || r.line < 25 || !(r.here <= 180) ||
+                    now - r.hereAt > FreshS || !double.IsNaN(r.missAt)) continue;
+                if (best == null || r.here < best.here) best = r;
+            }
+            if (best == null) return null;
+            explored = true;
+            return scout = best.id;
+        }
+
+        // Gold barrels use the same fixed pathfinding budget as items. An
+        // unmeasured or risky route is never a reason to leave a chest.
+        public double Funding(string id, double now)
+        {
+            if (!rows.TryGetValue(id, out var r) || !r.offered || !r.saving ||
+                r.hereKind != RouteProgress.Careful || now - r.hereAt > FreshS || !double.IsNaN(r.missAt)) return 0;
+            return r.here >= 0 && r.here <= 120 ? Math.Max(.01, r.here) : 0;
+        }
+
+        /// <summary>Walking distance to a chest it cannot afford yet. Reject paths over 75 seconds.</summary>
         public double SavingDistance(string id, double line)
         {
             if (!rows.TryGetValue(id, out var r) || !r.offered || double.IsNaN(r.here)) return line;

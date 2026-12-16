@@ -13,6 +13,21 @@ namespace RunPilot.Core.Tests
 
         public static void Run()
         {
+            var saving = new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 120,
+                saveUpChestDist = 3, stageSeconds = 30, fundingPath = 80, money = 15, level = 1 };
+            Eq("cash_before_waiting_at_unaffordable_chest", Goal.Loot, saving);
+            saving.enemiesInRange = 1;
+            saving.nearestEnemyDist = 9;
+            Eq("earn_from_close_enemies_first", Goal.Fight, saving);
+            saving.enemiesInRange = 0;
+            saving.stageSeconds = 130;
+            Eq("no_late_cash_runs", Goal.SaveUp, saving);
+            saving.stageSeconds = 30;
+            saving.saveUpChestDist = 0;
+            Eq("do_not_farm_when_store_empty", Goal.GoToTeleporter, saving);
+            saving.loot = LootMode.Near;
+            saving.saveUpChestDist = 5;
+            Eq("near_skips_gold", Goal.GoToTeleporter, saving);
             var funded = new WorldView { hpFrac = .92, tpState = TpState.Idle, tpDist = 90,
                 stageSeconds = 140, money = 75, level = 3, affordableChestDist = 115, chestDetourM = 160,
                 chestRoute = true, bought = 1, enemiesInRange = 2, nearestEnemyDist = 22 };

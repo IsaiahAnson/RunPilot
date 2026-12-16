@@ -137,6 +137,8 @@ namespace RunPilot
             public readonly List<double> ShortCosts = new List<double>(), ShortDists = new List<double>();
             public TeleporterInteraction Teleporter;
             public float NextSense, NextLoot;
+            public bool Surveyed, Scouted;
+            public readonly List<SceneTargets.Found> Funds = new List<SceneTargets.Found>();
             public List<SceneTargets.Found> Loot = new List<SceneTargets.Found>();
         }
 
@@ -370,7 +372,7 @@ namespace RunPilot
                         case Goal.Loot:
                             use = sight.Chest;
                             break;
-                        case Goal.SaveUp:           // waits by the chest it can't pay for yet; what it fights there pays
+                        case Goal.SaveUp:           // head for an inexpensive chest while earning the price
                             if (sight.SaveChest != null && sight.SaveChest.Object)
                             {
                                 walkTo = sight.SaveChest.Object.transform.position;
@@ -472,7 +474,7 @@ namespace RunPilot
                     {
                         lootSaid = use.Info.Id;
                         string chest = use.Info.Id, chestName = use.Info.Name;
-                        double path = Math.Round(sight.View.affordableChestDist), detour = Math.Round(sight.View.chestDetourM);
+                        double path = Math.Round(Math.Max(sight.View.fundingPath, sight.View.affordableChestDist)), detour = Math.Round(sight.View.chestDetourM);
                         bool known = sight.View.chestDetourM > 0;
                         string how = sight.ChestKind == RouteProgress.Bold ? "bold" : sight.ChestKind == RouteProgress.Careful ? "careful" : "line";
                         Events.Emit("autopilot.loot", w =>
@@ -586,7 +588,7 @@ namespace RunPilot
                     bool lootChest = goal == Goal.Loot && use != null && use == sight.Chest && after != null;
                     bool onTheWay = goal == Goal.Fight || goal == Goal.Retreat || goal == Goal.Pickup;
                     bool outOfPatience = lootChest
-                        ? chestPatience.Spend(after, false, Time.deltaTime, sight.ChestKind, sight.View.affordableChestDist)
+                        ? chestPatience.Spend(after, false, Time.deltaTime, sight.ChestKind, Math.Max(sight.View.fundingPath, sight.View.affordableChestDist))
                         : chestPatience.Spend(null, onTheWay, Time.deltaTime, RouteProgress.Line, 0) | patience.Spend(after, Time.deltaTime, afterDist);
                     if (outOfPatience)
                     {
@@ -926,6 +928,7 @@ namespace RunPilot
             var savingFor = s.SaveChest != null ? s.SaveChest.Object : null;
             s.Chest = s.Pickup = s.SaveChest = null;
             s.Short.Clear();
+            s.Funds.Clear();
             s.ShortCosts.Clear();
             s.ShortDists.Clear();
             s.Offers.Clear();
@@ -1027,7 +1030,20 @@ namespace RunPilot
             if (now >= s.NextLoot)
             {
                 s.NextLoot = now + LootEveryS;
-                s.Loot = SceneTargets.Loot(body);
+                s.Loot = SceneTargets.Loot(body, loot == LootMode.Full && stageSeconds < AutopilotPolicy.FreeLootS);
+                if (!s.Surveyed && stageSeconds >= 5 && loot == LootMode.Full)
+                {
+                    s.Surveyed = true;
+                    foreach (var groupByName in s.Loot.Where(f => f.Info.Usable && (f.Info.Paid || f.Info.Kind == "barrel"))
+                        .GroupBy(f => f.Info.Name))
+                        Events.Emit("autopilot.supplies", w =>
+                        {
+                            w.Name("object"); w.Value(groupByName.Key);
+                            w.Name("count"); w.Value(groupByName.Count());
+                            w.Name("eligible"); w.Value(groupByName.Count(x => Objectives.ItemOffer(x.Info, loot) &&
+                                (x.Info.Name != "MultiShopTerminal" || VisibleItem(x.Object) != null)));
+                        });
+                }
             }
             Vector3 foot = body.footPosition;
             var tp = s.Teleporter;
@@ -1096,6 +1112,14 @@ namespace RunPilot
                             s.Items[f.Info.Id] = f;
                         }
                     }
+                }
+                else if (f.Info.Kind == "barrel" && f.Info.Name == "Barrel1" && loot == LootMode.Full &&
+                    v.tpState == TpState.Idle && stageSeconds < AutopilotPolicy.FreeLootS &&
+                    v.level < AutopilotPolicy.ReadyLevel && d <= 120)
+                {
+                    s.Funds.Add(f);
+                    survey.Offer(f.Info.Id, d, saving: true);
+                    s.Offers[f.Info.Id] = f;
                 }
                 else if (Objectives.ItemOffer(f.Info, loot))
                 {
@@ -1208,6 +1232,35 @@ namespace RunPilot
             {
                 s.SaveChest = s.Short[save];
                 v.saveUpChestDist = Math.Max(s.ShortDists[save], 0.01);
+                if (s.Chest == null)
+                {
+                    foreach (var barrel in s.Funds)
+                    {
+                        double path = survey.Funding(barrel.Info.Id, now);
+                        if (path <= 0 || (v.fundingPath > 0 && path >= v.fundingPath)) continue;
+                        s.Chest = barrel;
+                        s.ChestKind = RouteProgress.Careful;
+                        v.fundingPath = path;
+                    }
+                }
+            }
+            string scout = survey.Scout(now, s.SaveChest?.Info.Id, s.Chest == null && v.pickupDist <= 0 &&
+                v.enemiesInRange == 0 && !v.recovering && v.hpFrac >= .75 && v.tpState == TpState.Idle &&
+                stageSeconds < AutopilotPolicy.FreeLootS - 20);
+            if (scout != null && s.Offers.TryGetValue(scout, out var otherChest))
+            {
+                if (!s.Scouted)
+                {
+                    s.Scouted = true;
+                    Events.Emit("autopilot.scout", w =>
+                    {
+                        w.Name("from"); w.Value(s.SaveChest.Info.Id);
+                        w.Name("to"); w.Value(scout);
+                        w.Name("money"); w.Value(v.money);
+                    });
+                }
+                s.SaveChest = otherChest;
+                v.saveUpChestDist = survey.SavingDistance(scout, otherChest.Info.Dist);
             }
 
             s.View = v;

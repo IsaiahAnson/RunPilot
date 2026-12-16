@@ -44,6 +44,8 @@ namespace RunPilot.Core
         /// <summary>How far, in a straight line, the closed chest is that it would buy next and can't pay for yet
         /// (SaveUpChest.Pick).</summary>
         public double saveUpChestDist;
+        /// <summary>Careful path to a free cash barrel while saving for an item.</summary>
+        public double fundingPath;
         /// <summary>The goal it is on now is SaveUp.</summary>
         public bool saving;
         /// <summary>What autopilot.start's loot said: how much of the round goes into chests and items.</summary>
@@ -215,6 +217,9 @@ namespace RunPilot.Core
             if (v.affordableChestDist > 0 && ChestsCount(v.tpState) &&
                 (anyChest || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting, v.loot) ||
                  (v.chestRoute && ExtraChest(v.loot, v.bought, v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.nearbyPair))))
+                return Goal.Loot;
+            if (full && teleporterWaits && !enemies && v.hpFrac >= .70 && v.saveUpChestDist > 0 &&
+                v.level < ReadyLevel && v.fundingPath > 0 && v.stageSeconds + v.fundingPath / WalkMps < FreeLootS)
                 return Goal.Loot;
             if (full && teleporterWaits && v.saveUpChestDist > (enemies ? 12 : 0) &&
                 v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalkByLine(v, v.saveUpChestDist, v.saving))
