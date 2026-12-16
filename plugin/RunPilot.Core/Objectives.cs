@@ -30,6 +30,17 @@ namespace RunPilot.Core
             offer.Kind == "purchase" && offer.Paid && (offer.Name?.IndexOf("Chest", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
                 (loot == LootMode.Full && offer.Name == "MultiShopTerminal"));
 
+        // Only the ordinary coin-operated variants. A payment may yield nothing.
+        public static bool ChanceName(string name) => name == "ShrineChance" ||
+            name == "ShrineChanceSnowy Variant" || name == "ShrineChanceSandy Variant";
+
+        public static bool ChanceOffer(in Candidate offer, LootMode loot) =>
+            loot == LootMode.Full && offer.Kind == "purchase" && offer.Paid && ChanceName(offer.Name);
+
+        public const int MaxAttempts = 4;
+        public static bool SpareGold(double balance, double price, double reserve, int attempts) =>
+            price > 0 && reserve >= 0 && balance >= price + reserve && attempts < MaxAttempts;
+
         public static bool PreferBoss(bool charging, bool visible, double nearest, double hp, bool retreat)
         {
             return charging && visible && !retreat && nearest > (hp < 0.6 ? 10 : 5);

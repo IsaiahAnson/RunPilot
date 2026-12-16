@@ -28,6 +28,17 @@ namespace RunPilot.Core.Tests
             saving.loot = LootMode.Near;
             saving.saveUpChestDist = 5;
             Eq("near_skips_gold", Goal.GoToTeleporter, saving);
+            var spare = new WorldView { hpFrac = 1, tpState = TpState.Idle, tpDist = 2,
+                sparePath = 95, stageSeconds = 175, money = 112, bought = 2 };
+            Eq("spend_before_boss", Goal.Loot, spare);
+            spare.hpFrac = .45;
+            Eq("avoid_spending_detour_when_hurt", Goal.StartTeleporter, spare);
+            spare.hpFrac = 1;
+            spare.recovering = true;
+            Eq("survival_before_spare_gold", Goal.Retreat, spare);
+            spare.recovering = false;
+            spare.tpState = TpState.Charging;
+            Eq("no_chance_once_started", Goal.HoldZone, spare);
             var funded = new WorldView { hpFrac = .92, tpState = TpState.Idle, tpDist = 90,
                 stageSeconds = 140, money = 75, level = 3, affordableChestDist = 115, chestDetourM = 160,
                 chestRoute = true, bought = 1, enemiesInRange = 2, nearestEnemyDist = 22 };

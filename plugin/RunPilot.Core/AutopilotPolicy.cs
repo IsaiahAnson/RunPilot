@@ -46,6 +46,9 @@ namespace RunPilot.Core
         public double saveUpChestDist;
         /// <summary>Careful path to a free cash barrel while saving for an item.</summary>
         public double fundingPath;
+        /// <summary>Measured route to a shrine after reserving money for ordinary items.</summary>
+        public double sparePath;
+        public double LootPath => Math.Max(affordableChestDist, Math.Max(fundingPath, sparePath));
         /// <summary>The goal it is on now is SaveUp.</summary>
         public bool saving;
         /// <summary>What autopilot.start's loot said: how much of the round goes into chests and items.</summary>
@@ -217,6 +220,8 @@ namespace RunPilot.Core
             if (v.affordableChestDist > 0 && ChestsCount(v.tpState) &&
                 (anyChest || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting, v.loot) ||
                  (v.chestRoute && ExtraChest(v.loot, v.bought, v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.nearbyPair))))
+                return Goal.Loot;
+            if (full && teleporterWaits && v.hpFrac >= .70 && v.sparePath > 0 && v.stageSeconds < LootBudgetS)
                 return Goal.Loot;
             if (full && teleporterWaits && !enemies && v.hpFrac >= .70 && v.saveUpChestDist > 0 &&
                 v.level < ReadyLevel && v.fundingPath > 0 && v.stageSeconds + v.fundingPath / WalkMps < FreeLootS)

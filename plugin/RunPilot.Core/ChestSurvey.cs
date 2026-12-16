@@ -172,6 +172,19 @@ namespace RunPilot.Core
             return scout = best.id;
         }
 
+        // Only use surplus on a route measured both ways. Leave enough
+        // time to wait for a reward even if the payment does not give one.
+        public double SparePath(string id, double now, double seconds)
+        {
+            if (!rows.TryGetValue(id, out var r) || !r.offered || !r.saving ||
+                r.hereKind != RouteProgress.Careful || r.toTpKind != RouteProgress.Careful ||
+                now - r.hereAt > FreshS || !double.IsNaN(r.missAt) || !(r.here >= 0 && r.here <= 350) ||
+                !(r.tpThen > 0) || double.IsInfinity(r.tpThen) ||
+                !(r.here + r.toTp - r.tpThen <= 480) ||
+                !(seconds + r.here / AutopilotPolicy.WalkMps + 5 < AutopilotPolicy.LootBudgetS)) return 0;
+            return Math.Max(.01, r.here);
+        }
+
         // Gold barrels use the same fixed pathfinding budget as items. An
         // unmeasured or risky route is never a reason to leave a chest.
         public double Funding(string id, double now)

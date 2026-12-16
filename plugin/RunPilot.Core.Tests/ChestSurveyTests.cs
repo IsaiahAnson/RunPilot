@@ -71,6 +71,14 @@ namespace RunPilot.Core.Tests
             T.Check("no_back_and_forth", idle.Scout(34, "spot", true) == null);
             idle.Reset();
             T.Check("stage_does_not_inherit_route", idle.Scout(0, "spot", true) == null);
+            var final = Make(200, "shrine", 100, 215, 320, "back", 80, 302, 552);
+            final.Offer("shrine", 100, saving: true);
+            final.Offer("back", 80, saving: true);
+            T.Check("spend_gold_when_path_is_measured", final.SparePath("shrine", 1, 134) == 215);
+            T.Check("shrine_before_budget_end_only", final.SparePath("shrine", 1, 210) == 0);
+            T.Check("shrine_skips_long_return_trip", final.SparePath("back", 1, 140) == 0);
+            final.Put(Here("shrine"), 210, Bold, 1);
+            T.Check("shrine_skips_risky_path", final.SparePath("shrine", 1, 134) == 0);
             var barrels = Make(190, "near", 55, 69, 210, "far", 50, 310, 420, "ledge", 11, 30, 175);
             foreach (string id in new[] { "near", "far", "ledge" })
                 barrels.Offer(id, 55, saving: true);

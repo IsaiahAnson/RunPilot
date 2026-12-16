@@ -123,7 +123,8 @@ namespace RunPilot
             /// <summary>How the distance to Chest was read: RouteProgress.Line, Careful or Bold.</summary>
             public int ChestKind;
             public ChestPick Opportunity;
-            public int Affordable;
+            public int Affordable, ChanceAttempts;
+            public readonly List<SceneTargets.Found> Chances = new List<SceneTargets.Found>();
             /// <summary>The same for Pickup.</summary>
             public int PickupKind;
             /// <summary>The items in sight this look, by id.</summary>
@@ -218,6 +219,15 @@ namespace RunPilot
                         {
                             EndReward(sight, "next purchase", Time.time);
                             sight.Reward.Paid(Time.time, (e.Data as JsonObject)?.Str("reward"));
+                            sight.NextLoot = sight.NextSense = 0;
+                        }
+                        if (e.Kind == "purchase" && e.Data is JsonObject payment && payment.Bool("player") &&
+                            payment.Str("costType") == "Money" && Objectives.ChanceName(payment.Str("object")) &&
+                            options.Loot == LootMode.Full)
+                        {
+                            sight.ChanceAttempts++;
+                            EndReward(sight, "next purchase", Time.time);
+                            sight.Reward.Paid(Time.time);
                             sight.NextLoot = sight.NextSense = 0;
                         }
                         if (e.Kind == "item.pickup" && e.Data is JsonObject pickup && pickup.Bool("player") && sight.Reward.Accepts(pickup.Str("item")))
@@ -449,6 +459,7 @@ namespace RunPilot
                                         w.Name("bought"); w.Value(run.StageChests);
                                         w.Name("money"); w.Value(sight.View.money);
                                         w.Name("affordable"); w.Value(sight.Affordable);
+                                        w.Name("chanceAttempts"); w.Value(sight.ChanceAttempts);
                                     });
                             }
                         }
@@ -474,7 +485,7 @@ namespace RunPilot
                     {
                         lootSaid = use.Info.Id;
                         string chest = use.Info.Id, chestName = use.Info.Name;
-                        double path = Math.Round(Math.Max(sight.View.fundingPath, sight.View.affordableChestDist)), detour = Math.Round(sight.View.chestDetourM);
+                        double path = Math.Round(sight.View.LootPath), detour = Math.Round(sight.View.chestDetourM);
                         bool known = sight.View.chestDetourM > 0;
                         string how = sight.ChestKind == RouteProgress.Bold ? "bold" : sight.ChestKind == RouteProgress.Careful ? "careful" : "line";
                         Events.Emit("autopilot.loot", w =>
@@ -588,7 +599,7 @@ namespace RunPilot
                     bool lootChest = goal == Goal.Loot && use != null && use == sight.Chest && after != null;
                     bool onTheWay = goal == Goal.Fight || goal == Goal.Retreat || goal == Goal.Pickup;
                     bool outOfPatience = lootChest
-                        ? chestPatience.Spend(after, false, Time.deltaTime, sight.ChestKind, Math.Max(sight.View.fundingPath, sight.View.affordableChestDist))
+                        ? chestPatience.Spend(after, false, Time.deltaTime, sight.ChestKind, sight.View.LootPath)
                         : chestPatience.Spend(null, onTheWay, Time.deltaTime, RouteProgress.Line, 0) | patience.Spend(after, Time.deltaTime, afterDist);
                     if (outOfPatience)
                     {
@@ -748,6 +759,8 @@ namespace RunPilot
                                 w.Name("money"); w.Value(sight.View.money);
                                 w.Name("affordable"); w.Value(sight.Affordable);
                                 w.Name("chestPath"); w.Value(Math.Round(sight.View.affordableChestDist));
+                                w.Name("chanceOffers"); w.Value(sight.Chances.Count);
+                                w.Name("chancePath"); w.Value(Math.Round(sight.View.sparePath));
                                 var offer = sight.Opportunity;
                                 if (offer.id != null)
                                 {
@@ -929,6 +942,7 @@ namespace RunPilot
             s.Chest = s.Pickup = s.SaveChest = null;
             s.Short.Clear();
             s.Funds.Clear();
+            s.Chances.Clear();
             s.ShortCosts.Clear();
             s.ShortDists.Clear();
             s.Offers.Clear();
@@ -1089,6 +1103,7 @@ namespace RunPilot
             if (v.tpState == TpState.Charging) NoteCombat(s, v, now);
             survey.Begin(tp);
             items.Begin();
+            double reserve = double.PositiveInfinity;
             foreach (var f in s.Loot)
             {
                 if (!f.Object || skip.IsSkipped(f.Info.Id, now)) continue;
@@ -1127,6 +1142,7 @@ namespace RunPilot
                     if (p == null || !p.available) continue;
                     if (loot == LootMode.None || !AutopilotPolicy.ChestsCount(v.tpState)) continue;
                     if (f.Info.Name == "MultiShopTerminal" && VisibleItem(f.Object) == null) continue;
+                    reserve = Math.Min(reserve, p.cost);
                     bool saving = p.cost > v.money;
                     if (saving)
                     {
@@ -1139,6 +1155,15 @@ namespace RunPilot
                     else s.Affordable++;
                     Vector3 at = f.Object.transform.position;
                     survey.Offer(f.Info.Id, d, saving, p.cost, new V3(at.x, at.y, at.z));
+                    s.Offers[f.Info.Id] = f;
+                }
+                else if (v.tpState == TpState.Idle && stageSeconds < AutopilotPolicy.LootBudgetS &&
+                    Objectives.ChanceOffer(f.Info, loot) && s.ChanceAttempts < Objectives.MaxAttempts && d <= 350)
+                {
+                    var p = f.Object.GetComponent<PurchaseInteraction>();
+                    if (!p || !p.available || p.costType != CostTypeIndex.Money || p.cost <= 0 || p.cost > v.money) continue;
+                    s.Chances.Add(f);
+                    survey.Offer(f.Info.Id, d, saving: true);
                     s.Offers[f.Info.Id] = f;
                 }
             }
@@ -1219,6 +1244,22 @@ namespace RunPilot
                 v.looting = pick.kept;
             }
 
+            // A chance shrine is a fallback. Never take a chest's place or
+            // its money, and do not interrupt the previous collection window.
+            if (s.Chest == null && (!s.Reward.Pending || s.Reward.Age(now) >= 4))
+            {
+                if (double.IsInfinity(reserve)) reserve = 0;
+                foreach (var shrine in s.Chances)
+                {
+                    var p = shrine.Object.GetComponent<PurchaseInteraction>();
+                    if (!Objectives.SpareGold(v.money, p.cost, reserve, s.ChanceAttempts)) continue;
+                    double path = survey.SparePath(shrine.Info.Id, now, stageSeconds);
+                    if (path <= 0 || (v.sparePath > 0 && path >= v.sparePath)) continue;
+                    s.Chest = shrine;
+                    s.ChestKind = RouteProgress.Careful;
+                    v.sparePath = path;
+                }
+            }
             int current = -1;
             if (savingFor) for (int i = 0; i < s.Short.Count; i++) if (s.Short[i].Object == savingFor) { current = i; break; }
             for (int i = 0; i < s.Short.Count; i++)

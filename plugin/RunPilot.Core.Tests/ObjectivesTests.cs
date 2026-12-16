@@ -5,6 +5,20 @@ namespace RunPilot.Core.Tests
     {
         public static void Run()
         {
+            var chance = new Candidate { Kind = "purchase", Name = "ShrineChanceSnowy Variant", Paid = true };
+            T.Check("snowy_shrine_uses_spare_gold", Objectives.ChanceOffer(chance, LootMode.Full));
+            T.Check("shrine_is_not_a_chest", !Objectives.ItemOffer(chance, LootMode.Full));
+            T.Check("near_skips_chance", !Objectives.ChanceOffer(chance, LootMode.Near));
+            T.Check("none_skips_chance", !Objectives.ChanceOffer(chance, LootMode.None));
+            chance.Paid = false;
+            T.Check("no_non_money_shrines", !Objectives.ChanceOffer(chance, LootMode.Full));
+            chance.Paid = true;
+            chance.Name = "ShrineBlood";
+            T.Check("no_other_shrines", !Objectives.ChanceOffer(chance, LootMode.Full));
+            T.Check("spare_gold_for_a_chance", Objectives.SpareGold(58, 17, 30, 0));
+            T.Check("keep_cash_for_chest", !Objectives.SpareGold(35, 17, 30, 0));
+            T.Check("no_unaffordable_shrine", !Objectives.SpareGold(15, 17, 0, 0));
+            T.Check("spend_cap_each_stage", !Objectives.SpareGold(112, 24, 0, 4));
             var receipt = new ShopReceipt();
             receipt.Remember(3, "ItemIndex.A", 5);
             T.Check("other_terminal_is_not_proof", receipt.Paid(4, true, 5.1) == null);
