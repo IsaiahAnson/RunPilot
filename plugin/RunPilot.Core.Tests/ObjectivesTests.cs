@@ -104,7 +104,12 @@ namespace RunPilot.Core.Tests
             T.Check("partial_meter_keeps_sight", BossSearch.Range(.96, true, 60) == 60);
             T.Check("defeated_keeps_sight", BossSearch.Range(1, false, 60) == 60);
             var reward = new Reward();
+            reward.Paid(85, chance: true);
+            T.Check("shrine_has_separate_window", reward.Chance);
+            T.Check("incidental_gold_does_not_close_shrine_drop", !reward.Accepts(null));
+            T.Check("named_shrine_pickup_closes_window", reward.Accepts("ItemIndex.C"));
             reward.Paid(90, "ItemIndex.B");
+            T.Check("ordinary_purchase_resets_source", !reward.Chance);
             T.Check("wrong_pickup_does_not_close_paid_window", !reward.Accepts("ItemIndex.A"));
             T.Check("paid_pickup_matches", reward.Accepts("ItemIndex.B"));
             reward.Paid(100);

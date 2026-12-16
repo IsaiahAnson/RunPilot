@@ -77,6 +77,12 @@ namespace RunPilot.Core.Tests
             T.Check("spend_gold_when_path_is_measured", final.SparePath("shrine", 1, 134) == 215);
             T.Check("shrine_before_budget_end_only", final.SparePath("shrine", 1, 210) == 0);
             T.Check("shrine_skips_long_return_trip", final.SparePath("back", 1, 140) == 0);
+            T.Check("one_long_shrine_trip_per_stage", final.SparePath("shrine", 1, 145, 2) == 0);
+            var local = Make(160, "near", 48, 56, 138, "ahead", 130, 151, 30);
+            local.Offer("near", 48, saving: true);
+            local.Offer("ahead", 130, saving: true);
+            T.Check("another_nearby_shrine", local.SparePath("near", 1, 170, 2) == 56);
+            T.Check("another_shrine_on_the_way", local.SparePath("ahead", 1, 170, 2) == 151);
             final.Put(Here("shrine"), 210, Bold, 1);
             T.Check("shrine_skips_risky_path", final.SparePath("shrine", 1, 134) == 0);
             var onPair = Make(200, "a", 210, 403, 407, "b", 231, 431, 438);

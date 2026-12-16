@@ -227,7 +227,7 @@ namespace RunPilot
                         {
                             sight.ChanceAttempts++;
                             EndReward(sight, "next purchase", Time.time);
-                            sight.Reward.Paid(Time.time);
+                            sight.Reward.Paid(Time.time, chance: true);
                             sight.NextLoot = sight.NextSense = 0;
                         }
                         if (e.Kind == "item.pickup" && e.Data is JsonObject pickup && pickup.Bool("player") && sight.Reward.Accepts(pickup.Str("item")))
@@ -874,6 +874,17 @@ namespace RunPilot
         {
             if (!sight.Reward.Pending) return;
             sight.Reward.Close();
+            if (sight.Reward.Chance)
+            {
+                // A shrine can pay nothing. Keep these waits out of chest
+                // reward counts even if a different item was picked up.
+                Events.Emit("autopilot.chance", w =>
+                {
+                    w.Name("why"); w.Value(reason);
+                    w.Name("seconds"); w.Value(Math.Round(sight.Reward.Age(now), 2));
+                });
+                return;
+            }
             Events.Emit("autopilot.reward", w =>
             {
                 w.Name("why"); w.Value(reason);
@@ -1258,7 +1269,7 @@ namespace RunPilot
                 {
                     var p = shrine.Object.GetComponent<PurchaseInteraction>();
                     if (!Objectives.SpareGold(v.money, p.cost, reserve, s.ChanceAttempts)) continue;
-                    double path = survey.SparePath(shrine.Info.Id, now, stageSeconds);
+                    double path = survey.SparePath(shrine.Info.Id, now, stageSeconds, s.ChanceAttempts);
                     if (path <= 0 || (v.sparePath > 0 && path >= v.sparePath)) continue;
                     s.Chest = shrine;
                     s.ChestKind = RouteProgress.Careful;

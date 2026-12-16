@@ -110,13 +110,16 @@ namespace RunPilot.Core
         double paidAt;
         public bool Pending { get; private set; }
         public string Expected { get; private set; }
-        public void Paid(double now, string expected = null)
+        public bool Chance { get; private set; }
+        public void Paid(double now, string expected = null, bool chance = false)
         {
+            Chance = chance;
             paidAt = now;
             Expected = expected;
             Pending = true;
         }
-        public bool Accepts(string item) => Pending && (string.IsNullOrEmpty(Expected) || Expected == item);
+        public bool Accepts(string item) => Pending && (Chance ? !string.IsNullOrEmpty(item) :
+            string.IsNullOrEmpty(Expected) || Expected == item);
         public void Close() { Pending = false; }
         public double Age(double now) { return now - paidAt; }
         public bool Expired(double now) { return Pending && Age(now) >= 14; }

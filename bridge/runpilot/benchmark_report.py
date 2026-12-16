@@ -25,6 +25,26 @@ def seconds(end, start):
         return round(end - start, 1)
 
 
+def preparation(events, start, charge, end):
+    """Count named player pickups up to charging or death. A payment alone proves no item."""
+    cutoff = charge if charge is not None else end
+    before = [e for e in events if cutoff is None or e["gt"] <= cutoff]
+    pickups = [e for e in events_of(before, "item.pickup", player=True)
+               if isinstance(e["data"].get("item"), str) and e["data"]["item"]]
+    payments = [e for e in events_of(before, "purchase", player=True, costType="Money")
+                if e["data"].get("object") in ("ShrineChance", "ShrineChanceSnowy Variant", "ShrineChanceSandy Variant")]
+    taps = events_of(before, "autopilot.activate") if charge is not None else []
+    tap = taps[-1]["data"] if taps else {}
+
+    def reading(key):
+        value = tap.get(key)
+        return value if benchmark_diagnosis.number(value) else None
+
+    return dict(prep_items=len(pickups), first_item_s=seconds(pickups[0]["gt"], start) if pickups else None,
+                activation_gold=reading("money"), activation_offers=reading("affordable"),
+                chance_payments=len(payments))
+
+
 def diagnostics(events, flags):
     # Breadcrumbs are about ten game seconds apart. Report observed spans, never extrapolate time in the zone.
     samples = [e for e in events_of(events, "autopilot.where") if 0 < e["data"].get("charge", 0) < 1]
@@ -104,6 +124,7 @@ def stage(events, next_scene, stage_number=1):
     if (seconds(charged, charge) or 0) >= 120:
         flags.add("charge took at least 120s")
     details = diagnostics(events, flags)
+    details.update(preparation(events, start, charge, end))
     fight = 0
     if charge is not None:
         for i, e in enumerate(goals):
@@ -311,6 +332,7 @@ def subsets(data):
 def export_stages(dest, data):
     fields = ["scene", "cleared", "duration", "to_charge", "fight_before_charge", "charge", "boss",
               "boss_target", "boss_visible", "zone_samples", "outside_samples", "longest_charge_stall_s",
+              "prep_items", "first_item_s", "activation_gold", "activation_offers", "chance_payments",
               "pickups", "reward_windows", "rewards_picked_up", "reward_median_s", "falls", "killer",
               "last_goal", "final_retreat_s", "cover_attempts", "fall_near_death", "boss_fire_s",
               "boss_damage", "last_boss_hp", "paid_chests", "matched_rewards", "issues", "follow_up"]
@@ -427,6 +449,10 @@ def dashboard(rows, total, stopped, plans, cases):
                            [[s["scene"], s["cleared"], s["duration"], s["to_charge"], s["fight_before_charge"], s["charge"], s["boss"],
                              ("%s / %s" % (s["boss_target"], s["boss_visible"])) if s["boss_target"] is not None else None,
                              s["pickups"], s["killer"], ", ".join(s["flags"])] for s in r["stages"]]))
+        parts.append(table(["Scene", "Items before charge or loss", "First item (s)", "Gold at activation",
+                            "Affordable offers", "Shrine payments"],
+                           [[s["scene"], s["prep_items"], s["first_item_s"], s["activation_gold"],
+                             s["activation_offers"], s["chance_payments"]] for s in r["stages"]]))
         parts.append(table(["Scene", "Outside / zone samples", "Longest flat charge (s)", "Pickups / windows", "Median wait (s)"],
                            [[s["scene"], "%d / %d" % (s["outside_samples"], s["zone_samples"]) if s["zone_samples"] else None,
                              s["longest_charge_stall_s"], "%d / %d" % (s["rewards_picked_up"], s["reward_windows"])

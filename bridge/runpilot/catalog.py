@@ -84,6 +84,7 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.roster": "bodies",
     "autopilot.style": "style band near far source secondary special utility",
     "autopilot.search": "point",
+    "autopilot.chance": "why seconds",
     "autopilot.reward": "why seconds expected",
     "autopilot.hopeless": "goal stage why",
     "autopilot.scout": "from to money",
