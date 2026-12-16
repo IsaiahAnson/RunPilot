@@ -2,7 +2,7 @@
 
 Date: 2026-12-08, revised 2026-12-09 after the design review. Author: Claude for Mentalize. Status: design for v0.1.
 
-Research behind every pick: `docs/research/` (8 topic reports plus a critic pass). The design review is in `docs/research/review/`: a builder check, then three checks run against today's files (every game member named here, the proof scenario against the game's own data, and a safety red team whose top four findings were re-checked by separate agents trying to refute them). Members were checked in RoR2.dll 1.5.1 (build 26929763), BepInEx 5.4.21, HarmonyX 2.9.0, Zio 0.7.3, Facepunch.Steamworks, Rewired_Core and Mono's System.dll. Section 18 lists the calls I made; section 19 holds the one open question.
+Eight topic reports and a critic pass came before these picks. The design review was a builder check, then three checks run against today's files (every game member named here, the proof scenario against the game's own data, and a safety red team whose top four findings were re-checked by separate agents trying to refute them). Members were checked in RoR2.dll 1.5.1 (build 26929763), BepInEx 5.4.21, HarmonyX 2.9.0, Zio 0.7.3, Facepunch.Steamworks, Rewired_Core and Mono's System.dll. Section 18 lists the calls I made; section 19 holds the one open question.
 
 ## 1. Intent
 
@@ -713,7 +713,7 @@ App-safety checklist: sections 1-2 apply (a local API with a token). The token i
 
 ## 17. What's left to the builder
 
-- Exact member names not listed here come from `docs/research/*.json` (`key_members`) and `docs/research/review/api_members_*.json`; each is re-verified with ilspycmd against the RoR2.dll of the day before use, and the guard's member check enforces it at every boot.
+- Exact member names not listed here are verified with ilspycmd against the RoR2.dll of the day before use, and the guard's member check enforces it at every boot.
 - Builder's choice: internal class layout, timeouts other than those stated, and the YAML step names (keep the ones above where possible).
 - Each live-verification item in section 14 gets a Gotchas line in the skill as soon as it's settled.
 

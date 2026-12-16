@@ -1,7 +1,7 @@
 # RunPilot
 
 RunPilot launches, plays and checks modded Risk of Rain 2 on a separate lab profile, offline and in single
-player. It is a private test tool by Mentalize. `README.md` has the overview, `docs/PROTOCOL.md` the game API
+player. It is a test tool by Mentalize, and this repo is public. `README.md` has the overview, `docs/PROTOCOL.md` the game API
 and `docs/gotchas.md` the list of traps already found.
 
 ## Parts
