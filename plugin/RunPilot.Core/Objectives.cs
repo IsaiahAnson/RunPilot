@@ -2,6 +2,10 @@ namespace RunPilot.Core
 {
     public static class Objectives
     {
+        public static bool ItemOffer(in Candidate offer, LootMode loot) =>
+            offer.Kind == "purchase" && offer.Paid && (offer.Name?.IndexOf("Chest", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (loot == LootMode.Full && offer.Name == "MultiShopTerminal"));
+
         public static bool PreferBoss(bool charging, bool visible, double nearest, double hp, bool retreat)
         {
             return charging && visible && !retreat && nearest > (hp < 0.6 ? 10 : 5);

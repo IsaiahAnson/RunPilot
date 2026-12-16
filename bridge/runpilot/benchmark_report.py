@@ -392,7 +392,7 @@ def dashboard(rows, total, stopped, plans, cases):
             ["First stage cleared", score["first"], "27 of 30"],
             ["Both stages cleared", score["both"], "24 of 30"],
             ["Current stage-two streak under 120 s", score["charge_streak"], "10 consecutive trials"],
-            ["Confirmed matches / all paid chests", "%d / %d" % (score["matched"], score["paid"])
+            ["Confirmed matches / paid chests and item shops", "%d / %d" % (score["matched"], score["paid"])
              if score["paid"] else None, "Verify 95% of reachable rewards"]]))
         parts.append("<p>Review unmatched rewards for reachability. Check ledge deaths separately in the "
                      "nine regression trials. These totals alone cannot certify a release.</p>")
@@ -448,7 +448,7 @@ def dashboard(rows, total, stopped, plans, cases):
             for s in r["stages"]:
                 if s.get("activation"):
                     a = s["activation"]
-                    parts.append("<p>%s at activation &middot; %.0f%% health, level %g, %d chests bought</p>" %
+                    parts.append("<p>%s at activation &middot; %.0f%% health, level %g, %d item purchases</p>" %
                                  (cell(s["scene"]), 100*a["hp"], a["level"], a["bought"]))
                 if s["follow_up"]:
                     refs = " ".join("#%d" % n for n in s["issues"])

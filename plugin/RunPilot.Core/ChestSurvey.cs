@@ -79,7 +79,8 @@ namespace RunPilot.Core
         sealed class Row
         {
             public string id;
-            public bool offered;
+            public bool offered, saving;
+            public double price;
             public double line;
             public double here = double.NaN, hereAt = double.NegativeInfinity;
             public int hereKind;
@@ -132,12 +133,20 @@ namespace RunPilot.Core
         }
 
         /// <summary>A closed chest it can pay for, and how far it is in a straight line.</summary>
-        public void Offer(string id, double line)
+        public double SavingDistance(string id, double line)
+        {
+            if (!rows.TryGetValue(id, out var r) || !r.offered || double.IsNaN(r.here)) return line;
+            return r.here > AutopilotPolicy.WalkMps * 75 ? double.PositiveInfinity : r.here;
+        }
+
+        public void Offer(string id, double line, bool saving = false, double price = 0)
         {
             if (id == null) return;
             Row r;
             if (!rows.TryGetValue(id, out r)) rows[id] = r = new Row { id = id };
             r.offered = true;
+            r.saving = saving;
+            r.price = price;
             r.line = line;
         }
 
@@ -219,7 +228,7 @@ namespace RunPilot.Core
             Row bestRow = null, mineRow = null;
             foreach (var r in rows.Values)
             {
-                if (!r.offered || double.IsNaN(r.here)) continue;
+                if (!r.offered || r.saving || double.IsNaN(r.here)) continue;
                 bool isCurrent = r.id == Current;
                 bool noPath = double.IsInfinity(r.here);
                 if (noPath && r.line > (isCurrent ? AutopilotPolicy.KeepLootM : AutopilotPolicy.NearLootM)) continue;
@@ -236,6 +245,9 @@ namespace RunPilot.Core
                 r.resort = teleporterWaits && AutopilotPolicy.LastResort(c.dist, c.detour, isCurrent);
                 if (r.resort && bought >= AutopilotPolicy.FewChests) continue;
                 r.way = 2 * c.dist + (teleporterWaits ? WayOn(r) : 0);
+                // Prefer an extra item over a small shortcut when two routes
+                // are close. Cap the price term as chest costs grow by stage.
+                if (spend && loot == LootMode.Full) r.way += Math.Min(120, 2 * r.price);
                 if (isCurrent) { mine = c; mineRow = r; }
                 if (bestRow == null || (r.resort == bestRow.resort ? r.way < bestRow.way : bestRow.resort)) { best = c; bestRow = r; }
             }

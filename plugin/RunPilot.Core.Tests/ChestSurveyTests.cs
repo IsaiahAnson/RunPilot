@@ -51,6 +51,16 @@ namespace RunPilot.Core.Tests
             returnTrip.Begin(true);
             returnTrip.Pick(true, mid);
             T.Check("no_stale_opportunities", returnTrip.Nearest.id == null);
+            var saving = Make(100, "long", 60, 1127, 200, "short", 75, 140, 70);
+            saving.Offer("long", 60, saving: true);
+            saving.Offer("short", 75, saving: true);
+            T.Check("cant_buy_for_savings", saving.Pick(true, early).id == null);
+            T.Check("decline_kilometre_saving_trip", double.IsInfinity(saving.SavingDistance("long", 60)));
+            T.Check("measure_saving_trip_by_route", saving.SavingDistance("short", 75) == 140);
+            var price = Make(150, "dear", 60, 70, 90, "cheap", 65, 80, 90);
+            price.Offer("dear", 60, price: 50);
+            price.Offer("cheap", 65, price: 25);
+            T.Check("prefer_two_purchases_to_one", price.Pick(true, early, LootMode.Full, 0, true).id == "cheap");
             // What to measure next. One reading is a run of the path finder, so they are taken a few a second.
             var s = new ChestSurvey();
             s.Begin(false);

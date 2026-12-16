@@ -69,6 +69,10 @@ namespace RunPilot.Core.Tests
             fifth.Count("purchase", buy("Chest2", true));
             T.Check("ap_a_new_stage_starts_the_chests_over", fifth.StageChests == 1 && fifth.Purchases == 6);
 
+            fifth.Count("purchase", buy("MultiShopTerminal", true));
+            fifth.Count("purchase", buy("MultiShopTerminal", false));
+            fifth.Count("purchase", buy("MultiShopEquipmentTerminal", true));
+            T.Equal("count_personal_item_terminal", 2, fifth.StageChests);
             // The interact step's proof: an interact event by the player on one of its own target's objects.
             var own = new[] { 41, 42 };
             T.Check("interact_own_target_by_the_player", ActSteps.OwnInteract(Json.Parse("{\"object\":\"Chest1\",\"id\":42,\"player\":true}"), own));

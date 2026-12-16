@@ -5,6 +5,15 @@ namespace RunPilot.Core.Tests
     {
         public static void Run()
         {
+            var terminal = new Candidate { Kind = "purchase", Paid = true, Name = "MultiShopTerminal" };
+            T.Check("full_includes_item_shop", Objectives.ItemOffer(terminal, LootMode.Full));
+            T.Check("near_keeps_chest_route", !Objectives.ItemOffer(terminal, LootMode.Near));
+            T.Check("none_no_shop", !Objectives.ItemOffer(terminal, LootMode.None));
+            terminal.Paid = false;
+            T.Check("ignore_other_currency_shops", !Objectives.ItemOffer(terminal, LootMode.Full));
+            terminal.Paid = true;
+            terminal.Name = "MultiShopEquipmentTerminal";
+            T.Check("no_equipment_exchange", !Objectives.ItemOffer(terminal, LootMode.Full));
             T.Check("boss_visible_over_add", Objectives.PreferBoss(true, true, 15, 1, false));
             T.Check("boss_hidden", !Objectives.PreferBoss(true, false, 15, 1, false));
             T.Check("boss_immediate_danger", !Objectives.PreferBoss(true, true, 4, 1, false));

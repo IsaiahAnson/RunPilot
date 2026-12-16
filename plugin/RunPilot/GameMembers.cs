@@ -341,6 +341,7 @@ namespace RunPilot
         public static readonly GameMember DriverFindBest = M(R, "RoR2.InteractionDriver", "FindBestInteractableObject", None, "interact: what the interact button would use now");
         public static readonly GameMember DriverInteractor = Prop(R, "RoR2.InteractionDriver", "interactor", "interact: the player's interactor");
         public static readonly GameMember InteractorRange = Fld("RoR2.Interactor", "maxInteractionDistance", "interact: how close the walk must end");
+        public static readonly GameMember ShopPickup = M(R, "RoR2.ShopTerminalBehavior", "CurrentPickup", None, "shop reward after payment");
         public static readonly GameMember PurchaseCost = Fld(Purchase, "cost", "targets: nearest_chest must be affordable");
         public static readonly GameMember PurchaseCostType = Fld(Purchase, "costType", "targets: nearest_chest costs money");
         public static readonly GameMember PurchaseAvailable = Fld(Purchase, "available", "targets: a chest that is still closed");
@@ -539,7 +540,7 @@ namespace RunPilot
             CameraModeApplyLookInput, CameraModeCollectLookInput, TargetParamsPivot, TargetParamsCurrentData,
             NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, BodyLevel, SceneInfoInstance, SceneInfoGraph, GraphComputePath, GraphNodePosition, PathReqStart, PathReqEnd, PathReqHull, PathReqJump, PathReqSlope, PathReqSpeed, PathReqPath, PathTaskReachable, PathCtor, PathReqCtor, PathCount, PathItem, PathDispose, WaypointNode, BodyHull, AgentSlope, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFlying, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
-            PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
+            ShopPickup, PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
             BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
             TpIdle, TpIdleToCharging, TpCharging, TpCharged, TpFinal, TpZone, ZoneHasBody, RunStageClears,
             LocalNavCtor, LocalNavSetBody, LocalNavUpdate, LocalNavTarget, LocalNavCliff, LocalNavObstructed, LocalNavMove, LocalNavJump, ZoneRadius,

@@ -92,7 +92,8 @@ def rewards(events):
     collected = False
     for e in events:
         k, d = e["kind"], e["data"]
-        if k == "purchase" and d.get("player") and "chest" in str(d.get("object")).lower():
+        if k == "purchase" and d.get("player") and (
+                "chest" in str(d.get("object")).lower() or d.get("object") == "MultiShopTerminal"):
             paid += 1
             expected = d.get("reward")
             collected = False

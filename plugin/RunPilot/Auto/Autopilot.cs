@@ -115,6 +115,7 @@ namespace RunPilot
             /// <summary>How the distance to Chest was read: RouteProgress.Line, Careful or Bold.</summary>
             public int ChestKind;
             public ChestPick Opportunity;
+            public int Affordable;
             /// <summary>The same for Pickup.</summary>
             public int PickupKind;
             /// <summary>The items in sight this look, by id.</summary>
@@ -122,7 +123,7 @@ namespace RunPilot
             /// <summary>The pickups in reach this look that it leaves, because the game only gives them for the
             /// interact button: id to the pickup's internal name.</summary>
             public readonly Dictionary<string, string> Left = new Dictionary<string, string>(StringComparer.Ordinal);
-            /// <summary>The closed chests it can pay for this look, by id.</summary>
+            /// <summary>Paid item sources including candidates for saving up, by id.</summary>
             public readonly Dictionary<string, SceneTargets.Found> Offers = new Dictionary<string, SceneTargets.Found>(StringComparer.Ordinal);
             public readonly List<SceneTargets.Found> Short = new List<SceneTargets.Found>();
             public readonly List<double> ShortCosts = new List<double>(), ShortDists = new List<double>();
@@ -435,7 +436,7 @@ namespace RunPilot
                                         w.Name("noGear"); w.Value(sight.View.noGear);
                                         w.Name("bought"); w.Value(run.StageChests);
                                         w.Name("money"); w.Value(sight.View.money);
-                                        w.Name("affordable"); w.Value(sight.Offers.Count);
+                                        w.Name("affordable"); w.Value(sight.Affordable);
                                     });
                             }
                         }
@@ -732,7 +733,7 @@ namespace RunPilot
                             if (sight.View.tpState == TpState.Idle)
                             {
                                 w.Name("money"); w.Value(sight.View.money);
-                                w.Name("affordable"); w.Value(sight.Offers.Count);
+                                w.Name("affordable"); w.Value(sight.Affordable);
                                 w.Name("chestPath"); w.Value(Math.Round(sight.View.affordableChestDist));
                                 var offer = sight.Opportunity;
                                 if (offer.id != null)
@@ -917,6 +918,7 @@ namespace RunPilot
             s.ShortCosts.Clear();
             s.ShortDists.Clear();
             s.Offers.Clear();
+            s.Affordable = 0;
             s.Items.Clear();
             s.Left.Clear();
             s.Teleporter = TeleporterInteraction.instance;
@@ -1084,21 +1086,22 @@ namespace RunPilot
                         }
                     }
                 }
-                else if (f.Info.Kind == "purchase" && f.Info.Paid && f.Info.Name.IndexOf("Chest", StringComparison.OrdinalIgnoreCase) >= 0)
+                else if (Objectives.ItemOffer(f.Info, loot))
                 {
                     var p = f.Object.GetComponent<PurchaseInteraction>();
                     if (p == null || !p.available) continue;
-                    if (p.cost > v.money)
+                    if (loot == LootMode.None || !AutopilotPolicy.ChestsCount(v.tpState)) continue;
+                    bool saving = p.cost > v.money;
+                    if (saving)
                     {
-                        if (loot != LootMode.Full) continue;        // only full looting saves up
+                        if (loot != LootMode.Full || stageSeconds >= AutopilotPolicy.ReadyS ||
+                            v.level >= AutopilotPolicy.ReadyLevel) continue;
                         s.Short.Add(f);
                         s.ShortCosts.Add(p.cost);
                         s.ShortDists.Add(d);
-                        continue;
                     }
-                    // Once the teleporter is started no chest is bought on this stage: nothing to measure.
-                    if (loot == LootMode.None || !AutopilotPolicy.ChestsCount(v.tpState)) continue;
-                    survey.Offer(f.Info.Id, d);
+                    else s.Affordable++;
+                    survey.Offer(f.Info.Id, d, saving, p.cost);
                     s.Offers[f.Info.Id] = f;
                 }
             }
@@ -1180,6 +1183,12 @@ namespace RunPilot
 
             int current = -1;
             if (savingFor) for (int i = 0; i < s.Short.Count; i++) if (s.Short[i].Object == savingFor) { current = i; break; }
+            for (int i = 0; i < s.Short.Count; i++)
+            {
+                double path = survey.SavingDistance(s.Short[i].Info.Id, s.ShortDists[i]);
+                if (double.IsInfinity(path)) s.ShortCosts[i] = 0;
+                else s.ShortDists[i] = path;
+            }
             int save = SaveUpChest.Pick(s.ShortCosts, s.ShortDists, v.money, current);
             if (save >= 0)
             {

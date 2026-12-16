@@ -378,6 +378,12 @@ namespace RunPilot
         [MethodImpl(MethodImplOptions.NoInlining)]
         static string ChestReward(GameObject source)
         {
+            // Read the reward only after payment. The planner never inspects a hidden offer.
+            if (source && Clean(source.name) == "MultiShopTerminal")
+            {
+                var terminal = source.GetComponent<ShopTerminalBehavior>();
+                return terminal ? PickupCatalog.GetPickupDef(terminal.CurrentPickup().pickupIndex)?.internalName : null;
+            }
             var chest = source ? source.GetComponent<ChestBehavior>() : null;
             return chest ? PickupCatalog.GetPickupDef(chest.currentPickup.pickupIndex)?.internalName : null;
         }
