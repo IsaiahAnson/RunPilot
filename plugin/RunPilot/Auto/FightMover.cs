@@ -22,7 +22,8 @@ namespace RunPilot
         V3 lastMove;
         Vector3? refuge;
         float coverUntil;
-        Vector3 novaOrigin;
+        Vector3 novaOrigin, visibleOrigin;
+        readonly NovaHold hold = new NovaHold();
         float coverStart;
         int novaRange;
         Danger planned;
@@ -34,7 +35,7 @@ namespace RunPilot
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
         public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger,
-            NovaWatch.Charge nova, Vector3? visibleNovaOrigin)
+            NovaWatch.Charge nova, Vector3? visibleNovaOrigin, float expectedBlast)
         {
             float now = Time.time;
             if (body != bound)
@@ -45,6 +46,7 @@ namespace RunPilot
                 lastMove = default;
                 refuge = null;
                 novaRange = 0;
+                hold.Clear();
                 sweep.Reset();
             }
             if (!active) { active = true; nextPlan = 0f; lastPlan = now - PlanEveryS; }
@@ -114,13 +116,16 @@ namespace RunPilot
                 {
                     refuge = Cover(body, enemyAt, dir, danger, visibleNovaOrigin, out int range);
                     nova?.Search(enemyAt, refuge.HasValue);
-                    coverUntil = now + 1.2f;
+                    coverUntil = now + NovaHold.WalkSeconds;
+                    hold.Clear();
                     planned = danger;
                     notedRejoin = occluded = false;
                     novaRange = danger == Danger.Nova ? range : 0;
                     if (novaRange > 0)
                     {
                         novaOrigin = enemyAt;
+                        visibleOrigin = visibleNovaOrigin.Value;
+                        hold.Plan(now, expectedBlast);
                         coverStart = now;
                         NoteRefuge("selected", now);
                     }
@@ -213,6 +218,47 @@ namespace RunPilot
             dir.y = 0;
             return dir.sqrMagnitude > .001f && !EdgeAhead(body, dir, look) &&
                 !EdgeAhead(body, body.inputBank.aimDirection, look);
+        }
+
+        // Stop only while the player is actually shielded from both remembered positions. Recheck
+        // terrain every frame. Neither an old occlusion nor the disappearance of the target suffices.
+        public bool HoldNova(CharacterBody body, float now, in WorldView view, Goal goal, Danger danger)
+        {
+            if (!refuge.HasValue || planned != Danger.Nova) return false;
+            bool wasHolding = hold.Active;
+            int mask = LayerIndex.world.mask;
+            bool sheltered = body && body == bound && body.characterMotor && body.characterMotor.isGrounded &&
+                !LastEdge && danger == Danger.None &&
+                Physics.Linecast(novaOrigin, body.corePosition, mask, QueryTriggerInteraction.Ignore) &&
+                Physics.Linecast(visibleOrigin, body.corePosition, mask, QueryTriggerInteraction.Ignore);
+            if (sheltered)
+            {
+                var drift = body.characterMotor.velocity;
+                drift.y = 0;
+                if (drift.sqrMagnitude > 1 && EdgeAhead(body, drift, Escape.Probe(drift.magnitude))) sheltered = false;
+            }
+            if (!hold.Hold(now, sheltered, view, goal, danger))
+            {
+                if (wasHolding)
+                {
+                    NoteRefuge("released", now);
+                    refuge = null;
+                    nextPlan = 0;
+                }
+                return false;
+            }
+            if (!wasHolding)
+            {
+                if (!occluded) NoteRefuge("occluded", now);
+                occluded = true;
+                NoteRefuge("sheltered", now);
+            }
+            if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
+            sprinting = false;
+            step = default;
+            lastMove = default;
+            VirtualInput.SetMoveWorld(lastMove);
+            return true;
         }
 
         // Keep following an accepted route during a rejoin request. The walker will retest ledges
@@ -350,6 +396,7 @@ namespace RunPilot
         {
             if (!active) return;
             active = false;
+            hold.Clear();
             sweep.Reset();
             refuge = null;
             Redirected = false;
