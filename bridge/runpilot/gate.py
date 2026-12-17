@@ -23,6 +23,8 @@ NO_STEAM = "steam init failed"
 NO_START = "no start"          # what shown_in calls a pack that didn't come to the title
 IGNORE = "update-gate-ignore.txt"
 LOUD_TIMES, LOUD_LINES = 10, 100        # a known error counts when it comes this much oftener, and this often
+UNCHANGED = "unchanged"        # what a row says of the owner's saves after a clean check
+RECKONED = 1                   # raise it when facts() reads a game in another way: older rows then stand in no more
 
 Changes = namedtuple("Changes", "updates added untakeable notes")
 Comparison = namedtuple("Comparison", "new louder lost no_start once gone ignored")
@@ -46,14 +48,22 @@ def runpilot_of(marker):
     return _sha(sorted((marker.get("runpilot") or {}).items()))
 
 
-def facts(vr, marker, build, play_s, side, set_id, at):
+def plays_of(steps):
+    """What a run of the gate plays, its start and its steps, as one hash."""
+    return _sha([RECKONED, steps])
+
+
+def facts(vr, marker, build, play_s, side, set_id, at, *, saves, plays):
     """The row for one variant's record vr, played from the lab profile with this marker on game build `build`. side is
-    "before" or "after", at an ISO time. An error's text is its whole first line: it can hold a name, so whoever shows
-    it redacts it first and cuts it then."""
-    reached, why = _reached(vr)
+    "before" or "after", at an ISO time, saves what was wrong with the save check after it or None, plays plays_of its
+    steps. An error's text is its whole first line: it can hold a name, so whoever shows it redacts it first and cuts it
+    then."""
+    reached, why = _reached(vr, play_s)
     dropped = vr.get("logs_dropped") or 0
     if reached == "played" and dropped:
         why = "%d log records were dropped" % dropped
+    if reached == "played" and saves:
+        why = saves
     boot = checks.boot_logs(vr)
     early = {id(r) for r in boot}
     at_start = _errors([*(vr.get("startup_logs") or []), *boot])
@@ -63,13 +73,14 @@ def facts(vr, marker, build, play_s, side, set_id, at):
     loaded, broken = _mods(vr, marker)
     return {"run": vr.get("run_id") or (vr.get("launch_stop") or {}).get("runId") or set_id, "set": set_id, "at": at,
             "side": side, "pack": pack_of(marker), "build": build, "runpilot": runpilot_of(marker), "play": play_s,
-            "reached": reached, "why": why, "dropped": dropped, "boot": at_start, "inplay": in_play, "loaded": loaded,
+            "plays": plays, "saves": saves or UNCHANGED, "reached": reached, "why": why, "dropped": dropped,
+            "boot": at_start, "inplay": in_play, "loaded": loaded,
             "broken": broken, "off": sorted({path.split("/")[1] for path, state in (marker.get("toggles") or {}).items()
                                              if state == "off" and "/" in path}),
             "packages": dict(marker.get("packages") or {})}
 
 
-def _reached(vr):
+def _reached(vr, play_s):
     """(how far the game got, why it got no further). refused: no game came up, or Steam let it do nothing. nothing: it
     came up and ended before the title. run: it was at the title, and the play wasn't seen to its end. played."""
     error = vr.get("error")
@@ -79,8 +90,30 @@ def _reached(vr):
     phase = (vr.get("phases") or {}).get("play") or {}
     if error or phase.get("status") != "ok":
         return "run", error or phase.get("why") or "the play phase is %s" % (phase.get("status") or "missing")
+    pilot = (vr.get("results") or {}).get("autopilot")
+    seconds = pilot.get("seconds") if isinstance(pilot, dict) else None
+    if not isinstance(seconds, (int, float)):
+        return "run", "nothing says how long it played"
+    if pilot.get("ended") != "done" or seconds < play_s - 1:
+        return "run", "the run was over after %d s of %d" % (seconds, play_s)
+    return _read_in_full(vr)
+
+
+def _read_in_full(vr):
+    """Whether the start-up log says all there is. The loader writes a line before it starts a plugin, so one without a
+    line was started in a part of the log that nobody read, and its errors would be there too. RunPilot's own is where the
+    read-back ends."""
     if not vr.get("startup_logs"):
         return "run", "no start-up log was read"
+    mods = ["%s %s" % (p.get("name"), p.get("version")) for p in checks._plugins(vr)
+            if p.get("guid") != profiles.RUNPILOT_GUID]
+    if not mods:
+        return "run", "the game listed no mods"
+    begun = {found.group(1) for found in (checks.LOADING.match(str(r.get("text") or ""))
+                                          for r in [*vr["startup_logs"], *checks.boot_logs(vr)]) if found}
+    silent = sum(mod not in begun for mod in mods)
+    if silent:
+        return "run", "the start-up log wasn't read in full: it has no line for %d of %d mods" % (silent, len(mods))
     return "played", None
 
 
@@ -129,13 +162,13 @@ def _sha(obj):
 # ---- the ledger ------------------------------------------------------------------------------------------
 
 def complete(row):
-    """Whether a row says all there is to say about its game."""
-    return row["reached"] == "played" and row["dropped"] == 0
+    """Whether a row says all there is to say about its game, and the owner's saves are as they were."""
+    return row["reached"] == "played" and row["dropped"] == 0 and row.get("saves") == UNCHANGED
 
 
 def key(row):
     """What has to be the same for one game to stand in for another."""
-    return row["pack"], row["build"], row["runpilot"], row["play"]
+    return row["pack"], row["build"], row["runpilot"], row["play"], row.get("plays")
 
 
 def ledger(paths):
@@ -163,19 +196,31 @@ def record(paths, row):
 
 
 def stand_ins(found, wanted_key, want=RUNS):
-    """The newest complete rows with that key, want of them at most. The caller plays what is missing."""
-    return [r for r in reversed(found) if complete(r) and key(r) == wanted_key][:want]
+    """The newest complete rows with that key, want of them at most. The caller plays what is missing. Nothing from before
+    a run that came up and didn't finish counts: one crash in two starts would be gone with the next call otherwise."""
+    bad = unfinished(found, wanted_key)
+    since = found.index(bad[-1]) + 1 if bad else 0
+    return _whole(found[since:], wanted_key)[:want]
 
 
-def last_build(found, pack, build, play):
+def unfinished(found, wanted_key):
+    """The rows with that key whose game came up and that aren't complete, oldest first."""
+    return [r for r in found if key(r) == wanted_key and r["reached"] != "refused" and not complete(r)]
+
+
+def last_build(found, pack, build, play, plays):
     """A side of complete rows of a pack from one other build of the game than `build`, the last one that has a side, or
-    nothing."""
+    nothing. No more can be played on that build, so a crash there takes none of them away."""
     for r in reversed(found):
-        if r["pack"] == pack and r["play"] == play and r["build"] not in (None, build):
-            side = stand_ins(found, key(r))
+        if (r["pack"], r["play"], r.get("plays")) == (pack, play, plays) and r["build"] not in (None, build):
+            side = _whole(found, key(r))[:RUNS]
             if len(side) == RUNS:
                 return side
     return []
+
+
+def _whole(found, wanted_key):
+    return [r for r in reversed(found) if complete(r) and key(r) == wanted_key]
 
 
 # ---- errors that the owner called harmless -----------------------------------------------------------------
@@ -332,18 +377,22 @@ def _at_title(row):
 
 # ---- the verdict -----------------------------------------------------------------------------------------------
 
-def judge(before, after, c, found, off, game=False):
-    """{word, why, untested} for the rows of both sides, their comparison c, the changes found and the packages the lab
-    keeps off. word is clear, hold or not tested. What is missing on the "before" side leaves nothing to hold a break
-    against, so that goes first; a break that two "after" runs showed counts whatever else is missing there. game: the
-    sides are one pack on two builds of the game, and no mod changed."""
+def judge(before, after, c, found, off, plugged=(), game=False):
+    """{word, why, untested} for the rows of both sides, their comparison c, the changes found, the packages the lab keeps
+    off on both, and those that have a plugin, which the game lists once it is loaded. word is clear, hold or not tested.
+    What is missing on the "before" side leaves nothing to hold a break against, so that goes first; a break that two
+    "after" runs showed counts whatever else is missing there. game: the sides are one pack on two builds of the game, and
+    no mod changed."""
     dead = {name for r in before for name in r["broken"]} & {name for r in after for name in r["broken"]}
+    ran = [r for r in (*before, *after) if _at_title(r)]
     untested = dict(found.untakeable)
     for name in [*found.updates, *found.added]:
         if name in off:
             untested[name] = "the lab keeps it off"
         elif name in dead:
             untested[name] = "it doesn't start in the lab, with or without the update"
+        elif name in plugged and any(map(_at_title, after)) and not any(name in r["loaded"] for r in ran):
+            untested[name] = "the game doesn't load it, with or without the update"
 
     def said(word, why):
         return {"word": word, "why": why, "untested": untested}

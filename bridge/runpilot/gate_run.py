@@ -39,14 +39,9 @@ class _Over(Exception):
         self.held = held
 
 
-def build_scenario(source, take, play_s):
-    """What every run of the gate plays, as scenarios/pack-boot.yaml has it, on the profile source with the packages of
-    take, {"from", "packages"} or None."""
-    profile = {"name": PROFILE, "kind": "mirror", "source": source}
-    if take:
-        profile["take"] = take
-    return scenario.Scenario.parse(yaml.safe_dump({
-        "name": PROFILE, "profile": profile, "fresh": True,
+def steps(play_s):
+    """What every run of the gate plays, as scenarios/pack-boot.yaml has it."""
+    return {
         "run": {"survivor": "CommandoBody", "seed": 7, "stage": "bazaar", "pod": False, "difficulty": "Easy",
                 "level": "L0", "god": "master"},
         "phases": {"play": [
@@ -54,7 +49,16 @@ def build_scenario(source, take, play_s):
             {"wait": {"seconds": 2}},
             {"teleport": {"pos": [-5.8, -142.3, 95.4], "yaw": 0}},         # where the seed starts a run differs by pack
             {"mark": "start"},
-            {"autopilot": {"until": {"seconds": play_s}, "loot": "near", "speed": 1, "timeout_s": max(600, 3 * play_s)}}]},
+            {"autopilot": {"until": {"seconds": play_s}, "loot": "near", "speed": 1, "timeout_s": max(600, 3 * play_s)}}]}}
+
+
+def build_scenario(source, take, play_s):
+    """Those steps on the profile source with the packages of take, {"from", "packages"} or None."""
+    profile = {"name": PROFILE, "kind": "mirror", "source": source}
+    if take:
+        profile["take"] = take
+    return scenario.Scenario.parse(yaml.safe_dump({
+        "name": PROFILE, "profile": profile, "fresh": True, **steps(play_s),
         "checks": {"all": [{"saves_unchanged": {}}, {"single_player": {}}, {"pc_untouched": {}}]},
     }, sort_keys=False, allow_unicode=True), PROFILE + ".yaml")
 
@@ -90,12 +94,13 @@ def game(paths, source=DEFAULT_SOURCE, play_s=gate.PLAY_S, fresh=False, say=None
 
 
 def same_base(before, after, names):
-    """Whether two markers hold the same pack but for the packages in names."""
+    """Whether two markers hold the same pack but for the packages in names. What is off doesn't count: the lab decides
+    that from the files, and an update can have it turn another mod off."""
     names = {n.casefold() for n in names}
 
     def rest(marker):
         return [{k: v for k, v in (marker.get(part) or {}).items() if str(of(k)).casefold() not in names}
-                for part, of in (("packages", str), ("files", profiles.package_of), ("toggles", _toggled))]
+                for part, of in (("packages", str), ("files", profiles.package_of))]
     return rest(before) == rest(after)
 
 
@@ -155,6 +160,8 @@ class _Gate:
         self.ignore = gate.ignored(paths)
         self.mine = []                    # the rows of the games this gate played
         self.base = None                  # the marker of the pack without updates
+        self.builds = None                # the builds of the game and of RunPilot that all of it is played on
+        self.plugged = set()              # the packages of the changes that have a plugin
         self.budget = None                # launches left for the search, None outside it
         when = rounds.now()
         self.today = when.date().isoformat()
@@ -176,7 +183,7 @@ class _Gate:
 
     def game(self):
         del self.result["changes"], self.result["updates_from"]
-        self.result.update(game={"old": None, "new": self._game_build()}, named={})
+        self.result.update(game={"old": None, "new": None}, named={})
         return self._ended(self._decide_game)
 
     def _ended(self, decide):
@@ -209,7 +216,8 @@ class _Gate:
     def _decide_game(self):
         marker = self._build(())[1]
         off, pack, builds = _off(marker), gate.pack_of(marker), self.result["game"]
-        before = gate.last_build(gate.rows(self.paths), pack, builds["new"], self.play_s)
+        builds["new"] = self.builds[0]
+        before = gate.last_build(gate.rows(self.paths), pack, builds["new"], self.play_s, gate.plays_of(steps(self.play_s)))
         if not before:
             self._put(word="not tested", why="no two runs of this pack on an earlier build of the game are on file; the "
                                              "next game update needs a gate run on this build")
@@ -226,21 +234,19 @@ class _Gate:
                          **{name: [name] for name in c.lost}})
 
     def _decide(self, search, max_search):
-        off = _off(self._build(())[1]) if self.found.updates else set()
-        if all(name in off for name in self.found.updates):
+        groups, off = self._testable() if self.found.updates else ([], set())
+        names = _flat(groups)
+        if all(name in off for name in self.found.updates if name in names):
             self._judge([], [], gate.compare([], []), off)
             return
+        self.plugged = {name for name in names if profiles.has_plugin(self.paths.tmm_profiles / self.updates, name)}
         before = []
         for row in self._runs("before", ()):
             before.append(row)
             if not gate.complete(row):                         # there is nothing to hold the updates against
                 self._judge(before, [], gate.compare(before, []), off)
                 return
-        groups = self._testable(off)
-        if not groups:
-            self._judge(before, [], gate.compare(before, []), off)
-            return
-        after, c = self._against(before, _flat(groups))
+        after, c = self._against(before, names)
         if gate.broke(c) and any(r["at"][:10] < self.today for r in before):
             self.say("the runs without the updates are from an earlier day, so one is played again before a mod is named")
             before.append(self._play(*self._build(()), "before", (), self.play_s))
@@ -249,7 +255,7 @@ class _Gate:
             self._search(before, c, groups, off, search, max_search)
 
     def _judge(self, before, after, c, off):
-        found = gate.judge(before, after, c, self.found, off, game="game" in self.result)
+        found = gate.judge(before, after, c, self.found, off, self.plugged, game="game" in self.result)
         self._put(comparison=c._asdict(), **found,
                   before_from=min((r["at"] for r in self.result["before"] if r["on_file"]), default=None))
         return found["word"]
@@ -269,20 +275,32 @@ class _Gate:
         next(r for r in self.result["search"] if r["run"] == row["run"])["breaks"] = seen
         return seen
 
-    def _testable(self, off):
-        """The groups to test: not one with an update that the lab turns off and its old version doesn't need that."""
+    def _testable(self):
+        """(the groups to test, the packages that are off with and without them). A group isn't tested when the lab turns
+        a mod off because of it: an update itself, or one that now has to load before RunPilot."""
+        without = _off(self._build(())[1])
         groups = self.groups
         while groups:
-            turned = _off(self._build(_flat(groups))[1]) - off
-            out = [g for g in groups if turned & set(g)]
+            off = _off(self._build(_flat(groups))[1])
+            turned = sorted(off - without)
+            if not turned:
+                return groups, without & off
+            why = {name: "the new version may write outside the profile, so the lab turns it off"
+                   for name in turned if name in _flat(groups)}
+            for name in turned:
+                if name not in why:
+                    for cause in profiles.turned_off_by(self.paths, PROFILE, name):
+                        why.setdefault(cause, "with this update the lab turns %s off" % name)
+            out = [g for g in groups if set(g) & why.keys()]
             if not out:
-                break
-            for name in _flat(out):
-                self.found.untakeable[name] = (
-                    "the new version may write outside the profile, so the lab turns it off" if name in turned
-                    else "it goes with %s, which the lab turns off" % ", ".join(sorted(turned)))
+                raise _Over("with these updates the lab turns %s off, and nothing says which of them does it"
+                            % ", ".join(turned))
+            for group in out:
+                for name in group:
+                    self.found.untakeable[name] = why.get(name) or "it goes with %s, which can't be tested" % ", ".join(
+                        sorted(set(group) & why.keys()))
             groups = [g for g in groups if g not in out]
-        return groups
+        return [], without
 
     def _against(self, before, names):
         """(rows, comparison) for the pack with these packages taken. An error that showed in one run of two gets a
@@ -349,7 +367,8 @@ class _Gate:
         take = {"from": self.updates, "packages": [*names]} if names else None
         sc = build_scenario(self.source, take, play_s or self.play_s)
         ready.make(self.paths, sc, self.say)
-        if any(p.startswith("source profile changed:") for p in profiles.verify(self.paths, PROFILE)[1]):
+        if any(p.startswith("source profile changed:") for p in profiles.verify(self.paths, PROFILE)[1]) \
+                or profiles.not_copied(self.paths, PROFILE):
             with ready._lab_held(self.paths, PROFILE):
                 profiles.create(self.paths, PROFILE, "mirror", self.source, [], replace=True, take=take)
             self.say("the mod-manager profile changed since profile %s was built; rebuilt it" % PROFILE)
@@ -361,46 +380,74 @@ class _Gate:
         new = dict({name: pair[1] for name, pair in self.found.updates.items()}, **self.found.added)
         if (marker.get("take") or {}).get("packages", {}) != {name: new[name] for name in names}:
             raise _Over("the updates profile changed while the gate ran")
+        self._same_builds(marker)
         return sc, marker
+
+    def _same_builds(self, marker):
+        """Ends the gate when the game or RunPilot is another build than the one it began with: what the two sides and the
+        search say belongs together only on one."""
+        now = self._game_build(), gate.runpilot_of(marker)
+        self.builds = self.builds or now
+        for had, has, what in zip(self.builds, now, ("the game was updated", "RunPilot's build changed")):
+            if had != has:
+                raise _Over("%s meanwhile" % what)
 
     def _runs(self, side, names, want=gate.RUNS, play_s=None):
         """want rows for the pack with these packages taken, one by one: the complete ones on file first, then a launch
         for each that is missing."""
         play_s = play_s or self.play_s
         sc, marker = self._build(names, play_s)
-        wanted = gate.pack_of(marker), self._game_build(), gate.runpilot_of(marker), play_s
+        wanted = gate.pack_of(marker), *self.builds, play_s, gate.plays_of(steps(play_s))
         on_file = gate.stand_ins(self.mine if self.fresh else gate.rows(self.paths), wanted, want)
+        if self.budget is None:
+            self._note_unfinished(side, wanted)
         for row in on_file:
             self._list(side, names, row)
             yield row
         for _ in range(want - len(on_file)):
             yield self._play(sc, marker, side, names, play_s)
 
+    def _note_unfinished(self, side, wanted):
+        """Says that earlier runs of this pack came up and didn't finish. They don't decide, and a crash now and then is
+        worth knowing."""
+        bad = gate.unfinished(gate.rows(self.paths), wanted)
+        if bad:
+            which = "with the updates" if side == "after" and "game" not in self.result else "as it is"
+            note = "%d earlier run%s of the pack %s came up and didn't finish, the last one because: %s" % (
+                len(bad), "" if len(bad) == 1 else "s", which, bad[-1]["why"])
+            if note not in self.result["notes"]:
+                self.result["notes"].append(note)
+
     def _play(self, sc, marker, side, names, play_s):
-        """One launch: its row, which is on file by then."""
+        """One launch: its row, which is on file by then. It goes there after the save check, which is a part of it."""
         if self.budget is not None:
             if self.budget < 1:
                 self.say("the search has no launch left")
                 raise gate.Spent()
             self.budget -= 1
-        build, job = self._game_build(), rounds.Job(sc)
+        job, pack = rounds.Job(sc), gate.pack_of(marker)
         _, over = rounds.play(self.paths, [job], fresh=True, say=self.say)
         if job.rs is None:
             raise _Over(job.refused or over)
-        vr = job.rs["variants"][-1]
-        row = gate.facts(vr, marker, build, play_s, side, job.rs["set_id"], job.rs["created"])
+        vr, held = job.rs["variants"][-1], job.rs["held"]
+        if held:
+            over = ("Steam's cloud copy changed during the run, so run %s is held for your decision; rp stop %s --yes ends "
+                    "it" % (held["run_id"], held["run_id"]))
+        elif over is None and vr.get("launch_stop"):
+            over = rounds.settle(self.paths, vr["launch_stop"]["runId"], self.say)
+        marker = profiles.marker_of(self.paths, PROFILE)               # what was played: play can build the profile again
+        build = self.builds[0] if self._game_build() == self.builds[0] else None         # else nobody knows which it was
+        row = gate.facts(vr, marker, build, play_s, side, job.rs["set_id"], job.rs["created"], saves=over,
+                         plays=gate.plays_of(steps(play_s)))
         gate.record(self.paths, row)
         self.mine.append(row)
         self._list(side, names, row)
         self._put(launches=self.result["launches"] + 1)
-        if job.rs["held"]:
-            run_id = job.rs["held"]["run_id"]
-            raise _Over("Steam's cloud copy changed during the run, so run %s is held for your decision; rp stop %s --yes "
-                        "ends it" % (run_id, run_id), held=True)
-        if over is None and vr.get("launch_stop"):
-            over = rounds.settle(self.paths, vr["launch_stop"]["runId"], self.say)
         if over is not None:
-            raise _Over(over)
+            raise _Over(over, held=bool(held))
+        if gate.pack_of(marker) != pack:
+            raise _Over("the main profile changed while the gate ran")
+        self._same_builds(marker)
         return row
 
     def _game_build(self):

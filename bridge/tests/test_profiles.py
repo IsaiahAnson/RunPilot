@@ -589,6 +589,20 @@ class OutsideWriterTests(ProfilesTestCase):
         self.assertTrue((bx / "plugins" / "zzz-Saver" / "Mod.dll").exists())
         self.assertEqual(self.verify("everything"), (True, []))
 
+    def test_who_turns_an_outside_writer_off(self):
+        """Those that load before RunPilot and need it, also through others; not one that loads later."""
+        self.add_dll_package("zzz-Saver", "plugins", "zzz.saver", persist=True)
+        self.add_dll_package("zzz-Between", "plugins", "zzz.between", deps=["ZZZ.saver"])
+        self.add_dll_package("zzz-Later", "plugins", "zzz.later", deps=["zzz.saver"])
+        marker = self.mirror()
+        self.assertNotIn("plugins/zzz-Saver", marker["toggles"])
+        self.assertEqual(profiles.turned_off_by(self.P, "everything", "zzz-Saver"), set())
+        self.add_dll_package("aaa-Early", "plugins", "aaa.early", deps=["zzz.between"])
+        self.add_dll_package("aaa-Other", "plugins", "aaa.other")
+        marker = self.mirror(replace=True)
+        self.assertEqual(marker["toggles"]["plugins/zzz-Saver"], "off")
+        self.assertEqual(profiles.turned_off_by(self.P, "everything", "zzz-Saver"), {"aaa-Early", "zzz-Between"})
+
     def test_before_is_conservative_on_punctuation(self):
         self.add_dll_package("Owner-ComX", "plugins", "com_x.saver", deps=["zz.lib"], persist=True)
         self.add_dll_package("Owner-ZZLib", "plugins", "zz.lib", persist=True)

@@ -23,6 +23,7 @@ Measured on recorded sessions of a pack of about 170 to 180 mods, and on the lab
 | Mirror of the whole pack | 1.9 GB, 1,993 files | One lab profile that is rebuilt, not one per side |
 | The whole pack in the lab, first try | 3 of 3 starts reached the title after 324, 272 and 222 s; no log record dropped; saves unchanged | The whole pack starts in the lab |
 | Its start-up errors in three equal starts | about 90 signatures, none of them new in run 2 or 3 | The pack is noisy and the noise is the same each time, so it can be compared |
+| How much of the start-up log those runs had | 135 of 2,078 records, and no line for 93 of 164 mods: a logging mod puts the time in front of each line, and the reader didn't know that | The reader does now. The counts above are from the part that was read, so the next pack run has to count again. A start-up log without a line for each mod is missing data |
 | Play in those starts | none: a mod in the pack sends every new run to the bazaar, and `run.start` refused that | The gate starts in the bazaar and goes on with `stage.set` |
 | Three more starts with that change | 3 of 3 played 180 s; 6.5 to 7 minutes a launch in all; nothing dropped; saves unchanged | Two launches a week are about 14 minutes, a first gate about 28 |
 | New error signatures in those three | one start-up error in one run only, none in play | Asking for two sightings is right |
@@ -92,10 +93,11 @@ An error seen in one "after" run only is listed, and doesn't decide anything. So
 
 A run held for the owner's decision keeps exit code 3.
 
-Missing data is never `clear`: a launch that failed, a run that ended early, dropped log records, a package the lab keeps off,
-one that the new version would force off, or one that can't start in the lab on either side because it needs a package the lab
-keeps off. `clear` is worded as what was seen: no new errors in so many starts and minutes of
-play.
+Missing data is never `clear`: a launch that failed, a run that ended early or was over before its time, dropped log records, a
+start-up log without a line for each mod, a run whose save check wasn't clean, a package the lab keeps off, one that the new
+version would force off, one that has the lab turn another mod off, or one that can't start in the lab on either side because it
+needs a package the lab keeps off, or that the game doesn't load there. `clear` is worded as what was seen: no new errors in so
+many starts and minutes of play.
 
 ## Which update did it
 
@@ -113,14 +115,16 @@ after 8 launches and then names the group it was down to, as not narrowed furthe
 is off), the game build, RunPilot's build, the seconds asked for, how far it got, and its error signatures with count, source and
 first line. The run folders go after 20 runs; the rows stay.
 
-Complete rows with the same pack, game build, RunPilot build and seconds stand in for a run of either side. Once the owner
+Complete rows with the same pack, game build, RunPilot build, seconds and steps stand in for a run of either side, unless a run
+of that pack came up and didn't finish since: then the side is played again, and the report says so. Once the owner
 installs a cleared update, this week's "after" is next week's "before", so the usual gate is two launches, not four. A gate that was
 stopped half way goes on where it left off. Settings aren't part of the pack's hash, because an update adds keys to its own
 config file. The report gives the date of rows it took from the file, `--fresh` plays them again, and a break found against "before"
 rows from an earlier day is checked against one new "before" run before anything is named.
 
 A gate can take most of an hour. When the main profile, the game build or RunPilot's build changes meanwhile, the two sides differ
-by more than the updates, and the answer is `not tested`.
+by more than the updates, and the answer is `not tested`. A break that was found before that stays a `hold`, and nothing is
+called clear.
 
 `<lab>\update-gate-ignore.txt` holds signatures that the owner called harmless, with a date and a reason. They never decide a
 verdict and are counted in the report.

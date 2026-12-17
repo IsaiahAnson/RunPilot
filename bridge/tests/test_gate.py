@@ -23,18 +23,27 @@ def rec(sig, text="it broke", level="error", **over):
                  "text": text, "stack": None, "repeat": 1}, **over)
 
 
+def loading(*names):
+    """The loader's lines for these plugins, which it writes before it starts each."""
+    return [rec("l%d" % i, "Loading [%s]" % name, "info", source="BepInEx", plugin=None, startup=True)
+            for i, name in enumerate(names)]
+
+
 def variant(**over):
     """A played run's record: one error while the game started, one in play that came three times."""
     return dict({"variant": "default", "run_id": "20261217-010000-gate-default", "error": None, "manifest": {"seed": 7},
                  "hello": {"plugins": PLUGINS}, "phases": {"play": {"status": "ok", "why": None}}, "events": [],
                  "startup_logs": [rec("hi", "BepInEx 5.4.21.0", "message", source="BepInEx", plugin=None, startup=True),
-                                  rec("aa", startup=True)],
-                 "logs": [rec("warn", level="warning", boot=True), rec("bb", "in play\nmore of it", t=90.0, repeat=3)],
+                                  *loading("ModA 1.0.0"), rec("aa", startup=True)],
+                 "results": {"autopilot": {"ended": "done", "seconds": 180}},
+                 "logs": [rec("warn", level="warning", boot=True), *(dict(r, boot=True) for r in loading("ModB 1.0.0")),
+                          rec("bb", "in play\nmore of it", t=90.0, repeat=3)],
                  "logs_dropped": 0, "exit": {"reason": "quit-requested", "code": 0}}, **over)
 
 
-def facts(marker=MARKER, **over):
-    return gate.facts(variant(**over), marker, "27247517", 180, "before", "set1", "2026-12-17T01:00:00-05:00")
+def facts(marker=MARKER, saves=None, plays="s1", **over):
+    return gate.facts(variant(**over), marker, "27247517", 180, "before", "set1", "2026-12-17T01:00:00-05:00",
+                      saves=saves, plays=plays)
 
 
 def row(run, **over):
@@ -70,12 +79,29 @@ class FactsTests(unittest.TestCase):
                 ({"phases": {}}, "run", "play"),
                 ({"error": "the game ended after its last step"}, "run", "after its last step"),
                 ({"startup_logs": []}, "run", "start-up log"),
+                ({"startup_logs": loading("ModB 1.0.0")}, "run", "no line for 1 of 2 mods"),
+                ({"hello": {"plugins": []}}, "run", "the game listed no mods"),
+                ({"results": {}}, "run", "how long it played"),
+                ({"results": {"autopilot": {"ended": "done"}}}, "run", "how long it played"),
+                ({"results": {"autopilot": {"ended": "run over", "seconds": 4}}}, "run", "the run was over after 4 s"),
+                ({"results": {"autopilot": {"ended": "done", "seconds": 90}}}, "run", "after 90 s"),
+                ({"results": {"autopilot": {"ended": "run over", "seconds": 180}}}, "run", "after 180 s"),
+                ({"saves": "the save check of run r1 isn't clean"}, "played", "isn't clean"),
                 ({"logs_dropped": 4}, "played", "4 log records")):
             with self.subTest(over):
                 found = facts(**over)
                 self.assertEqual(found["reached"], reached)
                 self.assertIn(why, found["why"])
                 self.assertFalse(gate.complete(found))
+
+    def test_runpilot_itself_has_no_line_in_the_start_up_log(self):
+        """What is read back ends where RunPilot is loaded."""
+        own = {"guid": profiles.RUNPILOT_GUID, "name": "RunPilot", "version": "0.2.0", "file": "plugins\\RunPilot\\R.dll"}
+        self.assertTrue(gate.complete(facts(hello={"plugins": [*PLUGINS, own]})))
+
+    def test_a_row_that_says_nothing_about_the_saves_is_not_complete(self):
+        self.assertTrue(gate.complete(row("r1")))
+        self.assertFalse(gate.complete({k: v for k, v in row("r1").items() if k != "saves"}))
 
     def test_a_launch_without_a_run_of_its_own_still_has_a_name(self):
         none = {"manifest": None, "hello": None, "run_id": None, "error": "the launch failed: x"}
@@ -124,6 +150,11 @@ class FactsTests(unittest.TestCase):
         other = dict(MARKER, runpilot=dict(MARKER["runpilot"], dll="d2"))
         self.assertNotEqual(gate.key(facts(other)), gate.key(facts()))
 
+    def test_a_run_that_played_something_else_is_another_key(self):
+        self.assertNotEqual(gate.key(facts(plays="s2")), gate.key(facts()))
+        self.assertEqual(gate.plays_of({"run": {"seed": 7}}), gate.plays_of({"run": {"seed": 7}}))
+        self.assertNotEqual(gate.plays_of({"run": {"seed": 7}}), gate.plays_of({"run": {"seed": 8}}))
+
 
 class LedgerTests(unittest.TestCase):
     def setUp(self):
@@ -134,12 +165,22 @@ class LedgerTests(unittest.TestCase):
         self.file = self.P.lab_root / "update-gate.jsonl"
 
     def test_stand_ins_are_complete_and_have_the_same_key(self):
-        a, b, short = row("r1"), row("r2"), row("r3", reached="run")
+        a, b, short = row("r1"), row("r2"), row("r3", reached="refused")
         self.assertEqual(gate.stand_ins([a, b, short], gate.key(a)), [b, a])
         self.assertEqual(gate.stand_ins([a, b, row("r4")], gate.key(a)), [row("r4"), b])
         self.assertEqual(gate.stand_ins([a, b, row("r4")], gate.key(a), want=3), [row("r4"), b, a])
-        for other in ({"build": "1"}, {"play": 10}, {"pack": "x"}, {"runpilot": "x"}, {"dropped": 1}):
+        for other in ({"build": "1"}, {"play": 10}, {"pack": "x"}, {"runpilot": "x"}, {"plays": "x"}):
             self.assertEqual(gate.stand_ins([a, dict(b, **other)], gate.key(a)), [a], other)
+
+    def test_nothing_from_before_a_run_that_did_not_finish_stands_in(self):
+        """One crash in two starts would be gone with the next call otherwise."""
+        a, b, c = row("r1"), row("r2"), row("r4")
+        for over in ({"reached": "nothing"}, {"reached": "run"}, {"dropped": 1}, {"saves": "not clean"}):
+            with self.subTest(over):
+                bad = row("r3", **over)
+                self.assertEqual(gate.stand_ins([a, b, bad, c], gate.key(a)), [c])
+                self.assertEqual(gate.unfinished([a, bad, c, row("r5", reached="refused")], gate.key(a)), [bad])
+                self.assertEqual(gate.stand_ins([a, b, dict(bad, pack="x"), c], gate.key(a)), [c, b])
 
     def test_a_row_goes_on_file_once(self):
         self.assertEqual(gate.rows(self.P), [])
@@ -235,7 +276,7 @@ class CompareTests(unittest.TestCase):
 class LastBuildTests(unittest.TestCase):
     def asked(self, *given):
         found = [row("r%d" % i, **dict({"pack": "p", "play": 180}, **over)) for i, over in enumerate(given)]
-        return [r["run"] for r in gate.last_build(found, "p", "3", 180)]
+        return [r["run"] for r in gate.last_build(found, "p", "3", 180, "s1")]
 
     def test_the_last_other_build_with_two_whole_runs_of_the_same_game(self):
         old, newer = {"build": "1"}, {"build": "2"}
@@ -246,6 +287,8 @@ class LastBuildTests(unittest.TestCase):
                 ("a run that ended early", (old, dict(old, reached="run")), []),
                 ("another pack", (dict(old, pack="q"), dict(old, pack="q")), []),
                 ("another time played", (dict(old, play=10), dict(old, play=10)), []),
+                ("another route", (dict(old, plays="x"), dict(old, plays="x")), []),
+                ("a crash since: that build can't be played again", (old, old, dict(old, reached="nothing")), ["r1", "r0"]),
                 ("an unknown build", ({"build": None}, {"build": None}), []),
                 ("nothing", (), [])):
             with self.subTest(name):
@@ -256,11 +299,11 @@ class JudgeTests(unittest.TestCase):
     ONE = {"Owner-ModA": ("1.0.0", "1.1.0")}
     TWO = dict(ONE, **{"Owner-ModB": ("1.0.0", "1.1.0")})
 
-    def judged(self, before=({}, {}), after=({}, {}), updates=ONE, off=(), untakeable=None):
+    def judged(self, before=({}, {}), after=({}, {}), updates=ONE, off=(), untakeable=None, plugged=()):
         before, after = ([row("%s%d" % (side, i), **over) for i, over in enumerate(rows)]
                          for side, rows in (("b", before), ("a", after)))
         changes = gate.Changes(updates, {}, untakeable or {}, [])
-        return gate.judge(before, after, gate.compare(before, after), changes, off)
+        return gate.judge(before, after, gate.compare(before, after), changes, off, plugged)
 
     def test_verdicts(self):
         nothing = {"reached": "nothing", "why": "the game exited", "loaded": [], "boot": {}, "inplay": {}}
@@ -268,6 +311,7 @@ class JudgeTests(unittest.TestCase):
         early = {"reached": "run", "why": "the game ended in the middle"}
         new, broken = {"boot": {"cc": err()}}, {"broken": ["Owner-ModA"], "loaded": ["Owner-ModB"]}
         asleep = "it doesn't start in the lab, with or without the update"
+        unseen, unlisted = "the game doesn't load it, with or without the update", {"loaded": ["Owner-ModB"]}
         for name, given, word, why, untested in (
                 ("no break", {}, "clear", "2 starts and 6 minutes", {}),
                 ("a new error", {"after": (new, new)}, "hold", "1 new error", {}),
@@ -288,6 +332,16 @@ class JudgeTests(unittest.TestCase):
                 ("one broken of two", {"before": (broken, broken), "after": (broken, broken), "updates": self.TWO},
                  "clear", "", {"Owner-ModA": asleep}),
                 ("an update mends it", {"before": (broken, broken)}, "clear", "", {}),
+                ("never loaded", {"before": (unlisted,) * 2, "after": (unlisted,) * 2, "plugged": ["Owner-ModA"]},
+                 "not tested", "no update", {"Owner-ModA": unseen}),
+                ("never loaded, one of two", {"before": (unlisted,) * 2, "after": (unlisted,) * 2, "updates": self.TWO,
+                                              "plugged": [*self.TWO]}, "clear", "", {"Owner-ModA": unseen}),
+                ("a library has no plugin to load", {"before": (unlisted,) * 2, "after": (unlisted,) * 2}, "clear", "", {}),
+                ("loaded since the update", {"before": (unlisted,) * 2, "plugged": ["Owner-ModA"]}, "clear", "", {}),
+                ("a game that never came up lists nothing", {"after": (nothing, nothing), "plugged": ["Owner-ModA"]},
+                 "hold", "doesn't start", {}),
+                ("a dirty save check", {"after": ({}, {"saves": "not clean", "why": "not clean"})}, "not tested",
+                 "not clean", {}),
                 ("a break and half a side", {"after": (new, dict(early, **new))}, "hold", "1 new error", {}),
                 ("a break of nobody's", {"after": (new, new), "off": ["Owner-ModA"]}, "not tested", "no update",
                  {"Owner-ModA": "the lab keeps it off"})):

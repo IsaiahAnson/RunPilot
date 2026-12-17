@@ -208,6 +208,38 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
         raise ProfileError("a mirror copies every enabled package, so it takes no package list")
     if take is not None and kind != "mirror":
         raise ProfileError("only a mirror can take packages from another profile")
+    chosen, entries, copies, unlisted, left_out, take = _planned(paths, kind, source, requested, take)
+    build = _build_files(paths, build_dir)
+    loads = _check_sideloads(paths, sideloads)
+
+    root = paths.lab_root / "profiles"
+    final = root / name
+    old = os.path.lexists(final)
+    if old and not replace:
+        raise ProfileError("profile %s already exists; replace it to build it again" % name)
+    if old:
+        _collect(final, [], [])               # a link or junction anywhere in it stops the replace here
+    config.assert_writable(paths, root)
+    if check_only:
+        return None
+    root.mkdir(parents=True, exist_ok=True)
+    temp = root / (".%s.%s.new" % (name, uuid.uuid4().hex[:8]))
+    try:
+        config.assert_writable(paths, temp)
+        temp.mkdir()
+        marker = _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, left_out, copies, build, loads,
+                       take)
+        _swap(paths, temp, final, name, old)
+    except BaseException:
+        with contextlib.suppress(OSError, ProfileError):
+            if os.path.lexists(temp):
+                _remove_tree(paths, temp, name)
+        raise
+    return marker
+
+
+def _planned(paths, kind, source, requested, take):
+    """(chosen, entries, copies, unlisted, left_out, take) for a profile that create would build now."""
     src = _source_dir(paths, source)
     mods, entries = _read_mods(src)
     if kind == "minimal":
@@ -230,33 +262,24 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
         entries = [e for e in entries if e["name"] not in taken] + taken_entries
         entries.sort(key=lambda e: place.get(e["name"], len(place)))
         take = {"from": take["from"], "packages": {name: mod.version for name, mod in taken.items()}}
-    build = _build_files(paths, build_dir)
-    loads = _check_sideloads(paths, sideloads)
+    return chosen, entries, copies, unlisted, excluded + left_out, take
 
-    root = paths.lab_root / "profiles"
-    final = root / name
-    old = os.path.lexists(final)
-    if old and not replace:
-        raise ProfileError("profile %s already exists; replace it to build it again" % name)
-    if old:
-        _collect(final, [], [])               # a link or junction anywhere in it stops the replace here
-    config.assert_writable(paths, root)
-    if check_only:
-        return None
-    root.mkdir(parents=True, exist_ok=True)
-    temp = root / (".%s.%s.new" % (name, uuid.uuid4().hex[:8]))
-    try:
-        config.assert_writable(paths, temp)
-        temp.mkdir()
-        marker = _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, excluded + left_out,
-                       copies, build, loads, take)
-        _swap(paths, temp, final, name, old)
-    except BaseException:
-        with contextlib.suppress(OSError, ProfileError):
-            if os.path.lexists(temp):
-                _remove_tree(paths, temp, name)
-        raise
-    return marker
+
+def not_copied(paths, name):
+    """The files, as a marker names them, that the mod manager's profiles have for lab profile name and that it didn't
+    get when it was built. verify only looks at the files that it did get."""
+    marker = _read_marker(_profile_dir(paths, name), name)
+    copies = _planned(paths, marker["kind"], marker["source"], marker["requested"], marker.get("take"))[2]
+    got = {rel.casefold() for rel in marker["files"]} | {("BepInEx/" + s["dest"]).casefold() for s in marker["sideloads"]}
+    return [rel for _, rel, hashed in copies if hashed and rel.casefold() not in got]
+
+
+def has_plugin(profile_dir, name):
+    """Whether package name of a mod-manager profile has a plugin, which the game lists once it is loaded. A library or a
+    patcher has none."""
+    folder = Path(profile_dir) / "BepInEx" / "plugins" / name
+    return plain_dir(folder) and any(scan_dll(path).plugins for path in _files_under(folder)
+                                     if path.name.casefold().endswith(".dll"))
 
 
 def _take(paths, source, take):
@@ -707,6 +730,33 @@ def _outside_writers(bx):
         writers.append({"package": package["name"], "guids": sorted(package["guids"], key=str.casefold),
                         "why": why, "before": before})
     return writers
+
+
+def turned_off_by(paths, name, package):
+    """The packages of lab profile name that have package, an outside writer, load before RunPilot, so that it stays off:
+    those that load that early themselves and need one of its plugins, directly or through others."""
+    prof = _profile_dir(paths, name)
+    marker = _read_marker(prof, name)
+    plugins, owner = {RUNPILOT_GUID: []}, {}
+    for rel in marker["files"]:
+        if package_of(rel) and rel.casefold().endswith(".dll"):
+            for guid, deps in scan_dll(_current(prof, rel, _toggles(marker))).plugins.items():
+                plugins.setdefault(guid, []).extend(deps)
+                owner.setdefault(guid.casefold(), package_of(rel))
+    needs = {}
+    for guid, deps in plugins.items():
+        needs.setdefault(guid.casefold(), []).extend(d.casefold() for d in deps)
+    found = set()
+    for early in _loads_before_runpilot(plugins):
+        todo, seen = [early], set()
+        while todo:
+            guid = todo.pop()
+            if guid not in seen:
+                seen.add(guid)
+                todo.extend(needs.get(guid, ()))
+        if package in {owner.get(guid) for guid in seen}:
+            found.add(owner.get(early))
+    return found - {package, None}
 
 
 def _stays_off(writer):
