@@ -13,6 +13,12 @@ namespace RunPilot
     {
         const float PlanEveryS = 0.15f, AheadM = 10f;
 
+        readonly IncomingShots shots = new IncomingShots();
+        internal void Observe(RoR2.Projectile.ProjectileController shot)
+        {
+            if (active) shots.Observe(shot, bound);
+        }
+
         readonly LocalNavigator local = new LocalNavigator();
         readonly FightMove move = new FightMove();
         CharacterBody bound;
@@ -32,6 +38,7 @@ namespace RunPilot
             float now = Time.time;
             if (body != bound)
             {
+                shots.Clear();
                 bound = body;
                 local.SetBody(body);
                 nextPlan = 0f;
@@ -154,6 +161,18 @@ namespace RunPilot
                 if (step.sprint) buttons.Hold(Btn.Sprint); else buttons.Release(Btn.Sprint);
                 sprinting = step.sprint;
             }
+            // Motion never changes steering or consumes an escape skill. Sample even
+            // while busy so a new pair is required once visibility is lost.
+            double lead = shots.Approach(body, now);
+            if (Incoming.CanJump(lead, motor && grounded, LastEdge, SeekingCover || step.jump || step.dodge ||
+                buttons.Pending(Btn.Jump) || buttons.Pending(Btn.Utility) || local.jumpSpeed > 0f ||
+                (DodgeAt >= 0 && now - DodgeAt < FightMove.DodgeEveryS), danger,
+                JumpAt < 0 ? double.PositiveInfinity : now - JumpAt) &&
+                (drift.sqrMagnitude < 1f || !EdgeAhead(body, drift)))
+            {
+                step.jump = true;
+                IncomingShots.Requested(lead, retreat);
+            }
             if ((step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
             if (step.dodge)
             {
@@ -255,6 +274,7 @@ namespace RunPilot
         {
             if (!active) return;
             active = false;
+            shots.Clear();
             refuge = null;
             Redirected = false;
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);

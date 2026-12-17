@@ -169,6 +169,7 @@ namespace RunPilot
             VirtualInput.Hold();
             try
             {
+                WatchSets.Pilot = mover;
                 Events.Emit("autopilot.begin", w =>
                 {
                     w.Name("stage"); w.Value(stage);
@@ -683,6 +684,7 @@ namespace RunPilot
             finally
             {
                 NovaWatch.Clear();
+                if (WatchSets.Pilot == mover) WatchSets.Pilot = null;
                 run.End();
                 nav.Release(letGo: VirtualInput.Owner != InputOwner.Claude);
                 if (VirtualInput.Owner != InputOwner.Claude) mover.Release();

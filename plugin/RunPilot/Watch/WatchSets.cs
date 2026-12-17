@@ -13,7 +13,7 @@ namespace RunPilot
 {
     /// <summary>events.watch (PROTOCOL section 5): the projectile prefabs and entity states a caller watches, and the
     /// two postfixes that report them as projectile.spawned and state.entered. With nothing watched each postfix
-    /// returns after one bool read and allocates nothing. The sets change only on the main thread, where the
+    /// returns without allocation outside pilot combat. The sets change only on the main thread, where the
     /// postfixes run, and are swapped whole.</summary>
     internal static class WatchSets
     {
@@ -216,8 +216,14 @@ namespace RunPilot
 
         // --- the postfixes ---
 
+        internal static FightMover Pilot;
         static void ProjectilePostfix(ProjectileController __instance)
         {
+            if (Pilot != null)
+            {
+                try { Pilot.Observe(__instance); }
+                catch (Exception e) { EventHooks.Warn("autopilot.evade", e); }
+            }
             if (!anyProjectile) return;
             try { Projectile(__instance); }
             catch (Exception e) { EventHooks.Warn("projectile.spawned", e); }
