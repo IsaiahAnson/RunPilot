@@ -100,6 +100,7 @@ namespace RunPilot
             public Recovery Recovery = new Recovery();
             public Danger Danger;
             public NovaWatch.Charge Nova;
+            public Vector3? VisibleNovaOrigin;
             public bool Rejoin;
             public Vector3 LastThreat;
             public HurtBox Enemy;
@@ -498,7 +499,7 @@ namespace RunPilot
                     if (fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
-                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova);
+                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova, sight.VisibleNovaOrigin);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
@@ -878,6 +879,7 @@ namespace RunPilot
             search.FilterOutGameObject(body.gameObject);
             s.Danger = Danger.None;
             s.Nova = null;
+            s.VisibleNovaOrigin = null;
             s.Boss = null;
             s.TargetBoss = false;
             HurtBox threat = null;
@@ -901,6 +903,7 @@ namespace RunPilot
                 threat = hurt;
                 s.Danger = warning;
                 s.Nova = nova;
+                s.VisibleNovaOrigin = warning == Danger.Nova ? other.transform.position : (Vector3?)null;
             }
 
             v.recovering = s.Recovery.Note(now, v.hpFrac, s.Enemy != null, s.Danger, s.Style);

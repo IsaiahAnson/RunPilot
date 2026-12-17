@@ -25,12 +25,14 @@ namespace RunPilot
         Vector3 novaOrigin;
         float coverStart;
         int novaRange;
+        readonly NovaSweep sweep = new NovaSweep();
         public bool SeekingCover => refuge.HasValue;
         public bool Redirected { get; private set; }
 
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
-        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger, NovaWatch.Charge nova)
+        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger,
+            NovaWatch.Charge nova, Vector3? visibleNovaOrigin)
         {
             float now = Time.time;
             if (body != bound)
@@ -40,6 +42,8 @@ namespace RunPilot
                 nextPlan = 0f;
                 lastMove = default;
                 refuge = null;
+                novaRange = 0;
+                sweep.Reset();
             }
             if (!active) { active = true; nextPlan = 0f; lastPlan = now - PlanEveryS; }
             if (now < nextPlan)
@@ -95,6 +99,7 @@ namespace RunPilot
                 novaRange = 0;
             }
             if (!retreat || now >= coverUntil) refuge = null;
+            if (!retreat || danger != Danger.Nova) sweep.Reset();
             Vector3 target;
             if (step.toZone && zone != null) target = zone.transform.position;
             else
@@ -105,7 +110,7 @@ namespace RunPilot
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
                 if (!refuge.HasValue && Escape.SeekCover(retreat, danger))
                 {
-                    refuge = Cover(body, enemyAt, dir, danger, out int range);
+                    refuge = Cover(body, enemyAt, dir, danger, visibleNovaOrigin, out int range);
                     nova?.Search(enemyAt, refuge.HasValue);
                     coverUntil = now + 1.2f;
                     novaRange = danger == Danger.Nova ? range : 0;
@@ -216,29 +221,68 @@ namespace RunPilot
             });
         }
 
-        // During a nova or laser windup, prefer nearby cover on the same floor to
-        // running straight over the rim. Only try points with an unobstructed walk.
-        static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away, Danger danger, out int range)
+        // A visible charging Vagrant has a body origin as well as the targeted hurt box.
+        // Both lines must be blocked from the proposed position. Never read a hidden boss.
+        Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away, Danger danger,
+            Vector3? visibleNovaOrigin, out int range)
         {
             range = 0;
             if (away.sqrMagnitude < 0.0001f) return null;
+            bool nova = danger == Danger.Nova;
             var at = body.corePosition;
             int mask = LayerIndex.world.mask;
+            int close = 0, footing = 0, exposed = 0, blocked = 0, edge = 0;
+            float selected = 0;
+            Vector3? result = null;
             foreach (int metres in Escape.CoverDistances(danger))
-            for (int i = 0; i < 9; i++)
             {
-                int degrees = ((i + 1) / 2) * (i % 2 == 0 ? 45 : -45);
-                var dir = Quaternion.Euler(0, degrees, 0) * away.normalized;
-                var point = at + dir * metres;
-                if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f) continue;
-                if (!Physics.Linecast(boss, point, mask, QueryTriggerInteraction.Ignore)) continue;
-                if (Physics.Linecast(at, point, mask, QueryTriggerInteraction.Ignore)) continue;
-                // Retain the full ledge margin even for a short sprint.
-                if (EdgeAhead(body, dir, 10)) continue;
-                range = metres;
-                return point;
+                int count = nova ? sweep.Count(metres) : 9;
+                for (int i = 0; i < count; i++)
+                {
+                    float degrees = nova ? sweep.Angle(i, metres) : ((i + 1) / 2) * (i % 2 == 0 ? 45 : -45);
+                    var dir = Quaternion.Euler(0, degrees, 0) * away.normalized;
+                    var point = at + dir * metres;
+                    if (nova)
+                    {
+                        var foot = body.footPosition + dir * metres;
+                        if (!Physics.Raycast(foot + Vector3.up * 3, Vector3.down, out var floor, 6, mask,
+                            QueryTriggerInteraction.Ignore) || !NovaSweep.Walkable(floor.point.y - foot.y, floor.normal.y))
+                        { footing++; continue; }
+                        point.y += floor.point.y - foot.y;
+                    }
+                    if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f) { close++; continue; }
+                    if (!Physics.Linecast(boss, point, mask, QueryTriggerInteraction.Ignore) ||
+                        (nova && (!visibleNovaOrigin.HasValue ||
+                            !Physics.Linecast(visibleNovaOrigin.Value, point, mask, QueryTriggerInteraction.Ignore))))
+                    { exposed++; continue; }
+                    if (Physics.Linecast(at, point, mask, QueryTriggerInteraction.Ignore)) { blocked++; continue; }
+                    // Keep the full ledge margin, even for a 4 m sprint.
+                    if (EdgeAhead(body, dir, 10)) { edge++; continue; }
+                    range = metres;
+                    selected = degrees;
+                    result = point;
+                    break;
+                }
+                if (result.HasValue) break;
             }
-            return null;
+            if (nova)
+            {
+                int chosen = range;
+                bool offset = sweep.Offset;
+                sweep.Finish(result.HasValue);
+                Events.Emit("autopilot.novaSearch", w =>
+                {
+                    w.Name("offset"); w.Value(offset);
+                    w.Name("metres"); w.Value(chosen);
+                    w.Name("angle"); if (chosen > 0) w.Value(selected); else w.Null();
+                    w.Name("footing"); w.Value(footing);
+                    w.Name("tooClose"); w.Value(close);
+                    w.Name("exposed"); w.Value(exposed);
+                    w.Name("blocked"); w.Value(blocked);
+                    w.Name("edge"); w.Value(edge);
+                });
+            }
+            return result;
         }
 
         /// <summary>Whether the ground drops away within FightMove.EdgeLookM of the body along dir: no ground
@@ -288,6 +332,7 @@ namespace RunPilot
         {
             if (!active) return;
             active = false;
+            sweep.Reset();
             refuge = null;
             Redirected = false;
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
