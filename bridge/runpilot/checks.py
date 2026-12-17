@@ -1131,11 +1131,46 @@ def no_behaviour(rs):
     return bool(kinds) and all(kind in AROUND for kind in kinds)
 
 
+def _contrast(check, vr, row):
+    """A PASS requires evidence for this outcome which doesn't also satisfy the other one."""
+    label = "contrast " + check["contrast"]
+    row.expect = "%s (%s)" % (row.name, row.expect)
+    row.name = label
+    kind = check["kind"]
+    if row.status != "PASS":
+        return row
+    if "required_toggles" in check:
+        game = vr.get("game") or {}
+        if not isinstance(game, dict) or type(game.get("nth")) is not int or game["nth"] != 1 or game.get("kept"):
+            return _no_data(label, row.expect, "contrast requires a fresh launch")
+        if vr.get("toggles") != check["required_toggles"]:
+            return _no_data(label, row.expect, "the recorded toggles differ from this variant")
+    if kind in ("event", "log") and check["args"].get("after"):
+        start = _marker(vr, check["args"]["after"])["t"]
+        stream = "events" if kind == "event" else "logs"
+        if not any(_num(record.get("t")) and record["t"] >= start and not record.get("boot")
+                   and record.get("source") != "watch" for record in vr.get(stream) or []):
+            return _no_data(label, row.expect, "no live %s after the marker" % stream)
+    if kind == "event" and (vr.get("events_dropped") != 0 or not vr.get("events")):
+        return _no_data(label, row.expect, "missing or incomplete event recording")
+    if kind == "log" and vr.get("logs_dropped") != 0:
+        return _no_data(label, row.expect, "incomplete log recording")
+    other = evaluate({"kind": kind, "args": check["opposite"]}, vr)
+    if other.status == "PASS":
+        row.status = "FAIL"
+        row.evidence.insert(0, "the same observation satisfies both outcomes")
+    elif _nothing_read(asdict(other)):
+        return _no_data(label, row.expect, "insufficient evidence to distinguish the other outcome")
+    return row
+
+
 def _graded(check, vr, cut=None):
     """The check's row, as a set holds it. While the game still runs (pending), what its stop answers is INCONCLUSIVE.
     cut says why part of the run wasn't played. What a check misses may lie in that part then, so no data is SKIP and
     too little of something is INCONCLUSIVE; one that found something wrong still fails."""
     row = evaluate(check, vr)
+    if "contrast" in check:
+        row = _contrast(check, vr, row)
     if check["kind"] in AT_STOP:
         if vr.get("pending"):
             row.status, row.evidence = "INCONCLUSIVE", ["the game is still running; its stop answers this"]
@@ -1143,7 +1178,10 @@ def _graded(check, vr, cut=None):
         none = _nothing_read(asdict(row))
         if none or row.data.get("short"):
             row.status, row.evidence = "SKIP" if none else "INCONCLUSIVE", [cut] + row.evidence
-    return dict(asdict(row), kind=check["kind"])
+    result = dict(asdict(row), kind=check["kind"])
+    if "contrast" in check:
+        result["contrast"] = check["contrast"]
+    return result
 
 
 def _told(sc, check, variant):
@@ -1151,6 +1189,9 @@ def _told(sc, check, variant):
     broken = sc.expect_startup_errors
     more = {"startup_threw": {"expected": broken.get("all", []) + broken.get(variant, [])},
             "mod_applied": {"sideload": sc.mods(variant)}}.get(check["kind"], {})
+    if "contrast" in check:
+        from .scenario import toggles
+        check = dict(check, required_toggles=toggles(sc, variant))
     return dict(check, args=dict(more, **check["args"]))
 
 

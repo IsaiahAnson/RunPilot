@@ -55,9 +55,6 @@ checks:
   patch-off:
     - log: {source: "AncientScepter Unofficial Patch", phase: startup, max: 0}   # the patch logs nothing
     - log: {level: error, contains: On_TreebotFlower2RootPulse, after: respawn-a, min: 1}
-    - series: {of: group-a.buffs.bdEntangle, after: respawn-a, expect: never}
-    - series: {of: group-a.hp, after: respawn-a, expect: unchanged}
-    - series: {of: group-b.buffs.bdEntangle, expect: never}
   patch-on:
     - log: {text: "Settings: FlowerWorksWithoutOwner=True, FlowerStartsWithoutOwner=True", phase: startup}
     - log: {text: "Ancient Scepter found (1.1.38)", phase: startup}
@@ -67,9 +64,20 @@ checks:
                       "couldn't check a flower's owner", "couldn't look up a flower's owner"]}
     - log: {text: "REX flower: a flower started with no owner body (the owner is gone) and started at the normal radius (logged once)", after: respawn-a}
     - log: {text: "REX flower: a flower outlived its owner's body and carries on with no owner (logged once)", after: respawn-a}
-    - series: {of: group-a.buffs.bdEntangle, after: respawn-a, expect: present_on_all}
-    - series: {of: group-a.hp, after: respawn-a, expect: dropped_on_all}
-    - series: {of: group-b.buffs.bdEntangle, expect: present_on_all}
-    - series: {of: group-b.hp, expect: dropped_on_all}
     - log: {level: error, contains_any: [On_TreebotFlower2RootPulse, On_TreebotFlower2Enter,
             TreebotFlower2Projectile], max: 0}
+# Compare the same measurements on both sides. A startup message alone
+# cannot show what actually happened to the targets after the respawn.
+contrasts:
+  late-start-root:
+    series: {of: group-a.buffs.bdEntangle, after: respawn-a}
+    outcomes: {patch-off: {expect: never}, patch-on: {expect: present_on_all}}
+  late-start-damage:
+    series: {of: group-a.hp, after: respawn-a}
+    outcomes: {patch-off: {expect: unchanged}, patch-on: {expect: dropped_on_all}}
+  outlived-root:
+    series: {of: group-b.buffs.bdEntangle}
+    outcomes: {patch-off: {expect: never}, patch-on: {expect: present_on_all}}
+  outlived-damage:
+    series: {of: group-b.hp}
+    outcomes: {patch-off: {expect: unchanged}, patch-on: {expect: dropped_on_all}}
