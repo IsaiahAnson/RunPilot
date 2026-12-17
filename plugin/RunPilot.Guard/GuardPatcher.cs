@@ -46,7 +46,7 @@ namespace RunPilot.Guard
         static List<GameMember> rows;
         static readonly HashSet<string> Patched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         static readonly List<BlockRow> Applied = new List<BlockRow>();
-        static int registrySlots, membersChecked;
+        static int registrySlots, localLowSlots, membersChecked;
 
         // The claim's fields, kept so Finish can rewrite guard.json with finished: true.
         static int claimPid;
@@ -113,8 +113,11 @@ namespace RunPilot.Guard
                     Kill.Log.LogWarning("RunPilot guard: boot focus keeper didn't start: " + e.GetType().Name + ": " + e.Message);
                 }
 
-                // 4. The registry block.
+                // 4. The registry block and (when declared) native LocalLow write block.
                 registrySlots = manifest.RegistryBlock ? RegistryBlock.Install() : 0;
+                localLowSlots = !string.IsNullOrEmpty(manifest.LocalLowRel)
+                    ? LocalLowBlock.Install(LocalLowBlock.ResolveLocalLowPath(manifest.LocalLowRel))
+                    : 0;
 
                 // 5. A target that loads without the marker (a patcher threw, or it loaded too early) ends the boot.
                 AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
@@ -127,7 +130,7 @@ namespace RunPilot.Guard
                 CheckMembers(rows.Where(r => !IsTargetFile(r.Assembly)), new[] { Paths.ManagedPath, Paths.BepInExAssemblyDirectory });
 
                 initialized = true;
-                Kill.Log.LogInfo("RunPilot guard armed for " + manifest.Game + " run " + claimRunId + ": " + registrySlots + " registry slots, " + membersChecked + " members checked");
+                Kill.Log.LogInfo("RunPilot guard armed for " + manifest.Game + " run " + claimRunId + ": " + registrySlots + " registry slots, " + localLowSlots + " localLow slots, " + membersChecked + " members checked");
             }
             catch (Exception e)
             {
@@ -189,8 +192,10 @@ namespace RunPilot.Guard
 
                 AppDomain.CurrentDomain.SetData("RunPilot.GuardReport", ReportJson(registrySlots, membersChecked, Applied));
                 AppDomain.CurrentDomain.SetData("RunPilot.RegCounters", RegistryBlock.CounterAddresses);
+                AppDomain.CurrentDomain.SetData("RunPilot.LocalLowSlots", localLowSlots);
+                AppDomain.CurrentDomain.SetData("RunPilot.LocalLowCounter", LocalLowBlock.CounterAddress);
                 MarkFinished(runDir);
-                Kill.Log.LogInfo("RunPilot guard finished: " + Applied.Count + " blocks in place");
+                Kill.Log.LogInfo("RunPilot guard finished: " + Applied.Count + " blocks in place, " + membersChecked + " members checked");
             }
             catch (Exception e)
             {

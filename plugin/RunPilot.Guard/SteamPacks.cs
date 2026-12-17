@@ -138,11 +138,12 @@ namespace RunPilot.Guard
             };
         }
 
-        /// <summary>Facepunch.Steamworks v2 (Steamworks.*), common in Unity 2021-2023 indie games.</summary>
+        /// <summary>Facepunch.Steamworks v2 (Steamworks.* + ISteam*), verified against Facepunch.Steamworks.Win64.dll.</summary>
         public static BlockRow[] FacepunchV2(string asm = "Facepunch.Steamworks.Win64.dll")
         {
             return new[]
             {
+                // High-level Steamworks.* wrappers
                 new BlockRow(asm, "Steamworks.Data.Achievement", "Trigger", new[] { "System.Boolean" }, BlockKind.SkipFalse),
                 new BlockRow(asm, "Steamworks.Data.Achievement", "Clear", new string[0], BlockKind.KillAlways),
                 new BlockRow(asm, "Steamworks.SteamUserStats", "StoreStats", new string[0], BlockKind.SkipFalse),
@@ -155,10 +156,45 @@ namespace RunPilot.Guard
                 new BlockRow(asm, "Steamworks.SteamRemoteStorage", "FileWrite", new[] { "System.String", "System.Byte[]" }, BlockKind.KillAlways),
                 new BlockRow(asm, "Steamworks.SteamRemoteStorage", "FileDelete", new[] { "System.String" }, BlockKind.KillAlways),
                 new BlockRow(asm, "Steamworks.SteamRemoteStorage", "FileForget", new[] { "System.String" }, BlockKind.KillAlways),
-                new BlockRow(asm, "Steamworks.SteamRemoteStorage", "FileShare", new[] { "System.String" }, BlockKind.KillAlways),
                 new BlockRow(asm, "Steamworks.SteamScreenshots", "TriggerScreenshot", new string[0], BlockKind.KillAlways),
                 new BlockRow(asm, "Steamworks.SteamScreenshots", "WriteScreenshot", new[] { "System.Byte[]", "System.Int32", "System.Int32" }, BlockKind.KillAlways),
                 new BlockRow(asm, "Steamworks.SteamScreenshots", "AddScreenshot", new[] { "System.String", "System.String", "System.Int32", "System.Int32" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.SteamFriends", "SetRichPresence", new[] { "System.String", "System.String" }, BlockKind.SkipFalse),
+                new BlockRow(asm, "Steamworks.SteamMatchmaking", "CreateLobbyAsync", new[] { "System.Int32" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.SteamMatchmaking", "JoinLobbyAsync", new[] { "Steamworks.SteamId" }, BlockKind.KillAlways),
+                // Low-level ISteam* native interfaces
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "FileWrite", new[] { "System.String", "System.IntPtr", "System.Int32" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "FileWriteAsync", new[] { "System.String", "System.IntPtr", "System.UInt32" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "FileWriteStreamOpen", new[] { "System.String" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "FileWriteStreamWriteChunk", new[] { "Steamworks.Data.UGCFileWriteStreamHandle_t", "System.IntPtr", "System.Int32" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "FileWriteStreamClose", new[] { "Steamworks.Data.UGCFileWriteStreamHandle_t" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "FileDelete", new[] { "System.String" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "FileForget", new[] { "System.String" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "FileShare", new[] { "System.String" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "SetSyncPlatforms", new[] { "System.String", "Steamworks.RemoteStoragePlatform" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamRemoteStorage", "SetCloudEnabledForApp", new[] { "System.Boolean" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "SetAchievement", new[] { "System.String" }, BlockKind.SkipFalse),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "StoreStats", new string[0], BlockKind.SkipFalse),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "SetStat", new[] { "System.String", "System.Int32" }, BlockKind.SkipFalse),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "SetStat", new[] { "System.String", "System.Single" }, BlockKind.SkipFalse),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "UpdateAvgRateStat", new[] { "System.String", "System.Single", "System.Double" }, BlockKind.SkipFalse),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "IndicateAchievementProgress", new[] { "System.String", "System.UInt32", "System.UInt32" }, BlockKind.SkipFalse),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "ResetAllStats", new[] { "System.Boolean" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "ClearAchievement", new[] { "System.String" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "UploadLeaderboardScore", new[] { "Steamworks.Data.SteamLeaderboard_t", "Steamworks.LeaderboardUploadScoreMethod", "System.Int32", "System.Int32[]", "System.Int32" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUserStats", "AttachLeaderboardUGC", new[] { "Steamworks.Data.SteamLeaderboard_t", "Steamworks.Data.UGCHandle_t" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamScreenshots", "TriggerScreenshot", new string[0], BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamScreenshots", "WriteScreenshot", new[] { "System.IntPtr", "System.UInt32", "System.Int32", "System.Int32" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamScreenshots", "AddScreenshotToLibrary", new[] { "System.String", "System.String", "System.Int32", "System.Int32" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamScreenshots", "AddVRScreenshotToLibrary", new[] { "Steamworks.VRScreenshotType", "System.String", "System.String" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUGC", "CreateItem", new[] { "Steamworks.AppId", "Steamworks.WorkshopFileType" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUGC", "SubmitItemUpdate", new[] { "Steamworks.Data.UGCUpdateHandle_t", "System.String" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUGC", "DeleteItem", new[] { "Steamworks.Data.PublishedFileId" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUGC", "SubscribeItem", new[] { "Steamworks.Data.PublishedFileId" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUGC", "UnsubscribeItem", new[] { "Steamworks.Data.PublishedFileId" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUGC", "SetUserItemVote", new[] { "Steamworks.Data.PublishedFileId", "System.Boolean" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUGC", "AddItemToFavorites", new[] { "Steamworks.AppId", "Steamworks.Data.PublishedFileId" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Steamworks.ISteamUGC", "RemoveItemFromFavorites", new[] { "Steamworks.AppId", "Steamworks.Data.PublishedFileId" }, BlockKind.KillAlways),
             };
         }
 

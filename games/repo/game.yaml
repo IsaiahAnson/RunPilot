@@ -35,7 +35,7 @@ mod_manager:
   mmhook_file: null
   members_file: null
   plugin_dll: RunPilot.Unity.Host.dll
-  adapter_dll: null
+  adapter_dll: RunPilot.Adapter.REPO.dll
   guard_manifest: games/repo/guard-manifest.json
 
 safety:
@@ -45,7 +45,7 @@ safety:
   crash_rel: semiwork/Repo/Crashes
   registry_key: 'HKCU\Software\semiwork\Repo'
   crossplay_registry_prefix: null
-  steam_cloud: false
+  steam_cloud: true
   baseline_sources:
     - key: steam_app
       path: "{app_user_dir}"

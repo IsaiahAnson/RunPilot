@@ -153,6 +153,12 @@ namespace RunPilot
             w.Name("version"); w.Value(o["version"] ?? JsonNull.Instance);
             w.Name("registrySlots"); w.Value(o["registrySlots"] ?? JsonNull.Instance);
             w.Name("blockedRegistryWrites"); w.Value(BlockedRegistryWrites());
+            int llSlots = LocalLowSlots();
+            if (llSlots > 0)
+            {
+                w.Name("localLowSlots"); w.Value((long)llSlots);
+                w.Name("blockedLocalLowWrites"); w.Value(BlockedLocalLowWrites());
+            }
             w.Name("membersChecked"); w.Value(o["membersChecked"] ?? JsonNull.Instance);
             w.Name("blocks"); w.Value(o["blocks"] ?? new JsonArray());
             w.EndObject();
@@ -170,6 +176,18 @@ namespace RunPilot
             if (AppDomain.CurrentDomain.GetData("RunPilot.RegCounters") is long[] counters)
                 foreach (var address in counters) total += Marshal.ReadInt64(new IntPtr(address));
             return total;
+        }
+
+        static int LocalLowSlots()
+        {
+            return AppDomain.CurrentDomain.GetData("RunPilot.LocalLowSlots") is int n ? n : 0;
+        }
+
+        static long BlockedLocalLowWrites()
+        {
+            return AppDomain.CurrentDomain.GetData("RunPilot.LocalLowCounter") is long addr && addr != 0
+                ? Marshal.ReadInt64(new IntPtr(addr))
+                : 0;
         }
 
         static void Plugins(JsonWriter w)

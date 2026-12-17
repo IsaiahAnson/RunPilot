@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using guard::RunPilot.Guard;
@@ -427,7 +428,179 @@ namespace RunPilot.Core.Tests
             string repoManifestPath = Path.GetFullPath(Path.Combine(MembersTests.Meta("PluginSource"), "..", "games", "repo", "guard-manifest.json"));
             var repoManifest = GuardManifest.Parse(File.ReadAllText(repoManifestPath));
             T.Check("manifest_repo_checked_in", repoManifest.Game == "repo" && repoManifest.RegistryBlock
-                && repoManifest.TargetDlls.Contains("Assembly-CSharp.dll"));
+                && repoManifest.TargetDlls.Contains("Assembly-CSharp.dll")
+                && repoManifest.TargetDlls.Contains("Facepunch.Steamworks.Win64.dll")
+                && repoManifest.TargetDlls.Contains("PhotonUnityNetworking.dll")
+                && repoManifest.Blocks.Length >= 70 && repoManifest.Members.Length >= 40);
+
+            // When R.E.P.O. is installed locally, verify EVERY Cecil block, member row, and UnityPlayer IAT slot
+            // against the real shipped R.E.P.O. assemblies (read-only; writes patched copies only to TempDir).
+            string repoManaged = MembersTests.Meta("RepoManaged");
+            if (!string.IsNullOrEmpty(repoManaged) && Directory.Exists(repoManaged))
+            {
+                string repoGameDir = Path.GetFullPath(Path.Combine(repoManaged, "..", ".."));
+                var repoPe = File.ReadAllBytes(Path.Combine(repoGameDir, "UnityPlayer.dll"));
+                var repoSlots = RegistryBlock.FindImports(repoPe, false);
+            var wanted = new[] { "RegSetValueExA", "RegDeleteValueA", "SHDeleteKeyW" };
+            T.Check("repo_guard_pe_imports", wanted.All(n => repoSlots.Count(s => s.Name == n) == 1 && !repoSlots.First(s => s.Name == n).Delay),
+                string.Join(", ", wanted.Select(n => n + " x" + repoSlots.Count(s => s.Name == n))));
+            var wantedFs = new[] { "CreateFileW", "CreateDirectoryW", "DeleteFileW", "MoveFileExW", "ReplaceFileW" };
+            T.Check("repo_guard_locallow_pe_imports", wantedFs.All(n =>
+                repoSlots.Count(s => s.Name == n && string.Equals(s.Dll, "kernel32.dll", StringComparison.OrdinalIgnoreCase)) == 1
+                && !repoSlots.First(s => s.Name == n && string.Equals(s.Dll, "kernel32.dll", StringComparison.OrdinalIgnoreCase)).Delay),
+                string.Join(", ", wantedFs.Select(n => n + " x" + repoSlots.Count(s => s.Name == n))));
+
+                var repoResolver = new DefaultAssemblyResolver();
+                repoResolver.AddSearchDirectory(repoManaged);
+                repoResolver.AddSearchDirectory(MembersTests.Meta("BepInExCore"));
+                var repoReader = new ReaderParameters { AssemblyResolver = repoResolver, ReadWrite = false, InMemory = true };
+                var repoCache = new Dictionary<string, AssemblyDefinition>(StringComparer.OrdinalIgnoreCase);
+                AssemblyDefinition LoadRepo(string file)
+                {
+                    if (repoCache.TryGetValue(file, out var cached)) return cached;
+                    string path = Path.Combine(repoManaged, file);
+                    var asm = File.Exists(path) ? AssemblyDefinition.ReadAssembly(path, repoReader) : null;
+                    repoCache[file] = asm;
+                    return asm;
+                }
+
+                string outTemp = TempDir();
+                int repoApplied = 0;
+                foreach (var target in repoManifest.TargetDlls)
+                {
+                    using (var asm = AssemblyDefinition.ReadAssembly(Path.Combine(repoManaged, target), repoReader))
+                    {
+                        repoApplied += CecilBlocks.Apply(asm, repoManifest.Blocks).Count;
+                        GuardPatcher.AddMarker(asm);
+                        asm.Write(Path.Combine(outTemp, target));
+                    }
+                }
+                T.Equal("repo_guard_cecil_applied_all", repoManifest.Blocks.Length, repoApplied);
+                T.Check("repo_guard_markers_present", repoManifest.TargetDlls.All(t =>
+                    MarkerIl(outTemp, t) == "call System.Int32 RunPilot.Guard.Hooks::Pong()|ret"));
+
+                var repoMissed = repoManifest.Members
+                    .Select(row => (row, why: MemberCheck.Resolve(row, LoadRepo)))
+                    .Where(x => x.why != null)
+                    .Select(x => x.row.Type + "::" + x.row.Name + " (" + x.why + ")").ToList();
+                T.Check("repo_guard_members_all_resolve", repoMissed.Count == 0,
+                    repoMissed.Count + " missed: " + string.Join("; ", repoMissed.Take(5)));
+
+                foreach (var asm in repoCache.Values) asm?.Dispose();
+                repoResolver.Dispose();
+            }
+
+            // Native x64 LocalLowBlock validation and live stub execution tests.
+            TestLocalLowBlock();
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Unicode)]
+        delegate IntPtr FakeCreateFileW(string path, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        delegate bool FakeSinglePathW(string path, IntPtr extra);
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        delegate bool FakeDualPathW(string a, string b, uint flags);
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        delegate void FakeSetLastError(uint code);
+
+        static void TestLocalLowBlock()
+        {
+            T.Equal("locallow_norm", @"c:\fake\locallow\studio\game", LocalLowBlock.NormalizePrefix(@"\\?\C:/Fake/LocalLow/Studio/Game/"));
+            T.Check("locallow_rejects_traversal", T.Throws<FormatException>(() => LocalLowBlock.ValidateRel("../escape")));
+            T.Check("locallow_rejects_rooted", T.Throws<FormatException>(() => LocalLowBlock.ValidateRel(@"C:\abs\path")));
+            T.Check("locallow_manifest_bad_rel", T.Throws<FormatException>(() => GuardManifest.Parse(@"{""version"":1,""game"":""x"",""localLowRel"":""../bad""}")));
+
+            uint lastErr = 0;
+            int cfCalls = 0, dirCalls = 0, delCalls = 0, mvCalls = 0, repCalls = 0;
+            string lastCfPath = null;
+            uint lastCfDisp = 0, lastCfFlags = 0;
+
+            FakeSetLastError mockSetErr = code => lastErr = code;
+            FakeCreateFileW mockCf = (p, acc, sh, sec, disp, flg, tmpl) =>
+            {
+                cfCalls++; lastCfPath = p; lastCfDisp = disp; lastCfFlags = flg;
+                return new IntPtr(0x1234);
+            };
+            FakeSinglePathW mockDir = (p, sec) => { dirCalls++; return true; };
+            FakeSinglePathW mockDel = (p, _) => { delCalls++; return true; };
+            FakeDualPathW mockMv = (a, b, f) => { mvCalls++; return true; };
+            FakeDualPathW mockRep = (a, b, f) => { repCalls++; return true; };
+
+            var reals = new[]
+            {
+                Marshal.GetFunctionPointerForDelegate(mockCf),
+                Marshal.GetFunctionPointerForDelegate(mockDir),
+                Marshal.GetFunctionPointerForDelegate(mockDel),
+                Marshal.GetFunctionPointerForDelegate(mockMv),
+                Marshal.GetFunctionPointerForDelegate(mockRep),
+            };
+            var block = LocalLowBlock.BuildStubBlock(@"C:\Fake\LocalLow\Studio\Game", reals, Marshal.GetFunctionPointerForDelegate(mockSetErr));
+
+            var cf = Marshal.GetDelegateForFunctionPointer<FakeCreateFileW>(block.Entries[0]);
+            var dir = Marshal.GetDelegateForFunctionPointer<FakeSinglePathW>(block.Entries[1]);
+            var del = Marshal.GetDelegateForFunctionPointer<FakeSinglePathW>(block.Entries[2]);
+            var mv = Marshal.GetDelegateForFunctionPointer<FakeDualPathW>(block.Entries[3]);
+            var rep = Marshal.GetDelegateForFunctionPointer<FakeDualPathW>(block.Entries[4]);
+
+            // 1. Pure read inside LocalLow passes through with all 7 arguments intact.
+            IntPtr h = cf(@"C:\Fake\LocalLow\Studio\Game\Unity\cfg", 0x80000000u, 1u, IntPtr.Zero, 3u, 0x80u, IntPtr.Zero);
+            T.Equal("locallow_cf_read_pass", new IntPtr(0x1234), h);
+            T.Equal("locallow_cf_read_args", (1, 3u, 0x80u), (cfCalls, lastCfDisp, lastCfFlags));
+
+            // 2. Write outside LocalLow (e.g. run persist folder) passes through.
+            h = cf(@"C:\RunPilotLab\repo\runs\1\persist\MetaSave.es3", 0x40000000u, 0u, IntPtr.Zero, 2u, 0x80u, IntPtr.Zero);
+            T.Equal("locallow_cf_outside_pass", new IntPtr(0x1234), h);
+            T.Equal("locallow_cf_outside_calls", 2, cfCalls);
+
+            // 3. Write to sibling directory (Game2) passes through.
+            h = cf(@"C:\Fake\LocalLow\Studio\Game2\save.dat", 0x40000000u, 0u, IntPtr.Zero, 2u, 0x80u, IntPtr.Zero);
+            T.Equal("locallow_cf_sibling_pass", new IntPtr(0x1234), h);
+            T.Equal("locallow_cf_sibling_calls", 3, cfCalls);
+
+            // 4. Writes inside LocalLow are blocked across case, forward slashes, \\?\ prefix, and CREATE_ALWAYS even with read access.
+            foreach (var bad in new[]
+            {
+                @"C:\Fake\LocalLow\Studio\Game\Unity\Insights\session.bin",
+                @"c:/FAKE/locallow/studio/GAME/MetaSave.es3",
+                @"\\?\C:\Fake\LocalLow\Studio\Game\Unity\Analytics\config",
+                @"C:\Fake\LocalLow\Studio\Game",
+            })
+            {
+                lastErr = 0;
+                h = cf(bad, 0x40000000u, 0u, IntPtr.Zero, 2u, 0x80u, IntPtr.Zero);
+                T.Equal("locallow_cf_blocked_" + bad.Length, new IntPtr(-1), h);
+                T.Equal("locallow_cf_err_" + bad.Length, 5u, lastErr);
+            }
+            // CREATE_ALWAYS (2) with only GENERIC_READ still blocked because disposition != OPEN_EXISTING.
+            lastErr = 0;
+            h = cf(@"C:\Fake\LocalLow\Studio\Game\trunc.bin", 0x80000000u, 0u, IntPtr.Zero, 2u, 0x80u, IntPtr.Zero);
+            T.Equal("locallow_cf_disp_blocked", new IntPtr(-1), h);
+            T.Equal("locallow_cf_calls_unchanged", 3, cfCalls);
+
+            // 5. CreateDirectoryW & DeleteFileW block inside, pass outside.
+            T.Check("locallow_dir_pass", dir(@"C:\RunPilotLab\repo\runs\1\persist\saves", IntPtr.Zero) && dirCalls == 1);
+            T.Check("locallow_dir_block", !dir(@"C:\Fake\LocalLow\Studio\Game\Unity\Insights", IntPtr.Zero) && dirCalls == 1);
+            T.Check("locallow_del_pass", del(@"C:\RunPilotLab\repo\runs\1\persist\tmp", IntPtr.Zero) && delCalls == 1);
+            T.Check("locallow_del_block", !del(@"C:/Fake/LocalLow/Studio/Game/Unity/a.bin", IntPtr.Zero) && delCalls == 1);
+
+            // 6. MoveFileExW & ReplaceFileW block when EITHER source or destination is inside LocalLow.
+            T.Check("locallow_mv_pass", mv(@"C:\tmp\a", @"C:\tmp\b", 0) && mvCalls == 1);
+            T.Check("locallow_mv_block_src", !mv(@"C:\Fake\LocalLow\Studio\Game\a", @"C:\tmp\b", 0) && mvCalls == 1);
+            T.Check("locallow_mv_block_dst", !mv(@"C:\tmp\a", @"C:\Fake\LocalLow\Studio\Game\b", 0) && mvCalls == 1);
+            T.Check("locallow_rep_pass", rep(@"C:\tmp\a", @"C:\tmp\b", 0) && repCalls == 1);
+            T.Check("locallow_rep_block_dst", !rep(@"C:\tmp\a", @"C:\Fake\LocalLow\Studio\Game\b", 0) && repCalls == 1);
+
+            // Total blocked writes: 4 + 1 (cf) + 1 (dir) + 1 (del) + 2 (mv) + 1 (rep) = 10.
+            T.Equal("locallow_counter", 10L, Marshal.ReadInt64(block.CounterAddress));
+
+            // Keep delegates alive until the test ends.
+            GC.KeepAlive(mockSetErr); GC.KeepAlive(mockCf); GC.KeepAlive(mockDir);
+            GC.KeepAlive(mockDel); GC.KeepAlive(mockMv); GC.KeepAlive(mockRep);
         }
 
         // ---- helpers ---------------------------------------------------------------------------------------------

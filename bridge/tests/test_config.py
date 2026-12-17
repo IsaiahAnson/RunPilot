@@ -136,6 +136,32 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(config.ConfigError):
                 config.load(env2)
 
+    def test_steam_id3_discovery_autocloud_persist_redirect(self):
+        # Steam Auto-Cloud games (save_mode=persist-redirect, e.g. R.E.P.O.) store remotecache.vdf without a remote\ dir.
+        steam = self.root / "steam_repo"
+        older = steam / "userdata" / "111" / "3241660"
+        older.mkdir(parents=True)
+        (older / "remotecache.vdf").write_text('"3241660" { }')
+        newer = steam / "userdata" / "222" / "3241660"
+        newer.mkdir(parents=True)
+        (newer / "remotecache.vdf").write_text('"3241660" { }')
+        hour_ago = time.time() - 3600
+        os.utime(older / "remotecache.vdf", (hour_ago, hour_ago))
+        os.utime(older, (hour_ago, hour_ago))
+
+        env = fake_env(self.root, RUNPILOT_STEAM_DIR=str(steam))
+        del env["RUNPILOT_STEAM_ID3"]
+        self.assertEqual(config.load(env, game="repo").steam_id3, "222")
+
+        # Fallback to config\localconfig.vdf when Steam has not created the app folder yet
+        fresh = self.root / "steam_fresh"
+        cfg = fresh / "userdata" / "555" / "config"
+        cfg.mkdir(parents=True)
+        (cfg / "localconfig.vdf").write_text('"UserLocalConfigStore" { }')
+        env2 = fake_env(self.root, RUNPILOT_STEAM_DIR=str(fresh))
+        del env2["RUNPILOT_STEAM_ID3"]
+        self.assertEqual(config.load(env2, game="repo").steam_id3, "555")
+
     def test_assert_writable_refuses_his_folders(self):
         P = self.P
         for bad in [P.tmm_data / "x", P.remote_dir / "x", P.game_dir / "x", P.locallow / "x",

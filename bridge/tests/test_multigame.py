@@ -173,7 +173,7 @@ class MultiGameProfileConnectorTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.env = fixtures.world_env(self.root)
         self.build_dir = self.root / "build_out"
-        for name in ("RunPilot.Guard.dll", "RunPilot.dll", "RunPilot.Unity.Host.dll", "RunPilot.Core.dll"):
+        for name in ("RunPilot.Guard.dll", "RunPilot.dll", "RunPilot.Unity.Host.dll", "RunPilot.Adapter.REPO.dll", "RunPilot.Core.dll"):
             fixtures.put(self.build_dir / name, ("fake-" + name).encode())
 
     def _make_tmm_source(self, paths, source="Default"):
@@ -193,12 +193,13 @@ class MultiGameProfileConnectorTests(unittest.TestCase):
         p = config.load(self.env, game="repo")
         self._make_tmm_source(p)
         marker = profiles.create(p, "repo-smoke", "minimal", "Default", ["BepInEx-BepInExPack"], build_dir=self.build_dir)
-        self.assertEqual(set(marker["runpilot"]), {"guard", "dll", "core", "manifest"})
+        self.assertEqual(set(marker["runpilot"]), {"guard", "dll", "core", "adapter", "manifest"})
 
         prof = p.lab_root / "profiles" / "repo-smoke"
         self.assertTrue((prof / "BepInEx" / "patchers" / "RunPilot" / "RunPilot.Guard.dll").is_file())
         self.assertTrue((prof / "BepInEx" / "patchers" / "RunPilot" / "guard-manifest.json").is_file())
         self.assertTrue((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.Unity.Host.dll").is_file())
+        self.assertTrue((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.Adapter.REPO.dll").is_file())
         self.assertTrue((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.Core.dll").is_file())
         self.assertFalse((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.dll").exists())
 

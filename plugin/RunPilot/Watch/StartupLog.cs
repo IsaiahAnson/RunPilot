@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading;
+using BepInEx;
 using BepInEx.Logging;
 using RunPilot.Core;
 
@@ -27,7 +29,7 @@ namespace RunPilot
         public static List<LogRecord> Collect()
         {
             var disk = Logger.Listeners.OfType<DiskLogListener>().FirstOrDefault();
-            string path = disk?.FileFullPath;
+            string path = ResolvePath(disk);
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return new List<LogRecord>();
             string text = "";
             for (int i = 0; i < Tries; i++)
@@ -38,6 +40,27 @@ namespace RunPilot
                 Thread.Sleep(PauseMs);
             }
             return LogLines.ParseStartup(text);
+        }
+
+        static string ResolvePath(DiskLogListener disk)
+        {
+            if (disk == null) return null;
+            // BepInEx 5.4.21 exposes FileFullPath; 5.4.23+ removed it in favour of StreamWriter.BaseStream.
+            var prop = typeof(DiskLogListener).GetProperty("FileFullPath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (prop != null)
+            {
+                string p = prop.GetValue(disk, null) as string;
+                if (!string.IsNullOrEmpty(p)) return p;
+            }
+            if (disk.LogWriter is StreamWriter sw && sw.BaseStream is FileStream fs && !string.IsNullOrEmpty(fs.Name))
+                return fs.Name;
+            string root = Paths.BepInExRootPath;
+            if (!string.IsNullOrEmpty(root))
+            {
+                string fallback = Path.Combine(root, "LogOutput.log");
+                if (File.Exists(fallback)) return fallback;
+            }
+            return null;
         }
 
         static string ReadShared(string path)
