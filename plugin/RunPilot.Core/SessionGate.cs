@@ -10,6 +10,7 @@ namespace RunPilot.Core
     public sealed class SessionFile
     {
         public int Protocol;
+        public string Game, Connector;
         public string RunId, Nonce, Token, LabRoot, BepInExRoot, RunDir, CloudDir, PersistDir, TestProfileGuid;
         public int Port, LeaseTtlMs, Width, Height;
         public double OrphanExitMinutes;
@@ -41,6 +42,8 @@ namespace RunPilot.Core
             var s = new SessionFile
             {
                 Protocol = (int)Int(o, "protocol", int.MinValue, int.MaxValue),
+                Game = OptStr(o, "game", "ror2"),
+                Connector = OptStr(o, "connector", "unity-bepinex5"),
                 RunId = Str(o, "runId"),
                 Created = Time(o, "created"),
                 Nonce = Str(o, "nonce"),
@@ -50,7 +53,7 @@ namespace RunPilot.Core
                 RunDir = Str(o, "runDir"),
                 CloudDir = Str(o, "cloudDir"),
                 PersistDir = Str(o, "persistDir"),
-                TestProfileGuid = Str(o, "testProfileGuid"),
+                TestProfileGuid = o.Has("testProfileGuid") && o["testProfileGuid"] is JsonNull ? "" : Str(o, "testProfileGuid"),
                 Port = (int)Int(o, "port", 1, 65535),
                 LeaseTtlMs = (int)Int(o, "leaseTtlMs", 1, int.MaxValue),
                 OrphanExitMinutes = Num(o, "orphanExitMinutes"),
@@ -80,6 +83,13 @@ namespace RunPilot.Core
         {
             if (o[key] is JsonString s) return s.Value;
             throw Bad(o, key, "a string");
+        }
+
+        static string OptStr(JsonObject o, string key, string def)
+        {
+            if (!o.Has(key) || o[key] is JsonNull) return def;
+            if (o[key] is JsonString s && !string.IsNullOrWhiteSpace(s.Value)) return s.Value;
+            throw Bad(o, key, "a non-empty string");
         }
 
         static long Int(JsonObject o, string key, long min, long max, string prefix = "")

@@ -25,10 +25,22 @@ namespace RunPilot.Guard
         public const string MarkerTypeName = "RunPilot.Injected.RunPilotGuardMarker";
 
         /// <summary>BepInEx's patcher scan wants exactly a public static IEnumerable&lt;string&gt; property; it skips a
-        /// field or an array-typed property without a warning, and then the guard would never run.</summary>
-        public static IEnumerable<string> TargetDLLs { get; } = new[] { "RoR2.dll", "Facepunch.Steamworks.dll" };
+        /// field or an array-typed property without a warning, and then the guard would never run. Reads the optional
+        /// guard-manifest.json beside RunPilot.Guard.dll (defaulting to Risk of Rain 2 when absent); a malformed
+        /// manifest is held until Initialize so BepInEx still invokes Initialize and fails dead cleanly.</summary>
+        public static IEnumerable<string> TargetDLLs
+        {
+            get
+            {
+                EnsureManifest();
+                return manifest != null ? manifest.TargetDlls : Array.Empty<string>();
+            }
+        }
 
         static readonly object Sync = new object();
+        static bool manifestLoaded;
+        static GuardManifest manifest;
+        static Exception manifestError;
         static bool initialized;
         static string runDir;
         static List<GameMember> rows;
@@ -40,6 +52,24 @@ namespace RunPilot.Guard
         static int claimPid;
         static DateTime claimStart;
         static string claimRunId;
+
+        static void EnsureManifest()
+        {
+            lock (Sync)
+            {
+                if (manifestLoaded) return;
+                manifestLoaded = true;
+                try
+                {
+                    manifest = GuardManifest.LoadNextTo(typeof(GuardPatcher).Assembly.Location);
+                }
+                catch (Exception e)
+                {
+                    manifest = null;
+                    manifestError = e;
+                }
+            }
+        }
 
         public static void Initialize()
         {
@@ -61,6 +91,13 @@ namespace RunPilot.Guard
                 runDir = dir;
                 Kill.RunDir = dir;
 
+                // 2b. Verify the active guard manifest matches the session's game (fail-dead if malformed or mismatched).
+                EnsureManifest();
+                if (manifestError != null || manifest == null)
+                    Kill.Now("guard-manifest.json: " + (manifestError?.Message ?? "failed to load"));
+                if (!string.Equals(manifest.Game, gate.Session.Game, StringComparison.OrdinalIgnoreCase))
+                    Kill.Now("guard manifest game '" + manifest.Game + "' doesn't match session game '" + gate.Session.Game + "'");
+
                 // 3. What the plugin and the hooks read.
                 AppDomain.CurrentDomain.SetData("RunPilot.Nonce", gate.Session.Nonce);
                 AppDomain.CurrentDomain.SetData("RunPilot.RunDir", dir);
@@ -77,20 +114,20 @@ namespace RunPilot.Guard
                 }
 
                 // 4. The registry block.
-                registrySlots = RegistryBlock.Install();
+                registrySlots = manifest.RegistryBlock ? RegistryBlock.Install() : 0;
 
                 // 5. A target that loads without the marker (a patcher threw, or it loaded too early) ends the boot.
                 AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
                 foreach (var loaded in AppDomain.CurrentDomain.GetAssemblies()) CheckLoaded(loaded);
 
                 // 6. Every member row outside the targets, read only from the game's and BepInEx's folders.
-                rows = GameMembers.All.ToList();
+                rows = manifest.Members.ToList();
                 string extra = Path.Combine(Path.GetDirectoryName(self), "extra-members.txt");
                 if (File.Exists(extra)) rows.AddRange(ParseExtraMembers(File.ReadAllText(extra)));
                 CheckMembers(rows.Where(r => !IsTargetFile(r.Assembly)), new[] { Paths.ManagedPath, Paths.BepInExAssemblyDirectory });
 
                 initialized = true;
-                Kill.Log.LogInfo("RunPilot guard armed for run " + claimRunId + ": " + registrySlots + " registry slots, " + membersChecked + " members checked");
+                Kill.Log.LogInfo("RunPilot guard armed for " + manifest.Game + " run " + claimRunId + ": " + registrySlots + " registry slots, " + membersChecked + " members checked");
             }
             catch (Exception e)
             {
@@ -107,7 +144,7 @@ namespace RunPilot.Guard
                 file = asm.Name.Name + ".dll";
                 if (!initialized) Kill.Now("Patch ran before Initialize finished");
                 if (!IsTargetFile(file)) Kill.Now("asked to patch " + file);
-                CecilBlocks.Apply(asm);
+                CecilBlocks.Apply(asm, manifest.Blocks);
                 foreach (var row in rows.Where(r => string.Equals(r.Assembly, file, StringComparison.OrdinalIgnoreCase)))
                 {
                     string why = MemberCheck.Resolve(row, f => string.Equals(f, file, StringComparison.OrdinalIgnoreCase) ? asm : null);
@@ -118,7 +155,7 @@ namespace RunPilot.Guard
                 lock (Sync)
                 {
                     Patched.Add(file);
-                    Applied.AddRange(CecilBlocks.Table.Where(r => string.Equals(r.Asm, file, StringComparison.OrdinalIgnoreCase)));
+                    Applied.AddRange(manifest.Blocks.Where(r => string.Equals(r.Asm, file, StringComparison.OrdinalIgnoreCase)));
                 }
                 Kill.Log.LogInfo("RunPilot guard patched " + file);
             }
@@ -211,11 +248,19 @@ namespace RunPilot.Guard
             }
         }
 
-        /// <summary>"&lt;name&gt; loaded without the guard's patches" for RoR2 or Facepunch.Steamworks without the
-        /// marker type; null for anything else.</summary>
+        /// <summary>"&lt;name&gt; loaded without the guard's patches" for a target assembly without the marker type;
+        /// null for anything else.</summary>
         public static string MarkerMissing(string asmName, bool hasMarker)
         {
-            return IsTargetName(asmName) && !hasMarker ? asmName + " loaded without the guard's patches" : null;
+            return MarkerMissing(asmName, hasMarker, TargetDLLs);
+        }
+
+        /// <summary>Pure target-list form of MarkerMissing for arbitrary guard manifests.</summary>
+        public static string MarkerMissing(string asmName, bool hasMarker, IEnumerable<string> targetDlls)
+        {
+            string file = asmName + ".dll";
+            bool isTarget = targetDlls != null && targetDlls.Any(t => string.Equals(t, file, StringComparison.OrdinalIgnoreCase));
+            return isTarget && !hasMarker ? asmName + " loaded without the guard's patches" : null;
         }
 
         /// <summary>Adds RunPilot.Injected.RunPilotGuardMarker with static int Ping() { return Hooks.Pong(); }, once.</summary>

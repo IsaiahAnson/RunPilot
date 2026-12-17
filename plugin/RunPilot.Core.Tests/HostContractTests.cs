@@ -1,0 +1,49 @@
+using System;
+using System.IO;
+using System.Linq;
+using Mono.Cecil;
+
+namespace RunPilot.Core.Tests
+{
+    /// <summary>Verifies that the universal unity-bepinex5 connector (RunPilot.Unity.Host) stays 100% decoupled
+    /// from Risk of Rain 2 and any game-specific DLLs, both in its project file and in its compiled assembly.</summary>
+    [Suite("core")]
+    public static class HostContractTests
+    {
+        static readonly string[] ForbiddenRefs =
+        {
+            "RoR2", "Facepunch.Steamworks", "Rewired_Core", "Zio",
+            "HGCSharpUtils", "HGUnityUtils", "KinematicCharacterController",
+            "LegacyResourcesAPI", "Assembly-CSharp"
+        };
+
+        public static void Run()
+        {
+            string pluginRoot = MembersTests.Meta("PluginSource");
+            string csproj = Path.Combine(pluginRoot, "RunPilot.Unity.Host", "RunPilot.Unity.Host.csproj");
+            T.Check("host_csproj_exists", File.Exists(csproj));
+            string text = File.ReadAllText(csproj);
+            foreach (var bad in ForbiddenRefs)
+                T.Check("host_csproj_no_" + bad, !text.Contains(bad), "csproj mentions " + bad);
+
+            // Inspect compiled RunPilot.Unity.Host.dll if built into plugin/out or bin/Release.
+            string[] candidates =
+            {
+                Path.Combine(pluginRoot, "RunPilot.Unity.Host", "bin", "Release", "netstandard2.1", "RunPilot.Unity.Host.dll"),
+                Path.Combine(pluginRoot, "out", "RunPilot.Unity.Host.dll"),
+            };
+            string dll = candidates.FirstOrDefault(File.Exists);
+            if (dll == null) return;   // RunPilot.Core.Tests can run before tools/build.ps1 in a clean checkout
+            using (var asm = AssemblyDefinition.ReadAssembly(dll))
+            {
+                var refs = asm.MainModule.AssemblyReferences.Select(r => r.Name).ToArray();
+                var leaks = refs.Where(r => ForbiddenRefs.Any(f => string.Equals(f, r, StringComparison.OrdinalIgnoreCase))).ToArray();
+                T.Check("host_dll_zero_game_refs", leaks.Length == 0, "leaked refs: " + string.Join(", ", leaks));
+                T.Check("host_dll_has_plugin", asm.MainModule.GetType("RunPilot.Plugin") != null);
+                T.Check("host_dll_has_adapter_iface", asm.MainModule.GetType("RunPilot.Adapter.IGameAdapter") != null);
+                T.Check("host_dll_has_adapter_attr", asm.MainModule.GetType("RunPilot.Adapter.RunPilotAdapterAttribute") != null);
+                T.Check("host_dll_has_legacy_input", asm.MainModule.GetType("RunPilot.Input.LegacyInputBackend") != null);
+            }
+        }
+    }
+}

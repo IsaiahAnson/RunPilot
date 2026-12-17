@@ -169,7 +169,11 @@ CORE_COMMAND_NAMES = (
     "debug.app_quit", "debug.hang", "events.watch", "game.status", "harness.mark", "input.release",
     "input.set", "look.at", "state.get", "state.peek", "state.sample", "state.wait", "time.scale",
 )
-CORE_COMMANDS = {name: COMMANDS[name] for name in CORE_COMMAND_NAMES}
+CORE_COMMANDS = {
+    **{name: COMMANDS[name] for name in CORE_COMMAND_NAMES},
+    "input.key": _args("key:string button:string for_s:number"),
+    "input.axis": _args("axis:string! value:number! for_s:number"),
+}
 
 CORE_EVENT_NAMES = (
     "boot.mark", "calls.window", "harness.console_blocked", "harness.cursor_released", "harness.exit",
@@ -177,7 +181,10 @@ CORE_EVENT_NAMES = (
     "input.owner", "log.error_loop", "log.new_error", "log.storm", "pause.changed", "scene.changed",
     "time.scale",
 )
-CORE_EVENTS = {name: EVENTS[name] for name in CORE_EVENT_NAMES}
+CORE_EVENTS = {
+    **{name: EVENTS[name] for name in CORE_EVENT_NAMES},
+    "scene.changed": ("scene", "previous"),
+}
 
 CORE_SETUP_COMMANDS = frozenset((
     "config.get", "config.set", "events.watch", "harness.mark", "state.sample", "time.scale",

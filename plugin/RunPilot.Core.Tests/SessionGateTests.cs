@@ -96,6 +96,12 @@ namespace RunPilot.Core.Tests
             T.Check("session_console_allow_type", Throws<FormatException>(() => SessionFile.Parse(SessionJson().Replace("\"consoleAllow\":[]", "\"consoleAllow\":[1]"))));
             T.Check("session_unknown_keys_ignored", SessionFile.Parse(SessionJson().Replace("\"protocol\":1,", "\"protocol\":1,\"later\":{\"x\":1},")).Port == 17630);
             T.Check("session_null_optional", SessionFile.Parse(SessionJson().Replace("\"returnFocusHwnd\":657442", "\"returnFocusHwnd\":null")).ReturnFocusHwnd == 0);
+            T.Equal("session_defaults_game_connector", "ror2|unity-bepinex5", s.Game + "|" + s.Connector);
+            var repoSess = SessionFile.Parse(SessionJson()
+                .Replace("\"protocol\":1,", "\"protocol\":1,\"game\":\"repo\",\"connector\":\"unity-bepinex5\",")
+                .Replace("\"testProfileGuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"", "\"testProfileGuid\":null"));
+            T.Equal("session_multigame_fields", "repo|unity-bepinex5|", repoSess.Game + "|" + repoSess.Connector + "|" + repoSess.TestProfileGuid);
+            T.Check("session_bad_game_type", Throws<FormatException>(() => SessionFile.Parse(SessionJson().Replace("\"protocol\":1,", "\"protocol\":1,\"game\":123,"))));
 
             // Plugin decision edge cases: the guard's AppDomain data must be complete.
             T.Equal("plugin_exit_bad_nonce", PluginMode.Exit, SessionGate.ForPlugin(true, "x", @"C:\lab\runs\r1").mode);

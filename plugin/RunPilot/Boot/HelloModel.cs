@@ -18,6 +18,7 @@ namespace RunPilot
             var s = RunPilotState.Session;
             w.BeginObject();
             w.Name("protocol"); w.Value((long)CoreInfo.Protocol);
+            w.Name("protocolMinor"); w.Value((long)CoreInfo.ProtocolMinor);
             w.Name("runId"); Str(w, s?.RunId);
             w.Name("pid"); w.Value((long)RunPilotState.Pid);
             w.Name("port"); w.Value((long)(RunPilotState.Port != 0 ? RunPilotState.Port : s?.Port ?? 0));   // the port the server listens on
@@ -104,8 +105,40 @@ namespace RunPilot
                 w.Name("fileSystem"); w.Value(fsKind);
                 w.EndObject();
             }
+
+            w.Name("connector");
+            w.BeginObject();
+            w.Name("id"); w.Value("unity-bepinex5");
+            w.Name("version"); w.Value(Plugin.Version);
+            w.EndObject();
+
+            w.Name("adapter");
+            w.BeginObject();
+            w.Name("game"); w.Value(s?.Game ?? "ror2");
+            w.Name("version"); w.Value(Plugin.Version);
+            w.Name("tier"); w.Value(3L);
+            w.EndObject();
+
+            w.Name("capabilities");
+            w.BeginArray();
+            foreach (var cap in Capabilities) w.Value(cap);
+            w.EndArray();
+
+            w.Name("safety");
+            w.BeginObject();
+            w.Name("saveMode"); w.Value("cloud-redirect");
+            w.Name("registryBlocked"); w.Value(true);
+            w.Name("persistRedirected"); w.Value(true);
+            w.EndObject();
             w.EndObject();
         }
+
+        static readonly string[] Capabilities =
+        {
+            "guard.fail_dead", "save.isolated", "focus.shield", "logs.capture",
+            "capture.frame", "peek", "calls.watch", "config.rw",
+            "input.virtual", "session.control", "autopilot"
+        };
 
         static void Str(JsonWriter w, string value)
         {

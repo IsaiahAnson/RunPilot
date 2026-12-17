@@ -63,6 +63,9 @@ class ModManagerSpec:
     contaminating_packages: tuple
     mmhook_file: str | None
     members_file: str | None
+    plugin_dll: str | None = None
+    adapter_dll: str | None = None
+    guard_manifest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -202,6 +205,9 @@ def _parse_mod_manager(raw, where):
         contaminating_packages=_str_tuple(raw, "contaminating_packages", where + ".mod_manager"),
         mmhook_file=_check_rel(_opt_str(raw, "mmhook_file", where + ".mod_manager"), where + ".mod_manager.mmhook_file"),
         members_file=_check_rel(_opt_str(raw, "members_file", where + ".mod_manager"), where + ".mod_manager.members_file"),
+        plugin_dll=_check_rel(_opt_str(raw, "plugin_dll", where + ".mod_manager"), where + ".mod_manager.plugin_dll"),
+        adapter_dll=_check_rel(_opt_str(raw, "adapter_dll", where + ".mod_manager"), where + ".mod_manager.adapter_dll"),
+        guard_manifest=_check_rel(_opt_str(raw, "guard_manifest", where + ".mod_manager"), where + ".mod_manager.guard_manifest"),
     )
 
 

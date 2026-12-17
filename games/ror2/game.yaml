@@ -42,6 +42,9 @@ mod_manager:
     - AutoSprint
   mmhook_file: BepInEx/plugins/MMHOOK/MMHOOK_RoR2.dll
   members_file: plugin/RunPilot/GameMembers.cs
+  plugin_dll: RunPilot.dll
+  adapter_dll: null
+  guard_manifest: null
 
 safety:
   lab_dir_legacy: RoR2TestLab

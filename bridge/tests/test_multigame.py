@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import catalog, cli, config, games, lab, launcher, mcp_server, procs, redact, scenario, watch
+from runpilot import catalog, cli, config, games, lab, launcher, mcp_server, procs, profiles, redact, scenario, watch
 from tests import fixtures
 
 
@@ -152,6 +152,90 @@ class MultiGameCatalogAndScenarioTests(unittest.TestCase):
             self._load(REPO_TIER2 + "\nrun: {mode: singleplayer}\n")
         with self.assertRaisesRegex(scenario.ScenarioError, "unknown game"):
             self._load(REPO_TIER0.replace("game: repo", "game: unknown-game"))
+
+        # Generic unity-bepinex5 host commands & events lint cleanly for R.E.P.O.
+        sc_input = self._load(REPO_TIER0.replace(
+            "  - capture: {name: menu}",
+            "  - {call: {command: input.key, args: {key: F4, for_s: 0.2}}}\n"
+            "  - {call: {command: input.axis, args: {axis: Horizontal, value: 1, for_s: 0.25}}}\n"
+            "  - capture: {name: menu}"
+        ).replace(
+            "    - single_player: {}",
+            "    - single_player: {}\n    - event: {kind: scene.changed, match: {scene: MainMenu}, min: 0}"
+        ))
+        self.assertEqual(sc_input.game, "repo")
+
+
+class MultiGameProfileConnectorTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.env = fixtures.world_env(self.root)
+        self.build_dir = self.root / "build_out"
+        for name in ("RunPilot.Guard.dll", "RunPilot.dll", "RunPilot.Unity.Host.dll", "RunPilot.Core.dll"):
+            fixtures.put(self.build_dir / name, ("fake-" + name).encode())
+
+    def _make_tmm_source(self, paths, source="Default"):
+        src = paths.tmm_profiles / source
+        for f in ("winhttp.dll", "doorstop_config.ini", ".doorstop_version"):
+            fixtures.put(src / f, b"root")
+        fixtures.put(src / "BepInEx" / "core" / "BepInEx.dll", b"core")
+        fixtures.put(src / "BepInEx" / "plugins" / "BepInEx-BepInExPack" / "stub.txt", b"ok")
+        fixtures.put(src / "mods.yml", (
+            "- name: BepInEx-BepInExPack\n"
+            "  versionNumber: {major: 5, minor: 4, patch: 2100}\n"
+            "  enabled: true\n"
+            "  dependencies: []\n"
+        ).encode())
+
+    def test_repo_profile_installs_unity_host_and_guard_manifest_and_verifies(self):
+        p = config.load(self.env, game="repo")
+        self._make_tmm_source(p)
+        marker = profiles.create(p, "repo-smoke", "minimal", "Default", ["BepInEx-BepInExPack"], build_dir=self.build_dir)
+        self.assertEqual(set(marker["runpilot"]), {"guard", "dll", "core", "manifest"})
+
+        prof = p.lab_root / "profiles" / "repo-smoke"
+        self.assertTrue((prof / "BepInEx" / "patchers" / "RunPilot" / "RunPilot.Guard.dll").is_file())
+        self.assertTrue((prof / "BepInEx" / "patchers" / "RunPilot" / "guard-manifest.json").is_file())
+        self.assertTrue((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.Unity.Host.dll").is_file())
+        self.assertTrue((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.Core.dll").is_file())
+        self.assertFalse((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.dll").exists())
+
+        manifest_data = json.loads((prof / "BepInEx" / "patchers" / "RunPilot" / "guard-manifest.json").read_text("utf-8"))
+        self.assertEqual(manifest_data["game"], "repo")
+
+        ok, problems = profiles.verify(p, "repo-smoke", build_dir=self.build_dir)
+        self.assertTrue(ok, problems)
+
+        # Tampering with guard-manifest.json is caught by verify().
+        (prof / "BepInEx" / "patchers" / "RunPilot" / "guard-manifest.json").write_text('{"version":1,"game":"tampered"}', encoding="utf-8")
+        ok, problems = profiles.verify(p, "repo-smoke", build_dir=self.build_dir)
+        self.assertFalse(ok)
+        self.assertTrue(any("guard-manifest.json" in x for x in problems), problems)
+
+        # Refreshing restores guard-manifest.json and picks up an updated RunPilot.Unity.Host.dll.
+        fixtures.put(self.build_dir / "RunPilot.Unity.Host.dll", b"updated-host-v2")
+        ok, problems = profiles.verify(p, "repo-smoke", build_dir=self.build_dir)
+        self.assertFalse(ok)
+        self.assertTrue(any("RunPilot build changed" in x for x in problems), problems)
+
+        profiles.refresh_runpilot(p, "repo-smoke", build_dir=self.build_dir)
+        ok, problems = profiles.verify(p, "repo-smoke", build_dir=self.build_dir)
+        self.assertTrue(ok, problems)
+        self.assertEqual((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.Unity.Host.dll").read_bytes(), b"updated-host-v2")
+
+    def test_ror2_profile_keeps_classic_three_dlls_without_guard_manifest(self):
+        p = config.load(self.env, game="ror2")
+        self._make_tmm_source(p)
+        marker = profiles.create(p, "ror2-smoke", "minimal", "Default", ["BepInEx-BepInExPack"], build_dir=self.build_dir)
+        self.assertEqual(set(marker["runpilot"]), {"guard", "dll", "core"})
+        prof = p.lab_root / "profiles" / "ror2-smoke"
+        self.assertTrue((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.dll").is_file())
+        self.assertFalse((prof / "BepInEx" / "plugins" / "RunPilot" / "RunPilot.Unity.Host.dll").exists())
+        self.assertFalse((prof / "BepInEx" / "patchers" / "RunPilot" / "guard-manifest.json").exists())
+        ok, problems = profiles.verify(p, "ror2-smoke", build_dir=self.build_dir)
+        self.assertTrue(ok, problems)
 
 
 class MultiGameCliAndMcpTests(unittest.TestCase):

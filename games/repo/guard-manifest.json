@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "game": "repo",
+  "registryBlock": true,
+  "targetDlls": [
+    "Assembly-CSharp.dll"
+  ],
+  "steamPacks": [],
+  "blocks": [],
+  "members": []
+}

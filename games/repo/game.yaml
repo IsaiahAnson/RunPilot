@@ -34,6 +34,9 @@ mod_manager:
   contaminating_packages: []
   mmhook_file: null
   members_file: null
+  plugin_dll: RunPilot.Unity.Host.dll
+  adapter_dll: null
+  guard_manifest: games/repo/guard-manifest.json
 
 safety:
   lab_dir_legacy: null

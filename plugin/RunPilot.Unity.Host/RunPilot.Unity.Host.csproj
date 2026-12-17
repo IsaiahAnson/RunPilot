@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Universal Unity Mono + BepInEx 5 connector (Tier 0/1 out of the box, Tier 2/3 via IGameAdapter plugins).
+       References ONLY RunPilot.Core, BepInEx 5, HarmonyX, and generic UnityEngine modules — ZERO game DLLs. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>RunPilot.Unity.Host</AssemblyName>
+    <RootNamespace>RunPilot</RootNamespace>
+    <Version>0.2.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RunPilot.Core\RunPilot.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Shared game-agnostic runtime files from RunPilot (HTTP server, router, watchdog, events, logs, window/cursor). -->
+  <ItemGroup>
+    <Compile Include="..\RunPilot\Events.cs" Link="Shared\Events.cs" />
+    <Compile Include="..\RunPilot\Watchdog.cs" Link="Shared\Watchdog.cs" />
+    <Compile Include="..\RunPilot\Boot\RunPilotState.cs" Link="Shared\Boot\RunPilotState.cs" />
+    <Compile Include="..\RunPilot\Boot\LabExit.cs" Link="Shared\Boot\LabExit.cs" />
+    <Compile Include="..\RunPilot\Boot\Native.cs" Link="Shared\Boot\Native.cs" />
+    <Compile Include="..\RunPilot\Boot\WindowKeeper.cs" Link="Shared\Boot\WindowKeeper.cs" />
+    <Compile Include="..\RunPilot\Boot\CursorShim.cs" Link="Shared\Boot\CursorShim.cs" />
+    <Compile Include="..\RunPilot\Net\FrameSnapshot.cs" Link="Shared\Net\FrameSnapshot.cs" />
+    <Compile Include="..\RunPilot\Net\HttpServer.cs" Link="Shared\Net\HttpServer.cs" />
+    <Compile Include="..\RunPilot\Net\Router.cs" Link="Shared\Net\Router.cs" />
+    <Compile Include="..\RunPilot\Exec\CommandRegistry.cs" Link="Shared\Exec\CommandRegistry.cs" />
+    <Compile Include="..\RunPilot\Exec\Wait.cs" Link="Shared\Exec\Wait.cs" />
+    <Compile Include="..\RunPilot\Watch\JsonlWriter.cs" Link="Shared\Watch\JsonlWriter.cs" />
+    <Compile Include="..\RunPilot\Watch\LogCapture.cs" Link="Shared\Watch\LogCapture.cs" />
+    <Compile Include="..\RunPilot\Watch\StartupLog.cs" Link="Shared\Watch\StartupLog.cs" />
+    <Compile Include="..\RunPilot\Watch\StaticInit.cs" Link="Shared\Watch\StaticInit.cs" />
+    <Compile Include="..\RunPilot\Cmd\DebugCommands.cs" Link="Shared\Cmd\DebugCommands.cs" />
+  </ItemGroup>
+
+  <!-- Generic UnityEngine modules only (never copied to output). -->
+  <ItemGroup>
+    <Reference Include="UnityEngine"><HintPath>$(Managed)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(Managed)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AudioModule"><HintPath>$(Managed)\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(Managed)\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(Managed)\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(Managed)\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.ScreenCaptureModule"><HintPath>$(Managed)\UnityEngine.ScreenCaptureModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- BepInEx core, read only, never copied to output. -->
+  <ItemGroup>
+    <Reference Include="BepInEx"><HintPath>$(BepInExCore)\BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(BepInExCore)\0Harmony.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>
