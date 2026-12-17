@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from runpilot import checks, cli, client, jsonio, lab, launcher, rounds, scenario, steps
-from tests import fake_game, test_scenario
+from tests import fake_game, fixtures, test_scenario
 
 ONE_PHASE, BASE = test_scenario.ONE_PHASE, test_scenario.BASE
 SHORT = BASE + """
@@ -903,6 +903,19 @@ class SafetyTests(RoundsTestCase):
                     sets = self.play(self.job(), self.job())
                 self.assertEqual((len(self.launches), len(sets)), (1, 1))
                 self.assertIn("save check of run %s isn't clean" % FIRST, self.over)
+
+    def test_a_failed_launch_keeps_the_stop_record_of_a_game_that_came_up(self):
+        """The record alone doesn't say so: a launch that Steam never answered leaves one too, and no process."""
+        stop = {"runId": FIRST, "diff": dict(self.CLEAN), "exit": "gone", "failure": "the game exited during the start"}
+        run_json = self.P.lab_root / "runs" / FIRST / "run.json"
+        for record, error, kept in ((None, launcher.LaunchError("Steam isn't running"), None),
+                                    ({"runId": FIRST, "pid": None}, launcher.LaunchError("it didn't start", stop=stop), None),
+                                    ({"runId": FIRST, "pid": 4711}, launcher.LaunchError("it exited", stop=stop), stop)):
+            with self.subTest(str(error)), mock.patch.object(scenario.launcher, "launch", side_effect=error):
+                if record is not None:
+                    fixtures.put(run_json, json.dumps(record).encode("utf-8"))
+                v = self.play(self.job())[0]["variants"][0]
+                self.assertEqual((v.get("launch_stop"), "launch_stop" in v), (kept, kept is not None))
 
     def test_a_failed_launch_does_not_wait_for_another_sessions_run(self):
         """The profile is checked before the lock, so nothing in the error says whose run has the lab."""

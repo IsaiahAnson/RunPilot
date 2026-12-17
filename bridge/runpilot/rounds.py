@@ -939,8 +939,18 @@ class _Player:
             self.todo.remove(r)
             self._begin(r).update(error=text if r is run else "not tried, because %d launches in a row failed: %s"
                                   % (tried, e))
+            if r is run and self._came_up(stop):
+                r.v["launch_stop"] = stop
             del r.v["pending"]
             self._write(r.job)
+
+    def _came_up(self, stop):
+        """Whether the failed launch with this stop record had a game. Steam can take the start and never answer, which
+        leaves a stop record too, and no process in run.json."""
+        if not isinstance(stop, dict) or not lab.RUN_ID_RE.fullmatch(str(stop.get("runId"))):
+            return False
+        started = launcher._read(self.paths.lab_root / "runs" / stop["runId"] / "run.json")
+        return isinstance(started, dict) and started.get("pid") is not None
 
     def _skip_refused(self, run):
         """A request the game refused for what it asks will fail every repeat the same way, so the rest aren't tried."""
