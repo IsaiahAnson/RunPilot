@@ -337,10 +337,9 @@ def _markdown(rs, ctx):
         out += ["| Check | Expectation | " + " | ".join(r(v) for v in variants) + " |",
                 "|---|---|" + "---|" * len(variants)]
         for name in names:
-            cells, expect = [], ""
+            cells, expect = [], _expectation(rs, variants, name)
             for variant in variants:
                 row = _row(rs, variant, name)
-                expect = expect or (row or {}).get("expect", "")
                 cells.append("%s: %s" % (row["status"], "; ".join(cut(x) for x in row.get("evidence") or []))
                              if row else "")
             out.append("| %s | %s | %s |" % (r(name), r(expect), " | ".join(cells)))
@@ -408,6 +407,17 @@ def _row_names(rs, variants):
     return sorted(names, key=lambda name: name not in broke)
 
 
+def _expectation(rs, variants, name):
+    """Keep different requirements on the same row labelled by variant."""
+    values = [(v, (_row(rs, v, name) or {}).get("expect")) for v in variants]
+    known = [(v, text) for v, text in values if text]
+    if not known:
+        return ""
+    if len({text for _, text in known}) == 1:
+        return known[0][1]
+    return " / ".join("%s = %s" % pair for pair in known)
+
+
 def _row(rs, variant, name):
     for row in (rs.get("rows") or {}).get(variant) or []:
         if row["name"] == name:
@@ -448,7 +458,7 @@ def _page(paths, rs, ctx):
     b.append("<thead><tr><th scope=\"col\">Check</th><th scope=\"col\">Expectation</th>%s</tr></thead><tbody>"
              % "".join('<th scope="col">%s</th>' % e(n) for n in names))
     for name in rows:
-        expect = next((r.get("expect") for r in (_row(rs, n, name) for n in names) if r and r.get("expect")), "")
+        expect = _expectation(rs, names, name)
         cells = []
         for n in names:
             row = _row(rs, n, name)

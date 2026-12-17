@@ -24,7 +24,7 @@ BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-scr
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
 KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "collect", "fresh",
-        "start", "phases", "steps", "checks", "expect_startup_errors"}
+        "start", "phases", "steps", "checks", "contrasts", "expect_startup_errors"}
 PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload"}
 
 
@@ -188,11 +188,16 @@ class Scenario:
         # game as it found it.
         sends = any(s["kind"] == "console" or (s["kind"] == "call" and s["arg"]["command"] == "console.run")
                     for plist in phases.values() for s in plist)
-        fresh = raw.get("fresh", bool(console_allow) or sends)
+        folder = Path(path).parent
+        checks = _checks(raw.get("checks") or {}, variants, phases, folder, watch)
+        pairs = raw.get("contrasts", {})
+        _contrasts(pairs, variants, phases, folder, watch, checks)
+        fresh = raw.get("fresh", bool(console_allow) or sends or bool(pairs))
+        _need(not pairs or fresh, "contrasts need fresh launches to isolate the two variants")
         _need(isinstance(fresh, bool), "fresh is true or false")
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
                         list(console_allow), fresh, phases, needs,
-                        _checks(raw.get("checks") or {}, variants, phases, Path(path).parent, watch), str(path), start,
+                        checks, str(path), start,
                         broken, text, collect=collect)
 
 
@@ -237,6 +242,41 @@ def _broken(raw, variants):
         _need(group == "all" or group in variants, "expect_startup_errors.%s names no variant; the scenario has all, %s"
               % (group, ", ".join(variants) or "(no variants)"))
     return {group: _texts(names, "expect_startup_errors.%s" % group) for group, names in raw.items()}
+
+
+# Both sides of a contrast use exactly the same measurement. Only the
+# expected outcome may change. Ordinary checks and their validators still run.
+_OUTCOMES = {"event": {"min", "max"}, "log": {"min", "max"}, "calls": {"min", "max"},
+             "state": {"op", "value"}, "series": {"expect", "min", "max", "first", "last", "change"}}
+
+
+def _contrasts(raw, variants, phases, folder, watch, checks):
+    _need(isinstance(raw, dict), "contrasts is a mapping of names to paired observations")
+    for name, pair in raw.items():
+        _name(name, "a contrast's name")
+        where = "contrasts.%s" % name
+        _need(isinstance(pair, dict) and len(pair) == 2 and "outcomes" in pair,
+              "%s needs a measurement and outcomes" % where)
+        kind = next(k for k in pair if k != "outcomes")
+        measure, sides = pair[kind], pair["outcomes"]
+        _need(kind in _OUTCOMES and isinstance(measure, dict) and measure,
+              "%s measures a series, event, log, calls or state" % where)
+        _need(not set(measure) & (_OUTCOMES[kind] | {"none_of"}),
+              "%s puts expected values in outcomes" % where)
+        _need(isinstance(sides, dict) and len(sides) == 2 and "all" not in sides and set(sides) <= set(variants),
+              "%s needs outcomes for two named variants" % where)
+        left, right = sides
+        a, b = (variants[v]["toggle"] for v in sides)
+        _need(any(a.get(k, True) != b.get(k, True) for k in set(a) | set(b)),
+              "%s needs a different toggle between variants" % where)
+        _need(sides[left] != sides[right], "%s needs distinct outcomes" % where)
+        for outcome in sides.values():
+            _need(isinstance(outcome, dict) and outcome and set(outcome) <= _OUTCOMES[kind],
+                  "%s may change only the expected outcome" % where)
+        parsed = _checks({v: [{kind: dict(measure, **outcome)}] for v, outcome in sides.items()},
+                         variants, phases, folder, watch)
+        for v, other in ((left, right), (right, left)):
+            checks.setdefault(v, []).append(dict(parsed[v][0], contrast=name, opposite=parsed[other][0]["args"]))
 
 
 def _checks(raw_checks, variants, phases, folder, watch):

@@ -16,7 +16,7 @@ from unittest import mock
 from runpilot import baseline, client, jsonio, lab, launcher, procs, profiles, redact, scenario, watch
 from tests import fixtures, test_scenario
 from tests.fake_game import GameError
-from tests.fake_host import (BUILD_ID, FakeHandle, FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline,
+from tests.fake_host import (BUILD_ID, FakeHandle, FakeProc, FakeProcs, HostTestCase, STEAM_PID, filetime, game_cmdline,
                              mark_members_ok, profile_dir, set_launch_options, set_manifest)
 
 
@@ -28,6 +28,22 @@ def expected_cmdline(P, run_dir, runpilot=True):
         line += ' --runpilot "%s"' % (run_dir / "session.json")
     return line + (' -logFile "%s" -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -silent-crashes'
                    % (run_dir / "Player.log"))
+
+
+class FakeProcessTests(unittest.TestCase):
+    def test_spawn_never_uses_the_runner_even_if_the_counter_reaches_it(self):
+        fake = FakeProcs()
+        fake._next = os.getpid() - 4
+        proc = fake.spawn("game.exe", "game.exe")
+        self.assertNotEqual(proc.pid, os.getpid())
+        self.assertIsInstance(fake.open_process(proc.pid), FakeHandle)
+        self.assertTrue(fake.is_running(proc.pid, proc.created))
+
+    def test_generated_ids_stay_off_the_windows_pid_sequence(self):
+        fake = FakeProcs()
+        ids = {fake.spawn("game.exe", "game.exe").pid for _ in range(32)}
+        self.assertEqual(len(ids), 32)
+        self.assertTrue(all(pid % 4 for pid in ids))
 
 
 class LaunchTests(HostTestCase):

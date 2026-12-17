@@ -36,6 +36,57 @@ python -B -I bridge/rp.py scenario run scenarios/smoke.yaml --fresh
 
 Validation catches unknown commands, invalid arguments, missing marks, and references to unwatched events. Only the game can resolve content names and confirm that a wait condition occurs.
 
+### Prove that a patch changes a symptom
+
+Start with the bug report in the mod repository. Record its issue in `issue`, and related cases in
+`regression`. Pin the dependencies, sideload and build hash. Use two named variants to turn the
+patch off and on. Give both the same seed, loadout, stage and actions. The survivor can be a custom
+body. Choose an assertion that measures what the mod promises, even if the player never clears a stage.
+
+A `contrasts` entry measures the same thing on both sides and names the expected result for each.
+This excerpt from [Ancient Scepter](../scenarios/ancientscepter-flower.yaml) checks a flower whose
+owner disappears before the first pulse. The scenario records the same debuff on the same group
+after the same mark.
+
+```yaml
+contrasts:
+  late-start-root:
+    series: {of: group-a.buffs.bdEntangle, after: respawn-a}
+    outcomes:
+      patch-off: {expect: never}
+      patch-on: {expect: present_on_all}
+```
+
+| Mod behavior | Shared measurement | What can change in each outcome |
+| --- | --- | --- |
+| A delayed effect, a custom buff or an item's stat change | `series` with a target, field and window | `expect`, `min`, `max`, `first`, `last`, `change` |
+| A skill enters a state or an item drops | `event` with a kind and optional match | `min`, `max` |
+| A mod callback or sound fires | `calls` with the watched name and window | `min`, `max` |
+| A step returns a value from a mod | `state` with a result path | `op`, `value` |
+| A specific exception recurs | `log` with the same filters | `min`, `max` |
+
+Keep triggers and selectors in the shared measurement. Both named variants must exist, use different
+toggles and request different outcomes. RunPilot starts each in a fresh game and verifies the recorded
+toggles. An observation must meet its own outcome and must not satisfy the opposite outcome. Missing
+samples, incomplete recordings or an unexecuted side cannot prove a fix. A zero count after a mark
+requires evidence that recording continued. Include an independent check that the action actually
+occurred. For an intermittent failure, use `--times` and review every pair.
+
+```powershell
+python -B -I bridge/rp.py scenario check scenarios/ancientscepter-flower.yaml
+python -B -I bridge/rp.py scenario run scenarios/ancientscepter-flower.yaml --fresh
+```
+
+Read the named rows in the report alongside the build hashes, comparison verdict and safety checks.
+If both sides exhibit the bug, inspect the patch and make the change in the owning mod's source.
+Rebuild it and deliberately update its pin. If neither side exhibits the bug, verify the setup,
+the trigger and the upstream mod version before claiming a fix. Keep the failing result and the
+new result together in the mod's issue. Repeat related scenarios after the fix. A mod's own watcher
+can supply additional evidence for specialized behavior such as a mount or a custom animation.
+
+Autopilot benchmarks score survival separately. Their same-process reset applies only to compatible
+benchmark jobs. A paired mod scenario always isolates the variants, including startup behavior.
+
 ### Choose the right evidence
 
 The [combat example](../scenarios/sight-proof.yaml) checks ten shots against a golem. It compares the recorded hits with health samples and counts the skill calls and sounds between two marks.
@@ -64,6 +115,42 @@ RunPilot copies packages into the lab. The [build script](../tools/build.ps1) wr
 `tools/wildborn_lab.py run <wildborn worktree> scenarios/wildborn-<part>.yaml` plays a Wildborn scenario and grades the mod's own trace with that worktree's watcher. `tools/wildborn_lab.py table` lists every check that any of those runs failed or flagged. The scenarios fail if the artwork mod isn't on the bodies, so a run never counts with stand-in models.
 
 Both commands fail on missing, unreadable or ungraded evidence and failed checks. The watcher lists checks for every scenario. A report can include `NO DATA` for unrelated checks, but must include a real observation. A failed watcher or an interrupted launch leaves an `incomplete` marker under the configured lab. The runner restores an existing lab config only after verified shutdown. If the lab is still locked or a save check is inconclusive, the batch stops without touching the running game.
+
+For a specific Wildborn regression, pass `--require-check N` once per required row from that build's
+watcher. In the riding scenario, 150 checks the mounted leap, 152 checks the automatic timeout
+and 153 checks the early dismount. Verify the row titles when switching watcher versions.
+
+```powershell
+python -B -I tools/wildborn_lab.py run ..\wildborn-worktrees\round-60 scenarios/wildborn-ride.yaml --require-check 150 --require-check 152 --require-check 153
+python -B -I tools/wildborn_lab.py table wildborn-ride- --require-check 152
+```
+
+Every selected check must appear exactly once with `PASS` in **each trace**. `LOOK` requires human
+review. A missing, duplicated or unobserved row fails the requested check. Other unrelated rows can
+still lack data. A failing watcher, a failed row anywhere or an incomplete run still fails the test.
+The runner saves the requested numbers with the result under `required-checks.json`. The table adds
+its own requirements to the saved ones, so a later summary cannot silently drop an earlier requirement.
+Without a selection, existing smoke tests keep their general coverage rules.
+
+### Wildborn companion recovery
+
+Run the round 61 build with its own watcher from the same checkout.
+
+```powershell
+python -B -I tools/wildborn_lab.py run ..\wildborn-worktrees\round-61 scenarios/wildborn-slide.yaml
+python -B -I tools/wildborn_lab.py table wildborn-slide-
+```
+
+This test holds the player still and compares `wildborn_slideoff 0` with the default speed of 8.
+Both use one pinned build. The slide setting is a live command in the isolated lab.
+The first four watcher rows must pass, covering contact, rest, fighting and a landing on the player's side.
+The runner reads the matching trace again when grading a saved run.
+
+The control must stay on the player for over a second. With sliding enabled, require the beast to
+step off within a second and rest on the ground within healing range until it reaches at least
+half health. Test once without enemies and again with enemies nearby. A new health command cannot
+complete a previous rest. A missed landing, forced placement, missing heal, watcher error or
+unobserved control needs investigation. These automated results leave the owner's playtest open.
 
 ### Iterate and verify
 

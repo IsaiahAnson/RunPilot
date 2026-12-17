@@ -87,7 +87,7 @@ def _kind_table(rs):
     for variant in variants:
         counts = {}
         for row in (rs.get("rows") or {}).get(variant) or []:
-            kind = row.get("kind")
+            kind = "contrast " + row["contrast"] if row.get("contrast") else row.get("kind")
             if not kind:
                 continue
             counts[kind] = counts.get(kind, 0) + 1

@@ -33,6 +33,55 @@ class EvidenceTests(unittest.TestCase):
                 self.report.write_bytes(content)
                 self.assertFalse(runner.usable(self.report, 0))
 
+    def test_require_one_pass_even_if_other_checks_passed(self):
+        for body in (PASS, PASS + NO_DATA, PASS + PASS, PASS + FAILED, PASS + NO_DATA.replace("NO DATA", "LOOK")):
+            with self.subTest(body=body):
+                self.report.write_text(body, encoding="utf-8")
+                self.assertFalse(runner.usable(self.report, 0, required=[1, 2]))
+        self.report.write_text(PASS + NO_DATA, encoding="utf-8")
+        self.assertTrue(runner.usable(self.report, 0, required=[1]))
+        self.assertFalse(runner.usable(self.report, 1, required=[1]))
+        self.report.write_text(PASS + PASS, encoding="utf-8")
+        self.assertFalse(runner.usable(self.report, 0, required=[1]))
+
+    def test_required_observation_must_pass_in_every_report(self):
+        folder = self.lab / "wildborn-ride-1"
+        folder.mkdir()
+        (folder / "a.report.md").write_text(PASS + NO_DATA, encoding="utf-8")
+        (folder / "b.report.md").write_text(PASS + NO_DATA.replace("NO DATA", "PASS"), encoding="utf-8")
+        self.assertEqual(0, runner.table(self.lab, [], required=[1]))
+        self.assertEqual(1, runner.table(self.lab, [], required=[2]))
+        self.assertEqual(1, runner.table(self.lab, [], required=[10]))
+
+    def test_saved_requirements_apply_to_the_offline_table(self):
+        folder = self.lab / "wildborn-ride-2"
+        folder.mkdir()
+        (folder / "a.report.md").write_text(PASS + NO_DATA, encoding="utf-8")
+        for text, code in (("[1]", 0), ("[2]", 1), ("[]", 1), ("[true]", 1), ("broken", 1)):
+            with self.subTest(text=text):
+                (folder / "required-checks.json").write_text(text, encoding="utf-8")
+                self.assertEqual(code, runner.table(self.lab, []))
+        self.assertEqual(1, runner.table(self.lab, [], required=[1]))
+
+    def test_run_remembers_targets_and_keeps_missing_observation_incomplete(self):
+        paths = self.paths()
+        def launch(args, **kwargs):
+            if args[0] == "bridge/rp.py":
+                (paths.lab_root / "runs" / "trial-wildborn-default").mkdir(parents=True)
+                trace = paths.lab_root / "profiles/wildborn/BepInEx/WildbornSpike/trace-1.jsonl"
+                trace.parent.mkdir(parents=True)
+                trace.write_text("{}", encoding="utf8")
+            else:
+                Path(args[args.index("--out")+1]).write_text(PASS + NO_DATA, encoding="utf8")
+            return subprocess.CompletedProcess([], 0, runner.SAVES_OK, "")
+        with patch.object(runner, "python", side_effect=launch), patch.object(runner, "saves_clean", return_value=True), \
+                patch.object(runner.time, "sleep"):
+            args = (ROOT, Path("watcher"), ROOT / "scenarios/wildborn-ride.yaml", paths)
+            self.assertEqual(1, runner.run_one(*args, required=[2]))
+        out = paths.lab_root / "wildborn/wildborn-ride-1"
+        self.assertTrue((out / "incomplete").is_file())
+        self.assertEqual("[2]", (out / "required-checks.json").read_text(encoding="utf8").strip())
+
     def test_partial_scenario(self):
         self.report.write_text(PASS + NO_DATA, encoding="utf-8")
         self.assertTrue(runner.usable(self.report, 0))
