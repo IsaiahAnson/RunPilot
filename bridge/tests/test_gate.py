@@ -1,15 +1,17 @@
-"""The Update Gate's ledger: what one played game says, and which games on file stand in for a launch. Nothing here
-starts a game; the run records are small ones in the shape results.json has."""
+"""The Update Gate's reckoning: what one played game says, which games on file stand in for a launch, what two sides say
+next to each other, and the search for the update that did it. Nothing here starts a game; the run records are small
+ones in the shape results.json has."""
 
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from runpilot import gate
+from runpilot import gate, profiles
 from tests import fixtures
 
-MARKER = {"files": {"winhttp.dll": "11", "BepInEx/plugins/Owner-ModA/A.dll": "22", "BepInEx/plugins/Owner-ModB/B.dll": "33"},
+MARKER = {"files": {"winhttp.dll": "11", "BepInEx/plugins/Owner-ModA/A.dll": "22",
+                    "BepInEx/plugins/Owner-ModB/B.dll": "33"},
           "toggles": {}, "runpilot": {"guard": "g1", "dll": "d1", "core": "c1"}, "created": "2026-12-17T01:00:00",
           "packages": {"Owner-ModA": "1.0.0", "Owner-ModB": "1.0.0"}}
 PLUGINS = [{"guid": "owner.moda", "name": "ModA", "version": "1.0.0", "file": "plugins\\Owner-ModA\\A.dll"},
@@ -42,7 +44,8 @@ def row(run, **over):
 class FactsTests(unittest.TestCase):
     def test_a_played_game(self):
         found = facts()
-        self.assertEqual((found["reached"], found["dropped"], found["build"], found["play"]), ("played", 0, "27247517", 180))
+        self.assertEqual((found["reached"], found["dropped"], found["build"], found["play"]),
+                         ("played", 0, "27247517", 180))
         self.assertEqual((found["run"], found["set"], found["side"], found["at"]),
                          ("20261217-010000-gate-default", "set1", "before", "2026-12-17T01:00:00-05:00"))
         self.assertEqual({s: r["n"] for s, r in found["boot"].items()}, {"aa": 1})
@@ -60,7 +63,8 @@ class FactsTests(unittest.TestCase):
         for over, reached, why in (
                 (none, "refused", "the launch failed: x"),
                 (dict(none, launch_stop=stop), "nothing", "the launch failed: x"),
-                (dict(none, launch_stop=stop, error="the launch failed: steam init failed. Saves ok"), "refused", "steam init"),
+                (dict(none, launch_stop=stop, error="the launch failed: steam init failed. Saves ok"), "refused",
+                 "steam init"),
                 (dict(none, hello={"plugins": PLUGINS}, error="run.start failed: got bazaar"), "run", "got bazaar"),
                 ({"phases": {"play": {"status": "error", "why": "the game ended"}}}, "run", "the game ended"),
                 ({"phases": {}}, "run", "play"),
@@ -87,17 +91,18 @@ class FactsTests(unittest.TestCase):
         long = "x" * 900
         found = facts(logs=[rec(None, long + "\nrest", t=9.0), rec(None, long, t=9.0)],
                       events=[{"kind": "run.start", "t": 5.0}])
-        self.assertEqual({s: (r["n"], r["text"]) for s, r in found["inplay"].items()}, {"raw:" + long: (2, long)})
+        self.assertEqual([(r["n"], r["text"]) for r in found["inplay"].values()], [(2, long)])
+        self.assertRegex([*found["inplay"]][0], r"^raw:[0-9a-f]{8}$")
 
     def test_a_mod_that_could_not_start_is_broken_and_not_loaded(self):
         loader = dict(source="BepInEx", plugin=None, startup=True)
         start = [rec("l1", "Loading [ModB 1.0.0]", "info", **loader),
-                 rec("e1", "TypeLoadException: a type is gone", stack="BepInEx.Bootstrap.Chainloader.Start ()", plugin=None,
-                     source="Unity", startup=True)]
+                 rec("e1", "TypeLoadException: a type is gone", stack="BepInEx.Bootstrap.Chainloader.Start ()",
+                     plugin=None, source="Unity", startup=True)]
         found = facts(startup_logs=start)
         self.assertEqual((found["broken"], found["loaded"]), (["Owner-ModB"], ["Owner-ModA"]))
         threw = rec("e2", "NullReferenceException", stack="ModA.Plugin.Awake ()", exception=True, startup=True)
-        self.assertEqual(facts(startup_logs=[threw])["loaded"], ["Owner-ModA", "Owner-ModB"])       # it threw, but it runs
+        self.assertEqual(facts(startup_logs=[threw])["broken"], [])                 # it threw, but it runs
 
     def test_a_mod_the_loader_left_out_is_broken_too(self):
         """Its dependency may be one of the mods the lab keeps off. The game doesn't list it then."""
@@ -108,7 +113,8 @@ class FactsTests(unittest.TestCase):
 
     def test_the_pack_is_its_files_and_what_is_off(self):
         self.assertEqual(gate.pack_of(MARKER), gate.pack_of(dict(MARKER, created="later", runpilot={"dll": "other"})))
-        self.assertEqual(gate.pack_of(MARKER), gate.pack_of(dict(MARKER, files=dict(reversed(MARKER["files"].items())))))
+        turned = dict(reversed(MARKER["files"].items()))
+        self.assertEqual(gate.pack_of(MARKER), gate.pack_of(dict(MARKER, files=turned)))
         off = dict(MARKER, toggles={"plugins/Owner-ModA": "off"})
         self.assertNotEqual(gate.pack_of(MARKER), gate.pack_of(off))
         self.assertNotEqual(gate.pack_of(MARKER), gate.pack_of(dict(MARKER, files={"winhttp.dll": "11"})))
@@ -150,6 +156,217 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual([r["run"] for r in gate.rows(self.P)], ["r1"])
         gate.record(self.P, row("r3"))
         self.assertEqual([r["run"] for r in gate.rows(self.P)], ["r1", "r3"])
+
+    def test_the_ignore_list(self):
+        self.assertEqual(gate.ignored(self.P), {})
+        gate.ignore(self.P, "aa11", "harmless: the mod says so itself", "2026-12-17")
+        file = self.P.lab_root / "update-gate-ignore.txt"
+        self.assertEqual(file.read_text("utf-8"), "aa11  2026-12-17  harmless: the mod says so itself\n")
+        file.write_text("# mine\n\n" + file.read_text("utf-8") + "torn\nbb22  2026-12-01  old", "utf-8")
+        gate.ignore(self.P, "bb22", "still there\nin two lines", "2026-12-18")
+        self.assertEqual(gate.ignored(self.P), {"aa11": "harmless: the mod says so itself", "torn": "",
+                                                "bb22": "still there in two lines"})
+        self.assertTrue(file.read_text("utf-8").startswith("# mine\n\naa11"))
+
+
+def err(n=1, text="it broke"):
+    return {"n": n, "level": "error", "source": "ModA", "plugin": "owner.moda", "text": text}
+
+
+class CompareTests(unittest.TestCase):
+    def test_new_needs_two_after_runs_and_no_before_run(self):
+        before = [row("b1"), row("b2", inplay={"dd": err()})]
+        after = [row("a1", boot={"cc": err()}, inplay={"dd": err(), "ee": err()}), row("a2", boot={"cc": err(4)})]
+        c = gate.compare(before, after)
+        self.assertEqual(([*c.new], [*c.once], c.new["cc"]["where"], c.new["cc"]["runs"], c.new["cc"]["n"]),
+                         (["cc"], ["ee"], "boot", 2, 4))
+        self.assertEqual((c.once["ee"]["where"], c.once["ee"]["text"], [*c.gone]), ("inplay", "it broke", ["aa"]))
+        self.assertTrue(gate.broke(c))
+
+    def test_an_error_that_is_not_always_at_the_start_needs_the_whole_play(self):
+        c = gate.compare([row("b1"), row("b2")], [row("a1", boot={"cc": err()}), row("a2", inplay={"cc": err()})])
+        self.assertEqual(c.new["cc"]["where"], "inplay")
+
+    def test_one_sighting_decides_nothing(self):
+        self.assertFalse(gate.broke(gate.compare([row("b1"), row("b2")], [row("a1", inplay={"ee": err()}), row("a2")])))
+
+    def test_an_error_that_loops_now_is_louder(self):
+        before = [row("b1", inplay={"dd": err(9)}), row("b2", inplay={"dd": err(3)})]
+
+        def after(*counts):
+            return [row("a%d" % i, inplay={"dd": err(n)}) for i, n in enumerate(counts)]
+        c = gate.compare(before, after(4000, 120))
+        self.assertEqual(([*c.louder], [*c.new], [*c.once]), (["dd"], [], []))
+        for counts, once in (((99, 99), []), ((4000, 9), ["dd"])):     # under a hundred lines, and loud in one run only
+            c = gate.compare(before, after(*counts))
+            self.assertEqual((gate.broke(c), [*c.once]), (False, once), counts)
+        noisy = [row("b%d" % i, inplay={"dd": err(50)}) for i in range(2)]
+        self.assertEqual([[*gate.compare(noisy, after(n, n)).louder] for n in (300, 500)], [[], ["dd"]])
+
+    def test_a_mod_that_stops_loading_without_a_word_is_lost(self):
+        after = [row("a1", loaded=["Owner-ModA"]), row("a2", loaded=["Owner-ModA"])]
+        self.assertEqual(gate.compare([row("b1"), row("b2")], after).lost, ["Owner-ModB"])
+        self.assertEqual(gate.compare([row("b1"), row("b2", loaded=[])], after).lost, [])
+        self.assertEqual(gate.compare([row("b1"), row("b2")], [after[0], row("a2")]).lost, [])
+        unseen = row("b2", loaded=[], reached="refused")                                # no game, so no list of plugins
+        self.assertEqual(gate.compare([row("b1"), unseen], after).lost, ["Owner-ModB"])
+        none = [row("a%d" % i, loaded=[], reached="refused") for i in range(2)]
+        self.assertFalse(gate.broke(gate.compare([row("b1"), row("b2")], none)))
+
+    def test_an_ignored_signature_is_counted_and_never_decides(self):
+        c = gate.compare([row("b1"), row("b2")], [row("a", boot={"cc": err()})] * 2, ignore={"cc"})
+        self.assertEqual((c.ignored, gate.broke(c)), (["cc"], False))
+
+    def test_shown_in_finds_the_same_break_in_one_more_run(self):
+        before = [row("b%d" % i, inplay={"bb": err(), "dd": err(9)}) for i in range(2)]
+        for after, same, other in (
+                ({"boot": {"cc": err()}}, {"boot": {"cc": err()}}, {"boot": {"xx": err()}}),
+                ({"boot": {"cc": err()}}, {"inplay": {"cc": err()}}, {}),
+                ({"inplay": {"dd": err(500)}}, {"inplay": {"dd": err(101)}}, {"inplay": {"dd": err(99)}}),
+                ({"loaded": ["Owner-ModA"]}, {"loaded": ["Owner-ModA"]}, {}),
+                ({"loaded": ["Owner-ModA"]}, {"loaded": ["Owner-ModA"]}, {"loaded": [], "reached": "refused"}),
+                ({"loaded": [], "reached": "nothing"}, {"reached": "nothing"}, {"reached": "refused"})):
+            with self.subTest(after):
+                c = gate.compare(before, [row("a%d" % i, **after) for i in range(2)])
+                self.assertTrue(gate.broke(c))
+                self.assertEqual([gate.shown_in(c, row("s", **over)) for over in (same, other)], [True, False])
+
+
+class JudgeTests(unittest.TestCase):
+    ONE = {"Owner-ModA": ("1.0.0", "1.1.0")}
+    TWO = dict(ONE, **{"Owner-ModB": ("1.0.0", "1.1.0")})
+
+    def judged(self, before=({}, {}), after=({}, {}), updates=ONE, off=(), untakeable=None):
+        before, after = ([row("%s%d" % (side, i), **over) for i, over in enumerate(rows)]
+                         for side, rows in (("b", before), ("a", after)))
+        changes = gate.Changes(updates, {}, untakeable or {}, [])
+        return gate.judge(before, after, gate.compare(before, after), changes, off)
+
+    def test_verdicts(self):
+        nothing = {"reached": "nothing", "why": "the game exited", "loaded": [], "boot": {}, "inplay": {}}
+        refused = dict(nothing, reached="refused", why="the launch failed: Steam isn't running")
+        early = {"reached": "run", "why": "the game ended in the middle"}
+        new, broken = {"boot": {"cc": err()}}, {"broken": ["Owner-ModA"], "loaded": ["Owner-ModB"]}
+        asleep = "it doesn't start in the lab, with or without the update"
+        for name, given, word, why, untested in (
+                ("no break", {}, "clear", "2 starts and 6 minutes", {}),
+                ("a new error", {"after": (new, new)}, "hold", "1 new error", {}),
+                ("a dead start", {"after": (nothing, nothing)}, "hold", "doesn't start with these updates", {}),
+                ("refused", {"after": (refused, refused)}, "not tested", "Steam isn't running", {}),
+                ("one of two", {"after": ({}, nothing)}, "not tested", "only 1 of 2 runs", {}),
+                ("half a before side", {"before": ({}, early)}, "not tested", "without the updates", {}),
+                ("no before side", {"before": ()}, "not tested", "without the updates", {}),
+                ("a third run that ended early", {"after": ({}, {}, early)}, "not tested", "ended in the middle", {}),
+                ("dropped", {"after": ({}, {"dropped": 4, "why": "4 were dropped"})}, "not tested", "--play", {}),
+                ("a game update", {"after": ({"build": "2"}, {"build": "2"})}, "not tested", "game was updated", {}),
+                ("a build of ours", {"after": ({"runpilot": "x"},) * 2}, "not tested", "RunPilot's build changed", {}),
+                ("off", {"off": ["Owner-ModA"]}, "not tested", "no update", {"Owner-ModA": "the lab keeps it off"}),
+                ("broken anyway", {"before": (broken, broken), "after": (broken, broken)}, "not tested", "no update",
+                 {"Owner-ModA": asleep}),
+                ("one broken of two", {"before": (broken, broken), "after": (broken, broken), "updates": self.TWO},
+                 "clear", "", {"Owner-ModA": asleep}),
+                ("an update mends it", {"before": (broken, broken)}, "clear", "", {}),
+                ("a break and half a side", {"after": (new, dict(early, **new))}, "hold", "1 new error", {}),
+                ("a break of nobody's", {"after": (new, new), "off": ["Owner-ModA"]}, "not tested", "no update",
+                 {"Owner-ModA": "the lab keeps it off"})):
+            with self.subTest(name):
+                found = self.judged(**given)
+                self.assertEqual((found["word"], found["untested"]), (word, untested))
+                self.assertIn(why, found["why"])
+
+    def test_what_cannot_be_taken_is_untested_too(self):
+        why = {"b-BepInExPack": "it has no folder of its own"}
+        found = self.judged(untakeable=why)
+        self.assertEqual((found["word"], found["untested"]), ("clear", why))
+
+
+def mod(name, version, enabled=True, deps=()):
+    return profiles.Mod(name, version, enabled, [*deps])
+
+
+def everywhere(name):
+    return True
+
+
+class ChangesTests(unittest.TestCase):
+    def test_newer_versions_are_updates_and_the_rest_is_named(self):
+        main = [mod("O-A", "1.9.0"), mod("O-B", "2.0.0"), mod("O-C", "1.0.0"), mod("O-D", "1.0.0"),
+                mod("b-BepInExPack", "5.4.0"), mod("O-Same", "1.0.0")]
+        new = [mod("O-A", "1.10.0"), mod("O-B", "1.0.0"), mod("O-C", "1.1.0", enabled=False), mod("O-X", "1.0.0"),
+               mod("b-BepInExPack", "5.5.0"), mod("O-Same", "1.0.0")]
+        c = gate.changes(main, new, lambda name: name != "b-BepInExPack")
+        self.assertEqual((c.updates, c.added, [*c.untakeable]),
+                         ({"O-A": ("1.9.0", "1.10.0")}, {}, ["b-BepInExPack"]))
+        self.assertEqual([next(n for n in ("O-B", "O-C", "O-D", "O-X") if n in note) for note in c.notes],
+                         ["O-B", "O-C", "O-D", "O-X"])          # older, disabled, missing, extra
+
+    def test_what_the_lab_never_holds_is_no_update(self):
+        gui = "RiskofThunder-BepInEx_GUI"
+        c = gate.changes([mod(gui, "3.0.2")], [mod(gui, "3.0.3")], everywhere)
+        self.assertEqual(c, gate.Changes({}, {}, {}, []))
+
+    def test_a_mod_that_is_off_stays_off(self):
+        main = [mod("O-Off", "1.0.0", enabled=False), mod("O-A", "1.0.0")]
+        c = gate.changes(main, [mod("O-Off", "1.1.0"), mod("O-A", "1.0.0")], everywhere)
+        self.assertEqual((c.updates, c.added, len(c.notes)), ({}, {}, 1))
+        c = gate.changes(main, [mod("O-Off", "1.1.0"), mod("O-A", "1.1.0", deps=["O-Off-1.1.0"])], everywhere)
+        self.assertEqual((c.updates, c.added, c.notes), ({"O-A": ("1.0.0", "1.1.0")}, {"O-Off": "1.1.0"}, []))
+
+    def test_a_new_dependency_goes_with_the_update_that_needs_it(self):
+        main = [mod("O-A", "1.0.0"), mod("O-B", "1.0.0")]
+        new = [mod("O-Lib", "1.0.0", deps=["O-Deep-1.0.0"]), mod("O-Deep", "1.0.0"),
+               mod("O-A", "1.1.0", deps=["O-Lib-1.0.0"]), mod("O-B", "1.1.0")]
+        c = gate.changes(main, new, everywhere)
+        self.assertEqual(c.added, {"O-Lib": "1.0.0", "O-Deep": "1.0.0"})
+        self.assertEqual(gate.groups(c, main, new), [("O-A", "O-Lib", "O-Deep"), ("O-B",)])
+
+    def test_an_update_that_lists_an_older_dependency_stays_apart(self):
+        main = [mod("O-Lib", "1.0.0"), mod("O-A", "1.0.0"), mod("O-B", "1.0.0")]
+        new = [mod("O-Lib", "2.0.0"), mod("O-A", "1.1.0", deps=["O-Lib-1.0.0"]),
+               mod("O-B", "1.1.0", deps=["O-Lib-2.0.0"])]
+        c = gate.changes(main, new, everywhere)
+        self.assertEqual(gate.groups(c, main, new), [("O-Lib", "O-B"), ("O-A",)])
+
+
+class SplitTests(unittest.TestCase):
+    def world(self, *bad, spent_at=None):
+        """A shows() for split: a set breaks when it holds every letter of one of bad. asked has the sets in order."""
+        self.asked = []
+
+        def shows(some):
+            some = [*some]
+            self.assertNotIn(some, self.asked, "a set was played twice")
+            if spent_at == len(self.asked) + 1:
+                raise gate.Spent()
+            self.asked.append(some)
+            return any(set(b) <= set(some) for b in bad)
+        return shows
+
+    def test_one_of_two(self):
+        for bad, good in ("AB", "BA"):
+            self.assertEqual(gate.split("AB", self.world(bad)), gate.Split([[bad]], [good], True))
+            self.assertEqual(len(self.asked), 2)
+
+    def test_one_of_sixteen(self):
+        every = "ABCDEFGHIJKLMNOP"
+        for bad in every:
+            found = gate.split(every, self.world(bad))
+            self.assertEqual(found, gate.Split([[bad]], [x for x in every if x != bad], True))
+            self.assertLessEqual(len(self.asked), 9)
+
+    def test_one_alone_needs_no_launch(self):
+        self.assertEqual((gate.split("A", self.world("A")), self.asked), (gate.Split([["A"]], [], True), []))
+
+    def test_two_culprits(self):
+        self.assertEqual(gate.split("ABCD", self.world("A", "D")), gate.Split([["A"], ["D"]], ["B", "C"], True))
+
+    def test_two_that_only_break_together(self):
+        self.assertEqual(gate.split("AB", self.world("AB")), gate.Split([["A", "B"]], [], True))
+
+    def test_no_launch_left(self):
+        self.assertEqual(gate.split("ABCDEFGH", self.world("C", spent_at=3)),
+                         gate.Split([["A", "B", "C", "D"]], ["E", "F", "G", "H"], False))
+        self.assertEqual(gate.split("AB", self.world("A", spent_at=2)), gate.Split([["A"]], ["B"], False))
 
 
 if __name__ == "__main__":

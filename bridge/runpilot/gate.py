@@ -1,24 +1,35 @@
 """The Update Gate's reckoning: what a played game of the whole mod pack says, and what the games with and without the
 waiting updates say next to each other. Nothing here starts a game, and nothing here asks the mod manager anything.
 
-Every played game leaves one row in <lab>\\update-gate.jsonl, which outlives the lab's run folders. A row says which pack
-it was (the files the profile got and what is off in it), on which build of the game and of RunPilot, how long it was
-played, how far it got, and which errors the log had, by signature. A later gate takes the rows with the same key
+Every played game leaves one row in <lab>\\update-gate.jsonl, which outlives the lab's run folders. A row says which
+pack it was (the files the profile got and what is off in it), on which build of the game and of RunPilot, how long it
+was played, how far it got, and which errors the log had, by signature. A later gate takes the rows with the same key
 instead of a launch, so an ordinary week costs two launches.
 
-A row that is missing something says so and never stands in for anything.
+A row that is missing something says so and never stands in for anything, and data that is missing is never "clear".
 """
 
 import hashlib
 import json
 import re
+from collections import namedtuple
 
-from . import checks, config, issuewatch, jsonio
+from . import checks, config, issuewatch, jsonio, profiles
 
 LEDGER = "update-gate.jsonl"
 RUNS = 2                       # played games a side needs: one sighting of an error proves nothing
 PLAY_S = 180                   # game seconds of play
 NO_STEAM = "steam init failed"
+IGNORE = "update-gate-ignore.txt"
+LOUD_TIMES, LOUD_LINES = 10, 100        # a known error counts when it comes this much oftener, and this often
+
+Changes = namedtuple("Changes", "updates added untakeable notes")
+Comparison = namedtuple("Comparison", "new louder lost no_start once gone ignored")
+Split = namedtuple("Split", "held left exact")
+
+
+class Spent(Exception):
+    """No launch is left for the search."""
 
 
 # ---- one played game -------------------------------------------------------------------------------------
@@ -79,7 +90,8 @@ def _errors(records):
         if str(r.get("level")).casefold() not in checks.ERROR_LEVELS:
             continue
         text = next(iter(str(r.get("text") or "").splitlines()), "")
-        same = found.setdefault(r.get("sig") or "raw:" + text, {
+        sig = r.get("sig") or "raw:" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:8]
+        same = found.setdefault(sig, {
             "n": 0, "level": r["level"], "source": r.get("source"), "plugin": r.get("plugin"), "text": text})
         same["n"] += r.get("repeat") or 1
     return found
@@ -152,3 +164,236 @@ def record(paths, row):
 def stand_ins(found, wanted_key, want=RUNS):
     """The newest complete rows with that key, want of them at most. The caller plays what is missing."""
     return [r for r in reversed(found) if complete(r) and key(r) == wanted_key][:want]
+
+
+# ---- errors that the owner called harmless -----------------------------------------------------------------
+
+def ignored(paths):
+    """{signature: why} from <lab>\\update-gate-ignore.txt: a "<signature>  <day>  <why>" a line, # for a comment."""
+    return {sig: " ".join(rest[1:]) for sig, *rest in (line.split(None, 2) for line in _ignore_lines(paths)
+                                                       if line.strip() and not line.startswith("#"))}
+
+
+def ignore(paths, sig, why, day):
+    """Puts a signature on that list, in place of the line it has there."""
+    kept = [line for line in _ignore_lines(paths) if line.split(None, 1)[:1] != [sig]]
+    kept.append("%s  %s  %s" % (sig, day, " ".join(why.split())))
+    profiles._write(paths, paths.lab_root / IGNORE, ("\n".join(kept) + "\n").encode("utf-8"))
+
+
+def _ignore_lines(paths):
+    try:
+        return (paths.lab_root / IGNORE).read_text("utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return []
+
+
+# ---- what changed ------------------------------------------------------------------------------------------
+
+def changes(mods, next_mods, has_folder):
+    """What the updates profile (next_mods) has over the main one (mods), both as profiles.read_mods gives them.
+
+    updates are the packages of the main profile that are newer there, {name: (old, new)}; added are those the main
+    profile doesn't have on and an update needs. Anything else that differs is named in notes and stays as it is in the
+    main profile. A package without a folder of its own (has_folder) can't be taken: untakeable, {name: why}."""
+    have, there = ({m.name: m for m in side if not profiles._is_excluded(m.name)} for side in (mods, next_mods))
+    updates, added, untakeable, notes = {}, {}, {}, []
+    for name, mod in have.items():
+        new = there.get(name)
+        if not mod.enabled or new is None or not new.enabled or _number(new.version) <= _number(mod.version):
+            continue
+        if has_folder(name):
+            updates[name] = (mod.version, new.version)
+        else:
+            untakeable[name] = "%s has no folder of its own, so the lab can't take it" % new.version
+    todo = [*updates]
+    while todo:
+        for dep in there[todo.pop(0)].deps:
+            name = profiles._base_name(dep)
+            new, old = there.get(name), have.get(name)
+            if new is None or not new.enabled or name in updates or name in added or old is not None and old.enabled:
+                continue
+            if has_folder(name):
+                added[name] = new.version
+                todo.append(name)
+            else:
+                untakeable[name] = "%s has no folder of its own, so the lab can't take it" % new.version
+    for name, mod in have.items():
+        new = there.get(name)
+        if name in added:
+            continue
+        if new is None:
+            if mod.enabled:
+                notes.append("%s isn't in the updates profile" % name)
+        elif not mod.enabled:
+            if _number(new.version) > _number(mod.version):
+                notes.append("%s %s is off in the main profile" % (name, new.version))
+        elif _number(new.version) < _number(mod.version):
+            notes.append("%s is older in the updates profile: %s, not %s" % (name, new.version, mod.version))
+        elif new.version != mod.version and not new.enabled:
+            notes.append("%s %s is disabled in the updates profile" % (name, new.version))
+    notes += ["%s is only in the updates profile, and no update needs it" % name for name, new in there.items()
+              if name not in have and new.enabled and name not in added and name not in untakeable]
+    return Changes(updates, added, untakeable, notes)
+
+
+def groups(found, mods, next_mods):
+    """The packages that changes() found, as tuples of those that have to go together, in mods.yml order. Two belong
+    together only when one needs a version of the other that the main profile doesn't have: nearly every mod lists the
+    same few libraries, and tying them all to a library's update would leave nothing to search."""
+    have, there = {m.name: m for m in mods if m.enabled}, {m.name: m for m in next_mods}
+    place = {}
+    for m in [*mods, *next_mods]:
+        place.setdefault(m.name, len(place))
+    names = sorted([*found.updates, *found.added], key=place.get)
+    group = {name: [name] for name in names}
+    for name in names:
+        for dep in there[name].deps:
+            other = profiles._base_name(dep)
+            if other not in group or group[other] is group[name]:
+                continue
+            if other not in have or _number(dep[len(other) + 1:] or "0") > _number(have[other].version):
+                group[name].extend(group[other])
+                for moved in group[other]:
+                    group[moved] = group[name]
+    return [*dict.fromkeys(tuple(sorted(group[name], key=place.get)) for name in names)]
+
+
+def _number(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+# ---- comparing the two sides ---------------------------------------------------------------------------------
+
+def compare(before, after, ignore=()):
+    """What the "after" rows have that the "before" rows don't, each error as the row has it plus where (boot only when
+    it was at the start every time), runs (how many runs had it) and least (how often it has to come to count)."""
+    had, has = [_seen(r) for r in before], [_seen(r) for r in after]
+    new, louder, once, skipped = {}, {}, {}, []
+    for sig in dict.fromkeys(s for seen in has for s in seen):
+        known = max((seen[sig]["n"] for seen in had if sig in seen), default=0)
+        least = max(LOUD_LINES, LOUD_TIMES * known) if known else 1
+        hits = [seen[sig] for seen in has if sig in seen and seen[sig]["n"] >= least]
+        if not hits:
+            continue
+        if sig in ignore:
+            skipped.append(sig)
+            continue
+        (once if len(hits) < RUNS else louder if known else new)[sig] = _together(hits, least)
+    gone = {sig: _together([seen[sig] for seen in had], 1) for sig in (had[0] if had else {})
+            if after and all(map(complete, after)) and all(sig in seen for seen in had)
+            and not any(sig in seen for seen in has)}
+    ran, runs = [set(r["loaded"]) for r in before if _at_title(r)], [r for r in after if _at_title(r)]
+    lost = sorted(name for name in (set.intersection(*ran) if ran else ())
+                  if sum(name not in r["loaded"] for r in runs) >= RUNS)
+    no_start = bool(before) and all(r["reached"] == "played" for r in before) and len(after) >= RUNS \
+        and all(r["reached"] == "nothing" for r in after)
+    return Comparison(new, louder, lost, no_start, once, gone, sorted(skipped))
+
+
+def broke(c):
+    return bool(c.new or c.louder or c.lost or c.no_start)
+
+
+def shown_in(c, row):
+    """Whether this row has any of the breaks in c."""
+    seen = _seen(row)
+    return any(sig in seen and seen[sig]["n"] >= rec["least"] for sig, rec in [*c.new.items(), *c.louder.items()]) \
+        or _at_title(row) and not set(c.lost) <= set(row["loaded"]) or c.no_start and row["reached"] == "nothing"
+
+
+def _seen(row):
+    return {sig: dict(rec, where=where) for where in ("inplay", "boot") for sig, rec in row[where].items()}
+
+
+def _together(hits, least):
+    return dict(max(hits, key=lambda hit: hit["n"]), runs=len(hits), least=least,
+                where="boot" if all(hit["where"] == "boot" for hit in hits) else "inplay")
+
+
+def _at_title(row):
+    """A game that never came to its title lists no plugins, which says nothing about them."""
+    return row["reached"] in ("run", "played")
+
+
+# ---- the verdict -----------------------------------------------------------------------------------------------
+
+def judge(before, after, c, found, off):
+    """{word, why, untested} for the rows of both sides, their comparison c, the changes found and the packages the lab
+    keeps off. word is clear, hold or not tested. What is missing on the "before" side leaves nothing to hold a break
+    against, so that comes first; a break that two "after" runs showed counts whatever else is missing there."""
+    dead = {name for r in before for name in r["broken"]} & {name for r in after for name in r["broken"]}
+    untested = dict(found.untakeable)
+    for name in [*found.updates, *found.added]:
+        if name in off:
+            untested[name] = "the lab keeps it off"
+        elif name in dead:
+            untested[name] = "it doesn't start in the lab, with or without the update"
+
+    def said(word, why):
+        return {"word": word, "why": why, "untested": untested}
+
+    every = [*before, *after]
+    if len({r["build"] for r in every}) > 1:
+        return said("not tested", "the game was updated meanwhile")
+    if len({r["runpilot"] for r in every}) > 1:
+        return said("not tested", "RunPilot's build changed meanwhile")
+    short = _short(before, "without the updates")
+    if short:
+        return said("not tested", short)
+    if all(name in untested for name in found.updates):
+        return said("not tested", "no update could be tested in the lab")
+    if c.no_start:
+        return said("hold", "the pack doesn't start with these updates: %s" % after[-1]["why"])
+    if broke(c):
+        return said("hold", ", ".join(
+            [_count(len(some), what) for some, what in ((c.new, "new error"), (c.louder, "louder error")) if some]
+            + ["%s no longer loads" % name for name in c.lost]))
+    short = _short(after, "with the updates")
+    if short:
+        return said("not tested", short)
+    return said("clear", "no new error in %s and %s of play" % (
+        _count(len(after), "start"), _count(round(sum(r["play"] for r in after) / 60), "minute")))
+
+
+def _short(side, which):
+    """What a side lacks, or None: RUNS played games at least, and no other that wasn't played to its end."""
+    good = sum(map(complete, side))
+    if good == len(side) >= RUNS:
+        return None
+    why = next((r["why"] for r in side if not complete(r)), None)
+    tip = "; a shorter --play may help" if any(r["reached"] == "played" and r["dropped"] for r in side) else ""
+    return "the pack %s was played to its end in only %d of %d runs%s%s" % (
+        which, good, max(len(side), RUNS), ": %s" % why if why else "", tip)
+
+
+def _count(n, what):
+    return "%d %s%s" % (n, what, "" if n == 1 else "s")
+
+
+# ---- which update did it ---------------------------------------------------------------------------------------
+
+def split(groups, shows):
+    """groups together show the break. shows(some) plays them and says whether they still do; it raises Spent when no
+    launch is left, and then exact is False and nobody has played what is left."""
+    told = {}
+
+    def breaks(some):
+        if tuple(some) not in told:
+            told[tuple(some)] = shows(some)
+        return told[tuple(some)]
+
+    held, left, down = [], [*groups], []
+    try:
+        while left and (not held or breaks(left)):
+            down = left
+            while len(down) > 1:
+                half, rest = down[:len(down) // 2], down[len(down) // 2:]
+                if not breaks(half) and not breaks(rest):
+                    break                                      # only together
+                down = half if breaks(half) else rest
+            held.append(down)
+            left, down = [g for g in left if g not in down], []
+    except Spent:
+        return Split(held + ([down] if down else []), [g for g in left if g not in down], False)
+    return Split(held, left, True)
