@@ -13,6 +13,10 @@ namespace RunPilot.Core
         public double Distance, SprintSpeed, Radius, Duration;
         public double? Contact;
 
+        // Require an actual classified equipped skill, never a preferred spacing or an AI range hint.
+        public static bool MercenaryMelee(string body, AttackRange primary) =>
+            body == "MercBody" && primary == AttackRange.Melee;
+
         static bool Ranged(AttackRange range) => range == AttackRange.Ranged || range == AttackRange.Long;
 
         public double SprintReach => SprintSpeed * Duration;

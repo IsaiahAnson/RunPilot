@@ -13,6 +13,10 @@ namespace RunPilot.Core.Tests
 
         public static void Run()
         {
+            Check("nova_merc_melee_family", NovaReply.MercenaryMelee("MercBody", AttackRange.Melee));
+            Check("nova_merc_no_range_guess", !NovaReply.MercenaryMelee("MercBody", AttackRange.Unknown));
+            Check("nova_merc_no_ranged_override", !NovaReply.MercenaryMelee("MercBody", AttackRange.Ranged));
+            Check("nova_no_other_melee", !NovaReply.MercenaryMelee("LoaderBody", AttackRange.Melee));
             var v = Pistol();
             Equal("nova_fire_past_preferred_band", NovaSlot.Primary, v.Choose());
             v.Cover = true;
