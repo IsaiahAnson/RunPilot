@@ -10,6 +10,7 @@ reports: one line per check that any run failed or flagged, then the totals. A r
 whole series.
 """
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -36,16 +37,43 @@ def rows(report):
     return [m.groups() for m in map(ROW.match, report.read_text(encoding="utf-8").splitlines()) if m]
 
 
-def usable(report, exit_code):
-    # A scenario exercises only some checks in the full watcher catalog.
-    # It must still produce at least one observation, and no failed checks.
+def check_number(value):
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("use a positive watcher check number")
+    return n
+
+
+def saved_checks(folder):
+    try:
+        content = (folder / "required-checks.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    data = json.loads(content)
+    if not isinstance(data, list) or not data or any(type(n) is not int or n < 1 for n in data):
+        raise ValueError("invalid saved watcher requirements")
+    return data
+
+
+def usable(report, exit_code, required=()):
+    # Unrelated checks can lack data. Each selected regression must
+    # have one unambiguous, passing observation in this particular trace.
     if exit_code:
         return False
     try:
-        seen = {row[2] for row in rows(report)}
+        got = rows(report)
     except (OSError, UnicodeError):
         return False
-    return "FAIL" not in seen and bool(seen & {"PASS", "LOOK"})
+    seen = {row[2] for row in got}
+    ok = "FAIL" not in seen and bool(seen & {"PASS", "LOOK"})
+    for number in sorted(set(required)):
+        verdicts = [kind for n, _, kind, _ in got if n == str(number)]
+        if verdicts != ["PASS"]:
+            why = ", ".join(verdicts) or "missing"
+            print("%s needs one PASS on check %d, got %s" % (report.parent.name, number, why))
+            ok = False
+    return ok
+
 
 
 def lab_path(paths, *parts):
@@ -76,7 +104,7 @@ def saves_clean(paths, run):
         time.sleep(5)
 
 
-def run_one(rp, watcher, scenario, paths):
+def run_one(rp, watcher, scenario, paths, required=()):
     profile = scenarios.Scenario.load(scenario).profile["name"]
     profiles.check_name(profile)
     n = 1
@@ -87,6 +115,8 @@ def run_one(rp, watcher, scenario, paths):
     out.mkdir(parents=True)
     pending = out / "incomplete"
     pending.write_text("No verified result yet.", encoding="utf-8")
+    if required:
+        (out / "required-checks.json").write_text(json.dumps(sorted(set(required))), encoding="utf-8")
     folder = lab_path(paths, "profiles", profile, "BepInEx", "WildbornSpike")
     runs = lab_path(paths, "runs")
     traces, games = files(folder, "trace-*.jsonl"), files(runs, "*")
@@ -122,7 +152,7 @@ def run_one(rp, watcher, scenario, paths):
         report = out / (trace.stem + ".report.md")
         log = [x for x in logs if trace.name in x.read_text(encoding="utf-8", errors="replace")]   # its "Trace: ..." line
         graded = python([watcher, "report", out / trace.name, "--out", report] + (["--log", log[0]] if log else []))
-        if not usable(report, graded.returncode):
+        if not usable(report, graded.returncode, required):
             print("the watcher failed or gave no usable result for " + trace.name)
             failed = 1
         try:
@@ -142,7 +172,7 @@ def run_one(rp, watcher, scenario, paths):
     return 1 if r.returncode or failed else 0
 
 
-def table(root, prefixes):
+def table(root, prefixes, required=()):
     checks, names = {}, []
     failed = False
     for folder in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime) if root.exists() else []:
@@ -150,13 +180,19 @@ def table(root, prefixes):
             continue
         if not folder.is_dir():
             continue
+        try:
+            wanted = set(required).union(saved_checks(folder))
+        except (OSError, ValueError):
+            print("Unreadable watcher requirements in " + folder.name)
+            failed = True
+            continue
         reports = sorted(folder.glob("*.report.md"))
         if not reports or (folder / "incomplete").exists():
             print("Unverified run: " + folder.name)
             failed = True
         for report in reports:
             names.append(folder.name)
-            if not usable(report, 0):
+            if not usable(report, 0, wanted):
                 failed = True
             try:
                 got = rows(report)
@@ -190,10 +226,13 @@ def main():
     r.add_argument("--runpilot", type=Path, default=REPO, help="the RunPilot checkout whose build is in the lab profile")
     t = sub.add_parser("table")
     t.add_argument("prefixes", nargs="*")
+    for command in (r, t):
+        command.add_argument("--require-check", type=check_number, action="append", default=[], metavar="N",
+                             help="require exactly one PASS for watcher check N in every trace (repeatable)")
     a = p.parse_args()
     paths = config.load()
     if a.do == "table":
-        return table(lab_path(paths, "wildborn"), a.prefixes)
+        return table(lab_path(paths, "wildborn"), a.prefixes, a.require_check)
     if a.times < 1:
         p.error("--times must be positive")
     watcher = (a.wildborn / "tools" / "wildborn_watch.py").resolve()
@@ -201,7 +240,7 @@ def main():
     for path in [watcher] + scenarios:
         if not path.is_file():
             p.error("no such file: %s" % path)
-    return max(run_one(a.runpilot.resolve(), watcher, s, paths) for s in scenarios for _ in range(a.times))
+    return max(run_one(a.runpilot.resolve(), watcher, s, paths, a.require_check) for s in scenarios for _ in range(a.times))
 
 
 if __name__ == "__main__":
