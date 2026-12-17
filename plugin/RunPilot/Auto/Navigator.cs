@@ -187,7 +187,7 @@ namespace RunPilot
         /// InvalidatePath asks for a new path and leaves that place as it is; only a new agent forgets it.</summary>
         void Replan(CharacterBody body)
         {
-            ResetSteering();
+            ResetSteering(why: SideReset.Replan);
             bool wasBold = bold;
             float since = unreachableSince;
             Return();
@@ -241,7 +241,7 @@ namespace RunPilot
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true, bool autopilot = false,
-            HurtBox pursuit = null)
+            HurtBox pursuit = null, bool warning = false)
         {
             if (body == null) { Release(); return NavResult.Moving; }
             Vector3 foot = body.footPosition;
@@ -257,7 +257,7 @@ namespace RunPilot
 
             if (!ReferenceEquals(pursued, pursuit) || (hasAgent && agentBody != body))
             {
-                ResetSteering(true);
+                ResetSteering(true, warning ? SideReset.Warning : SideReset.Target);
                 pursued = pursuit;
             }
             Bind(body);
@@ -337,7 +337,9 @@ namespace RunPilot
             Requested = dir;
             bool check = autopilot && LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping);
             bool follow = check && !fixedGoal && routed && pursuit;
-            if (!follow || !GuardedPursuit) pursuitGuard.ResetRoute();
+            if (!follow || !GuardedPursuit)
+                pursuitGuard.ResetRoute(warning ? SideReset.Warning : !grounded ? SideReset.Airborne :
+                    jump > 0 ? SideReset.Jump : SideReset.Route);
             if (follow != GuardedPursuit) nextGuard = 0;
             GuardedPursuit = follow;
             KeptSide = false;
@@ -356,6 +358,7 @@ namespace RunPilot
                     checkedVelocity = velocity;
                     Correction = guard.Check(body, flat, velocity, grounded, ref dir, follow ? pursuitGuard : null, next);
                     KeptSide = follow && pursuitGuard.KeptSide;
+                    if (follow && pursuitGuard.PickedSide) ReportSide(foot, Requested, dir);
                     refresh = follow && pursuitGuard.Replan;
                     nextGuard = now + .10f;
                 }
@@ -466,22 +469,38 @@ namespace RunPilot
             });
         }
 
-        void ResetSteering(bool end = false)
+        void ReportSide(Vector3 foot, Vector3 request, Vector3 output)
+        {
+            Events.Emit("autopilot.pursuitTurn", w =>
+            {
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("requested"); EventHooks.Vec(w, request);
+                w.Name("intent"); EventHooks.Vec(w, output);
+                w.Name("side"); w.Value(pursuitGuard.Side);
+                w.Name("reason"); w.Value(pursuitGuard.Reason.ToString());
+                if (pursuitGuard.PreviousSafe.HasValue)
+                {
+                    w.Name("previousSafe"); w.Value(pursuitGuard.PreviousSafe.Value);
+                }
+            });
+        }
+
+        void ResetSteering(bool end = false, SideReset why = SideReset.Route)
         {
             nextGuard = 0;
             if (end)
             {
-                pursuitGuard.End();
+                pursuitGuard.End(why);
                 pursued = null;
             }
-            else pursuitGuard.ResetRoute();
+            else pursuitGuard.ResetRoute(why);
         }
 
         /// <summary>No move and no sprint, and the stuck count starts over: standing still on purpose isn't being
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
         {
-            ResetSteering(true);
+            ResetSteering(true, SideReset.End);
             GuardedPursuit = KeptSide = false;
             Requested = lastDir = Vector3.zero;
             Fallback = PlannedDrop = false;

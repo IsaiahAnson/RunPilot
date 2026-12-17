@@ -13,12 +13,14 @@ namespace RunPilot.Core
         public bool Changed => Action != EdgeAction.Clear;
         // Signed preference only for a supported side step. A reverse is not a tangent.
         public readonly int Side;
+        public readonly bool BothSidesClear;
 
-        LedgeGuard(V3 move, EdgeAction action, int side = 0)
+        LedgeGuard(V3 move, EdgeAction action, int side = 0, bool bothClear = false)
         {
             Move = move;
             Action = action;
             Side = side;
+            BothSidesClear = bothClear;
         }
 
         public static bool CheckWalk(bool fixedGoal, bool routed, bool grounded, double jump, bool dropping) =>
@@ -43,10 +45,11 @@ namespace RunPilot.Core
             var right = new V3(-move.Z, 0, move.X);
             var back = new V3(-move.X, 0, -move.Z);
             double bias = left.X * target.X + left.Z * target.Z;
-            int turn = Escape.Turn(false, !edge(left, probe), !edge(right, probe), !edge(back, probe), prefer == 0 ? bias : prefer);
+            bool leftClear = !edge(left, probe), rightClear = !edge(right, probe);
+            int turn = Escape.Turn(false, leftClear, rightClear, !edge(back, probe), prefer == 0 ? bias : prefer);
             if (turn == -1) return stop;
             return new LedgeGuard(turn == 90 ? left : turn == -90 ? right : back, EdgeAction.Turn,
-                turn == 90 ? 1 : turn == -90 ? -1 : 0);
+                turn == 90 ? 1 : turn == -90 ? -1 : 0, leftClear && rightClear);
         }
     }
 }

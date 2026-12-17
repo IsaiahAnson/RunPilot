@@ -17,11 +17,13 @@ namespace RunPilot.Core.Tests
                 p.Steer(now, foot, wp, east, prefer, default, Rim);
 
             T.Check("pursuit_first_side", Walk(0, south).Move.Z == -1);
+            T.Check("pursuit_first_reason", p.PickedSide && p.Reason == SideReset.Start && !p.PreviousSafe.HasValue);
             T.Check("pursuit_reject_flip", Walk(.50, north).Move.Z == -1 && p.KeptSide);
             T.Check("pursuit_ignore_small_steer", p.Steer(.8, default, wp, new V3(.98, 0, .2),
                 north, default, Rim).Move.Z < 0);
             Walk(1.2, north);
             T.Check("pursuit_side_expires", Walk(1.6, north).Move.Z == 1 && !p.KeptSide);
+            T.Check("pursuit_expired_supported", p.PickedSide && p.Reason == SideReset.Expired && p.PreviousSafe == true);
             bool checkedSide = false;
             var safe = p.Steer(1.7, default, wp, east, north, default, (d, m) =>
             {
@@ -29,9 +31,11 @@ namespace RunPilot.Core.Tests
                 return d.X > .9 || d.Z > 0;
             });
             T.Check("pursuit_reprobes_and_abandons_unsafe_side", checkedSide && safe.Move.Z == -1 && !p.KeptSide);
+            T.Check("pursuit_unsafe_reason", p.PickedSide && p.Reason == SideReset.Unsafe && p.PreviousSafe == false);
             var brake = p.Steer(1.8, default, wp, east, north, new V3(0, 0, -7), (d, m) => d.Z < 0);
             T.Check("pursuit_braking_first", brake.Action == EdgeAction.Brake && brake.Move.Z == 1 && !p.KeptSide);
             T.Check("pursuit_after_brake_new_choice", Walk(1.9, north).Move.Z == 1 && !p.KeptSide);
+            T.Check("pursuit_brake_reason", p.Reason == SideReset.Brake);
             T.Check("pursuit_waypoint_changed", p.Steer(2, default, new V3(18, 0, 0), east, south, default, Rim).Move.Z == -1);
             p.End();
             T.Check("pursuit_new_threat_no_memory", Walk(2.1, north).Move.Z == 1 && !p.KeptSide);
@@ -82,6 +86,31 @@ namespace RunPilot.Core.Tests
             }
             var rotated = p.Steer(72.3, default, wp, north, east, default, (d, m) => d.Z > .9);
             T.Check("pursuit_changed_heading", rotated.Move.X == 1 && !p.KeptSide);
+
+            // Brief clear frames between two corrections can reverse an otherwise safe
+            // tangent. Use the clear route now, then recheck before preferring a side.
+            p.End();
+            Walk(80, south);
+            var open = p.Steer(80.05, default, wp, east, north, default, (d, m) => false);
+            T.Check("pursuit_clear_frame_moves_ahead", open.Action == EdgeAction.Clear);
+            T.Check("pursuit_clear_gap_stable", Walk(80.15, north).Move.Z == -1 && p.KeptSide);
+            p.Steer(80.25, default, wp, east, north, default, (d, m) => false);
+            T.Check("pursuit_clear_gap_expires", Walk(80.55, north).Move.Z == 1 && !p.KeptSide);
+            p.End();
+            Walk(90, south);
+            p.Steer(90.1, default, wp, east, north, default, (d, m) => false);
+            var unsafeSide = p.Steer(90.2, default, wp, east, south, default, (d, m) => d.X > .9 || d.Z < 0);
+            T.Check("pursuit_gap_unsafe_overrides", unsafeSide.Move.Z == 1 && !p.KeptSide && p.PreviousSafe == false);
+            p.End(SideReset.Warning);
+            p.ResetRoute();
+            Walk(90.3, south);
+            T.Check("pursuit_warning_first_reason", p.Reason == SideReset.Warning && !p.KeptSide && p.PreviousSafe == true);
+            p.End();
+            Walk(95, north);
+            Walk(95.5, north);
+            Walk(96, north);
+            p.Steer(96.20, default, wp, east, south, default, (d, m) => false);
+            T.Check("pursuit_clear_does_not_extend", Walk(96.26, south).Move.Z == -1 && p.Reason == SideReset.Expired);
         }
     }
 }
