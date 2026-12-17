@@ -433,6 +433,58 @@ class BenchmarkTests(unittest.TestCase):
             second.assert_not_called()
 
 
+class WarningTests(unittest.TestCase):
+    def measure(self, *events, end=80, death=False):
+        tail = event("character.death", end, player=True) if death else event("stage.complete", end, scene="a")
+        return report.stage([event("stage.start", 10, scene="a"), event("teleporter.state", 20, state="charging"),
+                             *events, tail], False)["warnings"]
+
+    def test_sampled_damage_does_not_include_lead_in_or_post_death(self):
+        w, = self.measure(event("autopilot.cover", 22, seeking=True),
+                          event("autopilot.combat", 25, danger="Nova", bossVisible=True, bossHp=.22, hp=.41),
+                          event("damage.summary", 26, bossDealt=70, taken=21),
+                          event("autopilot.combat", 27, danger="Nova"),
+                          event("damage.summary", 28, bossDealt=0, taken=12),
+                          event("damage.summary", 29, bossDealt=90, taken=31), end=28.5, death=True)
+        self.assertEqual((w["kind"], w["at_s"], w["boss_hp"], w["hp"]), ("Nova", 15, .22, .41))
+        self.assertEqual((w["samples"], w["boss_damage"], w["taken"]), (1, 0, 12))
+        self.assertTrue(w["cover_requested"])
+        self.assertFalse(w["survived_5s"])
+
+    def test_heartbeat_is_one_warning_and_later_warning_gets_its_own_window(self):
+        first, second = self.measure(event("autopilot.combat", 21, danger="Laser"),
+                                     event("autopilot.combat", 28, danger="Laser"),
+                                     event("autopilot.combat", 29, danger="None"),
+                                     event("autopilot.combat", 35, danger="Laser"), end=37)
+        self.assertTrue(first["survived_5s"])
+        self.assertIsNone(second["survived_5s"])
+        self.assertIsNone(first["boss_damage"])
+        self.assertIsNone(first["taken"])
+        self.assertEqual(first["samples"], 0)
+
+    def test_no_guess_from_malformed_samples_or_missing_boss(self):
+        w, = self.measure(event("autopilot.combat", 25, danger="Nova", bossVisible=False, bossHp=.1),
+                          event("damage.summary", 27, bossDealt=True, taken=3),
+                          event("damage.summary", 29, bossDealt=3, taken=-1))
+        self.assertIsNone(w["boss_hp"])
+        self.assertIsNone(w["boss_damage"])
+        self.assertIsNone(w["taken"])
+        self.assertEqual(self.measure(event("autopilot.combat", 19, danger="Nova"),
+                                      event("teleporter.state", 27, state="charged"),
+                                      event("autopilot.combat", 30, danger="Laser")), [])
+
+    def test_no_double_count_on_flicker_and_no_zero_from_missing_fields(self):
+        w, = self.measure(event("autopilot.combat", 25, danger="Nova"),
+                          event("autopilot.combat", 26, danger="None"),
+                          event("autopilot.combat", 27, danger="Nova"),
+                          event("damage.summary", 29, taken=8),
+                          event("autopilot.cover", 30, seeking=True), end=30, death=True)
+        self.assertEqual(w["taken"], 8)
+        self.assertIsNone(w["boss_damage"])
+        self.assertTrue(w["cover_requested"])
+        self.assertFalse(w["survived_5s"])
+
+
 class ComparisonTests(unittest.TestCase):
     old = "20261210-123456-001122aa"
     new = "20261211-234500-ffee1234"
@@ -483,6 +535,32 @@ class ComparisonTests(unittest.TestCase):
         with (report_dir / "comparison.csv").open(encoding="utf-8-sig", newline="") as f:
             self.assertEqual(3, len(list(csv.DictReader(f))))
         self.assertIn("HuntressBody", (report_dir / "index.html").read_text(encoding="utf8"))
+
+    def test_warning_comparison_keeps_one_sided_exposure_and_all_losses(self):
+        for ident in (self.old, self.new):
+            self.save(ident, (self.a, "loss"), (self.b, "pass"), (self.a, "pass"), (self.b, "loss"))
+        for ident, indexes in ((self.old, [0, 1]), (self.new, [0, 2])):
+            for i in indexes:
+                events = self.evidence[ident + "-" + str(i)]["variants"][0]["events"]
+                events.append(event("autopilot.combat", 67, danger="Nova"))
+                events.sort(key=lambda e: e["gt"])
+        code, output = self.compare()
+        self.assertEqual(code, 0, output)
+        path, = self.base.glob("*/comparison.json")
+        result = jsonio.read(path)
+        self.assertEqual(result["counts"], {"unchanged": 4})
+        self.assertEqual(result["warning_pairs"]["Nova"], dict(both=1, before_only=1, after_only=1, neither=1,
+                                                               survived_before=0, survived_after=0, known_pairs=1))
+        self.assertEqual(jsonio.read(path.parent / "nova.json"), [asdict(self.a), asdict(self.b), asdict(self.a)])
+        self.assertFalse((path.parent / "laser.json").exists())
+        self.assertIn("nova.json", (path.parent / "index.html").read_text(encoding="utf-8"))
+
+    def test_unknown_outcome_excludes_both_sides_from_warning_survival_only(self):
+        def row(outcome):
+            return dict(stages=[dict(warnings=[dict(kind="Laser", survived_5s=outcome)])])
+        pair = dict(before=row(None), after=row(True))
+        result = bench.benchmark_compare.exposures([pair], "Laser")
+        self.assertEqual((result["both"], result["known_pairs"], result["survived_after"]), (1, 0, 0))
 
     def test_pairs_do_not_slide_over_incomplete_repeats_or_count_unmatched_wins(self):
         self.save(self.old, (self.a, None), (self.a, "loss"), (self.b, "pass"))

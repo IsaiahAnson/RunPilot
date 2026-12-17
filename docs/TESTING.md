@@ -317,6 +317,29 @@ speed and occurrence in plan order. Use full plans to preserve repeat numbers. A
 repeats from one again. Unmatched or incomplete cases are counted separately. The report rejects shared
 results, mixed builds within a study and different game versions between studies.
 
+### Check whether a boss warning was observed
+
+Open a trial in a benchmark or comparison report to see Nova and Laser samples during charging.
+Run `benchmark --report ID` to recheck a saved study offline. Each row shows the first observed sample
+in a sequence, health fractions, a cover request active at that sample or started within five game
+seconds, and survival through those five seconds. A request cannot prove the survivor reached cover.
+Repeated heartbeats count once. Another window of the same kind requires an intervening change in
+the observed warning and more than five seconds since the last window began.
+
+Damage totals use summaries ending **more than one and at most four game seconds** after the sample,
+up to death or the end of observation. The first second can include earlier hits. These are sampled
+amounts from all incoming attacks and damage to the boss group. They cannot identify which attack
+hit. Compare sample counts too. Missing summaries leave the value unknown, while a recorded zero
+remains zero. A short observation without a death leaves five-second survival unknown.
+
+In `benchmark --compare BEFORE AFTER`, the first-stage table separates pairs where both sides saw
+the warning from one-sided and unobserved cases. Only the first window of each kind enters that
+table. Both survival outcomes must be known to count either side. Later stages can have different
+maps. Inspect those windows individually. The comparison folder includes `nova.json` or `laser.json`
+when either side saw that warning in stage one. Use the same subset with `benchmark --replay` on
+both builds and compare the two new studies. Subsets renumber repeats and cannot guarantee a warning.
+These observations leave stage scores, the comparison exit code and release targets unchanged.
+
 The comparison writes `index.html`, `comparison.csv` and `comparison.json`. Clearing fewer stages is a
 regression and produces a `regressions.json` replay plan. Timing changes use only pairs that both cleared
 the first stage. A negative change means fewer game seconds. Repeat a study before drawing conclusions.

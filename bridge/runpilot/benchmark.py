@@ -224,6 +224,9 @@ def compare(paths, ns, out, clean):
     out.say("%d matched, %d improved, %d regressed, %d unchanged" %
             (len(result["pairs"]), counts.get("improved", 0), counts.get("regressed", 0), counts.get("unchanged", 0)))
     out.say("excluded %d before and %d after" % tuple(result["excluded"]))
+    for kind, w in result["warning_pairs"].items():
+        out.say("Stage 1 %s samples on both sides %d, before only %d, after only %d, neither %d" %
+                (kind, w["both"], w["before_only"], w["after_only"], w["neither"]))
     out.say("comparison: lab/benchmarks/%s/index.html" % dest.name)
     return int(bool(counts.get("regressed")))
 
