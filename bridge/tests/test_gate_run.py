@@ -52,6 +52,7 @@ class GateTestCase(test_scenario.ScenarioTestCase):
         self.asked_s = []                               # for each game played, the seconds asked for
         self.starts = self.errors = lambda taken: []    # what the game logs while it starts, and in play
         self.fails = lambda taken: None                 # what the launch raises
+        self.unloaded = set()                           # packages that the game doesn't load
         self.at_launch = {}                             # nth launch -> called before it
         self.setup_game = self.make_game
 
@@ -74,7 +75,7 @@ class GateTestCase(test_scenario.ScenarioTestCase):
         marker, taken = profiles.marker_of(self.P, "gate"), self.taken[-1]
         off = {path.split("/")[1] for path, state in marker["toggles"].items() if state == "off"}
         game.hello = {"plugins": [p for package, p in PLUGINS.items() if package in marker["packages"]
-                                  and package not in off], "start": fake_host.start_block(None)}
+                                  and package not in off | self.unloaded], "start": fake_host.start_block(None)}
         game.push_log({"level": "info", "source": "BepInEx", "text": "BepInEx 5.4.2121", "startup": True})
         for rec in self.starts(taken):
             game.push_log(dict(rec, startup=True))
@@ -230,13 +231,15 @@ class VerdictTests(GateTestCase):
 
     def test_old_before_rows_are_checked_once_before_a_mod_is_named(self):
         self.gate("run")
-        week = (datetime.now().astimezone() - timedelta(days=7)).isoformat(timespec="seconds")
-        self.rewrite_ledger(lambda r: dict(r, at=week) if r["side"] == "before" else None)
+        days = [(datetime.now().astimezone() - timedelta(days=n)).isoformat(timespec="seconds") for n in (8, 7)]
+        ages = iter(days)
+        self.rewrite_ledger(lambda r: dict(r, at=next(ages)) if r["side"] == "before" else None)
         del self.taken[:]
         self.errors = lambda taken: [ERROR]                     # since then it comes without the updates as well
         code, text = self.gate("run")
         self.assertEqual((code, self.result()["word"]), (0, "clear"), text)
         self.assertEqual(self.taken, [[R2API, SCEPTER], [R2API, SCEPTER], []])
+        self.assertEqual(self.result()["before_from"], days[0])
 
     def test_fresh_takes_nothing_from_the_file(self):
         self.gate("run")
@@ -384,6 +387,21 @@ class MissingDataTests(GateTestCase):
         self.assertIn(run_id, r["stopped"])
         self.assertEqual([s["run"] for s in r["search"]], [run_id])
 
+    def test_a_search_cut_off_in_its_second_round_holds_all_that_it_was_still_looking_through(self):
+        self.bump({SCEPTER: "1.1.39", R2API: "5.1.6", CORELIB: "1.1.0"})
+        run_id = "20261209-101508-gate"
+        self.starts = lambda taken: [ERROR] if SCEPTER in taken else []
+        self.errors = lambda taken: [OTHER] if taken and SCEPTER not in taken else []
+
+        def steam():
+            self.steam_changed = ["UserProfiles/x.xml"]
+            self.stop_answers[run_id] = {"steam_changed": ["UserProfiles/x.xml"], "paused": True, "held": True}
+        self.at_launch[9] = steam
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, len(self.taken), r["held"], r["wide"], r["left"], r["left_clear"]),
+                         (3, 9, [[SCEPTER], [R2API, CORELIB]], True, [], False), text)
+
     def test_a_gate_that_ends_in_its_first_side_still_lists_its_run(self):
         self.steam_changed = ["UserProfiles/x.xml"]
         self.stop_answers["20261209-101500-gate"] = {"steam_changed": ["UserProfiles/x.xml"], "paused": True, "held": True}
@@ -424,6 +442,16 @@ class BeforeTheFirstLaunchTests(GateTestCase):
             self.assertIn("no updates", text)
         self.nothing_made()
 
+    def test_an_update_that_cannot_be_taken_is_not_called_no_update(self):
+        self.bump({"bbepis-BepInExPack": "9.9.9"})
+        code, text = self.gate("run")
+        self.assertEqual((code, self.taken, self.result()["word"]), (4, [], "not tested"), text)
+        self.assertIsNone(profiles.marker_of(self.P, "gate"), "nothing to build a pack for")
+        for action in ("run", "plan"):
+            text = self.gate(action)[1]
+            self.assertIn("has no folder of its own", text)
+            self.assertNotIn("no updates", text)
+
     def test_too_little_disk_is_refused(self):
         self.patch(gate_run.shutil, "disk_usage", lambda path: Disk(10 ** 12, 0, 3 * 10 ** 9))
         code, text = self.gate("run")
@@ -453,6 +481,138 @@ class BeforeTheFirstLaunchTests(GateTestCase):
         self.errors = lambda taken: [ERROR] if SCEPTER in taken else []
         self.gate("run")
         self.assertEqual(fixtures.tree_state(self.P.tmm_profiles), before)
+
+
+class GameUpdateTests(GateTestCase):
+    def on_build(self, build):
+        """The game has been updated to this build, and RunPilot's member check passed on it."""
+        self.build_id = build
+        fake_host.mark_members_ok(self.P, build)
+
+    def played_on(self, build):
+        """The pack played on a build with and without the updates, which leaves two rows for the main profile."""
+        self.on_build(build)
+        self.gate("run")
+        del self.taken[:]
+
+    def test_a_game_update_is_held_against_the_last_build(self):
+        self.played_on("1")
+        self.on_build("2")
+        self.errors = lambda taken: [ERROR]
+        code, text = self.gate("game")
+        r = self.result()
+        self.assertEqual((code, r["word"], r["game"], self.taken), (1, "hold", {"old": "1", "new": "2"}, [[], []]), text)
+        self.assertNotIn("changes", r)
+        self.assertEqual(r["named"], {"5ce97e12": [SCEPTER]})
+        self.assertIn("hold: game build 2 breaks something: 1 new error", text)
+        self.assertIn("%s: new in play, 2 of 2 runs: %s" % (SCEPTER, ERROR["text"]), text)
+
+    def test_a_mod_that_the_new_build_no_longer_loads_is_named(self):
+        self.played_on("1")
+        self.on_build("2")
+        self.unloaded = {SCEPTER}
+        code, text = self.gate("game")
+        self.assertEqual((code, self.result()["named"]), (1, {SCEPTER: [SCEPTER]}), text)
+        self.assertIn("%s no longer loads" % SCEPTER, text)
+
+    def test_a_mod_that_is_off_is_not_blamed(self):
+        fixtures.make_plugin_dll(self.src / "BepInEx" / "plugins" / SCEPTER / "AncientScepter.dll",
+                                 fixtures.SCEPTER_GUID, persist=True)
+        self.played_on("1")
+        self.on_build("2")
+        self.errors = lambda taken: [ERROR]
+        self.gate("game")
+        self.assertEqual(self.result()["named"], {"5ce97e12": []})
+
+    def test_a_game_update_that_breaks_nothing_is_clear(self):
+        self.played_on("1")
+        self.on_build("2")
+        self.assertEqual((self.gate("game")[0], len(self.taken)), (0, 2))
+        code, text = self.gate("game")
+        self.assertEqual((code, len(self.taken)), (0, 2), "both sides are on file now")
+        self.assertIn("clear: no new errors in 2 starts and 6 minutes of play on game build 2", text)
+
+    def test_a_game_update_without_rows_from_before_is_not_tested(self):
+        code, text = self.gate("game")
+        self.assertEqual((code, self.taken, self.result()["word"]), (4, [], "not tested"), text)
+        self.assertIn("the next game update needs a gate run on this build", text)
+        self.played_on("1")
+        self.assertEqual((self.gate("game")[0], self.taken), (4, []), "runs on this build are no runs from before")
+
+    def test_rows_of_another_pack_do_not_count(self):
+        self.played_on("1")
+        fixtures.put(self.src / "BepInEx" / "patchers" / "Mentalize-SomePatch" / "SomePatch.dll", b"MZ a new build")
+        self.on_build("2")
+        self.assertEqual((self.gate("game")[0], self.taken), (4, []))
+
+    def test_one_run_on_the_last_build_is_not_a_side(self):
+        self.played_on("1")
+        ages = iter("01")
+        self.rewrite_ledger(lambda r: dict(r, build=next(ages)) if r["side"] == "before" else None)
+        self.on_build("2")
+        self.assertEqual((self.gate("game")[0], self.taken), (4, []))
+
+    def test_the_newest_build_with_two_runs_is_the_one_from_before(self):
+        self.played_on("1")
+        rows = [r for r in gate.rows(self.P) if r["side"] == "before"]
+        for build in ("0", "5"):
+            for r in rows[:1 if build == "5" else 2]:
+                gate.record(self.P, dict(r, run="%s-%s" % (r["run"], build), build=build))
+        self.on_build("6")
+        self.gate("game")
+        self.assertEqual(self.result()["game"], {"old": "0", "new": "6"}, "the last that was put on file")
+
+    def test_rows_from_another_runpilot_build_count_and_are_noted(self):
+        self.played_on("1")
+        self.rewrite_ledger(lambda r: dict(r, runpilot="older"))
+        self.on_build("2")
+        code, text = self.gate("game")
+        self.assertEqual((code, len(self.taken)), (0, 2), text)
+        self.assertIn("another RunPilot build", text)
+
+    def test_a_pack_that_does_not_start_on_the_new_build_is_held(self):
+        self.played_on("1")
+        self.on_build("2")
+        self.fails = lambda taken: self.dead()
+        code, text = self.gate("game")
+        self.assertEqual((code, self.result()["comparison"]["no_start"]), (1, True), text)
+        self.assertIn("the pack doesn't start on the new build", text)
+
+    def test_a_game_that_is_updated_again_meanwhile_is_not_tested(self):
+        self.played_on("1")
+        self.on_build("2")
+        self.at_launch[1] = lambda: self.on_build("3")
+        code, text = self.gate("game")
+        self.assertEqual(code, 4, text)
+        self.assertIn("the game was updated meanwhile", text)
+
+    def test_an_unknown_profile_is_refused(self):
+        self.assertEqual(self.gate("game", "--source", "Nope")[0], 2)
+
+
+class IgnoreTests(GateTestCase):
+    def test_an_ignored_error_no_longer_holds_an_update(self):
+        self.errors = lambda taken: [ERROR] if taken else []
+        self.assertEqual(self.gate("run", "--no-search")[0], 1)
+        del self.taken[:]
+        code, text = self.gate("ignore", "5ce97e12", "--why", "it only writes to the log")
+        self.assertEqual(code, 0, text)
+        self.assertIn(ERROR["text"], text, "so that the owner sees which one it is")
+        code, text = self.gate("run")
+        self.assertEqual((code, self.result()["word"], self.taken), (0, "clear", []), text)
+        self.assertIn("1 known harmless error ignored", text)
+
+    def test_ignore_needs_a_reason_and_a_known_signature(self):
+        self.errors = lambda taken: [ERROR] if taken else []
+        self.gate("run", "--no-search")
+        for argv in (["5ce97e12"], ["5ce97e12", "--why", "  "], ["ffffffff", "--why", "noise"], ["--why", "noise"]):
+            with self.subTest(argv):
+                self.assertEqual(self.gate("ignore", *argv)[0], 2)
+        self.assertEqual(gate.ignored(self.P), {})
+
+    def test_only_ignore_takes_a_signature(self):
+        code, text = self.gate("run", "5ce97e12")
+        self.assertEqual((code, self.taken), (2, []), text)
 
 
 class ScenarioTests(unittest.TestCase):

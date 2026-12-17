@@ -2,7 +2,8 @@
 its gate.json.
 
 The words are clear, hold and not tested, for the whole pack and for each update. clear says what was seen and no more,
-and only an update that was played to the end in a pack without a break gets it.
+and only an update that was played to the end in a pack without a break gets it. After an update of the game there is one
+word, and the mods that each error names.
 """
 
 import html
@@ -23,7 +24,8 @@ def last(paths):
 
 
 def title(result):
-    return "Update Gate: %s" % headline(result)[0]
+    where = ", game build %s" % result["game"]["new"] if "game" in result else ""
+    return "Update Gate%s: %s" % (where, headline(result)[0])
 
 
 def headline(result):
@@ -31,6 +33,10 @@ def headline(result):
     word = result["word"]
     if word is None:
         return "not tested", "the gate was stopped before it had an answer"
+    if "game" in result and word != "not tested":
+        build = result["game"]["new"]
+        return word, "%s on game build %s" % (result["why"], build) if word == "clear" else (
+            "game build %s breaks something: %s" % (build, result["why"]))
     if word != "hold":
         return word, result["why"]
     changes, held = result["changes"], result["held"]
@@ -42,6 +48,9 @@ def headline(result):
 
 def lines(result, clean=str):
     """What the console says. clean takes personal values out of a text, which has to happen before a text is cut."""
+    if "game" in result:
+        return ["%s: %s" % headline(result), *("  %s: %s" % row for row in _blamed(result, clean, TEXT_CHARS)),
+                *_small_print(result)]
     rows = _updates(result, clean, TEXT_CHARS)
     width = max((len(_named(row)) for row in rows), default=0)
     return ["%s: %s" % headline(result),
@@ -73,7 +82,7 @@ def _updates(result, clean, room):
         if name in on_hold:
             return "hold", _why_held(result, name, *on_hold[name], broken)
         if name in untested:
-            return "not tested", clean(untested[name])
+            return "not tested", untested[name]
         if result["word"] == "clear":
             return "clear", result["why"]
         if name in result["left"]:
@@ -84,6 +93,12 @@ def _updates(result, clean, room):
     found = [(name, *verdict(name)) for name in [*versions, *(name for name in untested if name not in versions)]]
     return [(word, name, versions.get(name, ""), why) for name, word, why in
             sorted(found, key=lambda row: [*CHIPS].index(row[1]) if row[1] != "hold" else -1)]
+
+
+def _blamed(result, clean, room):
+    """[(the mods that it names, what broke)] after a game update."""
+    return [(", ".join(result["named"].get(what) or ["no mod named"]), words)
+            for what, words in _breaks(result, clean, room).items()] if result["word"] == "hold" else []
 
 
 def _why_held(result, name, n, group, broken):
@@ -107,7 +122,7 @@ def _breaks(result, clean, room):
             continue
         if c["no_start"]:
             why = next((r["why"] for r in reversed(result["after"]) if r["why"]), None)
-            found.setdefault(gate.NO_START, "the pack doesn't start with it" + (
+            found.setdefault(gate.NO_START, "the pack doesn't start" + (" with it" if "game" not in result else "") + (
                 ": " + _cut(clean(why), room) if why else ""))
         for kind in ("new", "louder"):
             for sig, rec in c[kind].items():
@@ -139,13 +154,17 @@ def _small_print(result):
     if any(rows for _, rows in sides):
         found.append(" · ".join("%s: %s" % (side, _played(rows)) for side, rows in sides if rows or side != "search"))
     counts = [(len(c["once"]), "%s seen in one run only", "error was", "errors were"),
-              (len(c["gone"]), "%s gone with the updates", "error is", "errors are"),
+              (len(c["gone"]), "%s " + _gone(result), "error is", "errors are"),
               (len(c["ignored"]), "%s ignored", "known harmless error", "known harmless errors")] if c else []
     said = [words % ("%d %s" % (n, one if n == 1 else many)) for n, words, one, many in counts if n]
     found += [" · ".join(said)] if said else []
     if result["stopped"] and result["word"] == "hold":
         found.append("the gate ended early: %s" % result["stopped"])
     return found + result["notes"]
+
+
+def _gone(result):
+    return "gone on the new build" if "game" in result else "gone with the updates"
 
 
 def _played(rows):
@@ -179,21 +198,28 @@ def _page(result, ctx):
          '<p><strong>%s</strong> %s</p>' % (_chip(word), e(sentence)),
          *("<p>%s</p>" % e(line) for line in _small_print(result)), "</section>"]
 
-    b.append("<h2>What to install and what to hold</h2>")
-    b += _table("updates", "Every update, with what the runs say about it", ("Update", "Versions", "Verdict", "Why"), [
-        (e(name), '<span class="versions">%s</span>' % e(versions or "not known"), _chip(verdict), _long(e(why)))
-        for verdict, name, versions, why in _updates(result, clean, PAGE_CHARS)], "No updates.")
+    game = "game" in result
+    if game:
+        b.append("<h2>What broke</h2>")
+        b += _table("broke", "Each break on the new build, with the mods that it names", ("Mods", "What"), [
+            (e(mods), _long(e(words))) for mods, words in _blamed(result, clean, PAGE_CHARS)], "Nothing that the runs showed.")
+    else:
+        b.append("<h2>What to install and what to hold</h2>")
+        b += _table("updates", "Every update, with what the runs say about it", ("Update", "Versions", "Verdict", "Why"), [
+            (e(name), '<span class="versions">%s</span>' % e(versions or "not known"), _chip(verdict), _long(e(why)))
+            for verdict, name, versions, why in _updates(result, clean, PAGE_CHARS)], "No updates.")
 
     b.append("<h2>Errors</h2>")
-    b += _table("errors", "What the log had with the updates that it didn't have without them, and the rest that differs",
+    b += _table("errors", "What the log had on the new build that it didn't have on the old one, and the rest that differs"
+                if game else "What the log had with the updates that it didn't have without them, and the rest that differs",
                 ("Error", "What", "Runs", "From", "Signature"), [
                     (_long(e(_cut(clean(text), PAGE_CHARS))), e(what), e(seen), e(source), "<code>%s</code>" % e(sig))
                     for text, what, seen, source, sig in _errors(result)], "None.")
 
     b.append("<h2>Runs</h2>")
-    heads = "Run", "Updates in it", "Started", "How far it got"
+    heads = "Run", "Game build" if game else "Updates in it", "Started", "How far it got"
     b += _table("runs", "Every game that counted, played now or on file", heads, [
-        (e(r["run"]), _long(e(_with(side, r))), e(report.day(r["at"]) + (", on file" if r["on_file"] else "")),
+        (e(r["run"]), _long(e(r["build"] if game else _with(side, r))), e(report.day(r["at"]) + (", on file" if r["on_file"] else "")),
          _long(e(_how_far(r))))
         for side in ("before", "after", "search") for r in result[side]], "No game was played.")
     return "\n".join([*b, "</main>", "</body>", "</html>", ""])
@@ -226,7 +252,7 @@ def _errors(result):
     every = [c for c in [result["comparison"], *result["later"]] if c]
     for kind in ("new", "louder", "once", "gone"):
         for sig, rec in {sig: rec for c in reversed(every) for sig, rec in c[kind].items()}.items():
-            what = {"once": "seen in one run only", "gone": "gone with the updates"}.get(kind) or _kind(kind, rec)
+            what = {"once": "seen in one run only", "gone": _gone(result)}.get(kind) or _kind(kind, rec)
             yield rec["text"], what, _of(rec), rec["plugin"] or rec["source"] or "unknown", sig
     for sig in dict.fromkeys(sig for c in every for sig in c["ignored"]):
         yield "known harmless error", "ignored", "not counted", "your list", sig

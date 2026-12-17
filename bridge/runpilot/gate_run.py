@@ -1,5 +1,6 @@
 """`rp gate`: plays the whole mod pack in the lab without and with the updates that wait in a second mod-manager profile,
-says whether they break it, and searches for the one that does. gate.py has the rules; this is what starts the games.
+says whether they break it, and searches for the one that does. After an update of the game it plays the pack as it is,
+against the runs on file from the build before. gate.py has the rules; this is what starts the games.
 
 Both mod-manager profiles are only read. The pack with updates is the main profile with nothing but the updated packages
 taken from the other one, so that a patch of the owner's own is in both. One lab profile, gate, is built again for each
@@ -72,13 +73,20 @@ def run(paths, source=DEFAULT_SOURCE, updates=DEFAULT_UPDATES, play_s=gate.PLAY_
     """Plays the gate. Returns (result, exit code); the result is in <lab>\\gate\\<id>\\gate.json as well, written again
     after every launch. Raises Refused, or what the first build says, when it can't begin."""
     found, groups = _read(paths, source, updates)
-    if not found.updates:
+    if not found.updates and not found.untakeable:
         return {"word": "no updates", "why": "%s has nothing newer than %s" % (updates, source),
                 "changes": found._asdict(), "launches": 0}, 0
-    needs, free = _room(paths, source)
-    if free < needs:
-        raise Refused("the gate needs %.1f GB on the lab's disk, and %.1f GB are free" % (needs, free))
+    _need_room(paths, source)
     return _Gate(paths, source, updates, play_s, fresh, say or (lambda text: None), found, groups).run(search, max_search)
+
+
+def game(paths, source=DEFAULT_SOURCE, play_s=gate.PLAY_S, fresh=False, say=None):
+    """Plays the main profile on the build of the game there is now and holds it against its runs on file from the build
+    before, which can't be started any more. The result is as run's, with game, {"old", "new"}, and named, {what broke:
+    the packages that the error names}, in place of the changes. There is no search, since no mod changed."""
+    _there(paths, source)
+    _need_room(paths, source)
+    return _Gate(paths, source, None, play_s, fresh, say or (lambda text: None), gate.Changes({}, {}, {}, []), []).game()
 
 
 def same_base(before, after, names):
@@ -99,15 +107,19 @@ def _off(marker):
     return {_toggled(path) for path, state in (marker.get("toggles") or {}).items() if state == "off"}
 
 
-def _read(paths, source, updates):
-    """(changes, groups) of the two mod-manager profiles."""
+def _there(paths, *names):
     there = sorted(p.parent.name for p in paths.tmm_profiles.glob("*/mods.yml"))
-    for name in (source, updates):
+    for name in names:
         try:
             profiles._source_dir(paths, name)
         except profiles.ProfileError as e:
             raise Refused("%s; there are %s. The updates profile is a copy of the main one, made in the mod manager, in "
                           "which you press Update all" % (e, ", ".join(there) or "none")) from None
+
+
+def _read(paths, source, updates):
+    """(changes, groups) of the two mod-manager profiles."""
+    _there(paths, source, updates)
     if source.casefold() == updates.casefold():
         raise Refused("the updates have to be in another mod-manager profile than the main one")
     mods, next_mods = (profiles.read_mods(paths.tmm_profiles / name) for name in (source, updates))
@@ -124,6 +136,12 @@ def _room(paths, source):
                 size += os.path.getsize(os.path.join(folder, name))
     spot = next(p for p in (paths.lab_root, *paths.lab_root.parents) if p.exists())
     return 2 * size / 1e9 + SPARE_GB, shutil.disk_usage(spot).free / 1e9
+
+
+def _need_room(paths, source):
+    needs, free = _room(paths, source)
+    if free < needs:
+        raise Refused("the gate needs %.1f GB on the lab's disk, and %.1f GB are free" % (needs, free))
 
 
 def _flat(groups):
@@ -154,9 +172,17 @@ class _Gate:
             "notes": list(found.notes)}
 
     def run(self, search, max_search):
+        return self._ended(lambda: self._decide(search, max_search))
+
+    def game(self):
+        del self.result["changes"], self.result["updates_from"]
+        self.result.update(game={"old": None, "new": self._game_build()}, named={})
+        return self._ended(self._decide_game)
+
+    def _ended(self, decide):
         held = False
         try:
-            self._decide(search, max_search)
+            decide()
         except _Over as e:
             held = e.held
             self._stopped(str(e))
@@ -180,9 +206,27 @@ class _Gate:
 
     # --- the two sides ---
 
-    def _decide(self, search, max_search):
+    def _decide_game(self):
         marker = self._build(())[1]
-        off = _off(marker)
+        off, pack, builds = _off(marker), gate.pack_of(marker), self.result["game"]
+        before = gate.last_build(gate.rows(self.paths), pack, builds["new"], self.play_s)
+        if not before:
+            self._put(word="not tested", why="no two runs of this pack on an earlier build of the game are on file; the "
+                                             "next game update needs a gate run on this build")
+            return
+        builds["old"] = before[0]["build"]
+        if before[0]["runpilot"] != gate.runpilot_of(marker):
+            self.result["notes"].append("the runs on the old build were played with another RunPilot build")
+        for row in reversed(before):
+            self._list("before", (), row)
+        after, c = self._against(before, ())
+        self._judge(before, after, c, off)
+        there = [name for name in marker["packages"] if name not in off]
+        self._put(named={**{sig: gate.named(rec, there) for sig, rec in [*c.new.items(), *c.louder.items()]},
+                         **{name: [name] for name in c.lost}})
+
+    def _decide(self, search, max_search):
+        off = _off(self._build(())[1]) if self.found.updates else set()
         if all(name in off for name in self.found.updates):
             self._judge([], [], gate.compare([], []), off)
             return
@@ -205,7 +249,7 @@ class _Gate:
             self._search(before, c, groups, off, search, max_search)
 
     def _judge(self, before, after, c, off):
-        found = gate.judge(before, after, c, self.found, off)
+        found = gate.judge(before, after, c, self.found, off, game="game" in self.result)
         self._put(comparison=c._asdict(), **found,
                   before_from=min((r["at"] for r in self.result["before"] if r["on_file"]), default=None))
         return found["word"]

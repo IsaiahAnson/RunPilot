@@ -103,6 +103,13 @@ class WordTests(ReportTestCase):
             self.assertIn(TEXT, out, "what broke is said all the same")
         self.assertIn("at least 1 of 4 updates breaks something", self.said(r))
 
+    def test_only_the_last_one_on_hold_is_not_narrowed_further(self):
+        changes = dict(result()["changes"], updates={n: ["1.0.0", "1.1.0"] for n in (A, B, C, D)})
+        r = result(changes=changes, held=[[A], [B, C, D]], left=[], exact=False, wide=True, left_clear=False, untested={})
+        self.assertIn("at least 2 of 4 updates break something", self.said(r))
+        self.assertNotIn("not narrowed", self.line(r, A))
+        self.assertIn("one of these 3", self.line(r, D))
+
     def test_one_culprit_is_named_also_when_the_search_ran_out_after_it(self):
         r = result(exact=False, left_clear=False, left_why=None)
         self.assertNotIn("not narrowed", self.said(r))
@@ -168,6 +175,8 @@ class WhyTests(ReportTestCase):
         r = clear(changes=changes, untested={"Owner-Loader": "5.5 has no folder of its own"})
         self.assertEqual(self.line(r, D).split(" no new")[0], "clear Owner-ModD (none) → 0.9.0")
         self.assertEqual(self.line(r, "Owner-Loader"), "not tested Owner-Loader 5.5 has no folder of its own")
+        off = dict(changes, untakeable=dict(changes["untakeable"], **{D: "the lab turns it off"}))
+        self.assertIn("1 of 4 updates breaks", self.said(result(changes=off)), "three and the loader; D is no update")
 
     def test_a_hold_that_ended_early_says_what_ended_it(self):
         r = result(stopped="Steam's cloud copy changed during the run", left_clear=False, left_why=None)
@@ -184,8 +193,45 @@ class WhyTests(ReportTestCase):
         for before, words in ((runs(17), "before: 2 runs ·"), (mixed, "before: 2 runs, 1 of them from Dec 10, on file ·")):
             with self.subTest(words):
                 self.assertIn(words, self.said(result(before=before)))
+        days = runs(12, 1, on_file=True) + runs(10, 1, on_file=True)
+        self.assertIn("before: 2 runs from Dec 10, on file", self.said(result(before=days)), "the oldest counts")
         self.assertIn("after: 2 runs from Dec 17, on file", self.said(clear(after=runs(17, on_file=True), launches=0)))
         self.assertNotIn("search", self.said(clear()))
+
+
+def game(**over):
+    """The same pack on a newer build of the game. There are no updates in it, and so no changes."""
+    r = result(game={"old": "1", "new": "2"}, named={"aa": [A, B], "bb": []}, held=[], left=[], left_clear=False,
+               left_why=None, untested={}, search=[], why="2 new errors",
+               comparison=compared(new={"aa": rec("from A"), "bb": rec("from nobody")}, gone={"cc": rec("no more")}))
+    del r["changes"], r["updates_from"]
+    return dict(r, **over)
+
+
+class GameUpdateTests(ReportTestCase):
+    def test_a_game_update_names_the_mods_that_each_error_names(self):
+        self.assertEqual(self.said(game()), """\
+hold: game build 2 breaks something: 2 new errors
+  Owner-ModA, Owner-ModB: new at start, 2 of 2 runs: from A
+  no mod named: new at start, 2 of 2 runs: from nobody
+before: 2 runs from Dec 10, on file · after: 2 runs
+1 error is gone on the new build""")
+
+    def test_its_page_has_the_builds_and_no_list_of_updates(self):
+        page = self.page(game())
+        for words in ("Update Gate, game build 2: hold", "from A", "Owner-ModA, Owner-ModB", "no mod named", "Game build"):
+            self.assertIn(words, page)
+        self.assertNotIn("What to install", page)
+        self.assertNotIn("with the updates", page)
+
+    def test_a_mod_that_no_longer_loads_is_named(self):
+        r = game(comparison=compared(lost=[D]), named={D: [D]}, why="Owner-ModD no longer loads")
+        self.assertIn("\n  Owner-ModD: Owner-ModD no longer loads\n", self.said(r))
+
+    def test_no_answer_on_a_game_update(self):
+        r = game(word="not tested", why="no run from before", comparison=None, before=[], after=[], named={})
+        for out in (self.said(r), self.page(r)):
+            self.assertIn("no run from before", out)
 
 
 class PageTests(ReportTestCase):
@@ -195,6 +241,13 @@ class PageTests(ReportTestCase):
         for gone in (str(self.home), test_redact.USER, "Night Owl"):
             self.assertNotIn(gone.casefold(), page.casefold())
         self.assertIn("%USERPROFILE%", page)
+        for over in ({"stopped": bad}, {"notes": [bad]}, {"word": "not tested", "why": bad}, {"untested": {C: bad}},
+                     {"after": runs(17, reached="run", why=bad)}, {"left_why": bad}):
+            with self.subTest([*over][0]):
+                page = self.page(result(**over))
+                self.assertIn("is in use by", page)
+                self.assertNotIn(str(self.home).casefold(), page.casefold())
+                self.assertNotIn("night owl", page.casefold())
 
     def test_a_long_error_is_redacted_before_it_is_cut(self):
         ctx = redact.Context.load(self.P, self.env)
@@ -203,6 +256,9 @@ class PageTests(ReportTestCase):
             said = "\n".join(gate_report.lines(result(comparison=compared(new={"5ce97e12": rec(text)})),
                                                lambda s: redact.text(s, ctx)))
             self.assertNotRegex(said, "x Ni|x Night")
+        for pad in range(gate_report.PAGE_CHARS - 12, gate_report.PAGE_CHARS + 1):
+            text = "x" * pad + " Night Owl " + "y" * 300
+            self.assertNotRegex(self.page(result(comparison=compared(new={"5ce97e12": rec(text)}))), "x N")
         self.assertLess(max(map(len, said.splitlines())), 260)
 
     def test_the_page_escapes_log_text(self):

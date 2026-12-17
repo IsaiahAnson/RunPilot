@@ -232,6 +232,26 @@ class CompareTests(unittest.TestCase):
                 self.assertEqual([gate.shown_in(c, row("s", **over)) for over in (same, other)], [[what], []])
 
 
+class LastBuildTests(unittest.TestCase):
+    def asked(self, *given):
+        found = [row("r%d" % i, **dict({"pack": "p", "play": 180}, **over)) for i, over in enumerate(given)]
+        return [r["run"] for r in gate.last_build(found, "p", "3", 180)]
+
+    def test_the_last_other_build_with_two_whole_runs_of_the_same_game(self):
+        old, newer = {"build": "1"}, {"build": "2"}
+        for name, given, runs in (
+                ("the newest side", (old, old, newer, newer), ["r3", "r2"]),
+                ("one run is no side", (old, old, newer), ["r1", "r0"]),
+                ("this build is not the last one", (old, old, {"build": "3"}, {"build": "3"}), ["r1", "r0"]),
+                ("a run that ended early", (old, dict(old, reached="run")), []),
+                ("another pack", (dict(old, pack="q"), dict(old, pack="q")), []),
+                ("another time played", (dict(old, play=10), dict(old, play=10)), []),
+                ("an unknown build", ({"build": None}, {"build": None}), []),
+                ("nothing", (), [])):
+            with self.subTest(name):
+                self.assertEqual(self.asked(*given), runs)
+
+
 class JudgeTests(unittest.TestCase):
     ONE = {"Owner-ModA": ("1.0.0", "1.1.0")}
     TWO = dict(ONE, **{"Owner-ModB": ("1.0.0", "1.1.0")})

@@ -269,9 +269,12 @@ def _parser(messages=None, clean=str):
     s.add_argument("--base", default=quickcheck.DEFAULT_BASE,
                    help="baseline profile in boots.jsonl to compare start time against")
     s = sub.add_parser("gate", help="gate plan | gate run [--source S] [--updates U] [--play N] [--fresh] [--no-search] "
-                                    "[--max-search N] [--ring] | gate last [--ring]: whether the updates in a second "
-                                    "mod-manager profile break the pack")
-    s.add_argument("action", choices=["plan", "run", "last"])
+                                    "[--max-search N] [--ring] | gate game [--source S] [--play N] [--fresh] [--ring] | "
+                                    "gate last [--ring] | gate ignore <signature> --why TEXT: whether the updates in a "
+                                    "second mod-manager profile, or an update of the game, break the pack")
+    s.add_argument("action", choices=["plan", "run", "game", "last", "ignore"])
+    s.add_argument("sig", nargs="?", metavar="signature", help="for ignore: the error's signature, from the report's page")
+    s.add_argument("--why", metavar="TEXT", help="for ignore: why that error is harmless")
     s.add_argument("--source", default=gate_run.DEFAULT_SOURCE, help="the mod-manager profile you play")
     s.add_argument("--updates", default=gate_run.DEFAULT_UPDATES, help="a copy of it with the updates installed")
     s.add_argument("--play", type=_count, default=gate.PLAY_S, metavar="N", help="game seconds of play in each run")
@@ -1058,6 +1061,11 @@ def cmd_gate(ns, out, stdin):
     """Exit code 1 means that an update breaks the pack, so whatever keeps the gate from its work has 2."""
     try:
         paths = config.load()
+        if ns.action == "ignore":
+            out.say(_gate_ignore(paths, ns.sig, ns.why))
+            return 0
+        if ns.sig:
+            raise gate_run.Refused("only gate ignore takes a signature")
         if ns.action == "plan":
             found = gate_run.plan(paths, ns.source, ns.updates, ns.play, ns.fresh)
             for line in _gate_plan(found):
@@ -1069,8 +1077,11 @@ def cmd_gate(ns, out, stdin):
                 raise gate_run.Refused("no gate is on file; rp gate run plays one")
             _gate_shown(paths, result, ns.ring, out)
             return 0
-        result, code = gate_run.run(paths, ns.source, ns.updates, ns.play, ns.fresh, not ns.no_search, ns.max_search,
-                                    out.progress)
+        if ns.action == "game":
+            result, code = gate_run.game(paths, ns.source, ns.play, ns.fresh, out.progress)
+        else:
+            result, code = gate_run.run(paths, ns.source, ns.updates, ns.play, ns.fresh, not ns.no_search, ns.max_search,
+                                        out.progress)
     except ERRORS + (gate_run.Refused,) as e:
         out.say("failed: %s" % e)
         return 2
@@ -1093,9 +1104,19 @@ def _gate_shown(paths, result, to_ring, out):
         out.say("added to the OS ring as %s" % title)
 
 
+def _gate_ignore(paths, sig, why):
+    if not sig or not (why or "").strip():
+        raise gate_run.Refused("say which error is harmless, and why: rp gate ignore <signature> --why TEXT")
+    rec = next((r[where][sig] for r in reversed(gate.rows(paths)) for where in ("boot", "inplay") if sig in r[where]), None)
+    if rec is None:
+        raise gate_run.Refused("no run on file has an error with signature %s; the report's page lists them" % sig)
+    gate.ignore(paths, sig, why, datetime.now().date().isoformat())
+    return "ignored from now on: %s: %s" % (sig, rec["text"])
+
+
 def _gate_plan(found):
     changes = found["changes"]
-    if not changes["updates"]:
+    if not changes["updates"] and not changes["untakeable"]:
         yield "no updates"
     for name, (old, new) in changes["updates"].items():
         yield "%s %s %s %s" % (name, old, profiles.ARROW, new)
@@ -1112,5 +1133,5 @@ def _gate_plan(found):
 
 COMMANDS = {"boots": cmd_boots, "check": cmd_check, "gate": cmd_gate, "issues": cmd_issues, "report": cmd_report,
             "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
-            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
-            "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario, "benchmark": cmd_benchmark}
+            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do,
+            "events": cmd_events, "logs": cmd_logs, "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario, "benchmark": cmd_benchmark}

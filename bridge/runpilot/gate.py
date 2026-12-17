@@ -167,6 +167,17 @@ def stand_ins(found, wanted_key, want=RUNS):
     return [r for r in reversed(found) if complete(r) and key(r) == wanted_key][:want]
 
 
+def last_build(found, pack, build, play):
+    """A side of complete rows of a pack from one other build of the game than `build`, the last one that has a side, or
+    nothing."""
+    for r in reversed(found):
+        if r["pack"] == pack and r["play"] == play and r["build"] not in (None, build):
+            side = stand_ins(found, key(r))
+            if len(side) == RUNS:
+                return side
+    return []
+
+
 # ---- errors that the owner called harmless -----------------------------------------------------------------
 
 def ignored(paths):
@@ -321,10 +332,11 @@ def _at_title(row):
 
 # ---- the verdict -----------------------------------------------------------------------------------------------
 
-def judge(before, after, c, found, off):
+def judge(before, after, c, found, off, game=False):
     """{word, why, untested} for the rows of both sides, their comparison c, the changes found and the packages the lab
     keeps off. word is clear, hold or not tested. What is missing on the "before" side leaves nothing to hold a break
-    against, so that goes first; a break that two "after" runs showed counts whatever else is missing there."""
+    against, so that goes first; a break that two "after" runs showed counts whatever else is missing there. game: the
+    sides are one pack on two builds of the game, and no mod changed."""
     dead = {name for r in before for name in r["broken"]} & {name for r in after for name in r["broken"]}
     untested = dict(found.untakeable)
     for name in [*found.updates, *found.added]:
@@ -336,23 +348,24 @@ def judge(before, after, c, found, off):
     def said(word, why):
         return {"word": word, "why": why, "untested": untested}
 
-    every = [*before, *after]
-    if len({r["build"] for r in every}) > 1:
-        return said("not tested", "the game was updated meanwhile")
-    if len({r["runpilot"] for r in every}) > 1:
-        return said("not tested", "RunPilot's build changed meanwhile")
-    if all(name in untested for name in found.updates):
+    for same in (before, after) if game else ([*before, *after],):
+        if len({r["build"] for r in same}) > 1:
+            return said("not tested", "the game was updated meanwhile")
+        if len({r["runpilot"] for r in same}) > 1:
+            return said("not tested", "RunPilot's build changed meanwhile")
+    if not game and all(name in untested for name in found.updates):
         return said("not tested", "no update could be tested in the lab")
-    short = _short(before, "without the updates")
+    short = _short(before, "on the old build" if game else "without the updates")
     if short:
         return said("not tested", short)
     if c.no_start:
-        return said("hold", "the pack doesn't start with these updates: %s" % after[-1]["why"])
+        return said("hold", "the pack doesn't start %s: %s" % (
+            "on the new build" if game else "with these updates", after[-1]["why"]))
     if broke(c):
         return said("hold", ", ".join(
             [_count(len(some), what) for some, what in ((c.new, "new error"), (c.louder, "louder error")) if some]
             + ["%s no longer loads" % name for name in c.lost]))
-    short = _short(after, "with the updates")
+    short = _short(after, "on the new build" if game else "with the updates")
     if short:
         return said("not tested", short)
     return said("clear", played(after))
