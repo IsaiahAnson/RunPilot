@@ -44,6 +44,7 @@ namespace RunPilot
 
         public static void Install(Harmony h)
         {
+            NovaWatch.Install(h);
             projectileHook = stateHook = "not installed";
             try
             {
@@ -243,8 +244,11 @@ namespace RunPilot
 
         static void StatePostfix(EntityStateMachine __instance, EntityState __0)
         {
-            if (!anyState) return;
-            try { State(__instance, __0); }
+            try
+            {
+                if (__0 is EntityStates.VagrantMonster.ChargeMegaNova) NovaWatch.Start(__instance);
+                if (anyState) State(__instance, __0);
+            }
             catch (Exception e) { EventHooks.Warn("state.entered", e); }
         }
 

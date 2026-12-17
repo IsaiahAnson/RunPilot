@@ -5,6 +5,7 @@ app package's shadow of it:
 
     python -B -I regwatch.py snapshot <run>\\registry.json [--key KEY]
     python -B -I regwatch.py watch <pid> <pidCreated> <run> [--key KEY]
+    python -B -I regwatch.py settle <run> [--key KEY]
     python -B -I regwatch.py restore <run> [--yes] [--key KEY]
 
 It watches the game's own key (HOPOO_KEY). --key may name a key under HKCU\\Software\\RunPilotTest\\ for
@@ -290,6 +291,21 @@ def cmd_snapshot(out, key):
     return 0
 
 
+def cmd_settle(run, key):
+    """A point-in-time comparison only. No watch, early sample or restore data."""
+    status = "unverified"
+    try:
+        pre = _read(run / "registry.json")
+        if isinstance(pre, dict) and pre.get("key") == key:
+            post = snapshot(key)
+            if pre.keys() == post.keys():
+                status = "match" if pre == post else "changed"
+    except (OSError, ValueError):
+        pass
+    _write(run / "registry-settle.json", {"status": status})
+    return 0 if status == "match" else 1
+
+
 def cmd_watch(pid, created, run, key):
     first = snapshot(key)
     _wait_exit(pid, created)
@@ -361,7 +377,7 @@ def _parse(argv):
         args.remove("--yes")
         yes = True
     if not args:
-        raise Usage("usage: regwatch.py snapshot|watch|restore ...")
+        raise Usage("usage: regwatch.py snapshot|watch|settle|restore ...")
     cmd, rest = args[0], args[1:]
     key = key or HOPOO_KEY
     if cmd == "snapshot" and len(rest) == 1:
@@ -379,10 +395,13 @@ def _parse(argv):
             raise Usage("watch takes a pid and its start time as numbers")
         run = _run_dir(rest[2])
         return lambda: cmd_watch(pid, created, run, key)
+    if cmd == "settle" and len(rest) == 1:
+        run = _run_dir(rest[0])
+        return lambda: cmd_settle(run, key)
     if cmd == "restore" and len(rest) == 1:
         run = _run_dir(rest[0])
         return lambda: cmd_restore(run, key, yes)
-    raise Usage("usage: regwatch.py snapshot <out.json> | watch <pid> <created> <run> | restore <run> [--yes]")
+    raise Usage("usage: regwatch.py snapshot <out.json> | watch <pid> <created> <run> | settle <run> | restore <run> [--yes]")
 
 
 def main(argv):

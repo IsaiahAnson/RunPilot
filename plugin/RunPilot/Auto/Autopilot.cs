@@ -99,6 +99,7 @@ namespace RunPilot
             public CharacterBody Body;
             public Recovery Recovery = new Recovery();
             public Danger Danger;
+            public NovaWatch.Charge Nova;
             public bool Rejoin;
             public Vector3 LastThreat;
             public HurtBox Enemy;
@@ -497,7 +498,7 @@ namespace RunPilot
                     if (fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
-                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger);
+                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
@@ -681,6 +682,7 @@ namespace RunPilot
             }
             finally
             {
+                NovaWatch.Clear();
                 run.End();
                 nav.Release(letGo: VirtualInput.Owner != InputOwner.Claude);
                 if (VirtualInput.Owner != InputOwner.Claude) mover.Release();
@@ -810,12 +812,17 @@ namespace RunPilot
             });
         }
 
-        static Danger Telegraph(CharacterBody body)
+        static Danger Telegraph(CharacterBody body, out NovaWatch.Charge nova)
         {
+            nova = null;
             foreach (var machine in body.GetComponents<EntityStateMachine>())
             {
-                if (machine.state is EntityStates.VagrantMonster.ChargeMegaNova ||
-                    machine.state is EntityStates.VagrantMonster.FireMegaNova) return Danger.Nova;
+                if (machine.state is EntityStates.VagrantMonster.ChargeMegaNova)
+                {
+                    nova = NovaWatch.See(machine);
+                    return Danger.Nova;
+                }
+                // FireMegaNova detonates on entry. Only the laser remains dangerous through its firing state.
                 if (machine.state is EntityStates.TitanMonster.ChargeMegaLaser ||
                     machine.state is EntityStates.TitanMonster.FireMegaLaser) return Danger.Laser;
             }
@@ -870,6 +877,7 @@ namespace RunPilot
             search.RefreshCandidates();
             search.FilterOutGameObject(body.gameObject);
             s.Danger = Danger.None;
+            s.Nova = null;
             s.Boss = null;
             s.TargetBoss = false;
             HurtBox threat = null;
@@ -888,10 +896,11 @@ namespace RunPilot
                 if (!other) continue;
                 if (!s.Boss && squad && other.master && squad.ContainsMember(other.master)) s.Boss = hurt;
                 if (!other.isBoss && hurt != s.Boss) continue;
-                var warning = Telegraph(other);
+                var warning = Telegraph(other, out var nova);
                 if (warning == Danger.None) continue;
                 threat = hurt;
                 s.Danger = warning;
+                s.Nova = nova;
             }
 
             v.recovering = s.Recovery.Note(now, v.hpFrac, s.Enemy != null, s.Danger, s.Style);

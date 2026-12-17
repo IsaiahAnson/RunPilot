@@ -4,6 +4,7 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 
 ## Autopilot benchmarks
 
+- **A Nova warning can outlast the blast.** On build 27247517 the Vagrant detonates on entry to FireMegaNova. Its animation continues after the hit. A line to the previously visible target can differ from the game's ray to a hurt box at detonation. Use the blast list in `autopilot.novaImpact` to check contact, including lethal hits.
 - A body name alone can give the wrong range after a skill swap. Check `autopilot.style` for the active band and its source. A melee secondary on a ranged survivor should wait for a close target without changing the primary's spacing.
 - Huntress can temporarily replace her primary while aiming. Replacing a skill definition does not always change the attack type. Preserve her 16–28 m spacing through same-role overrides.
 - Loadouts use the skill family's variant name. Bandit's long-range primary is `Bandit2Blast` in a scenario even though the equipped skill reports `Bandit2Rifle`.
@@ -177,6 +178,8 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **Python's append mode doesn't keep two processes apart on Windows.** It looks for the end of the file and writes there afterwards, so `rp call` and the MCP server could overwrite each other's line in `calls.jsonl`: 12 broken lines of 3,000 at 10 ms apart. `jsonio.append_jsonl` opens the file with the right to append and nothing else, and then Windows puts each write at the end by itself. A new file that several processes write to goes through it.
 
 ## Starting, waiting and sharing a game (2026-12-13)
+
+- **A late Steam launch can escape the registry watcher.** If RunPilot never attached, look for `registryAfterSettle` in `stop.json`. After Steam goes quiet, the helper compares a read-only snapshot against the original before launch. A match cannot rule out temporary changes. The launch remains unverified and the run is kept. A timeout or failed read leaves this comparison unverified too.
 
 - **In the lab the title used to come up twice.** Symptom: the title screen was there and nothing could be done on it for a minute and a half. Cause: the lab left the splash long before the game had loaded, and behind the title that came then, with nobody signed in, the game loaded its content, the intro and the title once more. RunPilot holds the splash now and loads the title once, when the game is ready for a run. `rp boots` shows what each stage of a start took, so a mod or a game update that makes it longer is seen.
 - **"More than one assembly has a type" was one type.** `Assembly-CSharp.dll` forwards the game's types to `RoR2.dll`, so asking every assembly for a name finds the same type twice. Compare the types, not the assemblies. The first guess, that the game was loaded twice, was wrong; printing which assemblies name the type settled it.

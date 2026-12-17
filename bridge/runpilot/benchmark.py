@@ -43,6 +43,8 @@ def arguments(parser):
     source.add_argument("--list", action="store_true", help="list local benchmark IDs and progress without launching")
     source.add_argument("--report", metavar="ID", help="rebuild a dashboard from archived results without launching")
     source.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), help="compare two lab IDs offline")
+    s.add_argument("--observe", metavar="autopilot.EVENT", help="require a sampled candidate action in matched trials")
+    s.add_argument("--where", action="append", metavar="FIELD=VALUE", help="filter the observed action (repeatable)")
     s.add_argument("--repeat", type=int, metavar="N", help="repeat a newly generated matrix N times on the same seeds")
     s.add_argument("--reuse-after-loss", action="store_true",
                    help="try the next trial in the same game after a verified normal loss and return to title")
@@ -182,7 +184,50 @@ def listing(paths, out):
     return 0
 
 
-def archive(paths, ns, ident):
+def observation(ns):
+    if ns.observe is None and not ns.where:
+        return None
+    need(ns.compare and ns.observe and re.fullmatch(r"autopilot\.[A-Za-z][A-Za-z0-9_]{0,63}", ns.observe),
+         "use --compare BEFORE AFTER --observe autopilot.EVENT")
+    fields = {}
+    for term in ns.where or []:
+        name, _, value = term.partition("=")
+        need(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", name) and name not in fields and value.strip(),
+             "use --where FIELD=VALUE once per field")
+        fields[name] = value
+    return dict(kind=ns.observe, fields=fields)
+
+
+def field_text(value):
+    if type(value) is bool:
+        return "true" if value else "false"
+    if type(value) in (str, int, float):
+        return str(value)
+
+
+def observations(events, query, stages):
+    """Count exact field text in gameplay only. Stop at the terminal event, even if logging continues."""
+    count = 0
+    playing = False
+    completed = 0
+    for e in events:
+        kind, data = e["kind"], e.get("data") or {}
+        if kind == "autopilot.begin":
+            playing = True
+        if not playing:
+            continue
+        if kind == "stage.complete":
+            completed += 1
+            if completed == stages:
+                break
+        if kind == query["kind"] and all(field_text(data.get(k)) == v for k, v in query["fields"].items()):
+            count += 1
+        if kind in ("run.gameover", "autopilot.hopeless") or (kind == "character.death" and data.get("player") is True):
+            break
+    return count
+
+
+def archive(paths, ns, ident, query=None):
     # Regrade original finalized evidence. Never deserialize jobs or commands from a previous report.
     need(BENCH_ID.fullmatch(ident), "expected a benchmark folder ID")
     source = paths.lab_root / "benchmarks" / ident
@@ -208,24 +253,38 @@ def archive(paths, ns, ident):
             result = report.load(paths, key)
             row = benchmark_report.measure(asdict(case), result)
             need((missing or row["status"] != "incomplete") and row["result"] == key, "archived result no longer matches plan")
+            if query and row["status"] != "incomplete":
+                row["observed"] = observations(result["variants"][0]["events"], query, case.stages)
             rows.append(row)
         return cases, rows
     except (ValueError, OSError, TypeError, AttributeError, KeyError) as e:
         raise scenario.ScenarioError("cannot verify saved benchmark evidence") from e
 
 
-def compare(paths, ns, out, clean):
+def compare(paths, ns, out, clean, query):
     before, after = ns.compare
     need(before != after, "use two different benchmark IDs")
-    result = benchmark_compare.compare(ns.compare, archive(paths, ns, before), archive(paths, ns, after))
+    result = benchmark_compare.compare(ns.compare, archive(paths, ns, before, query), archive(paths, ns, after, query))
+    missing = False
+    if query:
+        pairs = result["pairs"]
+        a, b = (sum(p[side]["observed"] > 0 for p in pairs) for side in ("before", "after"))
+        result["observation"] = dict(query, before_cases=a, after_cases=b)
+        out.say("Matching events in %d before and %d after out of %d matched trials" % (a, b, len(pairs)))
+        missing = not b
+        if missing:
+            out.say("No matching candidate event recorded. Check exposure, filters and instrumentation.")
     dest = folder(paths)
     benchmark_compare.write(dest, result, clean)
     counts = result["counts"]
     out.say("%d matched, %d improved, %d regressed, %d unchanged" %
             (len(result["pairs"]), counts.get("improved", 0), counts.get("regressed", 0), counts.get("unchanged", 0)))
     out.say("excluded %d before and %d after" % tuple(result["excluded"]))
+    for kind, w in result["warning_pairs"].items():
+        out.say("Stage 1 %s samples on both sides %d, before only %d, after only %d, neither %d" %
+                (kind, w["both"], w["before_only"], w["after_only"], w["neither"]))
     out.say("comparison: lab/benchmarks/%s/index.html" % dest.name)
-    return int(bool(counts.get("regressed")))
+    return int(missing or bool(counts.get("regressed")))
 
 
 def refresh(paths, ns, out, clean):
@@ -239,6 +298,7 @@ def refresh(paths, ns, out, clean):
 
 
 def run(ns, out, clean):
+    query = observation(ns)
     if ns.list or ns.compare or ns.report is not None:
         need(not generating(ns) and ns.limit is None and not ns.dry_run and not ns.reuse_after_loss,
              "offline benchmark reports cannot take run settings")
@@ -247,7 +307,7 @@ def run(ns, out, clean):
             return listing(paths, out)
         if ns.report is not None:
             return refresh(paths, ns, out, clean)
-        return compare(paths, ns, out, clean)
+        return compare(paths, ns, out, clean, query)
     need(ns.limit is None or 1 <= ns.limit <= MAX_TRIALS, "choose a limit from 1 to %d" % MAX_TRIALS)
     if ns.resume is not None:
         cases, rows = archive(config.load(), ns, ns.resume)

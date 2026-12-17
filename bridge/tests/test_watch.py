@@ -4,7 +4,7 @@
 import unittest
 from unittest import mock
 
-from runpilot import jsonio, lab, launcher, watch
+from runpilot import baseline, jsonio, lab, launcher, watch
 from tests import fixtures
 from tests.fake_host import (FakeProc, HostTestCase, STEAM_PID, filetime, game_cmdline, profile_dir,
                              set_manifest, unix_time)
@@ -349,6 +349,92 @@ class WatcherTests(HostTestCase):
         w.tick()
         self.assertEqual(self.released_log(), [])
         self.assertIn("harness.cursor_clipped", self.kinds(self.run_dir))
+
+
+class UnattachedTests(HostTestCase):
+    def no_process(self):
+        create = self.fake.on_create
+
+        def delay(argv, cwd, hidden):
+            if argv[0] == str(self.P.steam_exe):
+                return self.fake.spawn("steam.exe", argv[0], alive=False).pid
+            return create(argv, cwd, hidden)
+
+        self.fake.on_create = delay
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        run = self.run_dirs()[-1]
+        self.assertNotIn("pid", jsonio.read(run / "run.json"))
+        self.assertIsNotNone(lab.lock_info(self.P))
+        return run
+
+    def check_result(self, run, status):
+        stop = jsonio.read(run / "stop.json")
+        self.assertTrue(stop["failure"])
+        self.assertIsNone(stop["diffAfterSettle"]["registry"])
+        self.assertFalse(launcher.unchanged(stop["diffAfterSettle"]))
+        self.assertEqual(stop["registryAfterSettle"], status)
+        self.assertTrue((run / "keep").is_file())
+        self.assertIsNone(lab.lock_info(self.P))
+        text, ok = launcher.ended_report(self.P, run.name)
+        self.assertFalse(ok)
+        self.assertIn("registry snapshot", text)
+
+    def test_never_started(self):
+        run = self.no_process()
+        with mock.patch.object(baseline, "_regwatch", return_value={"status": "match"}) as read:
+            self.clock.advance(launcher.QUIET_S + 5)
+            read.assert_called_once()
+        self.check_result(run, "match")
+
+    def test_late_process_restarts_quiet_period_before_comparison(self):
+        run = self.no_process()
+        with mock.patch.object(baseline, "_regwatch", return_value={"status": "changed"}) as read:
+            self.clock.advance(180)
+            late = self.fake.spawn(GAME_EXE, self.P.game_exe, game_cmdline(self.P, []), ppid=STEAM_PID)
+            self.clock.advance(160)
+            self.assertIn(late.pid, self.fake.terminated)
+            self.assertIsNotNone(lab.lock_info(self.P))
+            read.assert_not_called()
+            self.clock.advance(launcher.QUIET_S - 150)
+            read.assert_called_once()
+        self.check_result(run, "changed")
+
+    def test_failed_read_cannot_verify_or_hold_lock_forever(self):
+        run = self.no_process()
+        with mock.patch.object(baseline, "_regwatch", side_effect=baseline.BaselineError("unavailable")):
+            self.clock.advance(launcher.QUIET_S + 5)
+        self.check_result(run, "unverified")
+
+    def test_game_start_during_read_invalidates_the_result(self):
+        run = self.no_process()
+        def read(*args):
+            self.fake.spawn(GAME_EXE, self.P.game_exe, game_cmdline(self.P, []), ppid=STEAM_PID)
+            return {"status": "match"}
+        with mock.patch.object(baseline, "_regwatch", side_effect=read):
+            self.clock.advance(launcher.QUIET_S + 5)
+        self.assertIsNotNone(lab.lock_info(self.P))
+        self.assertNotIn("registryAfterSettle", jsonio.read(run / "stop.json"))
+        with mock.patch.object(baseline, "_regwatch", return_value={"status": "changed"}):
+            self.clock.advance(launcher.QUIET_S + 5)
+        self.check_result(run, "changed")
+
+    def test_timeout_skips_comparison(self):
+        run = self.no_process()
+        set_manifest(self.P, state="6")
+        with mock.patch.object(baseline, "_regwatch") as read:
+            self.clock.advance(launcher.QUIET_MAX_S + 5)
+            read.assert_not_called()
+        self.check_result(run, "unverified")
+
+    def test_attached_game_uses_only_regular_watcher(self):
+        self.script.guard_at = None
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        with mock.patch.object(baseline, "_regwatch") as read:
+            self.clock.advance(launcher.QUIET_S + 5)
+            read.assert_not_called()
+        self.assertNotIn("registryAfterSettle", jsonio.read(self.run_dirs()[-1] / "stop.json"))
 
 
 class RunTests(HostTestCase):

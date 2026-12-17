@@ -316,6 +316,17 @@ def registry_snapshot(paths, run_dir, key=None):
     return snap
 
 
+def registry_after_settle(paths, run_dir, key=None):
+    """Only for a failed launch with no attached PID. Never replaces registry-check.json."""
+    try:
+        result = _regwatch(paths, run_dir, ["settle", str(run_dir)], "registry-settle.json", key)
+    except (BaselineError, procs.ProcError, OSError, ValueError):
+        return "unverified"
+    if isinstance(result, dict) and result.get("status") in ("match", "changed"):
+        return result["status"]
+    return "unverified"
+
+
 def registry_restore(paths, run_dir, dry_run=False, key=None):
     """Undoes what the run's registry-check.json lists (a plan only when dry_run); returns registry-restore.json."""
     args = ["restore", str(Path(run_dir))] + ([] if dry_run else ["--yes"])

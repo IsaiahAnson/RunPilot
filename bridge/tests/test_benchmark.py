@@ -433,6 +433,100 @@ class BenchmarkTests(unittest.TestCase):
             second.assert_not_called()
 
 
+class ImpactTests(unittest.TestCase):
+    def sample(self, *events, death=40):
+        return report.stage([event("stage.start", 10, scene="a"), *events,
+                             event("character.death", death, player=True)], False)
+
+    def test_detonation_can_kill_without_a_warning_or_a_big_hit(self):
+        s = self.sample(event("autopilot.goal", 31, goal="Retreat"),
+                        event("autopilot.novaImpact", 40, blasts=1, hit=True, reports=1, damage=3.5,
+                              coreBlocked=True, surfaceBlocked=False, tracked=True, searches=0, routes=0),
+                        event("autopilot.novaImpact", 41, hit=False, blasts=1))
+        i, = s["nova_impacts"]
+        self.assertEqual((i["at_s"], i["hit"], i["damage"], i["retreat_s"]), (30, True, 3.5, 0))
+        self.assertEqual((i["core_blocked"], i["surface_blocked"]), (True, False))
+        self.assertIsNone(i["lead_s"])
+        self.assertEqual(i["searches"], 0)
+        self.assertEqual(s["warnings"], [])
+        self.assertIn("Nova impacts", report.warning_table([("One", {"stages": [s]})]))
+
+    def test_separate_impacts_retreat_and_damage_reports(self):
+        s = self.sample(event("autopilot.goal", 21, goal="Retreat"),
+                        event("autopilot.novaImpact", 24, blasts=1, hit=False, reports=0, tracked=True,
+                              searches=4, routes=1, leadS=2.5, surfaceBlocked=True, plannedBlocked=False),
+                        event("autopilot.goal", 26, goal="Fight"),
+                        event("autopilot.novaImpact", 35, blasts=1, hit=True, reports=1, damage=0))
+        a, b = s["nova_impacts"]
+        self.assertEqual((a["hit"], a["damage"], a["retreat_s"]), (False, None, 2))
+        self.assertEqual((a["routes"], a["searches"], a["lead_s"], a["planned_blocked"]), (1, 4, 2.5, False))
+        self.assertEqual((b["hit"], b["damage"], b["retreat_s"]), (True, 0, 0))
+
+    def test_no_guess_from_ambiguous_or_missing_evidence(self):
+        s = self.sample(event("autopilot.novaImpact", 24, blasts=2, hit=True, reports=0, damage=0,
+                              coreBlocked=1, surfaceBlocked="true", searches=0, leadS=True, tracked=False),
+                        event("autopilot.novaImpact", 26, blasts=True, hit=False, reports=1, damage=-3,
+                              tracked=True, searches=1, routes=2))
+        for i in s["nova_impacts"]:
+            for key in ("hit", "damage", "lead_s", "routes", "retreat_s", "core_blocked", "surface_blocked"):
+                self.assertIsNone(i[key])
+        self.assertIsNone(s["nova_impacts"][0]["searches"])
+        self.assertEqual(self.sample(event("autopilot.combat", 24, danger="Nova"))["nova_impacts"], [])
+        self.assertEqual(report.warning_table([("Old", {"stages": [{"scene": "old"}]})]), "")
+
+
+class WarningTests(unittest.TestCase):
+    def measure(self, *events, end=80, death=False):
+        tail = event("character.death", end, player=True) if death else event("stage.complete", end, scene="a")
+        return report.stage([event("stage.start", 10, scene="a"), event("teleporter.state", 20, state="charging"),
+                             *events, tail], False)["warnings"]
+
+    def test_sampled_damage_does_not_include_lead_in_or_post_death(self):
+        w, = self.measure(event("autopilot.cover", 22, seeking=True),
+                          event("autopilot.combat", 25, danger="Nova", bossVisible=True, bossHp=.22, hp=.41),
+                          event("damage.summary", 26, bossDealt=70, taken=21),
+                          event("autopilot.combat", 27, danger="Nova"),
+                          event("damage.summary", 28, bossDealt=0, taken=12),
+                          event("damage.summary", 29, bossDealt=90, taken=31), end=28.5, death=True)
+        self.assertEqual((w["kind"], w["at_s"], w["boss_hp"], w["hp"]), ("Nova", 15, .22, .41))
+        self.assertEqual((w["samples"], w["boss_damage"], w["taken"]), (1, 0, 12))
+        self.assertTrue(w["cover_requested"])
+        self.assertFalse(w["survived_5s"])
+
+    def test_heartbeat_is_one_warning_and_later_warning_gets_its_own_window(self):
+        first, second = self.measure(event("autopilot.combat", 21, danger="Laser"),
+                                     event("autopilot.combat", 28, danger="Laser"),
+                                     event("autopilot.combat", 29, danger="None"),
+                                     event("autopilot.combat", 35, danger="Laser"), end=37)
+        self.assertTrue(first["survived_5s"])
+        self.assertIsNone(second["survived_5s"])
+        self.assertIsNone(first["boss_damage"])
+        self.assertIsNone(first["taken"])
+        self.assertEqual(first["samples"], 0)
+
+    def test_no_guess_from_malformed_samples_or_missing_boss(self):
+        w, = self.measure(event("autopilot.combat", 25, danger="Nova", bossVisible=False, bossHp=.1),
+                          event("damage.summary", 27, bossDealt=True, taken=3),
+                          event("damage.summary", 29, bossDealt=3, taken=-1))
+        self.assertIsNone(w["boss_hp"])
+        self.assertIsNone(w["boss_damage"])
+        self.assertIsNone(w["taken"])
+        self.assertEqual(self.measure(event("autopilot.combat", 19, danger="Nova"),
+                                      event("teleporter.state", 27, state="charged"),
+                                      event("autopilot.combat", 30, danger="Laser")), [])
+
+    def test_no_double_count_on_flicker_and_no_zero_from_missing_fields(self):
+        w, = self.measure(event("autopilot.combat", 25, danger="Nova"),
+                          event("autopilot.combat", 26, danger="None"),
+                          event("autopilot.combat", 27, danger="Nova"),
+                          event("damage.summary", 29, taken=8),
+                          event("autopilot.cover", 30, seeking=True), end=30, death=True)
+        self.assertEqual(w["taken"], 8)
+        self.assertIsNone(w["boss_damage"])
+        self.assertTrue(w["cover_requested"])
+        self.assertFalse(w["survived_5s"])
+
+
 class ComparisonTests(unittest.TestCase):
     old = "20261210-123456-001122aa"
     new = "20261211-234500-ffee1234"
@@ -462,14 +556,70 @@ class ComparisonTests(unittest.TestCase):
         jsonio.write_atomic(dest / "plan.json", [asdict(c) for c, _ in items])
         jsonio.write_atomic(dest / "results.json", {"trials": trials, "requested": len(items)})
 
-    def compare(self):
+    def compare(self, *args):
         out = io.StringIO()
         with mock.patch.object(bench.config, "load", return_value=self.paths), \
                 mock.patch.object(bench.report, "load", side_effect=lambda paths, key: self.evidence[key]), \
                 mock.patch.object(bench.rounds, "play") as play:
-            code = cli.main(["benchmark", "--compare", self.old, self.new], out=out, messages=out)
+            code = cli.main(["benchmark", "--compare", self.old, self.new, *args], out=out, messages=out)
             play.assert_not_called()
         return code, out.getvalue()
+
+    def test_observe_filters_decisions_and_replays_only_exposed_pairs(self):
+        for ident in (self.old, self.new):
+            self.save(ident, (self.a, "pass"), (self.b, "loss"), (self.a, "pass"))
+        stream = self.evidence[self.new + "-1"]["variants"][0]["events"]
+        for t, metres, phase in ((55, 4, "selected"), (60, 4, "selected"), (61, 4, "occluded"),
+                                 (62, 10, "selected"), (71, 4, "selected")):
+            stream.append(event("autopilot.novaCover", t, metres=metres, phase=phase, unrelated="never publish"))
+        stream.sort(key=lambda e: e["gt"])
+        code, output = self.compare("--observe", "autopilot.novaCover", "--where", "phase=selected", "--where", "metres=4")
+        self.assertEqual(0, code, output)
+        path, = self.base.glob("*/comparison.json")
+        result = jsonio.read(path)
+        self.assertEqual(result["observation"]["after_cases"], 1)
+        self.assertEqual(result["observation"]["before_cases"], 0)
+        self.assertEqual(result["pairs"][1]["after"]["observed"], 2)
+        self.assertEqual(result["pairs"][1]["after"]["status"], "loss")
+        self.assertEqual(jsonio.read(path.parent / "observed.json"), [asdict(self.b)])
+        self.assertNotIn("never publish", path.read_text(encoding="utf-8"))
+        self.assertIn("observed.json", (path.parent / "index.html").read_text(encoding="utf-8"))
+
+    def test_no_candidate_observation_does_not_credit_an_improvement(self):
+        self.save(self.old, (self.a, "loss"), (self.b, None))
+        self.save(self.new, (self.a, "pass"), (self.b, "pass"))
+        for key in (self.old + "-0", self.new + "-1"):
+            self.evidence[key]["variants"][0]["events"][5]["data"]["danger"] = "Nova"
+        code, output = self.compare("--observe", "autopilot.combat", "--where", "danger=Nova")
+        self.assertEqual(1, code, output)
+        self.assertIn("No matching candidate event", output)
+        path, = self.base.glob("*/comparison.json")
+        data = jsonio.read(path)
+        self.assertEqual(data["counts"], {"improved": 1})
+        self.assertEqual(data["observation"]["after_cases"], 0)
+        self.assertEqual(data["excluded"], [1, 1])
+
+    def test_boolean_filters_and_only_the_requested_stages(self):
+        events = [event("autopilot.cover", 0, seeking=True), event("autopilot.begin", 1),
+                  event("autopilot.cover", 2, seeking=False), event("autopilot.cover", 3),
+                  event("stage.complete", 4), event("autopilot.cover", 5, seeking=True),
+                  event("stage.complete", 6), event("autopilot.cover", 7, seeking=True)]
+        query = dict(kind="autopilot.cover", fields={"seeking": "true"})
+        self.assertEqual(bench.observations(events, query, 1), 0)
+        self.assertEqual(bench.observations(events, query, 2), 1)
+        query["fields"]["seeking"] = "false"
+        self.assertEqual(bench.observations(events, query, 1), 1)
+
+    def test_observe_is_offline_only_and_rejects_ambiguous_filters(self):
+        for args in (["--where", "hp=1"], ["--observe", "other.kind"], ["--observe", "autopilot."],
+                     ["--observe", "autopilot.cover", "--where", "seeking"],
+                     ["--observe", "autopilot.cover", "--where", "a=1", "--where", "a=2"]):
+            with self.subTest(args=args):
+                self.assertNotEqual(0, self.compare(*args)[0])
+        with mock.patch.object(bench.rounds, "play") as play:
+            out = io.StringIO()
+            self.assertNotEqual(0, cli.main(["benchmark", "--observe", "autopilot.cover"], out=out, messages=out))
+            play.assert_not_called()
 
     def test_regrades_matches_by_case_and_exports_regressions(self):
         self.save(self.old, (self.a, "pass"), (self.b, "loss"), (self.a, "loss"))
@@ -483,6 +633,32 @@ class ComparisonTests(unittest.TestCase):
         with (report_dir / "comparison.csv").open(encoding="utf-8-sig", newline="") as f:
             self.assertEqual(3, len(list(csv.DictReader(f))))
         self.assertIn("HuntressBody", (report_dir / "index.html").read_text(encoding="utf8"))
+
+    def test_warning_comparison_keeps_one_sided_exposure_and_all_losses(self):
+        for ident in (self.old, self.new):
+            self.save(ident, (self.a, "loss"), (self.b, "pass"), (self.a, "pass"), (self.b, "loss"))
+        for ident, indexes in ((self.old, [0, 1]), (self.new, [0, 2])):
+            for i in indexes:
+                events = self.evidence[ident + "-" + str(i)]["variants"][0]["events"]
+                events.append(event("autopilot.combat", 67, danger="Nova"))
+                events.sort(key=lambda e: e["gt"])
+        code, output = self.compare()
+        self.assertEqual(code, 0, output)
+        path, = self.base.glob("*/comparison.json")
+        result = jsonio.read(path)
+        self.assertEqual(result["counts"], {"unchanged": 4})
+        self.assertEqual(result["warning_pairs"]["Nova"], dict(both=1, before_only=1, after_only=1, neither=1,
+                                                               survived_before=0, survived_after=0, known_pairs=1))
+        self.assertEqual(jsonio.read(path.parent / "nova.json"), [asdict(self.a), asdict(self.b), asdict(self.a)])
+        self.assertFalse((path.parent / "laser.json").exists())
+        self.assertIn("nova.json", (path.parent / "index.html").read_text(encoding="utf-8"))
+
+    def test_unknown_outcome_excludes_both_sides_from_warning_survival_only(self):
+        def row(outcome):
+            return dict(stages=[dict(warnings=[dict(kind="Laser", survived_5s=outcome)])])
+        pair = dict(before=row(None), after=row(True))
+        result = bench.benchmark_compare.exposures([pair], "Laser")
+        self.assertEqual((result["both"], result["known_pairs"], result["survived_after"]), (1, 0, 0))
 
     def test_pairs_do_not_slide_over_incomplete_repeats_or_count_unmatched_wins(self):
         self.save(self.old, (self.a, None), (self.a, "loss"), (self.b, "pass"))

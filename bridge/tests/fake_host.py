@@ -507,6 +507,7 @@ class HostTestCase(unittest.TestCase):
         for mod in (launcher, watch):
             self._patch(mod, "procs", self.fake)
             self._patch(mod, "clock", self.clock)
+        self._patch(baseline, "procs", self.fake)
         self._patch(baseline, "registry_snapshot", self._snapshot)
         self.profile_problems = []
         self._patch(profiles, "verify", lambda paths, name, build_dir=None: (not self.profile_problems,

@@ -866,6 +866,17 @@ class Run:
             return
         diff = baseline.verify(self.paths, self.run_dir)
         stop = self._read("stop.json") or {}
+        if not self.record.get("pid"):
+            # A late game can start and end without regwatch ever attaching.
+            # Keep the failed launch and its missing in-process evidence intact.
+            stop["registryAfterSettle"] = "unverified"
+            if not timed_out:
+                status = baseline.registry_after_settle(self.paths, self.run_dir)
+                w.tick()
+                if (w.last_start or 0) > last or launcher.state_flags(self.paths) != "4":
+                    return
+                stop["registryAfterSettle"] = status
+            diff["registry"] = None
         stop["diffAfterSettle"] = diff
         if timed_out:
             stop["settleTimedOut"] = True

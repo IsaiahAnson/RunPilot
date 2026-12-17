@@ -401,6 +401,35 @@ filterTrials();
 </script>"""
 
 
+def impact_table(rows):
+    impacts = [[name, s["scene"], i["at_s"], i["lead_s"], i["searches"], i["routes"], i["distance"],
+                i["radius"], i["planned_blocked"], i["core_blocked"], i["surface_blocked"], i["hit"],
+                i["damage"], i["retreat_s"]]
+               for name, row in rows for s in row["stages"] for i in s.get("nova_impacts", [])]
+    if not impacts:
+        return ""
+    return ("<h3>Nova impacts</h3>" +
+            table(["Run", "Scene", "Stage s", "Warning lead (s)", "Searches", "Routes", "Distance (m)",
+                   "Radius (m)", "Plan blocked", "Core blocked", "Surface blocked", "Blast hit",
+                   "Damage", "Retreat after (s)"], impacts) +
+            "<small>Lines use the last selected origin, the live origin to the player centre and the live origin "
+            "to the main hurt box. The game reports blast contact separately. A dash means unknown. "
+            "Retreat ends at a goal change, death or stage end.</small>")
+
+
+def warning_table(rows):
+    impacts = impact_table(rows)
+    samples = [[name, s["scene"], w["kind"], w["at_s"], w["hp"], w["boss_hp"], w["cover_requested"],
+                w["samples"], w["boss_damage"], w["taken"], w["survived_5s"]]
+               for name, row in rows for s in row["stages"] for w in s.get("warnings", [])]
+    if not samples:
+        return impacts
+    return (table(["Run", "Scene", "Warning", "Stage s", "HP fraction", "Boss HP fraction", "Sought cover",
+                   "Samples", "Boss damage", "Taken", "Survived 5 s"], samples)
+            + "<small>Damage summaries end more than 1 and up to 4 game seconds after the sample. "
+              "A dash means unknown. Seeking cover does not confirm shelter.</small>" + impacts)
+
+
 def dashboard(rows, total, stopped, plans, cases):
     counts = Counter(r["status"] for r in rows)
     scored = [r for r in rows if r["status"] != "incomplete"]
@@ -480,6 +509,7 @@ def dashboard(rows, total, stopped, plans, cases):
                              s["longest_charge_stall_s"], "%d / %d" % (s["rewards_picked_up"], s["reward_windows"])
                              if s["reward_windows"] else None, s["reward_median_s"]] for s in r["stages"]]))
         if r["status"] != "incomplete":
+            parts.append(warning_table([(i, r)]))
             parts.append(table(["Scene", "Last goal", "Final retreat (s)", "Cover attempts", "Boss fire (s)",
                                 "Boss damage", "Last visible boss HP", "Matched / paid"],
                                [[s["scene"], s["last_goal"], s["final_retreat_s"], s["cover_attempts"],
