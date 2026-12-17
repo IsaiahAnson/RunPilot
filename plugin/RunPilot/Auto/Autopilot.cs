@@ -509,7 +509,9 @@ namespace RunPilot
                             reply = NovaReturn.Read(body, aimEnemy, sight.VisibleCharge, sight.Equipped, sight.Style,
                                 mover, step, now >= nextTap);
                             reply.OtherWarning = sight.OtherWarning;
-                            slot = reply.Choose();
+                            slot = reply.Choose(out string reason);
+                            NovaReturn.Decision(sight.VisibleCharge, reply, mover.SeekingCover ? "cover" :
+                                mover.FailedSearch != sight.VisibleCharge ? "search pending" : reason);
                             if (slot != NovaSlot.None)
                             {
                                 step.sprint = false;

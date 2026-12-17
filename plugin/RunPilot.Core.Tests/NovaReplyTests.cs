@@ -62,6 +62,30 @@ namespace RunPilot.Core.Tests
             Equal("nova_ready_ranged_special", NovaSlot.Special, v.Choose());
             v.Special = AttackRange.Close;
             Equal("nova_no_eviscerate_dash", NovaSlot.None, v.Choose());
+            v.Choose(out string rejected);
+            Equal("nova_cooling_secondary_reason", "ranged skill unavailable", rejected);
+            v.Secondary = AttackRange.Melee;
+            v.Choose(out rejected);
+            Equal("nova_no_skill_reason", "no ranged skill", rejected);
+            v.Special = AttackRange.Ranged;
+            v.SpecialReady = false;
+            v.Choose(out rejected);
+            Equal("nova_not_ready_reason", "ranged skill unavailable", rejected);
+            v.Contact = null;
+            v.Choose(out rejected);
+            Equal("nova_sensor_gap", "no melee measurement", rejected);
+            v = Pistol();
+            v.Choose(out rejected);
+            Equal("nova_permitted_reason", "attack", rejected);
+            v.Distance = 75;
+            v.Choose(out rejected);
+            Equal("nova_budget_reason", "sprint escape", rejected);
+            v.Edge = true;
+            v.Choose(out rejected);
+            Equal("nova_ledge_before_distance", "ledge", rejected);
+            v.Cover = true;
+            v.Choose(out rejected);
+            Equal("nova_route_before_edge", "cover", rejected);
         }
     }
 }

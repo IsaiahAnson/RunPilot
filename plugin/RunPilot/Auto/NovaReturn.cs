@@ -53,7 +53,41 @@ namespace RunPilot
             return view;
         }
 
-        public static void Clear() { active = null; issued = NovaSlot.None; }
+        static ChargeMegaNova lastCharge;
+        static string lastReason;
+
+        public static void Clear()
+        {
+            active = lastCharge = null;
+            issued = NovaSlot.None;
+            lastReason = null;
+        }
+
+        public static void Decision(ChargeMegaNova charge, NovaReply view, string reason)
+        {
+            if (charge == null || (charge == lastCharge && reason == lastReason)) return;
+            try
+            {
+                if (!charge.outer || charge.outer.state != charge) return;
+                lastCharge = charge;
+                lastReason = reason;
+                Events.Emit("autopilot.novaDecision", w =>
+                {
+                    w.Name("reason"); w.Value(reason);
+                    if (!view.Visible) return;
+                    w.Name("distance"); w.Value(Math.Round(view.Distance, 2));
+                    w.Name("sprintReach"); w.Value(Math.Round(view.SprintReach, 2));
+                    w.Name("radius"); w.Value(Math.Round(view.Radius, 2));
+                    if (!view.Sword) return;
+                    w.Name("contact"); if (view.Contact.HasValue) w.Value(Math.Round(view.Contact.Value, 2)); else w.Null();
+                    w.Name("secondary"); w.Value(view.Secondary.ToString());
+                    w.Name("secondaryReady"); w.Value(view.SecondaryReady);
+                    w.Name("special"); w.Value(view.Special.ToString());
+                    w.Name("specialReady"); w.Value(view.SpecialReady);
+                });
+            }
+            catch (Exception e) { EventHooks.Warn("autopilot.novaDecision", e); }
+        }
 
         public static void Note(ChargeMegaNova charge, NovaSlot slot, NovaReply view)
         {
