@@ -23,11 +23,13 @@ namespace RunPilot
         Vector3? refuge;
         float coverUntil;
         public bool SeekingCover => refuge.HasValue;
+        public EntityStates.VagrantMonster.ChargeMegaNova FailedSearch { get; private set; }
         public bool Redirected { get; private set; }
 
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
-        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger, NovaWatch.Charge nova)
+        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger,
+            NovaWatch.Charge nova, EntityStates.VagrantMonster.ChargeMegaNova visibleCharge)
         {
             float now = Time.time;
             if (body != bound)
@@ -82,6 +84,7 @@ namespace RunPilot
                 view.zoneDist = toZone.magnitude;
             }
             step = move.Next(view);
+            FailedSearch = null;
 
             if (!retreat || now >= coverUntil) refuge = null;
             Vector3 target;
@@ -96,6 +99,8 @@ namespace RunPilot
                 {
                     refuge = Cover(body, enemyAt, dir);
                     nova?.Search(enemyAt, refuge.HasValue);
+                    if (danger == Danger.Nova && !refuge.HasValue && dir.sqrMagnitude >= .0001f)
+                        FailedSearch = visibleCharge;
                     coverUntil = now + 1.2f;
                 }
                 // Keep the same destination briefly if the threat disappears behind cover.
@@ -149,11 +154,6 @@ namespace RunPilot
             LastEdge = Redirected || view.edgeAhead || edgeNow;
 
             var buttons = VirtualInput.Buttons;
-            if (step.sprint != sprinting)
-            {
-                if (step.sprint) buttons.Hold(Btn.Sprint); else buttons.Release(Btn.Sprint);
-                sprinting = step.sprint;
-            }
             if ((step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
             if (step.dodge)
             {
@@ -176,6 +176,14 @@ namespace RunPilot
         public V3 LastMove { get { return lastMove; } }
         /// <summary>Whether the last plan saw a ledge ahead.</summary>
         public bool LastEdge { get; private set; }
+
+        // Apply the final decision even on held frames, so loss of visibility restores sprint immediately.
+        public void Sprint(bool requested)
+        {
+            if (requested == sprinting) return;
+            if (requested) VirtualInput.Buttons.Hold(Btn.Sprint); else VirtualInput.Buttons.Release(Btn.Sprint);
+            sprinting = requested;
+        }
 
         // A movement special can follow the previous aim while the look controller turns.
         // Probe both rays and reject a dash from midair or a known edge.
@@ -255,6 +263,7 @@ namespace RunPilot
         {
             if (!active) return;
             active = false;
+            FailedSearch = null;
             refuge = null;
             Redirected = false;
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);

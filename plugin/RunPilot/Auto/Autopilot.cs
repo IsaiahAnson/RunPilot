@@ -100,6 +100,8 @@ namespace RunPilot
             public Recovery Recovery = new Recovery();
             public Danger Danger;
             public NovaWatch.Charge Nova;
+            public EntityStates.VagrantMonster.ChargeMegaNova VisibleCharge;
+            public bool OtherWarning;
             public bool Rejoin;
             public Vector3 LastThreat;
             public HurtBox Enemy;
@@ -305,6 +307,8 @@ namespace RunPilot
                     }
 
                     bool fire = false;
+                    NovaReply reply = default;
+                    NovaSlot slot = NovaSlot.None;
                     SceneTargets.Found use = null;
                     Vector3? walkTo = null, fightAt = null;
                     bool chasing = false;
@@ -498,7 +502,23 @@ namespace RunPilot
                     if (fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
-                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova);
+                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger,
+                            sight.Nova, sight.VisibleCharge);
+                        if (goal == Goal.Retreat && sight.Danger == Danger.Nova && aimEnemy && step.sprint)
+                        {
+                            reply = NovaReturn.Read(body, aimEnemy, sight.VisibleCharge, sight.Equipped, sight.Style,
+                                mover, step, now >= nextTap);
+                            reply.OtherWarning = sight.OtherWarning;
+                            slot = reply.Choose(out string reason);
+                            NovaReturn.Decision(sight.VisibleCharge, reply, mover.SeekingCover ? "cover" :
+                                mover.FailedSearch != sight.VisibleCharge ? "search pending" : reason);
+                            if (slot != NovaSlot.None)
+                            {
+                                step.sprint = false;
+                                step.fire = slot == NovaSlot.Primary;
+                            }
+                        }
+                        mover.Sprint(step.sprint);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
@@ -580,7 +600,13 @@ namespace RunPilot
                         Events.Emit("autopilot.bossFire", w => { w.Name("held"); w.Value(firingAtBoss); });
                         shootingBoss = firingAtBoss;
                     }
-                    if (fire && body != null && now >= nextTap)
+                    NovaReturn.Note(sight.VisibleCharge, slot, reply);
+                    if (slot == NovaSlot.Secondary || slot == NovaSlot.Special)
+                    {
+                        nextTap = now + TapEveryS;
+                        buttons.Tap(slot == NovaSlot.Secondary ? Btn.Secondary : Btn.Special);
+                    }
+                    else if (slot == NovaSlot.None && fire && body != null && now >= nextTap)
                     {
                         nextTap = now + TapEveryS;
                         var skills = body.skillLocator;
@@ -682,6 +708,7 @@ namespace RunPilot
             }
             finally
             {
+                NovaReturn.Clear();
                 NovaWatch.Clear();
                 run.End();
                 nav.Release(letGo: VirtualInput.Owner != InputOwner.Claude);
@@ -812,13 +839,16 @@ namespace RunPilot
             });
         }
 
-        static Danger Telegraph(CharacterBody body, out NovaWatch.Charge nova)
+        static Danger Telegraph(CharacterBody body, out NovaWatch.Charge nova,
+            out EntityStates.VagrantMonster.ChargeMegaNova visible)
         {
             nova = null;
+            visible = null;
             foreach (var machine in body.GetComponents<EntityStateMachine>())
             {
-                if (machine.state is EntityStates.VagrantMonster.ChargeMegaNova)
+                if (machine.state is EntityStates.VagrantMonster.ChargeMegaNova charge)
                 {
+                    visible = charge;
                     nova = NovaWatch.See(machine);
                     return Danger.Nova;
                 }
@@ -878,6 +908,8 @@ namespace RunPilot
             search.FilterOutGameObject(body.gameObject);
             s.Danger = Danger.None;
             s.Nova = null;
+            s.VisibleCharge = null;
+            s.OtherWarning = false;
             s.Boss = null;
             s.TargetBoss = false;
             HurtBox threat = null;
@@ -896,11 +928,13 @@ namespace RunPilot
                 if (!other) continue;
                 if (!s.Boss && squad && other.master && squad.ContainsMember(other.master)) s.Boss = hurt;
                 if (!other.isBoss && hurt != s.Boss) continue;
-                var warning = Telegraph(other, out var nova);
+                var warning = Telegraph(other, out var nova, out var visible);
                 if (warning == Danger.None) continue;
+                if (threat) s.OtherWarning = true;
                 threat = hurt;
                 s.Danger = warning;
                 s.Nova = nova;
+                s.VisibleCharge = visible;
             }
 
             v.recovering = s.Recovery.Note(now, v.hpFrac, s.Enemy != null, s.Danger, s.Style);

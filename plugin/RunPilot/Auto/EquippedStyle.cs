@@ -14,6 +14,8 @@ namespace RunPilot
         CharacterBody owner;
         SkillDef primary, secondary, utility, special;
         CombatStyle current;
+        public bool Pistol => primary && primary.activationState.stateType == typeof(EntityStates.Commando.CommandoWeapon.FirePistol2);
+        public bool Sword { get; private set; }
         public bool DashSpecial => special && special.activationState.stateType == typeof(EntityStates.Merc.EvisDash);
 
         public CombatStyle Read(CharacterBody body)
@@ -32,6 +34,7 @@ namespace RunPilot
             special = x;
             string name = BodyCatalog.GetBodyName(body.bodyIndex);
             var attack = Range(p);
+            Sword = NovaReply.MercenaryMelee(name, attack);
             bool standard = p && slots.primary.skillFamily && p == slots.primary.defaultSkillDef;
             double hint = attack == AttackRange.Unknown && p && (!standard || !CombatStyle.Known(name))
                 ? DriverDistance(body.bodyIndex, p, standard) : 0;
