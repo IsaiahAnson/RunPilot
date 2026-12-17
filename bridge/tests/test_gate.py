@@ -272,6 +272,11 @@ class CompareTests(unittest.TestCase):
                 self.assertTrue(gate.broke(c))
                 self.assertEqual([gate.shown_in(c, row("s", **over)) for over in (same, other)], [[what], []])
 
+    def test_a_mod_that_the_lab_has_off_shows_no_break_by_not_loading(self):
+        one = {"loaded": ["Owner-ModA"]}
+        c = gate.compare([row("b1"), row("b2")], [row("a1", **one), row("a2", **one)])
+        self.assertEqual([gate.shown_in(c, row("s", off=off, **one)) for off in ([], ["Owner-ModB"])], [["Owner-ModB"], []])
+
 
 class LastBuildTests(unittest.TestCase):
     def asked(self, *given):
@@ -312,6 +317,7 @@ class JudgeTests(unittest.TestCase):
         new, broken = {"boot": {"cc": err()}}, {"broken": ["Owner-ModA"], "loaded": ["Owner-ModB"]}
         asleep = "it doesn't start in the lab, with or without the update"
         unseen, unlisted = "the game doesn't load it, with or without the update", {"loaded": ["Owner-ModB"]}
+        patchy = "the game didn't load it in every run with the update"
         for name, given, word, why, untested in (
                 ("no break", {}, "clear", "2 starts and 6 minutes", {}),
                 ("a new error", {"after": (new, new)}, "hold", "1 new error", {}),
@@ -337,8 +343,20 @@ class JudgeTests(unittest.TestCase):
                 ("never loaded, one of two", {"before": (unlisted,) * 2, "after": (unlisted,) * 2, "updates": self.TWO,
                                               "plugged": [*self.TWO]}, "clear", "", {"Owner-ModA": unseen}),
                 ("a library has no plugin to load", {"before": (unlisted,) * 2, "after": (unlisted,) * 2}, "clear", "", {}),
+                ("not loaded any more, and once so before the update", {"before": ({}, {}, unlisted), "after": (unlisted,) * 2,
+                                                                        "plugged": ["Owner-ModA"]},
+                 "not tested", "no update", {"Owner-ModA": patchy}),
+                ("loaded in one run of two", {"after": ({}, unlisted), "plugged": ["Owner-ModA"]}, "not tested", "no update",
+                 {"Owner-ModA": patchy}),
+                ("loaded in one run of two, one of two", {"after": ({}, unlisted), "plugged": [*self.TWO],
+                                                          "updates": self.TWO}, "clear", "", {"Owner-ModA": patchy}),
+                ("loaded in one run of two, and it breaks", {"after": (new, dict(unlisted, **new)),
+                                                             "plugged": ["Owner-ModA"]},
+                 "hold", "1 new error", {"Owner-ModA": patchy}),
+                ("lost", {"after": (unlisted,) * 2, "plugged": ["Owner-ModA"]}, "hold", "Owner-ModA no longer loads", {}),
                 ("loaded since the update", {"before": (unlisted,) * 2, "plugged": ["Owner-ModA"]}, "clear", "", {}),
-                ("a game that never came up lists nothing", {"after": (nothing, nothing), "plugged": ["Owner-ModA"]},
+                ("a game that never came up lists nothing", {"before": (unlisted,) * 2, "after": (nothing, nothing),
+                                                             "plugged": ["Owner-ModA"]},
                  "hold", "doesn't start", {}),
                 ("a dirty save check", {"after": ({}, {"saves": "not clean", "why": "not clean"})}, "not tested",
                  "not clean", {}),
@@ -447,6 +465,17 @@ class SplitTests(unittest.TestCase):
 
     def test_two_that_only_break_together(self):
         self.assertEqual(gate.split("AB", self.world("AB")), gate.Split([["A", "B"]], [], True, False))
+
+    def test_a_set_that_says_nothing(self):
+        """None is no answer: it doesn't clear a half, and two halves without a yes aren't called a break of both."""
+        for every, answers, found in (
+                ("AB", {"A": None, "B": True}, ([["B"]], ["A"], True, False)),
+                ("AB", {"A": None, "B": False}, ([["A", "B"]], [], False, True)),
+                ("AB", {"A": False, "B": None}, ([["A", "B"]], [], False, True)),
+                ("ABCD", {"AB": True, "A": None, "B": None}, ([["A", "B"]], ["C", "D"], False, True)),
+                ("ABCD", {"AB": None, "CD": True, "C": True, "ABD": False}, ([["C"]], ["A", "B", "D"], True, False))):
+            with self.subTest(answers):
+                self.assertEqual(gate.split(every, lambda some: answers["".join(some)]), gate.Split(*found))
 
     def test_no_launch_left(self):
         self.assertEqual(gate.split("ABCDEFGH", self.world("C", spent_at=3)),

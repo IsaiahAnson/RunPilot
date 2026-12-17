@@ -357,7 +357,7 @@ def shown_in(c, row):
     """The breaks in c that this row has: signatures, packages that loaded nothing, and NO_START."""
     seen = _seen(row)
     return [sig for sig, rec in [*c.new.items(), *c.louder.items()] if sig in seen and seen[sig]["n"] >= rec["least"]] \
-        + [name for name in c.lost if _at_title(row) and name not in row["loaded"]] \
+        + [name for name in c.lost if _at_title(row) and name not in row["loaded"] and name not in row["off"]] \
         + [NO_START] * (c.no_start and row["reached"] == "nothing")
 
 
@@ -383,16 +383,8 @@ def judge(before, after, c, found, off, plugged=(), game=False):
     What is missing on the "before" side leaves nothing to hold a break against, so that goes first; a break that two
     "after" runs showed counts whatever else is missing there. game: the sides are one pack on two builds of the game, and
     no mod changed."""
-    dead = {name for r in before for name in r["broken"]} & {name for r in after for name in r["broken"]}
-    ran = [r for r in (*before, *after) if _at_title(r)]
-    untested = dict(found.untakeable)
-    for name in [*found.updates, *found.added]:
-        if name in off:
-            untested[name] = "the lab keeps it off"
-        elif name in dead:
-            untested[name] = "it doesn't start in the lab, with or without the update"
-        elif name in plugged and any(map(_at_title, after)) and not any(name in r["loaded"] for r in ran):
-            untested[name] = "the game doesn't load it, with or without the update"
+    untested = dict(found.untakeable, **idle([*found.updates, *found.added], before, after, off, plugged, c.lost))
+    ran = {name for r in (*before, *after) for name in r["loaded"]} - {*off}
 
     def said(word, why):
         return {"word": word, "why": why, "untested": untested}
@@ -402,8 +394,9 @@ def judge(before, after, c, found, off, plugged=(), game=False):
             return said("not tested", "the game was updated meanwhile")
         if len({r["runpilot"] for r in same}) > 1:
             return said("not tested", "RunPilot's build changed meanwhile")
-    if not game and all(name in untested for name in found.updates):
-        return said("not tested", "no update could be tested in the lab")
+    nothing = "no update could be tested in the lab"
+    if not game and all(name in untested and name not in ran for name in found.updates):
+        return said("not tested", nothing)
     short = _short(before, "on the old build" if game else "without the updates")
     if short:
         return said("not tested", short)
@@ -417,7 +410,26 @@ def judge(before, after, c, found, off, plugged=(), game=False):
     short = _short(after, "on the new build" if game else "with the updates")
     if short:
         return said("not tested", short)
+    if not game and all(name in untested for name in found.updates):
+        return said("not tested", nothing)
     return said("clear", played(after))
+
+
+def idle(names, before, after, off, plugged=(), lost=()):
+    """{name: why} for those of the updated packages in names that the "after" rows don't speak for, because the new
+    version didn't run in every one. One that is lost is a break, which is more than that."""
+    dead = {name for r in before for name in r["broken"]} & {name for r in after for name in r["broken"]}
+    had, has = ([r["loaded"] for r in rows if _at_title(r)] for rows in (before, after))
+    why = {}
+    for name in names:
+        if name in off:
+            why[name] = "the lab keeps it off"
+        elif name in dead:
+            why[name] = "it doesn't start in the lab, with or without the update"
+        elif name in plugged and name not in lost and not all(name in loaded for loaded in has):
+            why[name] = "the game didn't load it in every run with the update" if any(
+                name in loaded for loaded in had + has) else "the game doesn't load it, with or without the update"
+    return why
 
 
 def played(side):
@@ -450,9 +462,9 @@ def named(record, packages):
 
 
 def split(groups, shows):
-    """groups together show the break. shows(some) plays them and says whether they still do; it raises Spent when no
-    launch is left, and then exact is False and nobody has played what is left. wide: the last of held is more than one
-    group, and nobody has played them apart."""
+    """groups together show the break. shows(some) plays them and says whether they still do, or None when they can't be
+    played without the others; it raises Spent when no launch is left. When that ends the search, exact is False and nobody
+    has played what is left. wide: the last of held is more than one group, and nobody has played them apart."""
     told = {}
 
     def breaks(some):
@@ -467,6 +479,8 @@ def split(groups, shows):
             while len(down) > 1:
                 half, rest = down[:len(down) // 2], down[len(down) // 2:]
                 if not breaks(half) and not breaks(rest):
+                    if None in (breaks(half), breaks(rest)):
+                        raise Spent()
                     break                                      # only together
                 down = half if breaks(half) else rest
             held.append(down)

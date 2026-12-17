@@ -110,6 +110,25 @@ class WordTests(ReportTestCase):
         self.assertNotIn("not narrowed", self.line(r, A))
         self.assertIn("one of these 3", self.line(r, D))
 
+    def test_the_break_next_to_an_update_is_its_own(self):
+        """C broke something else while A was in, and couldn't be tested without it."""
+        broke = compared(new={"0c": rec("from C"), "5ce97e12": rec("from A")})
+        r = result(comparison=broke, search=[searched([A, C], ["0c", "5ce97e12"]), searched([A], ["5ce97e12"])])
+        self.assertIn("from A", self.line(r, A))
+        self.assertNotIn("from C", self.line(r, A))
+
+    def test_a_group_on_hold_has_its_own_break_also_when_one_of_it_was_not_tested(self):
+        broke = compared(new={"0b": rec("from B"), "5ce97e12": rec("from A")})
+        r = result(comparison=broke, held=[[A, C], [B]], left=[], left_clear=False,
+                   search=[searched([A, C], ["5ce97e12"]), searched([B, C], ["0b"])])
+        self.assertIn("from A", self.line(r, A))
+        self.assertIn("from B", self.line(r, B))
+
+    def test_an_error_seen_once_without_the_ones_on_hold_is_told(self):
+        r = result(later=[compared(once={"0a": rec("seen once", runs=1), "0c": rec("from B", runs=1)})])
+        self.assertIn("2 errors were seen in one run only", self.said(r))
+        self.assertIn("from B", self.page(r))
+
     def test_one_culprit_is_named_also_when_the_search_ran_out_after_it(self):
         r = result(exact=False, left_clear=False, left_why=None)
         self.assertNotIn("not narrowed", self.said(r))

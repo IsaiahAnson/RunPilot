@@ -103,8 +103,10 @@ def _blamed(result, clean, room):
 
 def _why_held(result, name, n, group, broken):
     """What the runs with this group and nothing else of the updates showed, else all that broke."""
-    alone = [what for run in result["search"] for what in run["breaks"]
-             if {p for p in run["packages"] if p not in result["untested"]} == {*group}]
+    fits = [run for run in result["search"]
+            if {p for p in run["packages"] if p in group or p not in result["untested"]} == {*group}]
+    least = min((len(run["packages"]) for run in fits), default=0)      # one that wasn't tested can break something too
+    alone = [what for run in fits if len(run["packages"]) == least for what in run["breaks"]]
     words = [broken[what] for what in dict.fromkeys(alone) if what in broken] or [*broken.values()]
     said = (words[0] if words else "") + (" (and %d more)" % (len(words) - 1) if len(words) > 1 else "")
     if result["wide"] and n == len(result["held"]) - 1:
@@ -153,7 +155,8 @@ def _small_print(result):
     sides = [(side, result[side]) for side in ("before", "after", "search")]
     if any(rows for _, rows in sides):
         found.append(" · ".join("%s: %s" % (side, _played(rows)) for side, rows in sides if rows or side != "search"))
-    counts = [(len(c["once"]), "%s seen in one run only", "error was", "errors were"),
+    once = {sig for some in [c, *result["later"]] if some for sig in some["once"]}
+    counts = [(len(once), "%s seen in one run only", "error was", "errors were"),
               (len(c["gone"]), "%s " + _gone(result), "error is", "errors are"),
               (len(c["ignored"]), "%s ignored", "known harmless error", "known harmless errors")] if c else []
     said = [words % ("%d %s" % (n, one if n == 1 else many)) for n, words, one, many in counts if n]

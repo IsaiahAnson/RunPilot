@@ -24,6 +24,7 @@ MAX_SEARCH = 8                 # launches for the search
 MOST = 2 * gate.RUNS + 1       # launches without a search: both sides, and a third run for an error that came once
 CODES = {"clear": 0, "hold": 1, "not tested": 4}
 HELD = 3
+APART = "without the updates on hold: "               # begins the reason why one that is left wasn't tested
 NO_LAUNCH = (launcher.LaunchError, lab.LabError, profiles.ProfileError)
 
 
@@ -153,6 +154,10 @@ def _flat(groups):
     return [name for group in groups for name in group]
 
 
+class _Unlike(Exception):
+    """The lab has other mods on or off with a set of the updates than it had in the runs to compare with."""
+
+
 class _Gate:
     def __init__(self, paths, source, updates, play_s, fresh, say, found, groups):
         self.paths, self.source, self.updates, self.play_s = paths, source, updates, play_s
@@ -160,6 +165,8 @@ class _Gate:
         self.ignore = gate.ignored(paths)
         self.mine = []                    # the rows of the games this gate played
         self.base = None                  # the marker of the pack without updates
+        self.without = set()              # what the lab has off in it
+        self.full = None                  # what it has off with all updates that can be tested, None until that is known
         self.builds = None                # the builds of the game and of RunPilot that all of it is played on
         self.plugged = set()              # the packages of the changes that have a plugin
         self.budget = None                # launches left for the search, None outside it
@@ -194,7 +201,7 @@ class _Gate:
             held = e.held
             self._stopped(str(e))
         except NO_LAUNCH as e:
-            if not self.mine:
+            if self.result["word"] is None and not self.mine:
                 raise
             self._stopped(str(e))
         return self.result, HELD if held else CODES[self.result["word"]]
@@ -276,31 +283,58 @@ class _Gate:
         return seen
 
     def _testable(self):
-        """(the groups to test, the packages that are off with and without them). A group isn't tested when the lab turns
-        a mod off because of it: an update itself, or one that now has to load before RunPilot."""
-        without = _off(self._build(())[1])
-        groups = self.groups
+        """(the groups to test, the packages that are off with and without them)."""
+        self.without = _off(self._build(())[1])
+        groups, _, why = self._alike(self.groups)
+        self.found.untakeable.update(why)
+        return groups, self.without & (self.without if self.full is None else self.full)
+
+    def _turned(self, names, off):
+        """(which of names the lab has on or off otherwise than with all updates, which others otherwise than without any)
+        when off are the packages it has off with these taken. Before the first is known, an update that is on counts as
+        one to test, whatever it was before."""
+        own = off - self.without if self.full is None else off ^ self.full
+        return own & {*names}, (off ^ self.without) - {*names}
+
+    def _alike(self, groups, idle=()):
+        """(the groups to test, those of idle that stay in the pack, {name: why not} for the other groups). The lab turns
+        mods on and off by itself, and a pack that differs in that from the ones to compare with can break or mend by it.
+        So a group isn't tested when that happens because of it. idle: groups in the pack that never load; one that would
+        now is left out. The first call finds what is off with all updates."""
+        untested, idle = {}, [*idle]
         while groups:
-            off = _off(self._build(_flat(groups))[1])
-            turned = sorted(off - without)
-            if not turned:
-                return groups, without & off
-            why = {name: "the new version may write outside the profile, so the lab turns it off"
-                   for name in turned if name in _flat(groups)}
-            for name in turned:
-                if name not in why:
-                    for cause in profiles.turned_off_by(self.paths, PROFILE, name):
-                        why.setdefault(cause, "with this update the lab turns %s off" % name)
+            names = _flat([*groups, *idle])
+            off = _off(self._build(names)[1])
+            own, others = self._turned(names, off)
+            if not own and not others:
+                self.full = off if self.full is None else self.full
+                return groups, idle, untested
+            awake = [g for g in idle if own & {*g}]
+            if awake:
+                idle = [g for g in idle if g not in awake]
+                continue
+            why = {name: "the new version may write outside the profile, so the lab turns it off" if self.full is None
+                   else "the lab keeps it %s" % ("off" if name in off else "on") for name in own}
+            self._blame(why, others & off, "turns %s off")
+            if others - off:                                   # on, and off without updates: an old version needs it early
+                self._build(())
+                self._blame(why, others - off, "leaves %s on")
             out = [g for g in groups if set(g) & why.keys()]
             if not out:
-                raise _Over("with these updates the lab turns %s off, and nothing says which of them does it"
-                            % ", ".join(turned))
+                raise _Over("with these updates the lab turns %s, and nothing says which of them does it" % ", ".join(
+                    "%s %s" % (name, "off" if name in off else "on") for name in sorted(own | others)))
             for group in out:
                 for name in group:
-                    self.found.untakeable[name] = why.get(name) or "it goes with %s, which can't be tested" % ", ".join(
+                    untested[name] = why.get(name) or "it goes with %s, which can't be tested" % ", ".join(
                         sorted(set(group) & why.keys()))
             groups = [g for g in groups if g not in out]
-        return [], without
+        return [], idle, untested
+
+    def _blame(self, why, names, does):
+        """Adds the packages that names load early for, in the profile as it is, to why."""
+        for name in sorted(names):
+            for cause in profiles.turned_off_by(self.paths, PROFILE, name):
+                why.setdefault(cause, "with this update the lab " + does % name)
 
     def _against(self, before, names):
         """(rows, comparison) for the pack with these packages taken. An error that showed in one run of two gets a
@@ -331,33 +365,50 @@ class _Gate:
                 self._put(held=held, left=_flat(groups), exact=got.exact, wide=got.wide)
                 if not groups or not got.exact:
                     return
+                groups, idle, why = self._alike(groups, idle)
+                self._not_alone(_flat(groups), why)
+                if not groups:
+                    return
                 rows, c = self._against(before, _flat([*groups, *idle]))
                 for row in rows:
                     self._showed(row, c)
+                if gate.broke(c) or c.once:
+                    self._put(later=[*self.result["later"], c._asdict()])
                 if gate.broke(c):                              # so all of what is left is on hold until it is narrowed down
-                    self._put(later=[*self.result["later"], c._asdict()], held=held + [_flat(groups)], left=[],
-                              wide=len(groups) > 1)
+                    self._put(held=held + [_flat(groups)], left=[], wide=len(groups) > 1)
                 elif not all(map(gate.complete, rows)):
                     return
-            self._put(left_clear=True, left_why=gate.played(rows))
+            self._not_alone(_flat(groups), gate.idle(_flat(groups), before, rows, self.full, self.plugged))
+            self._put(left_clear=bool(self.result["left"]), left_why=gate.played(rows))
         except gate.Spent:
             return
+
+    def _not_alone(self, left, why):
+        """Puts what is left into the result without the updates in why, which can't be tested apart from those on hold:
+        a run that they took no part in doesn't make them clear."""
+        untested = {**{name: APART + text for name, text in why.items()}, **self.result["untested"]}
+        self._put(left=[name for name in left if name not in untested], untested=untested)
 
     def _is_named(self, group, c):
         return any(name in c.lost for name in group) or any(
             gate.named(rec, group) for rec in [*c.new.values(), *c.louder.values()])
 
     def _shows(self, c, names):
-        """Whether the pack with these packages taken has a break of c. One run says so; it takes as many as a side has
-        to say no, or a short one when all of it was there at the start. A louder error is counted over the whole run."""
+        """Whether the pack with these packages taken has a break of c, or None when the lab has other mods on or off with
+        them. One run says so; it takes as many as a side has to say no, or a short one when all of it was there at the
+        start. A louder error is counted over the whole run."""
         short = not c.louder and all(rec["where"] == "boot" for rec in c.new.values())
         want, play_s = (1, min(SHORT_S, self.play_s)) if short else (gate.RUNS, self.play_s)
-        for row in self._runs("after", names, want, play_s):
-            if self._showed(row, c):
-                return True
-            if not gate.complete(row):
-                self.say("that run proves nothing about its updates, so the search ends here: %s" % row["why"])
-                raise gate.Spent()
+        try:
+            for row in self._runs("after", names, want, play_s):
+                if self._showed(row, c):
+                    return True
+                if not gate.complete(row):
+                    self.say("that run proves nothing about its updates, so the search ends here: %s" % row["why"])
+                    raise gate.Spent()
+        except _Unlike:
+            self.say("the lab has other mods on or off with only these updates, so they aren't played: %s" % ", ".join(names))
+            return None
         return False
 
     # --- one lab profile and its games ---
@@ -397,6 +448,8 @@ class _Gate:
         for each that is missing."""
         play_s = play_s or self.play_s
         sc, marker = self._build(names, play_s)
+        if self.budget is not None and any(self._turned(names, _off(marker))):
+            raise _Unlike()
         wanted = gate.pack_of(marker), *self.builds, play_s, gate.plays_of(steps(play_s))
         on_file = gate.stand_ins(self.mine if self.fresh else gate.rows(self.paths), wanted, want)
         if self.budget is None:

@@ -103,16 +103,22 @@ A run held for the owner's decision keeps exit code 3.
 
 Missing data is never `clear`: a launch that failed, a run that ended early or was over before its time, dropped log records, a
 start-up log without a line for each mod, a run whose save check wasn't clean, a package the lab keeps off, one that the new
-version would force off, one that has the lab turn another mod off, or one that can't start in the lab on either side because it
-needs a package the lab keeps off, or that the game doesn't load there. `clear` is worded as what was seen: no new errors in so
+version would force off, one that has the lab turn another mod off or leave one on that is off without it, or one that can't start in the lab on either side because it
+needs a package the lab keeps off, or that the game doesn't load in every run with the update. `clear` is worded as what was seen: no new errors in so
 many starts and minutes of play.
 
 ## Which update did it
 
 Only with two or more updated packages. An update stays with another one when it needs a version that the main profile doesn't have. The gate plays smaller sets of the updates
 until the break is down to one group, takes that group out, and plays the rest. If the rest is clean it is clear to install; if not,
-the search goes on. A set that breaks only together is held together. The names in an error's stack decide which half goes
-first; only a run decides the answer.
+the search goes on. The rest is held to the same rules as the whole set: an update that is off, can't start or isn't loaded without
+the ones on hold is `not tested`, however clean those runs are. An error that came once there is listed like one of the whole set.
+A set that breaks only together is held together. The names in an error's stack decide which half goes first; only a run decides
+the answer.
+
+A smaller set counts only when the lab has the same mods on as in the runs it is held against: the updates as with all of them,
+the other mods as without any. Another set isn't played. Updates that can't be told apart without one stay on hold together, as
+not narrowed further.
 
 A start-up break needs one short run for each set. A break in play needs two runs before a set counts as clean. The search stops
 after 8 launches and then names the group it was down to, as not narrowed further.

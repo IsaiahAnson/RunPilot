@@ -17,14 +17,18 @@ from runpilot import cli, gate, gate_run, jsonio, lab, launcher, profiles, ready
 from tests import fake_host, fixtures, test_scenario
 
 SCEPTER, R2API, CORELIB = "amogus_lovers-StandaloneAncientScepter", "RiskofThunder-R2API_Core", "Other-CoreLib"
+BAZAAR, BAZAAR_GUID = "Fake-StartInBazaar", "fake.startinbazaar"
 PLUGINS = {
     R2API: {"guid": "com.bepis.r2api", "name": "R2API", "version": "5.1.5",
             "file": "plugins/%s/R2API.Core/R2API.Core.dll" % R2API},
     SCEPTER: {"guid": fixtures.SCEPTER_GUID, "name": "StandaloneAncientScepter", "version": "1.1.38",
               "file": "plugins/%s/AncientScepter.dll" % SCEPTER}}
+IN_BAZAAR = {BAZAAR: {"guid": BAZAAR_GUID, "name": "StartInBazaar", "version": "1.0.0",
+                      "file": "plugins/%s/StartInBazaar.dll" % BAZAAR}}
 ERROR = {"level": "error", "source": "StandaloneAncientScepter", "plugin": fixtures.SCEPTER_GUID, "sig": "5ce97e12",
          "text": "NullReferenceException: the scepter has no owner"}
 OTHER = {"level": "error", "source": "R2API", "plugin": "com.bepis.r2api", "sig": "0a0a0a0a", "text": "no such hook"}
+LOST = {"level": "error", "source": "StartInBazaar", "plugin": BAZAAR_GUID, "sig": "ba2aa200", "text": "no bazaar"}
 CLEAN = test_scenario.ScenarioTestCase.CLEAN
 Disk = namedtuple("Disk", "total used free")
 
@@ -120,6 +124,22 @@ class GateTestCase(test_scenario.ScenarioTestCase):
         """Has the package's plugin write outside the profile, in both mod-manager profiles or the given ones."""
         for profile in profiles_ or (self.src, self.next):
             fixtures.make_plugin_dll(profile / "BepInEx" / "plugins" / package / dll, guid, deps=deps, persist=True)
+
+    def a_bazaar_mod(self, guid=BAZAAR_GUID, writer=True):
+        """Puts the bazaar mod in both mod-manager profiles and an update of it in one. The old version writes outside the
+        profile, so the lab has it off when it loads before RunPilot. guid is the old version's."""
+        self.enterContext(mock.patch.dict(PLUGINS, IN_BAZAAR))
+        self.writes_outside(BAZAAR, "StartInBazaar.dll", guid, profiles_=[self.src])
+        new = self.next / "BepInEx" / "plugins" / BAZAAR / "StartInBazaar.dll"
+        fixtures.make_plugin_dll(new, BAZAAR_GUID, persist=writer)
+        new.write_bytes(new.read_bytes() + b"\0")         # another file than the old one, as an update is
+
+    def scepter_needs(self, profile, *guids):
+        fixtures.make_plugin_dll(profile / "BepInEx" / "plugins" / SCEPTER / "AncientScepter.dll", fixtures.SCEPTER_GUID,
+                                 deps=["com.bepis.r2api", *guids])
+
+    def bazaar_is_on(self):
+        return "plugins/" + BAZAAR not in profiles.marker_of(self.P, "gate")["toggles"]
 
     def rewrite_ledger(self, change):
         """Puts the rows on file through change, which returns None for one to drop."""
@@ -666,6 +686,138 @@ class NeverFalselyClearTests(GateTestCase):
                 self.assertEqual((code, r["word"], [*r["untested"]]), (0, "clear", [SCEPTER]), text)
                 self.assertIn("the lab turns Fake-StartInBazaar off", r["untested"][SCEPTER])
                 self.assertEqual(self.taken[-4:], [[], [], [R2API], [R2API]])
+
+    def test_an_update_that_has_the_lab_leave_another_mod_on_is_taken_out(self):
+        """The old scepter needs the bazaar mod early, so that is off without the update. What it logs once it is on is
+        no fault of the new one."""
+        self.scepter_needs(self.src, BAZAAR_GUID)
+        self.writes_outside(BAZAAR, "StartInBazaar.dll", BAZAAR_GUID)
+        self.errors = lambda taken: [LOST] if self.bazaar_is_on() else []
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["word"], [*r["untested"]], self.taken), (0, "clear", [SCEPTER], [[], [], [R2API], [R2API]]),
+                         text)
+        self.assertIn("the lab leaves %s on" % BAZAAR, r["untested"][SCEPTER])
+
+    def test_a_mod_that_is_on_for_no_known_reason_ends_the_gate(self):
+        self.scepter_needs(self.src, BAZAAR_GUID)
+        self.writes_outside(BAZAAR, "StartInBazaar.dll", BAZAAR_GUID)
+        self.patch(profiles, "turned_off_by", lambda paths, name, package: set())
+        code, text = self.gate("run")
+        self.assertEqual((code, self.taken, self.result()["word"]), (4, [], "not tested"), text)
+        self.assertIn("%s on" % BAZAAR, text)
+
+    def test_what_is_left_is_not_clear_when_it_is_off_without_the_one_on_hold(self):
+        """The new bazaar mod is on only while the new scepter is in: the old one needs it early. The old bazaar mod is off
+        anyway."""
+        self.bump({SCEPTER: "1.1.39", BAZAAR: "1.0.9"})
+        self.a_bazaar_mod(guid="a.bazaar")                                  # loads before RunPilot by its name
+        self.scepter_needs(self.src, BAZAAR_GUID)
+        self.scepter_needs(self.next)
+        self.errors = lambda taken: [ERROR] * (SCEPTER in taken) + [LOST] * (BAZAAR in taken and self.bazaar_is_on())
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["held"], r["left"], r["left_clear"], [*r["untested"]]),
+                         (1, [[SCEPTER]], [], False, [BAZAAR]), text)
+        self.assertIn("without the updates on hold", r["untested"][BAZAAR])
+        self.assertNotIn("  clear", text)
+
+    def test_what_is_left_is_not_clear_when_it_starts_only_with_the_one_on_hold(self):
+        asleep = {"level": "error", "source": "BepInEx", "plugin": None, "sig": "dead0001",
+                  "text": "Could not load [R2API 5.1.5] because it has missing dependencies: x"}
+        self.bump({SCEPTER: "1.1.39", R2API: "5.1.6", CORELIB: "1.1.0"})
+        self.starts = lambda taken: [] if SCEPTER in taken else [asleep]
+        self.errors = lambda taken: [ERROR] if SCEPTER in taken else []
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["held"], r["left"], r["left_clear"], [*r["untested"]]),
+                         (1, [[SCEPTER]], [CORELIB], True, [R2API]), text)
+        self.bump({SCEPTER: "1.1.39", R2API: "5.1.6"})
+        self.gate("run")
+        r = self.result()
+        self.assertEqual((r["held"], r["left"], r["left_clear"], [*r["untested"]]), ([[SCEPTER]], [], False, [R2API]))
+
+    def test_what_is_left_is_not_held_for_a_mod_that_the_lab_turns_off(self):
+        """The new scepter needs the bazaar mod early. Its new version, which is on hold, may load there, and the old one
+        is off."""
+        for over in (lambda taken: [LOST] if BAZAAR in taken else [],
+                     lambda taken: [ERROR] if BAZAAR in taken or not self.bazaar_is_on() else []):
+            self.bump({SCEPTER: "1.1.39", BAZAAR: "1.0.9"})
+            self.a_bazaar_mod(writer=False)
+            self.scepter_needs(self.next, BAZAAR_GUID)
+            self.errors, self.taken = over, []
+            code, text = self.gate("run", "--fresh")
+            r = self.result()
+            self.assertEqual((code, r["held"], r["left"], r["left_clear"], [*r["untested"]]),
+                             (1, [[BAZAAR]], [], False, [SCEPTER]), text)
+            self.assertIn("the lab turns %s off" % BAZAAR, r["untested"][SCEPTER])
+            self.assertEqual(self.taken[4:], [[BAZAAR]], "a set with other mods on or off says nothing, so it costs no launch")
+
+    def test_updates_that_cannot_be_told_apart_are_held_as_not_narrowed_down(self):
+        """The old scepter has the lab turn the bazaar mod off, so neither update can be played without the other. Whether
+        its old version logs the same changes nothing."""
+        for name, over in (("either version", lambda taken: [LOST] if self.bazaar_is_on() else []),
+                           ("the new one", lambda taken: [LOST] if BAZAAR in taken and self.bazaar_is_on() else []),
+                           ("not at all", lambda taken: [ERROR] if SCEPTER in taken else [])):
+            with self.subTest(name):
+                self.bump({SCEPTER: "1.1.39", BAZAAR: "1.0.9"})
+                self.a_bazaar_mod()
+                self.scepter_needs(self.src, BAZAAR_GUID)
+                self.scepter_needs(self.next)
+                self.errors, self.taken = over, []
+                code, text = self.gate("run", "--fresh")
+                r = self.result()
+                self.assertEqual((code, [sorted(g) for g in r["held"]], r["exact"], r["wide"], len(self.taken)),
+                                 (1, [[BAZAAR, SCEPTER]], False, True, 4), text)
+                self.assertIn("not narrowed further: one of these 2", text)
+
+    def test_an_update_that_comes_on_without_the_one_on_hold_is_left_out(self):
+        """The lab has the bazaar mod off on both sides, for another reason on each. Without the new scepter its update is
+        on, and what it logs then is no fault of R2API's."""
+        self.bump({SCEPTER: "1.1.39", BAZAAR: "1.0.9", R2API: "5.1.6"})
+        self.a_bazaar_mod(guid="a.bazaar")                                  # loads before RunPilot by its name
+        self.scepter_needs(self.next, BAZAAR_GUID)
+        self.errors = lambda taken: [ERROR] * (SCEPTER in taken) + [LOST] * (BAZAAR in taken and self.bazaar_is_on())
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["held"], r["left"], r["left_clear"], r["untested"]),
+                         (1, [[SCEPTER]], [R2API], True, {BAZAAR: "the lab keeps it off"}), text)
+        self.assertEqual(self.taken[4:], [[BAZAAR, SCEPTER], [R2API], [R2API]])
+
+    def test_an_error_in_one_run_of_what_is_left_is_told(self):
+        self.errors = lambda taken: [ERROR] if SCEPTER in taken else [OTHER] if self.taken.count([R2API]) == 2 else []
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["held"], r["left_clear"], self.taken[4:]), (1, [[SCEPTER]], True, [[SCEPTER]] + [[R2API]] * 3),
+                         text)
+        self.assertEqual([[*c["once"]] for c in r["later"]], [["0a0a0a0a"]])
+        self.assertIn("1 error was seen in one run only", text)
+
+    def test_an_update_that_did_not_load_in_every_run_is_not_clear(self):
+        def game(*a):
+            self.unloaded = {SCEPTER} if len(self.taken) == 4 else set()
+            self.make_game(*a)
+        self.setup_game = game
+        code, text = self.gate("run")
+        self.assertEqual((code, [*self.result()["untested"]]), (0, [SCEPTER]), text)
+        self.assertIn("didn't load it in every run", text)
+
+    def test_a_hold_from_the_file_stays_one_when_the_search_cannot_begin(self):
+        self.errors = lambda taken: [ERROR] if SCEPTER in taken else []
+        self.gate("run", "--no-search")
+        make, calls = ready.make, []
+
+        def busy(*a, **kw):
+            calls.append(a)
+            if len(calls) == 5:                         # two to see what the lab has off, one for each side
+                raise profiles.ProfileError("the lab is locked by another run")
+            return make(*a, **kw)
+        self.patch(ready, "make", busy)
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["word"], len(self.taken), r["stopped"]), (1, "hold", 4, "the lab is locked by another run"),
+                         text)
+        self.assertIn("  hold", text)
 
     def test_an_update_that_goes_with_one_the_lab_turns_off_is_taken_out_too(self):
         entries = yaml.safe_load((self.next / "mods.yml").read_text("utf-8"))
