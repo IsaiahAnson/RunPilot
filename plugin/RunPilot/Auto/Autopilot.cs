@@ -822,7 +822,7 @@ namespace RunPilot
                     nova = NovaWatch.See(machine);
                     return Danger.Nova;
                 }
-                if (machine.state is EntityStates.VagrantMonster.FireMegaNova) return Danger.Nova;
+                // FireMegaNova detonates on entry. Only the laser remains dangerous through its firing state.
                 if (machine.state is EntityStates.TitanMonster.ChargeMegaLaser ||
                     machine.state is EntityStates.TitanMonster.FireMegaLaser) return Danger.Laser;
             }

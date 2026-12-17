@@ -156,6 +156,11 @@ namespace RunPilot.Core.Tests
             // Task 21: the input shim's call sites, the action map, and the look controller's members.
             const string getButton = "System.Boolean Rewired.Player::GetButton(System.Int32)";
             const string getAxis = "System.Single Rewired.Player::GetAxis(System.Int32)";
+            // A Vagrant's fire animation is safe to ignore only while the blast is a one-shot on entry.
+            const string nova = "EntityStates.VagrantMonster.FireMegaNova";
+            const string blast = "System.Void " + nova + "::Detonate()";
+            T.Equal("nova_detonates_on_entry", 1, CallCount("RoR2.dll", nova, "OnEnter", blast));
+            T.Equal("nova_no_repeat_in_fire", 0, CallCount("RoR2.dll", nova, "FixedUpdate", blast));
             T.Equal("pcmc_poll_getbutton", 10, CallCount("RoR2.dll", Pcmc, "PollInputToButtonBuffers", getButton));
             T.Equal("pcmc_poll_getaxis", 2, CallCount("RoR2.dll", Pcmc, "PollInputToButtonBuffers", getAxis));
             T.Equal("pcmc_update_getaxis", 4, CallCount("RoR2.dll", Pcmc, "Update", getAxis));

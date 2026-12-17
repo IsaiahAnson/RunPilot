@@ -18,6 +18,7 @@ namespace RunPilot.Core.Tests
             T.Check("retreat_on_burst", r.Note(8.25, .68, true, Danger.None, c));
             T.Check("retreat_after_burst_held", r.Note(8.5, .68, true, Danger.None, c));
             T.Check("retreat_visible_nova", r.Note(10, 1, true, Danger.Nova, c));
+            T.Check("nova_keeps_recovery_grace", r.Note(10.5, 1, true, Danger.None, c));
             T.Check("retreat_over_after_nova", !r.Note(11, 1, true, Danger.None, c));
             T.Check("retreat_outranks_zone", AutopilotPolicy.Choose(new WorldView { recovering = true, tpState = TpState.Charging }) == Goal.Retreat);
             var zone = new WorldView { tpState = TpState.Charging, recovering = true, zoneFrac = 1.2 };
@@ -94,6 +95,13 @@ namespace RunPilot.Core.Tests
             }
             T.Check("return_after_heal", !h.Note(5, .72, false, Danger.None, c));
             T.Check("seek_laser_cover", Escape.SeekCover(true, Danger.Laser));
+            // Check the game adapter too. Core only receives the already classified Danger.
+            string adapter = System.IO.File.ReadAllText(System.IO.Path.Combine(
+                MembersTests.Meta("PluginSource"), "RunPilot", "Auto", "Autopilot.cs"));
+            T.Check("nova_only_while_charging", adapter.Contains("is EntityStates.VagrantMonster.ChargeMegaNova") &&
+                !adapter.Contains("is EntityStates.VagrantMonster.FireMegaNova"));
+            T.Check("laser_warning_through_fire", adapter.Contains("is EntityStates.TitanMonster.ChargeMegaLaser") &&
+                adapter.Contains("is EntityStates.TitanMonster.FireMegaLaser"));
             T.Check("seek_nova_cover", Escape.SeekCover(true, Danger.Nova));
             T.Check("no_cover_detour_while_kiting", !Escape.SeekCover(true, Danger.None));
             T.Check("walk_probe_floor", Escape.Probe(0) == 4);
