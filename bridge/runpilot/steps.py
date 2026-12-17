@@ -314,7 +314,7 @@ class Runner:
     def call(self, command, args=None, timeout_s=CALL_S):
         """The command's result. A job is followed in 5 s looks, with the game's handle checked between them."""
         self.alive()
-        if command == "run.start":
+        if command in ("run.start", "session.start"):
             self.pull()
             self._prev_log = self.log_at       # a first wait for a log line isn't met by what the boot wrote
         following = False

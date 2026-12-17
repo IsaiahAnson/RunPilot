@@ -21,7 +21,7 @@ import warnings
 from datetime import datetime
 
 from . import (baseline, benchmark, boots, checks, client, config, do, drafts, games, issuewatch, jsonio, lab, launcher,
-               profiles, quickcheck, ready, redact, report, ring, rounds, scenario, steps)
+               onboard, profiles, quickcheck, ready, redact, report, ring, rounds, scenario, steps)
 
 PROG = "rp"
 PAGE = 5000                    # records to ask for at once when only the newest are wanted
@@ -134,11 +134,18 @@ def _parser(messages=None, clean=str):
             super()._print_message(clean(message) if message else message, file if messages is None else messages)
     p = kind(prog=PROG, description="RunPilot: launch, drive and check modded games on isolated test profiles.",
              epilog="Every command takes --game GAME, --tail N and --raw; call, job, do, events and logs take --fields A,B.C too.")
-    sub = p.add_subparsers(dest="cmd", metavar="{games,lab,profile,doctor,launch,stop,status,watch,call,job,do,events,"
+    sub = p.add_subparsers(dest="cmd", metavar="{games,game,lab,profile,doctor,launch,stop,status,watch,call,job,do,events,"
                                                "logs,selftest,registry,scenario,check}")
     sub.required = True
 
     sub.add_parser("games", help="list registered games, connectors, capability tiers and safety status")
+
+    s = sub.add_parser("game", help="game scan <dir> | game init <id> --dir <dir>: detect engine and scaffold a new game")
+    s.add_argument("action", choices=["scan", "init"])
+    s.add_argument("target", help="scan: game directory; init: new lowercase game id (e.g. lethal-company)")
+    s.add_argument("--dir", dest="game_dir", help="init: path to the installed game folder")
+    s.add_argument("--name", default="", help="init: override display name")
+    s.add_argument("--force", action="store_true", help="init: overwrite existing games/<id>/ files")
 
     s = sub.add_parser("lab", help="lab init [--refresh]: make the lab folders and the cloud template")
     s.add_argument("action", choices=["init"])
@@ -386,9 +393,39 @@ def _load_paths(ns):
 
 def cmd_games(ns, out, stdin):
     for spec in games.list_games():
-        out.say("%s: %s [connector=%s, tier=%d, status=%s, save=%s]" % (
-            spec.id, spec.name, spec.connector, spec.tier, spec.status, spec.safety.save_mode))
+        out.say("%s: %s [connector=%s, tier=%d, status=%s, launch=%s, save=%s]" % (
+            spec.id, spec.name, spec.connector, spec.tier, spec.status, spec.launch.provider, spec.safety.save_mode))
     return 0
+
+
+def cmd_game(ns, out, stdin):
+    try:
+        if ns.action == "scan":
+            res = onboard.scan_dir(ns.target)
+            out.say("detected %s (%s) -> suggested id: %s" % (res.name, res.engine, res.suggested_id))
+            out.say("recommended: connector=%s, tier=%d, launch=%s, mod_manager=%s, save=%s" % (
+                res.connector, res.tier, res.launch_provider, res.mod_manager, res.save_mode))
+            out.say("exe: %s%s" % (res.exe, ", steam_app_id=%s" % res.steam_app_id if res.steam_app_id else ""))
+            if res.locallow_rel:
+                out.say("locallow: %s, registry: %s" % (res.locallow_rel, res.registry_key))
+            if res.sdks:
+                out.say("sdks: %s" % ", ".join(res.sdks))
+            if res.steam_packs or res.network_packs:
+                out.say("guard packs: steam=%s network=%s" % (
+                    ",".join(res.steam_packs) or "none", ",".join(res.network_packs) or "none"))
+            return 0
+        if not ns.game_dir:
+            out.say("failed: game init needs --dir <game-folder>")
+            return 2
+        scan, spec, written = onboard.init_game(ns.target, ns.game_dir, name=ns.name or None, force=ns.force)
+        out.say("scaffolded %s (%s): connector=%s, tier=%d, launch=%s" % (
+            spec.id, scan.engine, spec.connector, spec.tier, spec.launch.provider))
+        out.say("files: %s" % ", ".join(written))
+        out.say("next: review games/%s/game.yaml, then run rp --game %s lab init" % (spec.id, spec.id))
+        return 0
+    except onboard.OnboardError as e:
+        out.say("failed: %s" % e)
+        return 1
 
 
 def cmd_lab(ns, out, stdin):
@@ -483,8 +520,10 @@ def cmd_doctor(ns, out, stdin):
         out.say("members ok for build %s" % build)
     views = hopoo_views(paths)
     if views is not None and views["inside"] != views["outside"]:
-        out.say("warning: this app's view of the Hopoo registry key is a stale copy; RunPilot reads the real key "
-                "from outside and leaves the copy alone")
+        key_label = "the Hopoo registry key" if paths.game == games.DEFAULT_GAME else (
+            "the %s registry key" % paths.spec.name)
+        out.say("warning: this app's view of %s is a stale copy; RunPilot reads the real key "
+                "from outside and leaves the copy alone" % key_label)
     extra = {"allow_experimental": True} if getattr(ns, "allow_experimental", False) else {}
     problems = launcher.preflight(paths, ns.profile, end_stale=False, **extra)
     for problem in problems:
@@ -1078,7 +1117,7 @@ def cmd_check(ns, out, stdin):
     return code
 
 
-COMMANDS = {"boots": cmd_boots, "check": cmd_check, "games": cmd_games, "issues": cmd_issues, "report": cmd_report,
+COMMANDS = {"boots": cmd_boots, "check": cmd_check, "game": cmd_game, "games": cmd_games, "issues": cmd_issues, "report": cmd_report,
             "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
             "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do,
             "events": cmd_events, "logs": cmd_logs, "selftest": cmd_selftest, "registry": cmd_registry,

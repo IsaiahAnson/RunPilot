@@ -229,6 +229,82 @@ namespace RunPilot.Guard
             };
         }
 
+        /// <summary>Resolves a reusable multiplayer networking block pack ("photon-pun", "unity-ngo", "mirror"),
+        /// with optional ":Assembly.dll" override.</summary>
+        public static (string asm, BlockRow[] rows) ResolveNetwork(string packSpec)
+        {
+            if (string.IsNullOrWhiteSpace(packSpec))
+                throw new FormatException("empty network pack name");
+            string name = packSpec.Trim(), asmOverride = null;
+            int colon = name.IndexOf(':');
+            if (colon >= 0)
+            {
+                asmOverride = name.Substring(colon + 1).Trim();
+                name = name.Substring(0, colon).Trim();
+                if (!IsPlainDllName(asmOverride))
+                    throw new FormatException("network pack assembly '" + asmOverride + "' must be a plain .dll filename");
+            }
+            switch (name.ToLowerInvariant())
+            {
+                case "photon-pun":
+                {
+                    string asm = asmOverride ?? "PhotonUnityNetworking.dll";
+                    return (asm, PhotonPun(asm));
+                }
+                case "unity-ngo":
+                {
+                    string asm = asmOverride ?? "Unity.Netcode.Runtime.dll";
+                    return (asm, UnityNgo(asm));
+                }
+                case "mirror":
+                {
+                    string asm = asmOverride ?? "Mirror.dll";
+                    return (asm, Mirror(asm));
+                }
+                default:
+                    throw new FormatException("unknown network pack '" + name + "' (expected photon-pun, unity-ngo, or mirror)");
+            }
+        }
+
+        /// <summary>Photon Unity Networking v2 (PhotonUnityNetworking.dll): blocks cloud/master/region connect, room
+        /// create/join, and lobby join while keeping offline singleplayer intact.</summary>
+        public static BlockRow[] PhotonPun(string asm = "PhotonUnityNetworking.dll")
+        {
+            return new[]
+            {
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "ConnectUsingSettings", new string[0], BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "ConnectUsingSettings", new[] { "Photon.Realtime.AppSettings", "System.Boolean" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "ConnectToMaster", new[] { "System.String", "System.Int32", "System.String" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "ConnectToRegion", new[] { "System.String" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "ConnectToBestCloudServer", new string[0], BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "CreateRoom", new[] { "System.String", "Photon.Realtime.RoomOptions", "Photon.Realtime.TypedLobby", "System.String[]" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "JoinRoom", new[] { "System.String", "System.String[]" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "JoinOrCreateRoom", new[] { "System.String", "Photon.Realtime.RoomOptions", "Photon.Realtime.TypedLobby", "System.String[]" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "JoinRandomRoom", new string[0], BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "JoinLobby", new string[0], BlockKind.KillAlways),
+                new BlockRow(asm, "Photon.Pun.PhotonNetwork", "JoinLobby", new[] { "Photon.Realtime.TypedLobby" }, BlockKind.KillAlways),
+            };
+        }
+
+        /// <summary>Unity Netcode for GameObjects (Unity.Netcode.Runtime.dll): blocks remote client connections.</summary>
+        public static BlockRow[] UnityNgo(string asm = "Unity.Netcode.Runtime.dll")
+        {
+            return new[]
+            {
+                new BlockRow(asm, "Unity.Netcode.NetworkManager", "StartClient", new string[0], BlockKind.KillAlways),
+            };
+        }
+
+        /// <summary>Mirror Networking (Mirror.dll): blocks remote client connections.</summary>
+        public static BlockRow[] Mirror(string asm = "Mirror.dll")
+        {
+            return new[]
+            {
+                new BlockRow(asm, "Mirror.NetworkManager", "StartClient", new string[0], BlockKind.KillAlways),
+                new BlockRow(asm, "Mirror.NetworkManager", "StartClient", new[] { "System.Uri" }, BlockKind.KillAlways),
+            };
+        }
+
         internal static bool IsPlainDllName(string name)
         {
             if (string.IsNullOrWhiteSpace(name) || !name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) return false;

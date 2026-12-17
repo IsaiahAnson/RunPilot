@@ -232,7 +232,7 @@ def command(name, given, cat=None):
             run(given, c)
         elif name == "state.wait":
             until(given, c)
-        elif name == "state.sample":
+        elif name == "state.sample" and "fields" in given:
             sample_fields(given["fields"], c)
         elif name == "autopilot.start":
             autopilot(given.get("until") or {}, c)
@@ -298,14 +298,19 @@ def watch_lists(watch):
     args(COMMANDS["events.watch"], {k: v for k, v in watch.items() if k != "calls"})
 
 
-def names(phases, watch):
+def names(phases, watch, cat=None):
     """Every spawn group a step names is one that a step before it makes, and every event that needs a watch has it.
     Returns the place and what is wrong, or None."""
+    c = _cat(cat)
     groups, spawned, seen = set(), set(), watched(phases, watch)
+    tp_choices = (((c.commands.get("player.teleport") or {}).get("target") or (None, None, None))[2]) or ()
+    has_spawn = "spawn" in c.commands
     for phase, plist in phases.items():
         for i, s in enumerate(plist):
             try:
                 for role, target in _targets(s):
+                    if role == "teleport" and (target in tp_choices or not has_spawn):
+                        continue
                     _group(role, target, groups, spawned)
                 for kind, match in _events(s):
                     _is_watched(kind, match, seen)

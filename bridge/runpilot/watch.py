@@ -120,16 +120,20 @@ def _inside(path, root):
     return _norm(path).startswith(_norm(root).rstrip("\\/") + os.sep)
 
 
-def classify(cmdline, run_id, paths):
-    """ours (it carries this run's --runpilot session), his (its Doorstop target is in the mod manager's
-    profiles), lab (its target is in the lab's profiles) or foreign. his is checked first: a game booting his
-    own profile is never ours, whatever else its command line holds."""
+def classify(cmdline, run_id, paths, pid=None, launched_pid=None):
+    """ours (it carries this run's --runpilot session, or matches a direct-exe launchedPid), his (its Doorstop target
+    is in the mod manager's profiles), lab (its target is in the lab's profiles) or foreign. his is checked first: a
+    game booting his own profile is never ours, whatever else its command line holds."""
     args = split_cmdline(cmdline or "")
     target = _value_after(args, "--doorstop-target-assembly", "--doorstop-target")
     if target and _inside(target, paths.tmm_profiles):
         return "his"
     session = _value_after(args, "--runpilot")
     if session and _norm(session) == _norm(paths.lab_root / "runs" / run_id / "session.json"):
+        return "ours"
+    if launched_pid is not None and pid is not None and pid == launched_pid:
+        return "ours"
+    if not paths.spec.has_doorstop and paths.spec.connector == "external-watch" and launched_pid is None:
         return "ours"
     if target and _inside(target, paths.lab_root / "profiles"):
         return "lab"
@@ -177,10 +181,11 @@ class Watcher:
       selftest's fail-dead cases) a lab-profile game gets the guard deadline first; a foreign one never does;
     - quiet (after a failed run): anything but his is ended."""
 
-    def __init__(self, paths, run_id, own_handle=None, expect="ours", clock=None):
+    def __init__(self, paths, run_id, own_handle=None, expect="ours", clock=None, launched_pid=None):
         if expect not in ("ours", "lab"):
             raise ValueError("expect is ours or lab")
         self.paths, self.run_id, self.expect_kind = paths, run_id, expect
+        self._launched_pid = launched_pid
         self._game_exe = paths.game_exe.name.lower()
         self._crash_exes = paths.spec.launch.crash_exes
         self._gui_exes = paths.spec.launch.gui_exes
@@ -264,8 +269,8 @@ class Watcher:
         if handle is None:
             return None
         try:
-            kind = classify(handle.cmdline(), self.run_id, self.paths)
-            expect = handle.expect(run_id=self.run_id if kind == "ours" else None)
+            kind = classify(handle.cmdline(), self.run_id, self.paths, pid=pid, launched_pid=self._launched_pid)
+            expect = handle.expect(run_id=self.run_id if (kind == "ours" and self.paths.spec.has_doorstop) else None)
         except procs.ProcError:
             handle.close()
             return None                       # mid-exit or unreadable: the next tick looks again
@@ -657,7 +662,8 @@ class Run:
                 self.phase, self.done = "done", True
                 return
         procs.keep_awake(True)
-        self.watcher = Watcher(self.paths, self.run_id, expect=self.expect_kind, clock=self.clock)
+        self.watcher = Watcher(self.paths, self.run_id, expect=self.expect_kind, clock=self.clock,
+                               launched_pid=self.record.get("launchedPid"))
         self.watcher.token = self.record.get("token")
         self.log("watching", {"expect": self.expect_kind})
         self.phase = "find"
@@ -704,6 +710,34 @@ class Run:
             self.log("steam_live_failed", {"why": "%s: %s" % (type(e).__name__, e)})
         if self.failure is not None:
             self._fail(self.failure)
+            return
+        if self.paths.spec.connector == "external-watch":
+            hello = {
+                "protocol": launcher.PROTOCOL,
+                "protocolMinor": 1,
+                "runId": self.run_id,
+                "pid": game.pid,
+                "port": 0,
+                "ready": True,
+                "armed": True,
+                "why": None,
+                "stage": "running",
+                "connector": {"id": "external-watch", "version": "0.2.0"},
+                "adapter": {"game": self.paths.game, "version": "0.1.0", "tier": 0},
+                "capabilities": ["save.isolated", "focus.shield", "capture.frame", "logs.capture"],
+                "safety": {
+                    "saveMode": self.paths.spec.safety.save_mode,
+                    "registryBlocked": False,
+                    "persistRedirected": False,
+                },
+                "plugins": [],
+            }
+            hello_path = self.run_dir / "hello.json"
+            config.assert_writable(self.paths, hello_path)
+            jsonio.write_atomic(hello_path, hello)
+            w.booting = False
+            self.log("hello", {"port": 0, "protocol": launcher.PROTOCOL, "connector": "external-watch"})
+            self.phase = "running"
             return
         self.phase = "guard"
 
@@ -854,7 +888,7 @@ class Run:
         if os.path.lexists(held):
             config.assert_writable(self.paths, held)
             fsutil.unlink(held)
-        if self.failure is None:
+        if self.failure is None or not self.paths.spec.has_steam:
             self._release()
             return
         self.phase = "quiet"

@@ -112,11 +112,22 @@ def load(env=None, game=None):
     program_files_x86 = _system_dir(env, "ProgramFiles(x86)") or Path(r"C:\Program Files (x86)")
 
     steam = _override(env, "RUNPILOT_STEAM_DIR") or program_files_x86 / "Steam"
-    game_dir = _override(env, "RUNPILOT_GAME_DIR") or steam / "steamapps" / "common" / spec.launch.install_dir
+    override_game = _override(env, "RUNPILOT_GAME_DIR")
+    if override_game is not None:
+        game_dir = override_game
+    elif not spec.has_steam and PureWindowsPath(spec.launch.install_dir).is_absolute():
+        game_dir = Path(spec.launch.install_dir)
+    else:
+        game_dir = steam / "steamapps" / "common" / spec.launch.install_dir
     if spec.has_steam and (game_dir.parent.name.lower() != "common" or game_dir.parent.parent.name.lower() != "steamapps"):
         raise ConfigError("the game folder must sit in a Steam library, as <library>\\steamapps\\common\\<game>")
     id3 = env.get("RUNPILOT_STEAM_ID3")
-    id3 = _check_id3(id3, "RUNPILOT_STEAM_ID3") if id3 is not None else _find_id3(steam, spec)
+    if id3 is not None:
+        id3 = _check_id3(id3, "RUNPILOT_STEAM_ID3")
+    elif spec.has_steam:
+        id3 = _find_id3(steam, spec)
+    else:
+        id3 = "1"
 
     app_id = spec.launch.steam_app_id or "0"
     user = steam / "userdata" / id3

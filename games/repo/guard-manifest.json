@@ -11,19 +11,10 @@
   "steamPacks": [
     "facepunch-v2"
   ],
+  "networkPacks": [
+    "photon-pun"
+  ],
   "blocks": [
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "ConnectUsingSettings", "params": [], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "ConnectUsingSettings", "params": ["Photon.Realtime.AppSettings", "System.Boolean"], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "ConnectToMaster", "params": ["System.String", "System.Int32", "System.String"], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "ConnectToRegion", "params": ["System.String"], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "ConnectToBestCloudServer", "params": [], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "CreateRoom", "params": ["System.String", "Photon.Realtime.RoomOptions", "Photon.Realtime.TypedLobby", "System.String[]"], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "JoinRoom", "params": ["System.String", "System.String[]"], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "JoinOrCreateRoom", "params": ["System.String", "Photon.Realtime.RoomOptions", "Photon.Realtime.TypedLobby", "System.String[]"], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "JoinRandomRoom", "params": [], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "JoinLobby", "params": [], "kind": "end-always"},
-    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "JoinLobby", "params": ["Photon.Realtime.TypedLobby"], "kind": "end-always"},
-
     {"asm": "Assembly-CSharp.dll", "type": "SemiFunc", "method": "MenuActionHostGame", "params": ["System.String", "System.Collections.Generic.List`1<System.String>"], "kind": "end-always"},
     {"asm": "Assembly-CSharp.dll", "type": "SemiFunc", "method": "MenuActionRandomMatchmaking", "params": ["System.String", "System.Collections.Generic.List`1<System.String>"], "kind": "end-always"},
     {"asm": "Assembly-CSharp.dll", "type": "SteamLobbyManager", "method": "HostLobby", "params": ["System.Boolean"], "kind": "end-always"},

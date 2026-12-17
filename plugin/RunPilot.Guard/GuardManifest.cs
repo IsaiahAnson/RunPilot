@@ -122,6 +122,20 @@ namespace RunPilot.Guard
                 }
             }
 
+            if (o.Has("networkPacks") && !(o["networkPacks"] is JsonNull))
+            {
+                if (!(o["networkPacks"] is JsonArray packs))
+                    throw new FormatException("guard manifest 'networkPacks' must be an array of pack names");
+                foreach (var item in packs)
+                {
+                    if (!(item is JsonString s))
+                        throw new FormatException("guard manifest 'networkPacks' entries must be strings");
+                    var (asm, rows) = SteamPacks.ResolveNetwork(s.Value);
+                    AddTarget(asm);
+                    blocks.AddRange(rows);
+                }
+            }
+
             if (o.Has("blocks") && !(o["blocks"] is JsonNull))
             {
                 if (!(o["blocks"] is JsonArray rawBlocks))

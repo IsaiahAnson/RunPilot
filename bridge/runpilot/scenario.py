@@ -195,7 +195,7 @@ class Scenario:
                 phases[pname] = [steps.parse(s, "phase %s step %d" % (pname, i + 1), cat=cat) for i, s in enumerate(plist)]
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
-        wrong = lint.names(phases, watch)
+        wrong = lint.names(phases, watch, cat=cat)
         _need(wrong is None, wrong)
         # A console command can leave something switched on that nothing here knows how to put back (DebugToolkit keeps its
         # toggles to itself), so a scenario that sends or allows any gets its own launches unless it says it leaves the

@@ -1,0 +1,299 @@
+"""Tests for universal multi-engine onboarding (onboard.py), direct-exe launch provider, Tier 0 external-watch
+connector (extcap.py), and cross-game session_command / selftest generalization."""
+
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from ctypes import wintypes
+from pathlib import Path
+from unittest import mock
+
+from runpilot import boots, catalog, checks, config, extcap, games, issuewatch, launcher, onboard, profiles, selftest, watch
+
+
+def _fake_env(root, **extra):
+    home = Path(root) / "home"
+    env = {
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
+        "TEMP": str(home / "AppData" / "Local" / "Temp"),
+    }
+    env.update(extra)
+    return env
+
+
+class OnboardScanTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def test_scan_and_init_unity_mono_steam(self):
+        steam = self.root / "Steam"
+        gdir = steam / "steamapps" / "common" / "CoopDemo"
+        managed = gdir / "CoopDemo_Data" / "Managed"
+        managed.mkdir(parents=True)
+        (gdir / "CoopDemo.exe").write_bytes(b"MZ")
+        (gdir / "UnityPlayer.dll").write_bytes(b"MZ")
+        (gdir / "CoopDemo_Data" / "app.info").write_text("Acme Studio\nCoop Demo\n", encoding="utf-8")
+        for dll in ("Assembly-CSharp.dll", "Facepunch.Steamworks.Win64.dll", "PhotonUnityNetworking.dll",
+                    "UnityEngine.InsightsModule.dll", "Unity.InputSystem.dll"):
+            (managed / dll).write_bytes(b"MZ")
+        (steam / "steamapps" / "appmanifest_999111.acf").write_text(
+            '"AppState"\n{\n  "appid" "999111"\n  "name" "Coop Demo"\n  "installdir" "CoopDemo"\n}\n',
+            encoding="utf-8",
+        )
+
+        res = onboard.scan_dir(gdir)
+        self.assertEqual(res.engine, "unity-mono")
+        self.assertEqual(res.steam_app_id, "999111")
+        self.assertEqual(res.connector, "unity-bepinex5")
+        self.assertEqual(res.tier, 1)
+        self.assertEqual(res.launch_provider, "steam-doorstop")
+        self.assertEqual(res.locallow_rel, "Acme Studio/Coop Demo")
+        self.assertEqual(res.registry_key, r"HKCU\Software\Acme Studio\Coop Demo")
+        self.assertEqual(res.steam_packs, ("facepunch-v2",))
+        self.assertEqual(res.network_packs, ("photon-pun",))
+        self.assertTrue(res.has_insights)
+
+        fake_repo = self.root / "repo"
+        (fake_repo / "games").mkdir(parents=True)
+        scan, spec, written = onboard.init_game("coop-demo", gdir, repo_root=fake_repo)
+        self.assertEqual(spec.id, "coop-demo")
+        self.assertEqual(spec.connector, "unity-bepinex5")
+        self.assertEqual(spec.status, "experimental")
+        self.assertEqual(len(written), 3)
+        gm = json.loads((fake_repo / "games" / "coop-demo" / "guard-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(gm["localLowRel"], "Acme Studio/Coop Demo")
+        self.assertEqual(gm["steamPacks"], ["facepunch-v2"])
+        self.assertEqual(gm["networkPacks"], ["photon-pun"])
+
+        # Refuses overwrite without --force
+        with self.assertRaises(onboard.OnboardError):
+            onboard.init_game("coop-demo", gdir, repo_root=fake_repo)
+        onboard.init_game("coop-demo", gdir, repo_root=fake_repo, force=True)
+
+    def test_scan_unity_mono_steamworks_net_and_mirror(self):
+        steam = self.root / "Steam2"
+        gdir = steam / "steamapps" / "common" / "MirrorGame"
+        managed = gdir / "MirrorGame_Data" / "Managed"
+        managed.mkdir(parents=True)
+        (gdir / "MirrorGame.exe").write_bytes(b"MZ")
+        (gdir / "UnityPlayer.dll").write_bytes(b"MZ")
+        for dll in ("Assembly-CSharp.dll", "Steamworks.NET.dll", "Mirror.dll"):
+            (managed / dll).write_bytes(b"MZ")
+        (steam / "steamapps" / "appmanifest_777222.acf").write_text(
+            '"AppState"\n{\n  "appid" "777222"\n  "name" "Mirror Game"\n  "installdir" "MirrorGame"\n}\n',
+            encoding="utf-8",
+        )
+        res = onboard.scan_dir(gdir)
+        self.assertEqual(res.steam_packs, ("steamworks-net:Steamworks.NET.dll",))
+        self.assertEqual(res.network_packs, ("mirror",))
+
+    def test_scan_unity_il2cpp_unreal_godot_and_native(self):
+        # 1. Unity IL2CPP (Steam)
+        steam = self.root / "Steam3"
+        il2 = steam / "steamapps" / "common" / "Il2Game"
+        (il2 / "Il2Game_Data").mkdir(parents=True)
+        (il2 / "Il2Game.exe").write_bytes(b"MZ")
+        (il2 / "UnityPlayer.dll").write_bytes(b"MZ")
+        (il2 / "GameAssembly.dll").write_bytes(b"MZ")
+        (steam / "steamapps" / "appmanifest_555000.acf").write_text(
+            '"AppState"\n{\n  "appid" "555000"\n  "name" "IL2 Game"\n  "installdir" "Il2Game"\n}\n',
+            encoding="utf-8",
+        )
+        r = onboard.scan_dir(il2)
+        self.assertEqual((r.engine, r.launch_provider, r.connector, r.tier), ("unity-il2cpp", "steam-direct", "external-watch", 0))
+
+        # 2. Unreal Engine (non-Steam -> direct + external-watch)
+        ue = self.root / "Standalone" / "UnrealProj"
+        (ue / "MyProj" / "Binaries" / "Win64").mkdir(parents=True)
+        (ue / "MyProj" / "Content" / "Paks").mkdir(parents=True)
+        (ue / "MyProj" / "Binaries" / "Win64" / "MyProj-Win64-Shipping.exe").write_bytes(b"MZ")
+        (ue / "MyProj" / "Content" / "Paks" / "pak0.pak").write_bytes(b"PAK")
+        r = onboard.scan_dir(ue)
+        self.assertEqual((r.engine, r.launch_provider, r.connector, r.tier, r.mod_manager),
+                         ("unreal", "direct", "external-watch", 0, "none"))
+        self.assertEqual(r.exe, "MyProj/Binaries/Win64/MyProj-Win64-Shipping.exe")
+
+        # 3. Godot (non-Steam -> direct + external-watch)
+        gd = self.root / "Standalone" / "GodotIndie"
+        gd.mkdir(parents=True)
+        (gd / "GodotIndie.exe").write_bytes(b"MZ")
+        (gd / "GodotIndie.pck").write_bytes(b"GDPC")
+        r = onboard.scan_dir(gd)
+        self.assertEqual((r.engine, r.launch_provider, r.connector, r.tier), ("godot", "direct", "external-watch", 0))
+
+        # 4. Generic Native Windows EXE
+        nat = self.root / "Standalone" / "NativeApp"
+        nat.mkdir(parents=True)
+        (nat / "NativeApp.exe").write_bytes(b"MZ")
+        r = onboard.scan_dir(nat)
+        self.assertEqual((r.engine, r.launch_provider, r.connector, r.tier), ("native", "direct", "external-watch", 0))
+
+
+class DirectExeAndExternalWatchTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def _make_external_game(self):
+        gdir = self.root / "MyGodotGame"
+        gdir.mkdir()
+        (gdir / "MyGodotGame.exe").write_bytes(b"MZ")
+        (gdir / "MyGodotGame.pck").write_bytes(b"GDPC")
+        fake_repo = self.root / "repo"
+        (fake_repo / "games").mkdir(parents=True)
+        _, spec, _ = onboard.init_game("my-godot", gdir, repo_root=fake_repo)
+        return gdir, fake_repo, spec
+
+    def test_direct_exe_needs_no_steam_and_builds_vanilla_profile(self):
+        gdir, fake_repo, spec = self._make_external_game()
+        with mock.patch.object(games, "REPO_ROOT", fake_repo), mock.patch.object(config, "REPO_ROOT", fake_repo):
+            games.clear_cache()
+            self.addCleanup(games.clear_cache)
+            # Notice: NO Steam directory and NO RUNPILOT_STEAM_ID3!
+            env = _fake_env(self.root, RUNPILOT_GAME_DIR=str(gdir), RUNPILOT_LAB=str(self.root / "lab"))
+            P = config.load(env, game="my-godot")
+            self.assertEqual(P.game, "my-godot")
+            self.assertEqual(P.game_exe, gdir / "MyGodotGame.exe")
+            self.assertEqual(launcher.game_argv(P, "vanilla", P.lab_root / "runs" / "r1"), [str(P.game_exe)])
+
+            # Vanilla profile create / verify / refresh without BepInEx or Thunderstore
+            marker = profiles.create(P, "vanilla", "minimal", "none", [])
+            self.assertEqual(marker["modManager"], "none")
+            ok, problems = profiles.verify(P, "vanilla")
+            self.assertTrue(ok, problems)
+            profiles.refresh_runpilot(P, "vanilla")
+
+            # watch.classify recognizes launched_pid as ours
+            self.assertEqual(watch.classify("", "r1", P, pid=4321, launched_pid=4321), "ours")
+
+    def test_live_extcap_window_capture_and_wm_close(self):
+        """Spawns a real no-activate Win32 window in a child Python process and exercises extcap end-to-end:
+        find_window, PrintWindow JPEG capture via built-in gdiplus.dll, ExternalClient calls, and WM_CLOSE."""
+        script = r"""
+import ctypes, time
+from ctypes import wintypes
+u = ctypes.WinDLL('user32', use_last_error=True)
+g = ctypes.WinDLL('gdi32', use_last_error=True)
+k = ctypes.WinDLL('kernel32', use_last_error=True)
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [('style', wintypes.UINT), ('lpfnWndProc', WNDPROC), ('cbClsExtra', ctypes.c_int),
+                ('cbWndExtra', ctypes.c_int), ('hInstance', wintypes.HINSTANCE), ('hIcon', wintypes.HICON),
+                ('hCursor', wintypes.HCURSOR), ('hbrBackground', wintypes.HBRUSH),
+                ('lpszMenuName', wintypes.LPCWSTR), ('lpszClassName', wintypes.LPCWSTR)]
+u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+u.DefWindowProcW.restype = ctypes.c_ssize_t
+def proc(h, m, w, l):
+    if m == 0x0010:
+        u.DestroyWindow(h)
+        return 0
+    if m == 0x0002:
+        u.PostQuitMessage(0)
+        return 0
+    return u.DefWindowProcW(h, m, w, l)
+cb = WNDPROC(proc)
+inst = k.GetModuleHandleW(None)
+brush = g.CreateSolidBrush(0x0080C040)
+wc = WNDCLASSW(0, cb, 0, 0, inst, None, None, brush, None, 'RunPilotExtCapTest')
+u.RegisterClassW(ctypes.byref(wc))
+hwnd = u.CreateWindowExW(0x08000080, 'RunPilotExtCapTest', 'RunPilot Tier0 Window', 0x80000000,
+                         40, 40, 240, 160, None, None, inst, None)
+u.ShowWindow(hwnd, 4)
+u.UpdateWindow(hwnd)
+msg = wintypes.MSG()
+while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+    u.TranslateMessage(ctypes.byref(msg))
+    u.DispatchMessageW(ctypes.byref(msg))
+"""
+        proc_sub = subprocess.Popen([sys.executable, "-B", "-I", "-c", script])
+        self.addCleanup(lambda: proc_sub.kill() if proc_sub.poll() is None else None)
+
+        win = None
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            win = extcap.find_window(proc_sub.pid)
+            if win is not None:
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(win, "child Win32 window did not appear")
+        hwnd, title, rect = win
+        self.assertEqual(title, "RunPilot Tier0 Window")
+
+        # Exercise ExternalClient capture.save, game.status, harness.mark, and quit (WM_CLOSE)
+        gdir, fake_repo, _ = self._make_external_game()
+        with mock.patch.object(games, "REPO_ROOT", fake_repo), mock.patch.object(config, "REPO_ROOT", fake_repo):
+            games.clear_cache()
+            self.addCleanup(games.clear_cache)
+            env = _fake_env(self.root, RUNPILOT_GAME_DIR=str(gdir), RUNPILOT_LAB=str(self.root / "lab"))
+            P = config.load(env, game="my-godot")
+            run_dir = P.lab_root / "runs" / "20261217-120000-ext"
+            run_dir.mkdir(parents=True)
+            (run_dir / "hello.json").write_text(json.dumps({"ready": True, "pid": proc_sub.pid}), encoding="utf-8")
+
+            class _WrapProc:
+                pid = proc_sub.pid
+                def wait(self, ms):
+                    if ms == 0:
+                        return proc_sub.poll() is not None
+                    try:
+                        proc_sub.wait(timeout=ms / 1000.0)
+                        return True
+                    except subprocess.TimeoutExpired:
+                        return False
+
+            cli = extcap.ExternalClient(P, "20261217-120000-ext", run_dir, _WrapProc(), None)
+            st = cli.call("game.status")
+            self.assertEqual(st["connector"], "external-watch")
+            self.assertEqual(st["window"]["title"], "RunPilot Tier0 Window")
+
+            mk = cli.call("harness.mark", {"name": "tier0-check"})
+            self.assertEqual(mk["seq"], 1)
+
+            cap = cli.call("capture.save", {"name": "tier0-shot"})
+            jpg = Path(cap["path"])
+            self.assertTrue(jpg.is_file())
+            raw = jpg.read_bytes()
+            self.assertTrue(raw.startswith(b"\xff\xd8") and raw.endswith(b"\xff\xd9"))
+            self.assertGreater(cap["brightness"], 50.0)
+            self.assertEqual(cap["capturePath"], "printwindow")
+
+            cli.quit()
+            self.assertIsNotNone(proc_sub.wait(timeout=5))
+            exit_rec = json.loads((run_dir / "exit.json").read_text(encoding="utf-8"))
+            self.assertEqual(exit_rec["reason"], "quit-requested")
+
+
+class SessionCommandGeneralizationTests(unittest.TestCase):
+    def test_session_start_handled_like_run_start(self):
+        events = [
+            {"seq": 1, "t": 1.0, "kind": "harness.ready"},
+            {"seq": 2, "t": 5.0, "kind": "session.start"},
+            {"seq": 3, "t": 10.0, "kind": "level.loaded"},
+            {"seq": 4, "t": 20.0, "kind": "session.start"},
+        ]
+        logs = [{"t": 2.0, "text": "boot"}, {"t": 8.0, "text": "run1"}, {"t": 25.0, "text": "run2"}]
+        split = list(issuewatch._runs(events, logs))
+        self.assertEqual(len(split), 2)
+        self.assertEqual([l["text"] for l in split[0][1]], ["boot", "run1"])
+        self.assertEqual([l["text"] for l in split[1][1]], ["run2"])
+
+        boot = checks.boot_logs({"events": events, "logs": logs})
+        self.assertEqual([l["text"] for l in boot], ["boot"])
+
+    def test_selftest_probe_call_varies_by_game(self):
+        tmp = Path(tempfile.mkdtemp(prefix="rp-probe-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        env = _fake_env(tmp, RUNPILOT_STEAM_ID3="12345")
+        self.assertEqual(selftest._probe_call(config.load(env, game="ror2"))[0], "console.run")
+        self.assertEqual(selftest._probe_call(config.load(env, game="repo"))[0], "harness.mark")

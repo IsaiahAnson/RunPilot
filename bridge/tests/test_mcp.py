@@ -30,7 +30,7 @@ logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request
 
 TOKEN = "k" * 43
 RUN = "20261209-101500-smoke"
-NAMES = ["status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
+NAMES = ["games", "status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
          "do", "observe", "events", "logs", "check", "scenario_run", "report"]
 
 
@@ -118,6 +118,13 @@ class ListTests(McpTestCase):
             async with create_connected_server_and_client_session(self.app._mcp_server) as session:
                 return [t.name for t in (await session.list_tools()).tools]
         self.assertEqual(sorted(anyio.run(go)), sorted(NAMES))
+
+    def test_games_tool_lists_registered_games(self):
+        err, text, _ = self.call("games")
+        self.assertFalse(err, text)
+        self.assertIn("ror2:", text)
+        self.assertIn("repo:", text)
+        self.assertEqual(mcp_server.setup_deadline("level.set", {}), steps.STAGE_SET_S)
 
 
 class ResultRuleTests(McpTestCase):

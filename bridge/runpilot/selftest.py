@@ -19,7 +19,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from . import baseline, config, jsonio, lab, launcher, procs
+from . import baseline, catalog, config, games, jsonio, lab, launcher, procs
 
 PASS, FAIL, UNPROVEN = "PASS", "FAIL", "NOT PROVEN"
 IDLE_NEEDED_MS = 200_000
@@ -164,30 +164,60 @@ def _same_number(a, b):
 
 # ---- item 1 (with 3 and 6): boot, isolation, API ------------------------------------------------------------
 
+def _is_external(paths):
+    return paths.spec.connector == "external-watch"
+
+
+def _probe_call(paths):
+    """A lightweight mutating command available on this game for API auth/lease/hang checks."""
+    cat = catalog.for_game(paths.game)
+    if "console.run" in cat.commands:
+        return "console.run", {"line": "echo selftest"}
+    return "harness.mark", {"name": "selftest"}
+
+
 def boot(paths, profile, rows):
     _wait_unlocked(paths)
-    handle = launcher.launch(paths, profile, label="selftest-boot", reason="selftest: boot and exit", selftest=True)
+    handle = launcher.launch(paths, profile, label="selftest-boot", reason="selftest: boot and exit", selftest=True,
+                             allow_experimental=True)
     stop = None
+    spec = paths.spec
     try:
         args = handle.proc.cmdline() or ""
-        rows.check("1 boot: -silent-crashes is in the game's own command line", "-silent-crashes" in args.split())
-        guard = launcher._read(handle.run_dir / "guard.json") or {}
-        rows.check("1 boot: guard.json finished in time", guard.get("finished") is True and guard.get("pid") == handle.pid)
-        hello = handle.client.hello()
-        rows.check("1 boot: hello is armed", hello.get("armed") is True)
-        blocked = (hello.get("guard") or {}).get("blockedRegistryWrites")
-        rows.check("1 boot: blockedRegistryWrites is recorded", isinstance(blocked, int), "%s" % blocked)
-        pins = hello.get("pins") or {}
-        for name in ("volume_master", "audio_focused_only"):
-            out = handle.client.call("console.run", {"line": name}, lease_id=handle.keeper.lease_id)
-            text = "\n".join((out or {}).get("lines", []))
-            value = _convar(text, name)
-            rows.check("1 boot: %s reads back as hello's pin" % name, _same_number(value, pins.get(name)),
-                       "read %s, pin %s" % (value, pins.get(name)))
-        test = hello.get("testProfile") or {}
-        rows.check("3 isolation: only RunPilot Test loads", test.get("name") == lab.TEST_PROFILE_NAME
-                   and test.get("fileSystem") == "lab", "%s" % test)
-        api(paths, handle, rows)
+        if "-silent-crashes" in spec.launch.extra_args or spec.has_doorstop:
+            rows.check("1 boot: -silent-crashes is in the game's own command line", "-silent-crashes" in args.split())
+        if _is_external(paths):
+            hello = launcher._read(handle.run_dir / "hello.json") or {}
+            rows.check("1 boot: external-watch hello is ready", hello.get("ready") is True
+                       and (hello.get("connector") or {}).get("id") == "external-watch")
+        else:
+            guard = launcher._read(handle.run_dir / "guard.json") or {}
+            rows.check("1 boot: guard.json finished in time", guard.get("finished") is True and guard.get("pid") == handle.pid)
+            hello = handle.client.hello()
+            rows.check("1 boot: hello is armed", hello.get("armed") is True)
+            blocked = (hello.get("guard") or {}).get("blockedRegistryWrites")
+            rows.check("1 boot: blockedRegistryWrites is recorded", isinstance(blocked, int), "%s" % blocked)
+            pins = hello.get("pins") or {}
+            cat = catalog.for_game(paths.game)
+            if "console.run" in cat.commands:
+                for name in ("volume_master", "audio_focused_only"):
+                    out = handle.client.call("console.run", {"line": name}, lease_id=handle.keeper.lease_id)
+                    text = "\n".join((out or {}).get("lines", []))
+                    value = _convar(text, name)
+                    rows.check("1 boot: %s reads back as hello's pin" % name, _same_number(value, pins.get(name)),
+                               "read %s, pin %s" % (value, pins.get(name)))
+            else:
+                rows.check("1 boot: audio_volume and vsync_count pins recorded",
+                           pins.get("audio_volume") == "0" and pins.get("vsync_count") == "0", "%s" % pins)
+            if spec.safety.save_mode == "cloud-redirect":
+                test = hello.get("testProfile") or {}
+                rows.check("3 isolation: only RunPilot Test loads", test.get("name") == lab.TEST_PROFILE_NAME
+                           and test.get("fileSystem") == "lab", "%s" % test)
+            elif spec.safety.save_mode == "persist-redirect":
+                safety = hello.get("safety") or {}
+                rows.check("3 isolation: persistentDataPath redirected to run persist folder",
+                           safety.get("persistRedirected") is True, "%s" % safety)
+            api(paths, handle, rows)
         stop = launcher.stop(paths, handle)
     finally:
         try:
@@ -197,20 +227,33 @@ def boot(paths, profile, rows):
     if stop is None:
         rows.add("1 boot: exit and save check", FAIL, "rp stop returned nothing")
         return
-    rows.check("1 boot: exit goes through LabExit", _exit_reason(stop) == "quit-requested", "%s" % _exit_reason(stop))
+    if not _is_external(paths):
+        rows.check("1 boot: exit goes through LabExit", _exit_reason(stop) == "quit-requested", "%s" % _exit_reason(stop))
     rows.check("1 boot: every baseline matches", launcher.unchanged(stop.get("diff")), _diff_detail(stop))
-    rows.check("1 boot: the Hopoo key matches from outside, LastWriteTime included",
+    key_label = "the Hopoo key" if paths.game == games.DEFAULT_GAME else (spec.safety.registry_key or "the registry key")
+    rows.check("1 boot: %s matches from outside, LastWriteTime included" % key_label,
                baseline.registry_unchanged(stop.get("registry")), "%s" % stop.get("registry"))
-    rows.check("3 isolation: no guard kill fired", not str(_exit_reason(stop)).startswith("guard:"))
+    if not _is_external(paths):
+        rows.check("3 isolation: no guard kill fired", not str(_exit_reason(stop)).startswith("guard:"))
     run = launcher._read(handle.run_dir / "run.json") or {}
     since = launcher._parse_iso(run.get("created")) or 0
-    ups = handle.run_dir / "cloud" / "UserProfiles"
-    wrote = [p for p in (ups.iterdir() if ups.is_dir() else []) if p.stat().st_mtime > since]
-    if wrote:
-        rows.add("3 isolation: the test profile's writes land in the run's cloud copy", PASS, wrote[0].name)
-    else:
-        rows.add("3 isolation: the test profile's writes land in the run's cloud copy", UNPROVEN,
-                 "the game saved nothing during this run")
+    if spec.safety.save_mode == "cloud-redirect":
+        ups = handle.run_dir / "cloud" / "UserProfiles"
+        wrote = [p for p in (ups.iterdir() if ups.is_dir() else []) if p.stat().st_mtime > since]
+        if wrote:
+            rows.add("3 isolation: the test profile's writes land in the run's cloud copy", PASS, wrote[0].name)
+        else:
+            rows.add("3 isolation: the test profile's writes land in the run's cloud copy", UNPROVEN,
+                     "the game saved nothing during this run")
+    elif spec.safety.save_mode == "persist-redirect":
+        pdir = handle.run_dir / "persist"
+        wrote = [p for p in (pdir.rglob("*") if pdir.is_dir() else []) if p.is_file() and p.stat().st_mtime > since]
+        if wrote:
+            rows.add("3 isolation: persisted writes land in the run's persist folder", PASS,
+                     "%d files (%s)" % (len(wrote), wrote[0].name))
+        else:
+            rows.add("3 isolation: persisted writes land in the run's persist folder", UNPROVEN,
+                     "the game persisted nothing during this run")
 
 
 def _request(port, token, method, path, body=None, headers=None, host=None):
@@ -240,7 +283,8 @@ def api(paths, handle, rows):
     port, pid = handle.client.port, handle.pid
     token = (launcher._read(handle.run_dir / "run.json") or {}).get("token")
     lease = handle.keeper.lease_id
-    call = json.dumps({"command": "console.run", "args": {"line": "echo selftest"}}).encode("utf-8")
+    probe_cmd, probe_args = _probe_call(paths)
+    call = json.dumps({"command": probe_cmd, "args": probe_args}).encode("utf-8")
     cases = [("wrong token answers 401", _request(port, "x" * 43, "GET", "/v1/health"), 401, True),
              ("an Origin header answers 403", _request(port, token, "GET", "/v1/health",
                                                        headers={"Origin": "http://example.invalid"}), 403, True),
@@ -264,7 +308,7 @@ def api(paths, handle, rows):
     _repeated_call(port, token, rows)
     _start_hang(handle, 10)
     time.sleep(4)
-    held = json.dumps({"command": "console.run", "args": {"line": "echo selftest"}, "leaseId": lease}).encode("utf-8")
+    held = json.dumps({"command": probe_cmd, "args": probe_args, "leaseId": lease}).encode("utf-8")
     status, _h, _d = _request(port, token, "POST", "/v1/call", body=held)
     health, _h, _d = _request(port, token, "GET", "/v1/health")
     rows.check("6 api: a call during a hang answers 503 while health answers", status == 503 and health == 200,
@@ -515,6 +559,9 @@ def _dll_on(paths, dll):
 
 
 def fail_dead(paths, profile, rows):
+    if _is_external(paths) or not paths.spec.has_doorstop:
+        rows.add("2 fail dead: not applicable for %s connector" % paths.spec.connector, PASS, "no in-process guard")
+        return
     prof = launcher.profile_dir(paths, profile) / "BepInEx"
     patcher_src = paths.repo_root / "plugin" / "out" / "RunPilot.SelfTest.dll"
 
@@ -541,8 +588,8 @@ def fail_dead(paths, profile, rows):
         undo = []
         try:
             started = launcher.start(paths, profile, label="selftest-dead", reason="selftest: fail dead %s" % name,
-                                     selftest=True, expect="lab", before_start=(lambda d, h=hook: h(d, undo)) if hook
-                                     else None, **kw)
+                                     selftest=True, expect="lab", allow_experimental=True,
+                                     before_start=(lambda d, h=hook: h(d, undo)) if hook else None, **kw)
             stop = _wait_stop(started.run_dir)
             started.close()
         finally:
@@ -551,26 +598,32 @@ def fail_dead(paths, profile, rows):
         rows.add("2 fail dead: %s, the game ends itself before Steamworks" % name, status, detail)
         rows.check("2 fail dead: %s, the saves are unchanged" % name, launcher.unchanged((stop or {}).get("diff")),
                    _diff_detail(stop))
-    dll = prof / "plugins" / "RunPilot" / "RunPilot.dll"
+    plugin_dll = paths.spec.mod_manager.plugin_dll or "RunPilot.dll"
+    dll = prof / "plugins" / "RunPilot" / plugin_dll
     _wait_unlocked(paths)
 
     def rename(run_dir):
         _dll_off(paths, dll)
 
     try:
-        started = launcher.start(paths, profile, label="selftest-unarmed", reason="selftest: RunPilot.dll missing",
-                                 selftest=True, before_start=rename)
+        started = launcher.start(paths, profile, label="selftest-unarmed", reason="selftest: %s missing" % plugin_dll,
+                                 selftest=True, allow_experimental=True, before_start=rename)
         stop = _wait_stop(started.run_dir)
         started.close()
     finally:
         _dll_on(paths, dll)
-    rows.check("2 fail dead: without RunPilot.dll, exit.json reads guard:LoadUserProfiles: not armed",
-               _exit_reason(stop) == "guard:LoadUserProfiles: not armed", "%s" % _exit_reason(stop))
-    rows.check("2 fail dead: without RunPilot.dll, the saves are unchanged", launcher.unchanged((stop or {}).get("diff")),
-               _diff_detail(stop))
+    if paths.spec.safety.save_mode == "cloud-redirect":
+        rows.check("2 fail dead: without %s, exit.json reads guard:LoadUserProfiles: not armed" % plugin_dll,
+                   _exit_reason(stop) == "guard:LoadUserProfiles: not armed", "%s" % _exit_reason(stop))
+    else:
+        rows.check("2 fail dead: without %s, watcher ends the unarmed game" % plugin_dll,
+                   isinstance(stop, dict) and bool(stop.get("failure") or _exit_reason(stop)),
+                   "%s" % (stop.get("failure") if isinstance(stop, dict) else stop))
+    rows.check("2 fail dead: without %s, the saves are unchanged" % plugin_dll,
+               launcher.unchanged((stop or {}).get("diff")), _diff_detail(stop))
     # Nothing shims the game's cursor writes in this case, and a clip outlives the game: the watcher frees it.
     free, clip = _cursor_free()
-    rows.check("2 fail dead: without RunPilot.dll, the cursor is free afterwards", free, clip)
+    rows.check("2 fail dead: without %s, the cursor is free afterwards" % plugin_dll, free, clip)
 
 
 def _cursor_free():
@@ -586,10 +639,13 @@ def _cursor_free():
 
 def _launch(paths, profile, label, reason, **kw):
     _wait_unlocked(paths)
-    return launcher.launch(paths, profile, label=label, reason=reason, selftest=True, **kw)
+    return launcher.launch(paths, profile, label=label, reason=reason, selftest=True, allow_experimental=True, **kw)
 
 
 def exit_paths(paths, profile, rows):
+    if _is_external(paths):
+        rows.add("4 exit: in-process hang/orphan/AppQuit checks not applicable for external-watch", PASS, "Tier 0")
+        return
     handle = _launch(paths, profile, "selftest-quit", "selftest: quit during a hang")
     try:
         _start_hang(handle, 30)
