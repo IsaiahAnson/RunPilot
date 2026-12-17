@@ -401,6 +401,18 @@ filterTrials();
 </script>"""
 
 
+def warning_table(rows):
+    samples = [[name, s["scene"], w["kind"], w["at_s"], w["hp"], w["boss_hp"], w["cover_requested"],
+                w["samples"], w["boss_damage"], w["taken"], w["survived_5s"]]
+               for name, row in rows for s in row["stages"] for w in s.get("warnings", [])]
+    if not samples:
+        return ""
+    return (table(["Run", "Scene", "Warning", "Stage s", "HP fraction", "Boss HP fraction", "Sought cover",
+                   "Samples", "Boss damage", "Taken", "Survived 5 s"], samples)
+            + "<small>Damage summaries end more than 1 and up to 4 game seconds after the sample. "
+              "A dash means unknown. Seeking cover does not confirm shelter.</small>")
+
+
 def dashboard(rows, total, stopped, plans, cases):
     counts = Counter(r["status"] for r in rows)
     scored = [r for r in rows if r["status"] != "incomplete"]
@@ -480,6 +492,7 @@ def dashboard(rows, total, stopped, plans, cases):
                              s["longest_charge_stall_s"], "%d / %d" % (s["rewards_picked_up"], s["reward_windows"])
                              if s["reward_windows"] else None, s["reward_median_s"]] for s in r["stages"]]))
         if r["status"] != "incomplete":
+            parts.append(warning_table([(i, r)]))
             parts.append(table(["Scene", "Last goal", "Final retreat (s)", "Cover attempts", "Boss fire (s)",
                                 "Boss damage", "Last visible boss HP", "Matched / paid"],
                                [[s["scene"], s["last_goal"], s["final_retreat_s"], s["cover_attempts"],

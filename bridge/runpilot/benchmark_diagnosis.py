@@ -6,6 +6,61 @@ def number(n):
     return type(n) in (int, float) and math.isfinite(n) and n >= 0
 
 
+WARNINGS = ("Nova", "Laser")
+
+
+def warning_windows(events, charge, charged, end, death):
+    """Describe sampled telegraphs. A warning is neither a hit nor proof of shelter."""
+    if charge is None or end is None:
+        return []
+    windows = []
+    covering = False
+    previous = None
+    # Combat samples are heartbeats. Require a change before another sample
+    # of the same warning, and keep its five-second windows disjoint.
+    last = {}
+    for i, e in enumerate(events):
+        t, d = e["gt"], e["data"]
+        if t > end or (charged is not None and t >= charged):
+            break
+        if e["kind"] == "autopilot.cover":
+            covering = d.get("seeking") is True
+        if e["kind"] != "autopilot.combat" or t < charge:
+            continue
+        kind = d.get("danger")
+        if kind == previous:
+            continue
+        previous = kind
+        if kind not in WARNINGS or (kind in last and t <= last[kind] + 5):
+            continue
+        last[kind] = t
+        requested = covering
+        samples = []
+        for j in range(i + 1, len(events)):
+            entry = events[j]
+            dt = entry["gt"] - t
+            if dt > 5 or entry["gt"] > end:
+                break
+            if entry["kind"] == "autopilot.cover" and entry["data"].get("seeking") is True:
+                requested = True
+            # Skip the first bucket, which can include damage from before the warning.
+            if entry["kind"] == "damage.summary" and 1 < dt <= 4:
+                samples.append(entry["data"])
+
+        def total(key):
+            if samples and all(number(s.get(key)) for s in samples):
+                return round(sum(s[key] for s in samples), 2)
+
+        survived = False if death is not None and death <= t + 5 else True if end >= t + 5 else None
+        boss = d.get("bossHp") if d.get("bossVisible") is True else None
+        windows.append(dict(kind=kind, at_s=round(t - events[0]["gt"], 2),
+                            hp=d.get("hp") if number(d.get("hp")) else None,
+                            boss_hp=boss if number(boss) else None, cover_requested=requested,
+                            samples=len(samples), boss_damage=total("bossDealt"), taken=total("taken"),
+                            survived_5s=survived))
+    return windows
+
+
 def engagement(events, start, end):
     if start is None or end is None or end < start:
         return None, None, None
@@ -112,4 +167,5 @@ def explain(events, stage_number, charge, charged, end, death, flags):
         advice = "Inspect the damage and movement before death. The trace does not isolate a cause."
     return dict(last_goal=last, final_retreat_s=retreat, fall_near_death=recent, cover_attempts=cover,
                 boss_fire_s=fire, boss_damage=damage, last_boss_hp=hp, paid_chests=paid,
-                matched_rewards=matched, issues=list(suggestions), follow_up=advice)
+                matched_rewards=matched, issues=list(suggestions), follow_up=advice,
+                warnings=warning_windows(before, charge, charged, end, death))
