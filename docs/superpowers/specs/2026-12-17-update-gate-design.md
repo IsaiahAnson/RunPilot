@@ -31,6 +31,10 @@ Measured on recorded sessions of a pack of about 170 to 180 mods, and on the lab
 | Why (five seeds on a small profile, 75 s each) | It walked 348 to 400 m from each of the five starts, so the bot and the way through the bazaar are fine. The same seed starts the pack in a corner and the small profile elsewhere, so no seed is a fixed start. The scenario now teleports to the spot that other scenarios use |
 | The whole pack with that start and the new log reader, one run | 821 m walked, 3 items, 58 kills; the first stage was cleared after 131 s and the rest played on the next one. 2,051 start-up records, a line for every mod, nothing dropped, saves unchanged, and the gate takes it as a whole run | Play covers more than fighting now. One run is no proof that each gets that far |
 | What only showed with it | Sandswept's refused start, which the old reader had missed, and one new error in play, at an item pickup and at the next stage | An error can come only because a run got further. Two sightings against two runs that also got far is the guard; watch it in the first real gates |
+| The first real gate: 8 updates and one package they brought | `clear` for 8, `not tested` for the one the lab keeps off, after 5 launches and 37 minutes. Each run walked 475 to 791 m and cleared one or two stages; nothing dropped, saves unchanged, the main profile the same file for file | The gate does what it was built for, in the time it was planned for. That it catches a break in the real game is still to be shown |
+| Errors that came with the updates in one run only | two, both in the first start with them: another mod builds a cache anew when it sees a new version, and reads an optional part of the updated mod while it does | They come once after such an update and not again. The third run was rightly asked for |
+| That error at an item pickup | in one of two runs without the updates and in three of three with them. The run that lacked it had picked up no item | The guard held by one run. Had both missed it, the gate would have said `hold` |
+| What the gate didn't see | a package that moved to another author: its last version keeps the old DLL and brings the new one, so both load and patch the same method, and that fix counts twice. Nothing is logged as an error | `clear` means no new errors, not the same play. Two plugins of one name on one side should at least be named |
 | Memory of the game with the whole pack | 11 to 12 GB, with 2.4 GB left on the PC in the first run | Close what isn't needed before a gate |
 | Same build, same scenario: new start-up signatures against the two runs before | 0 of 15 runs | A new start-up error is strong evidence |
 | The same for errors in play | 2 of 15 runs | One sighting in play proves nothing; it has to come back |
@@ -151,3 +155,5 @@ Each is a plan of its own, and none is needed for the gate to be useful:
   Most patches have no scenario yet, so the work is mostly writing those.
 - **A weekly run** from the existing drift check. It starts the game without anybody asking, so the owner decides.
 - **Fetching updates** without the updates profile.
+- **Name a plugin that loads twice.** Two plugins of one name with the updates and one without them is a package that moved to
+  another author. The page should say so next to the verdict.
