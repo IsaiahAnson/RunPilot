@@ -61,6 +61,50 @@ def warning_windows(events, charge, charged, end, death):
     return windows
 
 
+def nova_impacts(events, goals, end):
+    """Detonations can be lethal or unseen. Keep them independent of sampled warning windows."""
+    impacts = []
+    for e in events:
+        if e["kind"] != "autopilot.novaImpact":
+            continue
+        t, d = e["gt"], e["data"]
+
+        def count(key):
+            n = d.get(key)
+            return n if type(n) is int and n >= 0 else None
+
+        def value(key):
+            n = d.get(key)
+            return n if number(n) else None
+
+        def flag(key):
+            v = d.get(key)
+            return v if type(v) is bool else None
+
+        # Time spent in the same Retreat goal after detonation, bounded by death or stage end.
+        goal = next((g["data"].get("goal") for g in reversed(goals) if g["gt"] <= t), None)
+        retreat = None
+        if goal == "Retreat":
+            stop = next((g["gt"] for g in goals if g["gt"] > t and g["data"].get("goal") != goal), end)
+            if stop is not None:
+                retreat = round(stop - t, 2)
+        elif goal:
+            retreat = 0
+
+        tracked = flag("tracked")
+        searches = count("searches") if tracked else None
+        routes = count("routes")
+        blasts, reports = count("blasts"), count("reports")
+        impacts.append(dict(at_s=round(t - events[0]["gt"], 2), distance=value("distance"), radius=value("radius"),
+                            core_blocked=flag("coreBlocked"), surface_blocked=flag("surfaceBlocked"),
+                            planned_blocked=flag("plannedBlocked"), tracked=tracked,
+                            lead_s=value("leadS") if tracked else None, searches=searches,
+                            routes=routes if searches is not None and routes is not None and routes <= searches else None,
+                            blasts=blasts, hit=flag("hit") if blasts == 1 else None, reports=reports,
+                            damage=value("damage") if reports else None, retreat_s=retreat))
+    return impacts
+
+
 def engagement(events, start, end):
     if start is None or end is None or end < start:
         return None, None, None
@@ -168,4 +212,5 @@ def explain(events, stage_number, charge, charged, end, death, flags):
     return dict(last_goal=last, final_retreat_s=retreat, fall_near_death=recent, cover_attempts=cover,
                 boss_fire_s=fire, boss_damage=damage, last_boss_hp=hp, paid_chests=paid,
                 matched_rewards=matched, issues=list(suggestions), follow_up=advice,
-                warnings=warning_windows(before, charge, charged, end, death))
+                warnings=warning_windows(before, charge, charged, end, death),
+                nova_impacts=nova_impacts(before, goals, end))

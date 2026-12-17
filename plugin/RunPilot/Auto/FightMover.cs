@@ -27,7 +27,7 @@ namespace RunPilot
 
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
-        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger)
+        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger, NovaWatch.Charge nova)
         {
             float now = Time.time;
             if (body != bound)
@@ -95,6 +95,7 @@ namespace RunPilot
                 if (!refuge.HasValue && Escape.SeekCover(retreat, danger))
                 {
                     refuge = Cover(body, enemyAt, dir);
+                    nova?.Search(enemyAt, refuge.HasValue);
                     coverUntil = now + 1.2f;
                 }
                 // Keep the same destination briefly if the threat disappears behind cover.
