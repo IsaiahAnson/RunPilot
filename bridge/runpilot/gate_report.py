@@ -169,6 +169,11 @@ def _small_print(result):
               (len(c["ignored"]), "%s ignored", "known harmless error", "known harmless errors")] if c else []
     said = [words % ("%d %s" % (n, one if n == 1 else many)) for n, words, one, many in counts if n]
     found += [" · ".join(said)] if said else []
+    shown = {what for run in result["search"] for what in run["breaks"]}
+    alone = [sig for sig in [*c["new"], *c["louder"]] if sig not in shown] if c and shown else []
+    if alone:
+        found.append("%d more %s came with all the updates, and no smaller set showed %s" % (
+            (1, "error", "it") if len(alone) == 1 else (len(alone), "errors", "them")))
     if result["stopped"] and result["word"] == "hold":
         found.append("the gate ended early: %s" % result["stopped"])
     return found + result["notes"]

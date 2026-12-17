@@ -360,11 +360,11 @@ class _Gate:
         self._put(held=[_flat(groups)], exact=len(groups) == 1, wide=len(groups) > 1)
         if len(groups) == 1 or not wanted:
             return
-        self.budget, held, known = most, [], [c]
+        self.budget, held, known, once, sure = most, [], [c], {*c.once}, True
         try:
             while True:
                 groups.sort(key=lambda g: not self._is_named(g, c))
-                got = gate.split(groups, lambda some: self._shows(c, some, idle),
+                got = gate.split(groups, lambda some: self._shows(c, some, idle, sure),
                                  lambda parts, *halves: self._tied(every, parts, halves))
                 held, groups = held + [_flat(part) for part in got.held], got.left
                 self._put(held=held, left=_flat(groups), exact=got.exact, wide=got.wide,
@@ -376,6 +376,10 @@ class _Gate:
                 if not groups:
                     return
                 rows, now = self._against(before, _flat([*groups, *idle]))
+                twice = {sig: rec for sig, rec in now.once.items() if sig in once}          # so in two runs with updates
+                once |= now.once.keys()
+                now = now._replace(new={**now.new, **twice},
+                                   once={sig: rec for sig, rec in now.once.items() if sig not in twice})
                 if gate.broke(now) or now.once:
                     self._put(later=[*self.result["later"], now._asdict()])
                 known = [now, *known] if gate.broke(now) else known
@@ -385,6 +389,7 @@ class _Gate:
                 if not again:
                     break
                 c = again[0]                                   # so all of what is left is on hold until it is narrowed down
+                sure = sum(bool(gate.shown_in(c, row)) for row in rows) >= gate.RUNS
                 self._put(held=held + [_flat(groups)], left=[], wide=len(groups) > 1)
             if all(map(gate.complete, rows)):
                 self._not_alone(_flat(groups), gate.idle(_flat(groups), before, rows, self.full, self.plugged))
@@ -416,9 +421,10 @@ class _Gate:
         return any(name in c.lost for name in group) or any(
             gate.named(rec, group) for rec in [*c.new.values(), *c.louder.values()])
 
-    def _shows(self, c, some, idle):
+    def _shows(self, c, some, idle, sure):
         """Whether the pack with these groups taken has a break of c, or None when the lab has other mods on or off with
-        them. One that is idle otherwise and would load now is left out. One run says so; it takes as many as a side has to say no, or a short one when all of it was there at the
+        them, or when c comes only now and then, so that a run without it says nothing (not sure). A group that is idle
+        otherwise and would load now is left out. One run says so; it takes as many as a side has to say no, or a short one when all of it was there at the
         start. A louder error is counted over the whole run."""
         short = not c.louder and all(rec["where"] == "boot" for rec in c.new.values())
         want, play_s = (1, min(SHORT_S, self.play_s)) if short else (gate.RUNS, self.play_s)
@@ -434,11 +440,11 @@ class _Gate:
             turned, = e.args
             asleep = [g for g in idle if not turned & {*g}]
             if len(asleep) < len(idle):
-                return self._shows(c, some, asleep)
+                return self._shows(c, some, asleep, sure)
             self.turned[tuple(_flat(some))] = turned
             self.say("the lab has other mods on or off with only these updates, so they aren't played: %s" % ", ".join(names))
             return None
-        return False
+        return False if sure else None
 
     # --- one lab profile and its games ---
 

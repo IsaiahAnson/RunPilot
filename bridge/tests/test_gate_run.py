@@ -774,13 +774,14 @@ class NeverFalselyClearTests(GateTestCase):
 
     def test_two_that_cannot_be_played_apart_hold_no_others(self):
         """They land in different halves, because the error names CoreLib, which goes first."""
-        self.bump({SCEPTER: "1.1.39", BAZAAR: "1.0.9", R2API: "5.1.6", CORELIB: "1.1.0"})
-        self.a_bazaar_mod()
-        self.scepter_needs(self.src, BAZAAR_GUID)
-        self.scepter_needs(self.next)
-        for culprit in (SCEPTER, R2API):
-            with self.subTest(culprit):
-                self.errors = lambda taken: [dict(ERROR, source="CoreLib", plugin=None, text="CoreLib: no hook")] * (
+        for needs, culprit in ((needs, culprit) for needs in (self.src, self.next) for culprit in (SCEPTER, R2API)):
+            with self.subTest(culprit, needs=needs.name):
+                self.bump({SCEPTER: "1.1.39", BAZAAR: "1.0.9", R2API: "5.1.6", CORELIB: "1.1.0"})
+                self.a_bazaar_mod(writer=needs == self.src)
+                self.scepter_needs(self.src)
+                self.scepter_needs(self.next)
+                self.scepter_needs(needs, BAZAAR_GUID)
+                self.starts = lambda taken: [dict(ERROR, source="CoreLib", plugin=None, text="CoreLib: no hook")] * (
                     culprit in taken)
                 code, text = self.gate("run", "--fresh")
                 r = self.result()
@@ -822,6 +823,26 @@ class NeverFalselyClearTests(GateTestCase):
         self.assertIn(["0a0a0a0a"], [s["breaks"] for s in r["search"] if s["packages"] == [R2API]])
         self.assertNotIn("in one run only", text)
         self.assertNotIn("  clear", text)
+
+    def test_a_known_break_that_comes_now_and_then_is_not_called_one_of_all_together(self):
+        """R2API's error was in one run of what is left. That neither half shows it says nothing then."""
+        self.bump({SCEPTER: "1.1.39", R2API: "5.1.6", CORELIB: "1.1.0"})
+        self.starts = lambda taken: [ERROR] * (SCEPTER in taken) + [OTHER] * (
+            SCEPTER in taken or len(taken) == 2 and self.taken.count(taken) == 2)
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, [sorted(g) for g in r["held"]], r["left"], r["exact"], r["wide"]),
+                         (1, [[SCEPTER], [CORELIB, R2API]], [], False, True), text)
+        self.assertIn("at least 2 of 3 updates break something", text)
+        self.assertIn("not narrowed further: one of these 2", text)
+
+    def test_an_error_once_with_all_and_once_in_what_is_left_is_a_break(self):
+        self.errors = lambda taken: [ERROR] * (SCEPTER in taken) + [OTHER] * (
+            R2API in taken and self.taken.count(taken) == (1 if SCEPTER in taken else 2))
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["held"], r["left"], r["left_clear"]), (1, [[SCEPTER], [R2API]], [], False), text)
+        self.assertNotIn("in one run only", text)
 
     def test_an_error_in_one_run_of_what_is_left_is_told(self):
         self.errors = lambda taken: [ERROR] if SCEPTER in taken else [OTHER] if self.taken.count([R2API]) == 2 else []

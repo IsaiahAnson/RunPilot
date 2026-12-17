@@ -131,6 +131,11 @@ class WordTests(ReportTestCase):
         for name, said in ((A, True), (B, True), (C, False)):
             self.assertEqual("not narrowed further: one of these 2" in self.line(r, name), said)
 
+    def test_a_break_that_only_all_the_updates_showed_is_told(self):
+        r = result(comparison=compared(new={"5ce97e12": rec(), "0f": rec("from nobody")}))
+        self.assertIn("1 more error came with all the updates, and no smaller set showed it", self.said(r))
+        self.assertNotIn("no smaller set", self.said(dict(r, search=[])))
+
     def test_an_error_that_decided_is_not_one_seen_once(self):
         once = compared(once={"5ce97e12": rec("seen once", runs=1)})
         r = result(comparison=compared(new={"5ce97e12": rec()}), later=[once])

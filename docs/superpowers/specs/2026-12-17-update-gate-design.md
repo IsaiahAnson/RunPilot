@@ -118,7 +118,9 @@ the answer.
 
 A smaller set counts only when the lab has the same mods on as in the runs it is held against: the updates as with all of them,
 the other mods as without any. Another set isn't played. Updates that can't be played apart are looked at as one, and stay on hold
-together as not narrowed further. A break that is known already holds the rest as soon as one of its runs shows it.
+together as not narrowed further. A break that is known already holds the rest as soon as one of its runs shows it,
+and an error that came once with all updates and once in the rest is a break too. Smaller sets without an error that comes only now
+and then prove nothing, so the group stays on hold as not narrowed further.
 
 A start-up break needs one short run for each set. A break in play needs two runs before a set counts as clean. The search stops
 after 8 launches and then names the group it was down to, as not narrowed further.
