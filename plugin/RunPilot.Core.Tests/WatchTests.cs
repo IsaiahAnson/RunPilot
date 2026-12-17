@@ -157,6 +157,22 @@ namespace RunPilot.Core.Tests
                     && got[1].Stack == "second line of the warning" && got[1].Startup,
                     got[1].Level + "|" + got[1].Source + "|" + got[1].Text + "|" + got[1].Stack);
             }
+            // AsyncLoggers puts the time in front of every line it writes. The first ones are BepInEx's own, without it.
+            var timed = LogLines.ParseStartup(string.Join("\r\n", new[]
+            {
+                "[Message:   BepInEx] BepInEx 5.4.21.0 - Risk of Rain 2",
+                "[06:39:31.5312345] [Error  :   BepInEx] Could not load [Some Mod 1.0.0]",
+                "  at Some.Mod.Awake ()",
+                "[10] is no header",
+                "[2026-12-17 06:39:31] [Info   :   BepInEx] Loading [Other Mod 2.0.0]",
+                "[06:39:32.0000000] [Info   :   BepInEx] Loading [RunPilot 0.2.0]",
+                "[06:39:33.0000000] [Error  :Some Mod] after RunPilot",
+            }));
+            Check("startup_parse_timed", timed.Count == 3 && timed[1].Level == "error" && timed[1].Source == "BepInEx"
+                && timed[1].Text == "Could not load [Some Mod 1.0.0]"
+                && timed[1].Stack == "  at Some.Mod.Awake ()\n[10] is no header"
+                && timed[2].Text == "Loading [Other Mod 2.0.0]",
+                string.Join(" / ", timed.Select(r => r.Level + ":" + r.Source + ":" + r.Text + ":" + r.Stack)));
             var noMarker = LogLines.ParseStartup("[Info   :   BepInEx] one\n[Error  :Some Mod] two\n");
             Check("startup_parse_no_marker", noMarker.Count == 2 && noMarker[1].Source == "Some Mod" && noMarker[1].Level == "error");
             Check("startup_parse_empty", LogLines.ParseStartup("").Count == 0 && LogLines.ParseStartup(null).Count == 0);
