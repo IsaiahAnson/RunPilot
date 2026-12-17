@@ -433,6 +433,48 @@ class BenchmarkTests(unittest.TestCase):
             second.assert_not_called()
 
 
+class ImpactTests(unittest.TestCase):
+    def sample(self, *events, death=40):
+        return report.stage([event("stage.start", 10, scene="a"), *events,
+                             event("character.death", death, player=True)], False)
+
+    def test_detonation_can_kill_without_a_warning_or_a_big_hit(self):
+        s = self.sample(event("autopilot.goal", 31, goal="Retreat"),
+                        event("autopilot.novaImpact", 40, blasts=1, hit=True, reports=1, damage=3.5,
+                              coreBlocked=True, surfaceBlocked=False, tracked=True, searches=0, routes=0),
+                        event("autopilot.novaImpact", 41, hit=False, blasts=1))
+        i, = s["nova_impacts"]
+        self.assertEqual((i["at_s"], i["hit"], i["damage"], i["retreat_s"]), (30, True, 3.5, 0))
+        self.assertEqual((i["core_blocked"], i["surface_blocked"]), (True, False))
+        self.assertIsNone(i["lead_s"])
+        self.assertEqual(i["searches"], 0)
+        self.assertEqual(s["warnings"], [])
+        self.assertIn("Nova impacts", report.warning_table([("One", {"stages": [s]})]))
+
+    def test_separate_impacts_retreat_and_damage_reports(self):
+        s = self.sample(event("autopilot.goal", 21, goal="Retreat"),
+                        event("autopilot.novaImpact", 24, blasts=1, hit=False, reports=0, tracked=True,
+                              searches=4, routes=1, leadS=2.5, surfaceBlocked=True, plannedBlocked=False),
+                        event("autopilot.goal", 26, goal="Fight"),
+                        event("autopilot.novaImpact", 35, blasts=1, hit=True, reports=1, damage=0))
+        a, b = s["nova_impacts"]
+        self.assertEqual((a["hit"], a["damage"], a["retreat_s"]), (False, None, 2))
+        self.assertEqual((a["routes"], a["searches"], a["lead_s"], a["planned_blocked"]), (1, 4, 2.5, False))
+        self.assertEqual((b["hit"], b["damage"], b["retreat_s"]), (True, 0, 0))
+
+    def test_no_guess_from_ambiguous_or_missing_evidence(self):
+        s = self.sample(event("autopilot.novaImpact", 24, blasts=2, hit=True, reports=0, damage=0,
+                              coreBlocked=1, surfaceBlocked="true", searches=0, leadS=True, tracked=False),
+                        event("autopilot.novaImpact", 26, blasts=True, hit=False, reports=1, damage=-3,
+                              tracked=True, searches=1, routes=2))
+        for i in s["nova_impacts"]:
+            for key in ("hit", "damage", "lead_s", "routes", "retreat_s", "core_blocked", "surface_blocked"):
+                self.assertIsNone(i[key])
+        self.assertIsNone(s["nova_impacts"][0]["searches"])
+        self.assertEqual(self.sample(event("autopilot.combat", 24, danger="Nova"))["nova_impacts"], [])
+        self.assertEqual(report.warning_table([("Old", {"stages": [{"scene": "old"}]})]), "")
+
+
 class WarningTests(unittest.TestCase):
     def measure(self, *events, end=80, death=False):
         tail = event("character.death", end, player=True) if death else event("stage.complete", end, scene="a")

@@ -332,6 +332,23 @@ amounts from all incoming attacks and damage to the boss group. They cannot iden
 hit. Compare sample counts too. Missing summaries leave the value unknown, while a recorded zero
 remains zero. A short observation without a death leaves five-second survival unknown.
 
+### Check cover at a Nova impact
+
+In a trial with a **Nova impacts** table, read each detonation separately. The table also includes
+blasts the pilot never saw coming. For a tracked charge, zero searches means the pilot never looked
+for a route. Several searches and zero routes means the cover search found no eligible destination.
+A selected route can still leave the player exposed. Compare the line from the planning position
+with the live lines to the player's centre and main hurt box. The game's blast list determines
+contact. Damage is the sum of matching reports and stays unknown without a report. The last
+column follows the same retreat goal until the next goal, death or stage end. Other threats or low
+health can prolong a retreat. The duration alone cannot tell you why it continued.
+
+To isolate recorded hits despite a blocked planning line, use
+`--observe autopilot.novaImpact --where plannedBlocked=true --where hit=true` on a comparison.
+Older traces have no impact events. A missing table or dash cannot establish protection.
+
+### Compare warning windows
+
 In `benchmark --compare BEFORE AFTER`, the first-stage table separates pairs where both sides saw
 the warning from one-sided and unobserved cases. Only the first window of each kind enters that
 table. Both survival outcomes must be known to count either side. Later stages can have different
