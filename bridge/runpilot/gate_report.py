@@ -1,0 +1,242 @@
+"""What the Update Gate tells the owner, from the result that gate_run leaves: lines for the console, and one page beside
+its gate.json.
+
+The words are clear, hold and not tested, for the whole pack and for each update. clear says what was seen and no more,
+and only an update that was played to the end in a pack without a break gets it.
+"""
+
+import html
+
+from . import config, gate, jsonio, profiles, redact, report
+
+CHIPS = {"clear": "PASS", "hold": "FAIL", "not tested": "INCONCLUSIVE"}
+TEXT_CHARS = 120                  # of an error on the console; the page has room for PAGE_CHARS
+PAGE_CHARS = 400
+CSS = report.CSS + ".long{overflow-wrap:anywhere}\n.versions{white-space:nowrap}\n"
+SVG = '<path d="M9 42V10"/><path d="M39 42V10"/><path d="M9 16h30"/><path d="M17 31l5 5 10-11"/>'
+
+
+def last(paths):
+    """The result of the newest gate on file, or None."""
+    files = sorted((paths.lab_root / "gate").glob("*/gate.json"))
+    return jsonio.read(files[-1]) if files else None
+
+
+def title(result):
+    return "Update Gate: %s" % headline(result)[0]
+
+
+def headline(result):
+    """(word, sentence)"""
+    word = result["word"]
+    if word is None:
+        return "not tested", "the gate was stopped before it had an answer"
+    if word != "hold":
+        return word, result["why"]
+    changes, held = result["changes"], result["held"]
+    every = {*changes["updates"], *changes["untakeable"]} - {*changes["added"]}
+    n = len(held) if result["wide"] else sum(name in changes["updates"] for group in held for name in group)
+    return word, "%s%d of %d updates break%s something" % (
+        "at least " if result["wide"] else "", n, len(every), "s" if n == 1 else "")
+
+
+def lines(result, clean=str):
+    """What the console says. clean takes personal values out of a text, which has to happen before a text is cut."""
+    rows = _updates(result, clean, TEXT_CHARS)
+    width = max((len(_named(row)) for row in rows), default=0)
+    return ["%s: %s" % headline(result),
+            *("  %-10s  %-*s   %s" % (row[0], width, _named(row), row[3]) for row in rows), *_small_print(result)]
+
+
+def write(paths, result, ctx=None):
+    """Writes the page beside the gate's file and returns its path."""
+    target = config.assert_writable(paths, paths.lab_root / "gate" / result["id"] / "index.html")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(_page(result, ctx or redact.Context.load(paths)), encoding="utf-8", newline="\n")
+    return target
+
+
+# ---- each update ---------------------------------------------------------------------------------------------
+
+def _named(row):
+    return " ".join(part for part in row[1:3] if part)
+
+
+def _updates(result, clean, room):
+    """[(word, package, versions, why)], the ones to hold first."""
+    changes, untested, broken = result["changes"], result["untested"], _breaks(result, clean, room)
+    versions = {name: "%s %s %s" % (old, profiles.ARROW, new) for name, (old, new) in changes["updates"].items()}
+    versions.update({name: "(none) %s %s" % (profiles.ARROW, new) for name, new in changes["added"].items()})
+    on_hold = {name: (n, group) for n, group in enumerate(result["held"]) for name in group}
+
+    def verdict(name):
+        if name in on_hold:
+            return "hold", _why_held(result, name, *on_hold[name], broken)
+        if name in untested:
+            return "not tested", clean(untested[name])
+        if result["word"] == "clear":
+            return "clear", result["why"]
+        if name in result["left"]:
+            return ("clear", result["left_why"]) if result["left_clear"] else (
+                "not tested", "not played to the end without the updates on hold")
+        return "not tested", "no answer from these runs"
+
+    found = [(name, *verdict(name)) for name in [*versions, *(name for name in untested if name not in versions)]]
+    return [(word, name, versions.get(name, ""), why) for name, word, why in
+            sorted(found, key=lambda row: [*CHIPS].index(row[1]) if row[1] != "hold" else -1)]
+
+
+def _why_held(result, name, n, group, broken):
+    """What the runs with this group and nothing else of the updates showed, else all that broke."""
+    alone = [what for run in result["search"] for what in run["breaks"]
+             if {p for p in run["packages"] if p not in result["untested"]} == {*group}]
+    words = [broken[what] for what in dict.fromkeys(alone) if what in broken] or [*broken.values()]
+    said = (words[0] if words else "") + (" (and %d more)" % (len(words) - 1) if len(words) > 1 else "")
+    if result["wide"] and n == len(result["held"]) - 1:
+        said = "not narrowed further: one of these %d; %s" % (len(group), said)
+    elif len(group) > 1:
+        said = "held together with %s; %s" % (", ".join(p for p in group if p != name), said)
+    return said
+
+
+def _breaks(result, clean, room):
+    """{what gate.shown_in calls it: in words} for all that the updates broke."""
+    found = {}
+    for c in [result["comparison"], *result["later"]]:
+        if c is None:
+            continue
+        if c["no_start"]:
+            why = next((r["why"] for r in reversed(result["after"]) if r["why"]), None)
+            found.setdefault(gate.NO_START, "the pack doesn't start with it" + (
+                ": " + _cut(clean(why), room) if why else ""))
+        for kind in ("new", "louder"):
+            for sig, rec in c[kind].items():
+                found.setdefault(sig, "%s, %s: %s" % (_kind(kind, rec), _of(rec), _cut(clean(rec["text"]), room)))
+        for name in c["lost"]:
+            found.setdefault(name, "%s no longer loads" % name)
+    return found
+
+
+def _kind(kind, rec):
+    where = "at start" if rec["where"] == "boot" else "in play"
+    return "new %s" % where if kind == "new" else "louder %s, %d times in a run" % (where, rec["n"])
+
+
+def _of(rec):
+    return "%d of %d runs" % (rec["runs"], rec["of"])
+
+
+def _cut(text, room):
+    return text if len(text) <= room else text[:room] + "..."
+
+
+# ---- what was played -------------------------------------------------------------------------------------------
+
+def _small_print(result):
+    """The lines below the updates: the runs, the errors that decided nothing, and what else there is to know."""
+    c, found = result["comparison"], []
+    sides = [(side, result[side]) for side in ("before", "after", "search")]
+    if any(rows for _, rows in sides):
+        found.append(" · ".join("%s: %s" % (side, _played(rows)) for side, rows in sides if rows or side != "search"))
+    counts = [(len(c["once"]), "%s seen in one run only", "error was", "errors were"),
+              (len(c["gone"]), "%s gone with the updates", "error is", "errors are"),
+              (len(c["ignored"]), "%s ignored", "known harmless error", "known harmless errors")] if c else []
+    said = [words % ("%d %s" % (n, one if n == 1 else many)) for n, words, one, many in counts if n]
+    found += [" · ".join(said)] if said else []
+    if result["stopped"] and result["word"] == "hold":
+        found.append("the gate ended early: %s" % result["stopped"])
+    return found + result["notes"]
+
+
+def _played(rows):
+    filed = [r["at"] for r in rows if r["on_file"]]
+    return gate._count(len(rows), "run") + ("%s from %s, on file" % (
+        "" if len(filed) == len(rows) else ", %d of them" % len(filed), _day(min(filed))) if filed else "")
+
+
+def _day(at):
+    when = report._when(at)
+    return "%s %d" % (when.strftime("%b"), when.day) if when else "an unknown day"
+
+
+# ---- the page -----------------------------------------------------------------------------------------------------
+
+def _page(result, ctx):
+    def clean(text):
+        return redact.text(text, ctx)
+
+    def e(text):
+        return html.escape(clean(str(text)), quote=True)
+
+    word, sentence = headline(result)
+    b = ['<!DOCTYPE html>', '<html lang="en">', "<head>", '<meta charset="utf-8">',
+         '<meta name="viewport" content="width=device-width, initial-scale=1">',
+         '<meta name="color-scheme" content="light dark">',
+         "<title>%s</title>" % e(title(result)), "<style>%s</style>" % CSS, "</head>", "<body>", "<main>",
+         "<h1>%s</h1>" % e(title(result)),
+         '<p class="dim">Ran %s, with %d seconds of play in a full run.</p>' % (e(report.day(result["at"])), result["play"]),
+         '<section class="verdict" aria-label="Verdict">',
+         '<p><strong>%s</strong> %s</p>' % (_chip(word), e(sentence)),
+         *("<p>%s</p>" % e(line) for line in _small_print(result)), "</section>"]
+
+    b.append("<h2>What to install and what to hold</h2>")
+    b += _table("updates", "Every update, with what the runs say about it", ("Update", "Versions", "Verdict", "Why"), [
+        (e(name), '<span class="versions">%s</span>' % e(versions or "not known"), _chip(verdict), _long(e(why)))
+        for verdict, name, versions, why in _updates(result, clean, PAGE_CHARS)], "No updates.")
+
+    b.append("<h2>Errors</h2>")
+    b += _table("errors", "What the log had with the updates that it didn't have without them, and the rest that differs",
+                ("Error", "What", "Runs", "From", "Signature"), [
+                    (_long(e(_cut(clean(text), PAGE_CHARS))), e(what), e(seen), e(source), "<code>%s</code>" % e(sig))
+                    for text, what, seen, source, sig in _errors(result)], "None.")
+
+    b.append("<h2>Runs</h2>")
+    heads = "Run", "Updates in it", "Started", "How far it got"
+    b += _table("runs", "Every game that counted, played now or on file", heads, [
+        (e(r["run"]), _long(e(_with(side, r))), e(report.day(r["at"]) + (", on file" if r["on_file"] else "")),
+         _long(e(_how_far(r))))
+        for side in ("before", "after", "search") for r in result[side]], "No game was played.")
+    return "\n".join([*b, "</main>", "</body>", "</html>", ""])
+
+
+def _chip(word):
+    return '<span class="chip %s">%s</span>' % (CHIPS[word], word)
+
+
+def _long(cell):
+    """A cell that can hold a type or package name with no place to break it."""
+    return '<span class="long">%s</span>' % cell
+
+
+def _table(name, caption, heads, rows, empty):
+    """A table whose cells are HTML already. Narrow, each row is a card, and a cell says its column."""
+    yield '<div class="table-wrapper" tabindex="0" role="region" aria-labelledby="%s-caption"><table>' % name
+    yield '<caption id="%s-caption">%s</caption>' % (name, html.escape(caption))
+    yield "<thead><tr>%s</tr></thead><tbody>" % "".join('<th scope="col">%s</th>' % head for head in heads)
+    for first, *rest in rows:
+        yield '<tr><th scope="row">%s</th>%s</tr>' % (first, "".join(
+            '<td data-label="%s">%s</td>' % (head, cell) for head, cell in zip(heads[1:], rest)))
+    if not rows:
+        yield '<tr><td colspan="%d">%s</td></tr>' % (len(heads), empty)
+    yield "</tbody></table></div>"
+
+
+def _errors(result):
+    """(text, what it is, in how many runs, the mod or source that logged it, signature), the ones that decided first."""
+    every = [c for c in [result["comparison"], *result["later"]] if c]
+    for kind in ("new", "louder", "once", "gone"):
+        for sig, rec in {sig: rec for c in reversed(every) for sig, rec in c[kind].items()}.items():
+            what = {"once": "seen in one run only", "gone": "gone with the updates"}.get(kind) or _kind(kind, rec)
+            yield rec["text"], what, _of(rec), rec["plugin"] or rec["source"] or "unknown", sig
+    for sig in dict.fromkeys(sig for c in every for sig in c["ignored"]):
+        yield "known harmless error", "ignored", "not counted", "your list", sig
+
+
+def _with(side, run):
+    return {"before": "none", "after": "all"}.get(side) or ", ".join(run["packages"])
+
+
+def _how_far(run):
+    if run["reached"] == "played":
+        return "played to the end" + (", but %s" % run["why"] if run["why"] else "")
+    return "ended early: %s" % (run["why"] or "no reason on record")

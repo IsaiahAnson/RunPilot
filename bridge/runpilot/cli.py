@@ -20,8 +20,8 @@ import uuid
 import warnings
 from datetime import datetime
 
-from . import (baseline, benchmark, boots, checks, client, config, do, drafts, gate, gate_run, issuewatch, jsonio, lab, launcher,
-               profiles, quickcheck, ready, redact, report, ring, rounds, scenario, steps)
+from . import (baseline, benchmark, boots, checks, client, config, do, drafts, gate, gate_report, gate_run, issuewatch, jsonio,
+               lab, launcher, profiles, quickcheck, ready, redact, report, ring, rounds, scenario, steps)
 
 PROG = "rp"
 PAGE = 5000                    # records to ask for at once when only the newest are wanted
@@ -269,8 +269,9 @@ def _parser(messages=None, clean=str):
     s.add_argument("--base", default=quickcheck.DEFAULT_BASE,
                    help="baseline profile in boots.jsonl to compare start time against")
     s = sub.add_parser("gate", help="gate plan | gate run [--source S] [--updates U] [--play N] [--fresh] [--no-search] "
-                                    "[--max-search N]: whether the updates in a second mod-manager profile break the pack")
-    s.add_argument("action", choices=["plan", "run"])
+                                    "[--max-search N] [--ring] | gate last [--ring]: whether the updates in a second "
+                                    "mod-manager profile break the pack")
+    s.add_argument("action", choices=["plan", "run", "last"])
     s.add_argument("--source", default=gate_run.DEFAULT_SOURCE, help="the mod-manager profile you play")
     s.add_argument("--updates", default=gate_run.DEFAULT_UPDATES, help="a copy of it with the updates installed")
     s.add_argument("--play", type=_count, default=gate.PLAY_S, metavar="N", help="game seconds of play in each run")
@@ -278,6 +279,7 @@ def _parser(messages=None, clean=str):
     s.add_argument("--no-search", action="store_true", help="don't look for the update that breaks it")
     s.add_argument("--max-search", type=_count, default=gate_run.MAX_SEARCH, metavar="N",
                    help="the most launches for that search")
+    s.add_argument("--ring", action="store_true", help="also put the page on the Agentic OS ring")
     s = sub.add_parser("report", help="report <set> [--ring] [--keep] [--title T] [--note N]: write the report and drafts")
     s.add_argument("set")
     s.add_argument("--ring", action="store_true", help="also put the page on the Agentic OS ring")
@@ -1061,13 +1063,34 @@ def cmd_gate(ns, out, stdin):
             for line in _gate_plan(found):
                 out.say(line)
             return 0
+        if ns.action == "last":
+            result = gate_report.last(paths)
+            if result is None:
+                raise gate_run.Refused("no gate is on file; rp gate run plays one")
+            _gate_shown(paths, result, ns.ring, out)
+            return 0
         result, code = gate_run.run(paths, ns.source, ns.updates, ns.play, ns.fresh, not ns.no_search, ns.max_search,
                                     out.progress)
     except ERRORS + (gate_run.Refused,) as e:
         out.say("failed: %s" % e)
         return 2
-    out.say("%s: %s" % (result["word"], result["why"]))
+    if result["word"] == "no updates":
+        out.say("no updates: %s" % result["why"])
+    else:
+        _gate_shown(paths, result, ns.ring, out)
     return code
+
+
+def _gate_shown(paths, result, to_ring, out):
+    for line in gate_report.lines(result, out.clean):
+        out.say(line)
+    ctx = redact.Context.load(paths)
+    page = gate_report.write(paths, result, ctx)
+    out.say("report: %s" % page)
+    if to_ring:
+        title, note = gate_report.title(result), redact.text(gate_report.headline(result)[1], ctx)[:140]
+        out.say("ring: %s" % ring.export(paths, page, title, note, gate_report.SVG, "update-gate"))
+        out.say("added to the OS ring as %s" % title)
 
 
 def _gate_plan(found):
@@ -1075,7 +1098,7 @@ def _gate_plan(found):
     if not changes["updates"]:
         yield "no updates"
     for name, (old, new) in changes["updates"].items():
-        yield "%s %s -> %s" % (name, old, new)
+        yield "%s %s %s %s" % (name, old, profiles.ARROW, new)
     for name, new in changes["added"].items():
         yield "%s %s comes along: an update needs it" % (name, new)
     for name, why in changes["untakeable"].items():
@@ -1088,6 +1111,6 @@ def _gate_plan(found):
 
 
 COMMANDS = {"boots": cmd_boots, "check": cmd_check, "gate": cmd_gate, "issues": cmd_issues, "report": cmd_report,
-            "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status,
-            "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
+            "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
+            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario, "benchmark": cmd_benchmark}

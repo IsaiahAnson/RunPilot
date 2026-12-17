@@ -219,17 +219,17 @@ class CompareTests(unittest.TestCase):
 
     def test_shown_in_finds_the_same_break_in_one_more_run(self):
         before = [row("b%d" % i, inplay={"bb": err(), "dd": err(9)}) for i in range(2)]
-        for after, same, other in (
-                ({"boot": {"cc": err()}}, {"boot": {"cc": err()}}, {"boot": {"xx": err()}}),
-                ({"boot": {"cc": err()}}, {"inplay": {"cc": err()}}, {}),
-                ({"inplay": {"dd": err(500)}}, {"inplay": {"dd": err(101)}}, {"inplay": {"dd": err(99)}}),
-                ({"loaded": ["Owner-ModA"]}, {"loaded": ["Owner-ModA"]}, {}),
-                ({"loaded": ["Owner-ModA"]}, {"loaded": ["Owner-ModA"]}, {"loaded": [], "reached": "refused"}),
-                ({"loaded": [], "reached": "nothing"}, {"reached": "nothing"}, {"reached": "refused"})):
+        for after, same, other, what in (
+                ({"boot": {"cc": err()}}, {"boot": {"cc": err()}}, {"boot": {"xx": err()}}, "cc"),
+                ({"boot": {"cc": err()}}, {"inplay": {"cc": err()}}, {}, "cc"),
+                ({"inplay": {"dd": err(500)}}, {"inplay": {"dd": err(101)}}, {"inplay": {"dd": err(99)}}, "dd"),
+                ({"loaded": ["Owner-ModA"]}, {"loaded": ["Owner-ModA"]}, {}, "Owner-ModB"),
+                ({"loaded": ["Owner-ModA"]}, {"loaded": ["Owner-ModA"]}, {"loaded": [], "reached": "refused"}, "Owner-ModB"),
+                ({"loaded": [], "reached": "nothing"}, {"reached": "nothing"}, {"reached": "refused"}, gate.NO_START)):
             with self.subTest(after):
                 c = gate.compare(before, [row("a%d" % i, **after) for i in range(2)])
                 self.assertTrue(gate.broke(c))
-                self.assertEqual([gate.shown_in(c, row("s", **over)) for over in (same, other)], [True, False])
+                self.assertEqual([gate.shown_in(c, row("s", **over)) for over in (same, other)], [[what], []])
 
 
 class JudgeTests(unittest.TestCase):
@@ -355,29 +355,29 @@ class SplitTests(unittest.TestCase):
 
     def test_one_of_two(self):
         for bad, good in ("AB", "BA"):
-            self.assertEqual(gate.split("AB", self.world(bad)), gate.Split([[bad]], [good], True))
+            self.assertEqual(gate.split("AB", self.world(bad)), gate.Split([[bad]], [good], True, False))
             self.assertEqual(len(self.asked), 2)
 
     def test_one_of_sixteen(self):
         every = "ABCDEFGHIJKLMNOP"
         for bad in every:
             found = gate.split(every, self.world(bad))
-            self.assertEqual(found, gate.Split([[bad]], [x for x in every if x != bad], True))
+            self.assertEqual(found, gate.Split([[bad]], [x for x in every if x != bad], True, False))
             self.assertLessEqual(len(self.asked), 9)
 
     def test_one_alone_needs_no_launch(self):
-        self.assertEqual((gate.split("A", self.world("A")), self.asked), (gate.Split([["A"]], [], True), []))
+        self.assertEqual((gate.split("A", self.world("A")), self.asked), (gate.Split([["A"]], [], True, False), []))
 
     def test_two_culprits(self):
-        self.assertEqual(gate.split("ABCD", self.world("A", "D")), gate.Split([["A"], ["D"]], ["B", "C"], True))
+        self.assertEqual(gate.split("ABCD", self.world("A", "D")), gate.Split([["A"], ["D"]], ["B", "C"], True, False))
 
     def test_two_that_only_break_together(self):
-        self.assertEqual(gate.split("AB", self.world("AB")), gate.Split([["A", "B"]], [], True))
+        self.assertEqual(gate.split("AB", self.world("AB")), gate.Split([["A", "B"]], [], True, False))
 
     def test_no_launch_left(self):
         self.assertEqual(gate.split("ABCDEFGH", self.world("C", spent_at=3)),
-                         gate.Split([["A", "B", "C", "D"]], ["E", "F", "G", "H"], False))
-        self.assertEqual(gate.split("AB", self.world("A", spent_at=2)), gate.Split([["A"]], ["B"], False))
+                         gate.Split([["A", "B", "C", "D"]], ["E", "F", "G", "H"], False, True))
+        self.assertEqual(gate.split("AB", self.world("A", spent_at=2)), gate.Split([["A"]], ["B"], False, False))
 
 
 if __name__ == "__main__":

@@ -60,7 +60,7 @@ tbody th{position:sticky;inset-inline-start:0;background-color:var(--card);font-
 td ul{margin:.25rem 0 0;padding-inline-start:1.1rem}
 td li{overflow-wrap:anywhere}
 @container (width < 640px){
-table,thead,tbody,tr,th,td{display:block}
+table,caption,thead,tbody,tr,th,td{display:block}
 thead{display:none}
 tr{border-block-end:2px solid var(--line)}
 tbody th{position:static;background-color:var(--head)}

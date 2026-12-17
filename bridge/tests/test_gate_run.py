@@ -138,7 +138,8 @@ class VerdictTests(GateTestCase):
         del self.taken[:]
         code, text = self.gate("run")
         self.assertEqual((code, self.taken), (0, [[CORELIB], [CORELIB]]), text)
-        self.assertIsNotNone(self.result()["before_from"])
+        self.assertEqual(self.result()["before_from"], min(r["at"] for r in self.result()["before"]))
+        self.assertEqual([r["on_file"] for r in self.result()["before"] + self.result()["after"]], [True, True, False, False])
 
     def test_the_broken_one_of_two_is_held_and_the_other_is_clear(self):
         self.errors = lambda taken: [ERROR] if SCEPTER in taken else []
@@ -148,6 +149,9 @@ class VerdictTests(GateTestCase):
                          (1, "hold", [[SCEPTER]], [R2API], True, True), text)
         self.assertEqual(self.taken[4:], [[SCEPTER], [R2API], [R2API]], "the one that the error names goes first")
         self.assertEqual([*r["comparison"]["new"]], ["5ce97e12"])
+        self.assertEqual([(s["packages"], s["breaks"]) for s in r["search"]],
+                         [([SCEPTER], ["5ce97e12"]), ([R2API], []), ([R2API], [])])
+        self.assertEqual((r["wide"], r["left_why"]), (False, "no new errors in 2 starts and 6 minutes of play"))
 
     def test_an_error_at_the_start_is_searched_with_short_runs_and_the_rest_is_played_in_full(self):
         self.starts = lambda taken: [ERROR] if SCEPTER in taken else []
@@ -167,6 +171,27 @@ class VerdictTests(GateTestCase):
         self.gate("run")
         r = self.result()
         self.assertEqual((r["held"], r["left"], r["left_clear"]), ([[SCEPTER], [R2API]], [], False))
+        self.assertEqual([[*c["new"]] for c in r["later"]], [["0a0a0a0a"]], "what broke the rest is on record too")
+        self.assertIn(["0a0a0a0a"], [s["breaks"] for s in r["search"] if s["packages"] == [R2API]])
+
+    def test_an_update_that_is_off_on_both_sides_is_in_the_pack_and_out_of_the_search(self):
+        self.bump({SCEPTER: "1.1.39", R2API: "5.1.6", CORELIB: "1.1.0"})
+        for profile in (self.src, self.next):
+            fixtures.make_plugin_dll(profile / "BepInEx" / "plugins" / SCEPTER / "AncientScepter.dll",
+                                     fixtures.SCEPTER_GUID, persist=True)
+        self.errors = lambda taken: [OTHER] if CORELIB in taken else []
+        self.gate("run")
+        r = self.result()
+        self.assertEqual((r["held"], r["left"], r["left_clear"], [*r["untested"]]), ([[CORELIB]], [R2API], True, [SCEPTER]))
+        self.assertTrue(all(SCEPTER in taken for taken in self.taken[2:]), self.taken)
+
+    def test_the_rest_is_not_clear_when_its_full_run_ended_early(self):
+        self.starts = lambda taken: [ERROR] if SCEPTER in taken else []
+        self.fails = lambda taken: self.dead(came_up=False) if len(self.taken) == 8 else None
+        code, _ = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, self.taken[4:], r["held"], r["left"], r["left_clear"]),
+                         (1, [[SCEPTER], [R2API], [R2API], [R2API]], [[SCEPTER]], [R2API], False))
 
     def test_one_update_needs_no_search(self):
         self.bump({SCEPTER: "1.1.39"})
@@ -179,7 +204,8 @@ class VerdictTests(GateTestCase):
         self.errors = lambda taken: [ERROR] if taken else []
         code, _ = self.gate("run", "--no-search")
         r = self.result()
-        self.assertEqual((code, len(self.taken), r["held"], r["left"], r["exact"]), (1, 4, [[R2API, SCEPTER]], [], False))
+        self.assertEqual((code, len(self.taken), r["held"], r["left"], r["exact"], r["wide"]),
+                         (1, 4, [[R2API, SCEPTER]], [], False, True))
 
     def test_a_search_that_ran_out_calls_nothing_clear(self):
         self.errors = lambda taken: [ERROR] if SCEPTER in taken else []
@@ -257,6 +283,37 @@ class MissingDataTests(GateTestCase):
         self.assertEqual((code, self.result()["word"], len(self.taken)), (4, "not tested", 2), text)
         self.assertIn("the main profile changed while the gate ran", text)
 
+    def test_an_updates_profile_that_changes_half_way_is_not_tested(self):
+        self.at_launch[2] = lambda: self.bump({SCEPTER: "1.1.40", R2API: "5.1.6"})
+        code, text = self.gate("run")
+        self.assertEqual((code, len(self.taken)), (4, 2), text)
+        self.assertIn("the updates profile changed while the gate ran", text)
+
+    def test_the_lab_profile_follows_the_main_one_between_two_gates(self):
+        """The first gate ended on the pack without updates, which is what the second one begins with."""
+        self.fails = lambda taken: self.dead(came_up=False)
+        self.gate("run")
+        fixtures.put(self.src / "BepInEx" / "plugins" / "Owner-New" / "New.dll", b"MZ new")
+        fixtures.write_mods(self.src, yaml.safe_load((self.src / "mods.yml").read_text("utf-8"))
+                            + [fixtures.mods_entry("Owner-New", "1.0.0")])
+        self.fails = lambda taken: None
+        code, text = self.gate("run")
+        self.assertEqual((code, self.result()["word"]), (0, "clear"), text)
+        self.assertIn("Owner-New", profiles.marker_of(self.P, "gate")["packages"])
+
+    def test_a_run_that_could_not_be_prepared_ends_the_gate_and_says_why(self):
+        real = rounds.play
+
+        def play(paths, jobs, **kw):
+            if len(self.taken) < 2:
+                return real(paths, jobs, **kw)
+            jobs[0].refused = "the profile could not be made ready"
+            return [], None
+        self.patch(rounds, "play", play)
+        code, text = self.gate("run")
+        self.assertEqual((code, self.result()["word"]), (4, "not tested"), text)
+        self.assertIn("could not be made ready", text)
+
     def test_a_patched_dll_in_the_main_profile_is_another_pack(self):
         self.gate("run")
         fixtures.put(self.src / "BepInEx" / "patchers" / "Mentalize-SomePatch" / "SomePatch.dll", b"MZ a new build")
@@ -310,6 +367,28 @@ class MissingDataTests(GateTestCase):
         code, text = self.gate("run")
         self.assertEqual((code, len(self.taken)), (3, 1), text)
         self.assertIn("rp stop 20261209-101500-gate --yes", text)
+
+    def test_a_hold_stays_one_when_a_search_run_is_held(self):
+        """What broke is known by then. Which of the two it was isn't."""
+        run_id = "20261209-101504-gate"
+        self.starts = lambda taken: [ERROR] if SCEPTER in taken else []
+
+        def steam():
+            self.steam_changed = ["UserProfiles/x.xml"]
+            self.stop_answers[run_id] = {"steam_changed": ["UserProfiles/x.xml"], "paused": True, "held": True}
+        self.at_launch[5] = steam
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, len(self.taken), r["word"], r["held"], r["wide"], r["left"], r["left_clear"]),
+                         (3, 5, "hold", [[R2API, SCEPTER]], True, [], False), text)
+        self.assertIn(run_id, r["stopped"])
+        self.assertEqual([s["run"] for s in r["search"]], [run_id])
+
+    def test_a_gate_that_ends_in_its_first_side_still_lists_its_run(self):
+        self.steam_changed = ["UserProfiles/x.xml"]
+        self.stop_answers["20261209-101500-gate"] = {"steam_changed": ["UserProfiles/x.xml"], "paused": True, "held": True}
+        self.gate("run")
+        self.assertEqual([r["run"] for r in self.result()["before"]], ["20261209-101500-gate"])
 
     def test_a_save_check_that_is_not_clean_ends_the_gate(self):
         self.stop_answers["20261209-101500-gate"] = {

@@ -149,8 +149,9 @@ class _Gate:
         self.result = {
             "id": name, "at": when.isoformat(timespec="seconds"), "source": source, "updates_from": updates,
             "play": play_s, "changes": found._asdict(), "before": [], "after": [], "before_from": None, "search": [],
-            "comparison": None, "word": None, "why": None, "untested": {}, "held": [], "left": [], "exact": True,
-            "left_clear": False, "stopped": None, "launches": 0, "notes": list(found.notes)}
+            "comparison": None, "later": [], "word": None, "why": None, "untested": {}, "held": [], "left": [],
+            "exact": True, "wide": False, "left_clear": False, "left_why": None, "stopped": None, "launches": 0,
+            "notes": list(found.notes)}
 
     def run(self, search, max_search):
         held = False
@@ -198,19 +199,31 @@ class _Gate:
         after, c = self._against(before, _flat(groups))
         if gate.broke(c) and any(r["at"][:10] < self.today for r in before):
             self.say("the runs without the updates are from an earlier day, so one is played again before a mod is named")
-            before.append(self._play(*self._build(()), "before", self.play_s))
+            before.append(self._play(*self._build(()), "before", (), self.play_s))
             c = gate.compare(before, after, self.ignore)
         if self._judge(before, after, c, off) == "hold":
             self._search(before, c, groups, off, search, max_search)
 
     def _judge(self, before, after, c, off):
         found = gate.judge(before, after, c, self.found, off)
-        mine = {r["run"] for r in self.mine}
-        brief = [[{k: r[k] for k in ("run", "set", "at", "reached", "why", "dropped", "runpilot", "build")}
-                  | {"on_file": r["run"] not in mine} for r in side] for side in (before, after)]
-        self._put(before=brief[0], after=brief[1], comparison=c._asdict(), **found,
-                  before_from=min((r["at"] for r in brief[0] if r["on_file"]), default=None))
+        self._put(comparison=c._asdict(), **found,
+                  before_from=min((r["at"] for r in self.result["before"] if r["on_file"]), default=None))
         return found["word"]
+
+    def _list(self, side, names, row):
+        """Puts a row that counts into the result, once: with its side, or with the search and the packages it had."""
+        entry = {k: row[k] for k in ("run", "set", "at", "reached", "why", "dropped", "runpilot", "build")}
+        entry["on_file"] = row["run"] not in {r["run"] for r in self.mine}
+        if self.budget is not None:
+            side, entry = "search", dict(entry, packages=[*names], breaks=[])
+        if row["run"] not in {r["run"] for r in self.result[side]}:
+            self.result[side].append(entry)
+
+    def _showed(self, row, c):
+        """What of c a run of the search showed, which its entry in the result gets."""
+        seen = gate.shown_in(c, row)
+        next(r for r in self.result["search"] if r["run"] == row["run"])["breaks"] = seen
+        return seen
 
     def _testable(self, off):
         """The groups to test: not one with an update that the lab turns off and its old version doesn't need that."""
@@ -244,8 +257,8 @@ class _Gate:
         rest clear."""
         idle = [g for g in groups if all(name in off for name in g)]        # in the pack, and never loaded
         groups = [g for g in groups if g not in idle]
+        self._put(held=[_flat(groups)], exact=len(groups) == 1, wide=len(groups) > 1)
         if len(groups) == 1 or not wanted:
-            self._put(held=[_flat(groups)], exact=len(groups) == 1)
             return
         self.budget, held = most, []
         try:
@@ -253,13 +266,18 @@ class _Gate:
                 groups.sort(key=lambda g: not self._is_named(g, c))
                 got = gate.split(groups, lambda some: self._shows(c, _flat([*some, *idle])))
                 held, groups = held + [_flat(part) for part in got.held], got.left
-                self._put(held=held, left=_flat(groups), exact=got.exact)
+                self._put(held=held, left=_flat(groups), exact=got.exact, wide=got.wide)
                 if not groups or not got.exact:
                     return
                 rows, c = self._against(before, _flat([*groups, *idle]))
-                if not all(map(gate.complete, rows)):
+                for row in rows:
+                    self._showed(row, c)
+                if gate.broke(c):                              # so all of what is left is on hold until it is narrowed down
+                    self._put(later=[*self.result["later"], c._asdict()], held=held + [_flat(groups)], left=[],
+                              wide=len(groups) > 1)
+                elif not all(map(gate.complete, rows)):
                     return
-            self._put(left_clear=bool(groups))
+            self._put(left_clear=True, left_why=gate.played(rows))
         except gate.Spent:
             return
 
@@ -273,9 +291,7 @@ class _Gate:
         short = not c.louder and all(rec["where"] == "boot" for rec in c.new.values())
         want, play_s = (1, min(SHORT_S, self.play_s)) if short else (gate.RUNS, self.play_s)
         for row in self._runs("after", names, want, play_s):
-            seen = gate.shown_in(c, row)
-            self.result["search"].append({"packages": names, "run": row["run"], "breaks": seen})
-            if seen:
+            if self._showed(row, c):
                 return True
             if not gate.complete(row):
                 self.say("that run proves nothing about its updates, so the search ends here: %s" % row["why"])
@@ -310,11 +326,13 @@ class _Gate:
         sc, marker = self._build(names, play_s)
         wanted = gate.pack_of(marker), self._game_build(), gate.runpilot_of(marker), play_s
         on_file = gate.stand_ins(self.mine if self.fresh else gate.rows(self.paths), wanted, want)
-        yield from on_file
+        for row in on_file:
+            self._list(side, names, row)
+            yield row
         for _ in range(want - len(on_file)):
-            yield self._play(sc, marker, side, play_s)
+            yield self._play(sc, marker, side, names, play_s)
 
-    def _play(self, sc, marker, side, play_s):
+    def _play(self, sc, marker, side, names, play_s):
         """One launch: its row, which is on file by then."""
         if self.budget is not None:
             if self.budget < 1:
@@ -329,6 +347,7 @@ class _Gate:
         row = gate.facts(vr, marker, build, play_s, side, job.rs["set_id"], job.rs["created"])
         gate.record(self.paths, row)
         self.mine.append(row)
+        self._list(side, names, row)
         self._put(launches=self.result["launches"] + 1)
         if job.rs["held"]:
             run_id = job.rs["held"]["run_id"]

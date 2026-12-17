@@ -20,12 +20,13 @@ LEDGER = "update-gate.jsonl"
 RUNS = 2                       # played games a side needs: one sighting of an error proves nothing
 PLAY_S = 180                   # game seconds of play
 NO_STEAM = "steam init failed"
+NO_START = "no start"          # what shown_in calls a pack that didn't come to the title
 IGNORE = "update-gate-ignore.txt"
 LOUD_TIMES, LOUD_LINES = 10, 100        # a known error counts when it comes this much oftener, and this often
 
 Changes = namedtuple("Changes", "updates added untakeable notes")
 Comparison = namedtuple("Comparison", "new louder lost no_start once gone ignored")
-Split = namedtuple("Split", "held left exact")
+Split = namedtuple("Split", "held left exact wide")
 
 
 class Spent(Exception):
@@ -267,7 +268,8 @@ def _number(version):
 
 def compare(before, after, ignore=()):
     """What the "after" rows have that the "before" rows don't, each error as the row has it plus where (boot only when
-    it was at the start every time), runs (how many runs had it) and least (how often it has to come to count)."""
+    it was at the start every time), runs (how many of the `of` runs had it) and least (how often it has to come to
+    count)."""
     had, has = [_seen(r) for r in before], [_seen(r) for r in after]
     new, louder, once, skipped = {}, {}, {}, []
     for sig in dict.fromkeys(s for seen in has for s in seen):
@@ -279,8 +281,8 @@ def compare(before, after, ignore=()):
         if sig in ignore:
             skipped.append(sig)
             continue
-        (once if len(hits) < RUNS else louder if known else new)[sig] = _together(hits, least)
-    gone = {sig: _together([seen[sig] for seen in had], 1) for sig in (had[0] if had else {})
+        (once if len(hits) < RUNS else louder if known else new)[sig] = _together(hits, least, len(has))
+    gone = {sig: _together([seen[sig] for seen in had], 1, len(had)) for sig in (had[0] if had else {})
             if after and all(map(complete, after)) and all(sig in seen for seen in had)
             and not any(sig in seen for seen in has)}
     ran, runs = [set(r["loaded"]) for r in before if _at_title(r)], [r for r in after if _at_title(r)]
@@ -296,18 +298,19 @@ def broke(c):
 
 
 def shown_in(c, row):
-    """Whether this row has any of the breaks in c."""
+    """The breaks in c that this row has: signatures, packages that loaded nothing, and NO_START."""
     seen = _seen(row)
-    return any(sig in seen and seen[sig]["n"] >= rec["least"] for sig, rec in [*c.new.items(), *c.louder.items()]) \
-        or _at_title(row) and not set(c.lost) <= set(row["loaded"]) or c.no_start and row["reached"] == "nothing"
+    return [sig for sig, rec in [*c.new.items(), *c.louder.items()] if sig in seen and seen[sig]["n"] >= rec["least"]] \
+        + [name for name in c.lost if _at_title(row) and name not in row["loaded"]] \
+        + [NO_START] * (c.no_start and row["reached"] == "nothing")
 
 
 def _seen(row):
     return {sig: dict(rec, where=where) for where in ("inplay", "boot") for sig, rec in row[where].items()}
 
 
-def _together(hits, least):
-    return dict(max(hits, key=lambda hit: hit["n"]), runs=len(hits), least=least,
+def _together(hits, least, of):
+    return dict(max(hits, key=lambda hit: hit["n"]), runs=len(hits), of=of, least=least,
                 where="boot" if all(hit["where"] == "boot" for hit in hits) else "inplay")
 
 
@@ -352,8 +355,13 @@ def judge(before, after, c, found, off):
     short = _short(after, "with the updates")
     if short:
         return said("not tested", short)
-    return said("clear", "no new error in %s and %s of play" % (
-        _count(len(after), "start"), _count(round(sum(r["play"] for r in after) / 60), "minute")))
+    return said("clear", played(after))
+
+
+def played(side):
+    """What clean runs of a side say, and no more than that."""
+    return "no new errors in %s and %s of play" % (
+        _count(len(side), "start"), _count(round(sum(r["play"] for r in side) / 60), "minute"))
 
 
 def _short(side, which):
@@ -381,7 +389,8 @@ def named(record, packages):
 
 def split(groups, shows):
     """groups together show the break. shows(some) plays them and says whether they still do; it raises Spent when no
-    launch is left, and then exact is False and nobody has played what is left."""
+    launch is left, and then exact is False and nobody has played what is left. wide: the last of held is more than one
+    group, and nobody has played them apart."""
     told = {}
 
     def breaks(some):
@@ -401,5 +410,5 @@ def split(groups, shows):
             held.append(down)
             left, down = [g for g in left if g not in down], []
     except Spent:
-        return Split(held + ([down] if down else []), [g for g in left if g not in down], False)
-    return Split(held, left, True)
+        return Split(held + ([down] if down else []), [g for g in left if g not in down], False, len(down) > 1)
+    return Split(held, left, True, False)
