@@ -11,18 +11,21 @@ namespace RunPilot.Core
         public readonly V3 Move;
         public readonly EdgeAction Action;
         public bool Changed => Action != EdgeAction.Clear;
+        // Signed preference only for a supported side step. A reverse is not a tangent.
+        public readonly int Side;
 
-        LedgeGuard(V3 move, EdgeAction action)
+        LedgeGuard(V3 move, EdgeAction action, int side = 0)
         {
             Move = move;
             Action = action;
+            Side = side;
         }
 
         public static bool CheckWalk(bool fixedGoal, bool routed, bool grounded, double jump, bool dropping) =>
             grounded && jump <= 0 && !dropping && (!fixedGoal || !routed);
 
         // Probe receives a direction (not necessarily a unit vector) and metres to check.
-        public static LedgeGuard Steer(V3 move, V3 target, V3 drift, bool grounded, Func<V3, double, bool> edge)
+        public static LedgeGuard Steer(V3 move, V3 target, V3 drift, bool grounded, Func<V3, double, bool> edge, int prefer = 0)
         {
             drift.Y = 0;
             double speed = Math.Sqrt(drift.X * drift.X + drift.Z * drift.Z);
@@ -40,9 +43,10 @@ namespace RunPilot.Core
             var right = new V3(-move.Z, 0, move.X);
             var back = new V3(-move.X, 0, -move.Z);
             double bias = left.X * target.X + left.Z * target.Z;
-            int turn = Escape.Turn(false, !edge(left, probe), !edge(right, probe), !edge(back, probe), bias);
+            int turn = Escape.Turn(false, !edge(left, probe), !edge(right, probe), !edge(back, probe), prefer == 0 ? bias : prefer);
             if (turn == -1) return stop;
-            return new LedgeGuard(turn == 90 ? left : turn == -90 ? right : back, EdgeAction.Turn);
+            return new LedgeGuard(turn == 90 ? left : turn == -90 ? right : back, EdgeAction.Turn,
+                turn == 90 ? 1 : turn == -90 ? -1 : 0);
         }
     }
 }

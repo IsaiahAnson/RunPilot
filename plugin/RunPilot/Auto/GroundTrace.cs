@@ -9,7 +9,7 @@ namespace RunPilot
     {
         Goal goal;
         FightStep step;
-        bool fighting, fallback, plannedDrop, sawEdge;
+        bool fighting, fallback, plannedDrop, sawEdge, pursuit, keptSide;
         EdgeAction correction;
         Vector3 requested, intent;
 
@@ -23,6 +23,8 @@ namespace RunPilot
             intent = fight ? new Vector3((float)mover.LastMove.X, 0, (float)mover.LastMove.Z) : nav.LastMove;
             fallback = !fight && walking && nav.Fallback;
             plannedDrop = !fight && walking && nav.PlannedDrop;
+            pursuit = !fight && walking && nav.GuardedPursuit;
+            keptSide = pursuit && nav.KeptSide;
             sawEdge = fight ? mover.LastEdge : correction != EdgeAction.Clear;
         }
 
@@ -43,6 +45,8 @@ namespace RunPilot
             {
                 w.Name("fallback"); w.Value(fallback);
                 w.Name("plannedDrop"); w.Value(plannedDrop);
+                w.Name("pursuit"); w.Value(pursuit);
+                if (pursuit) { w.Name("keptSide"); w.Value(keptSide); }
             }
         }
     }

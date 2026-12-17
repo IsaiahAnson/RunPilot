@@ -48,6 +48,10 @@ namespace RunPilot
         Vector3 fallGoal;
         bool lastGrounded = true;
         readonly GroundProbe guard = new GroundProbe();
+        readonly PursuitGuard pursuitGuard = new PursuitGuard();
+        HurtBox pursued;
+        public bool GuardedPursuit { get; private set; }
+        public bool KeptSide { get; private set; }
         float nextGuard;
         Vector3 checkedDir, checkedVelocity;
         public Vector3 LastMove => lastDir;
@@ -183,6 +187,7 @@ namespace RunPilot
         /// InvalidatePath asks for a new path and leaves that place as it is; only a new agent forgets it.</summary>
         void Replan(CharacterBody body)
         {
+            ResetSteering();
             bool wasBold = bold;
             float since = unreachableSince;
             Return();
@@ -197,6 +202,7 @@ namespace RunPilot
         void SetBold(CharacterBody body, bool on)
         {
             if (bold == on) return;
+            ResetSteering();
             bold = on;
             MeasureSoon();
             if (!hasAgent) return;
@@ -219,6 +225,7 @@ namespace RunPilot
         /// they are about the map, not the agent.</summary>
         public void Refresh()
         {
+            ResetSteering();
             // A bold jump or a drop that is in the air now may still end below the map: that fall is counted.
             if ((bold || dropping) && !lastGrounded) { fallWatchUntil = Time.time + FallWatchS; fallGoal = lastGoal; }
             Return();
@@ -233,7 +240,8 @@ namespace RunPilot
 
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
-        public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true, bool autopilot = false)
+        public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true, bool autopilot = false,
+            HurtBox pursuit = null)
         {
             if (body == null) { Release(); return NavResult.Moving; }
             Vector3 foot = body.footPosition;
@@ -247,12 +255,17 @@ namespace RunPilot
                 return NavResult.Arrived;
             }
 
+            if (!ReferenceEquals(pursued, pursuit) || (hasAgent && agentBody != body))
+            {
+                ResetSteering(true);
+                pursued = pursuit;
+            }
             Bind(body);
             float now = Time.time;
             if ((goal - lastGoal).sqrMagnitude > 25f)
             {
                 // Somewhere new: plan it the careful way first.
-                nextGuard = 0;
+                ResetSteering();
                 lastGoal = goal;
                 SetBold(body, false);
                 // The path left was measured to the old goal. A stale 5 m to a pickup, read as the way to the
@@ -323,17 +336,27 @@ namespace RunPilot
             bool grounded = motor == null || motor.isGrounded;
             Requested = dir;
             bool check = autopilot && LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping);
+            bool follow = check && !fixedGoal && routed && pursuit;
+            if (!follow || !GuardedPursuit) pursuitGuard.ResetRoute();
+            if (follow != GuardedPursuit) nextGuard = 0;
+            GuardedPursuit = follow;
+            KeptSide = false;
+            bool refresh = false;
             if (check)
             {
                 var velocity = motor ? motor.velocity : Vector3.zero;
                 // Bound the cost on long pursuits. A turn, a shove or a route transition
                 // cancels the short reuse interval. Never replay a previous clear input.
-                if (now >= nextGuard || Fallback == routed || (dir - checkedDir).sqrMagnitude > .01f
+                // Never reuse a corrected pursuit step without fresh ground and velocity probes.
+                if ((follow && Correction != EdgeAction.Clear) || now >= nextGuard ||
+                    Fallback == routed || (dir - checkedDir).sqrMagnitude > .01f
                     || (velocity - checkedVelocity).sqrMagnitude > 1f)
                 {
                     checkedDir = dir;
                     checkedVelocity = velocity;
-                    Correction = guard.Check(body, flat, velocity, grounded, ref dir);
+                    Correction = guard.Check(body, flat, velocity, grounded, ref dir, follow ? pursuitGuard : null, next);
+                    KeptSide = follow && pursuitGuard.KeptSide;
+                    refresh = follow && pursuitGuard.Replan;
                     nextGuard = now + .10f;
                 }
                 else if (Correction != EdgeAction.Clear) dir = lastDir;
@@ -383,6 +406,14 @@ namespace RunPilot
                     VirtualInput.Buttons.Tap(Btn.Utility);
             }
 
+            if (refresh)
+            {
+                // The current frame still uses the freshly checked correction, never a
+                // jump or an unguarded straight line while the new route is pending.
+                ReportRefresh(foot, next, pursuitGuard.Gain);
+                Replan(body);
+                return NavResult.Moving;
+            }
             if (stuck.Update(foot.x, foot.y, foot.z, now))
             {
                 // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
@@ -425,11 +456,33 @@ namespace RunPilot
             return localMove;
         }
 
+        static void ReportRefresh(Vector3 foot, Vector3 waypoint, double gain)
+        {
+            Events.Emit("autopilot.pursuitReplan", w =>
+            {
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("waypoint"); EventHooks.Vec(w, waypoint);
+                w.Name("gain"); w.Value(Math.Round(gain, 2));
+            });
+        }
+
+        void ResetSteering(bool end = false)
+        {
+            nextGuard = 0;
+            if (end)
+            {
+                pursuitGuard.End();
+                pursued = null;
+            }
+            else pursuitGuard.ResetRoute();
+        }
+
         /// <summary>No move and no sprint, and the stuck count starts over: standing still on purpose isn't being
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
         {
-            nextGuard = 0;
+            ResetSteering(true);
+            GuardedPursuit = KeptSide = false;
             Requested = lastDir = Vector3.zero;
             Fallback = PlannedDrop = false;
             Correction = EdgeAction.Clear;
@@ -483,7 +536,7 @@ namespace RunPilot
         /// <summary>Stops and gives the agent back: the body is gone or the stage is changing.</summary>
         public void Release(bool letGo = true)
         {
-            if (letGo) Stop();
+            if (letGo) Stop(); else ResetSteering(true);
             Return();
             localBody = null;
             local.SetBody(null);

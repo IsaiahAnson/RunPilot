@@ -465,7 +465,8 @@ namespace RunPilot
                     {
                         // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
                         if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
-                        var res = nav.Step(body, walkTo.Value, within, !chasing, autopilot: true);
+                        var pursuit = chasing && goal == Goal.Fight && sight.Danger == Danger.None ? aimEnemy : null;
+                        var res = nav.Step(body, walkTo.Value, within, !chasing, autopilot: true, pursuit: pursuit);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))

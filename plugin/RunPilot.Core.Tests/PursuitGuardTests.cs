@@ -1,0 +1,87 @@
+using System;
+
+namespace RunPilot.Core.Tests
+{
+    [Suite("core")]
+    public static class PursuitGuardTests
+    {
+        public static void Run()
+        {
+            var p = new PursuitGuard();
+            var east = new V3(1, 0, 0);
+            var wp = new V3(10, 0, 0);
+            var north = new V3(0, 0, 1);
+            var south = new V3(0, 0, -1);
+            bool Rim(V3 d, double metres) => d.X > .9;
+            LedgeGuard Walk(double now, V3 prefer, V3 foot = default) =>
+                p.Steer(now, foot, wp, east, prefer, default, Rim);
+
+            T.Check("pursuit_first_side", Walk(0, south).Move.Z == -1);
+            T.Check("pursuit_reject_flip", Walk(.50, north).Move.Z == -1 && p.KeptSide);
+            T.Check("pursuit_ignore_small_steer", p.Steer(.8, default, wp, new V3(.98, 0, .2),
+                north, default, Rim).Move.Z < 0);
+            Walk(1.2, north);
+            T.Check("pursuit_side_expires", Walk(1.6, north).Move.Z == 1 && !p.KeptSide);
+            bool checkedSide = false;
+            var safe = p.Steer(1.7, default, wp, east, north, default, (d, m) =>
+            {
+                if (d.Z > 0) checkedSide = true;
+                return d.X > .9 || d.Z > 0;
+            });
+            T.Check("pursuit_reprobes_and_abandons_unsafe_side", checkedSide && safe.Move.Z == -1 && !p.KeptSide);
+            var brake = p.Steer(1.8, default, wp, east, north, new V3(0, 0, -7), (d, m) => d.Z < 0);
+            T.Check("pursuit_braking_first", brake.Action == EdgeAction.Brake && brake.Move.Z == 1 && !p.KeptSide);
+            T.Check("pursuit_after_brake_new_choice", Walk(1.9, north).Move.Z == 1 && !p.KeptSide);
+            T.Check("pursuit_waypoint_changed", p.Steer(2, default, new V3(18, 0, 0), east, south, default, Rim).Move.Z == -1);
+            p.End();
+            T.Check("pursuit_new_threat_no_memory", Walk(2.1, north).Move.Z == 1 && !p.KeptSide);
+            var forward = p.Steer(2.2, default, wp, east, north, default, (d, m) => false);
+            T.Check("pursuit_forward_clear", forward.Move.X == 1 && !p.KeptSide);
+            T.Check("pursuit_ground_lost_stop", p.Steer(2.3, default, wp, east, north, default,
+                (d, m) => true).Action == EdgeAction.Stop);
+            p.End();
+            int resets = 0;
+            for (int i = 0; i <= 40; i++)
+            {
+                // Substantial motion in both directions, no gain toward the waypoint.
+                Walk(10 + i * .25, i % 2 == 0 ? north : south, new V3(0, 0, i % 2 == 0 ? 1 : -1));
+                if (p.Replan) { resets++; p.ResetRoute(); }
+            }
+            T.Check("pursuit_refresh_once_through_agent_change", resets == 1);
+            p.End();
+            resets = 0;
+            for (int i = 0; i < 20; i++)
+            {
+                Walk(22 + i * .25, north, new V3(i * .3, 0, 0));
+                if (p.Replan) resets++;
+            }
+            T.Check("pursuit_approach_makes_progress", resets == 0);
+            p.End();
+            Walk(30, north);
+            Walk(33, north);
+            T.Check("pursuit_isolated_corrections", !p.Replan);
+            for (int i = 1; i <= 6; i++) Walk(33 + i * .25, north);
+            T.Check("pursuit_new_episode_gets_retry", p.Replan);
+            p.End();
+            T.Check("pursuit_cancel_clears_request", !p.Replan && !p.KeptSide);
+            for (int i = 0; i <= 6; i++) Walk(35 + i * .25, south);
+            T.Check("pursuit_no_refresh_storm", !p.Replan);
+
+            // Three sampled requests from the 708035 pursuit. Model the same rim with
+            // both tangents supported and the target preference changing sides.
+            p.End();
+            var inputs = new[] { new V3(.86, 0, .52), new V3(.77, 0, .64), new V3(.83, 0, .56) };
+            V3 prev = default;
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                var turn = p.Steer(71.2 + i * .51, default, wp, inputs[i], i == 1 ? north : south,
+                    default, (d, m) => d.X > 0 && d.Z > 0);
+                T.Check("pursuit_708035_" + i, turn.Action == EdgeAction.Turn &&
+                    (i == 0 || (p.KeptSide && prev.X * turn.Move.X + prev.Z * turn.Move.Z > .9)));
+                prev = turn.Move;
+            }
+            var rotated = p.Steer(72.3, default, wp, north, east, default, (d, m) => d.Z > .9);
+            T.Check("pursuit_changed_heading", rotated.Move.X == 1 && !p.KeptSide);
+        }
+    }
+}
