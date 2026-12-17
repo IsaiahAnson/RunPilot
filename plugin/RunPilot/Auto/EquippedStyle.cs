@@ -14,6 +14,8 @@ namespace RunPilot
         CharacterBody owner;
         SkillDef primary, secondary, utility, special;
         CombatStyle current;
+        public bool Pistol => primary && primary.activationState.stateType == typeof(EntityStates.Commando.CommandoWeapon.FirePistol2);
+        public bool Sword => primary && primary.activationState.stateType == typeof(EntityStates.Merc.GroundLight);
         public bool DashSpecial => special && special.activationState.stateType == typeof(EntityStates.Merc.EvisDash);
 
         public CombatStyle Read(CharacterBody body)

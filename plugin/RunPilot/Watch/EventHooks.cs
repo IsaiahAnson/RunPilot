@@ -256,6 +256,7 @@ namespace RunPilot
             float amount = r.damageDealt;
             if (r.attackerBody == player)
             {
+                NovaReturn.Hit(r);
                 dealt += amount;
                 hitsDealt++;
                 if (chargingSquad && r.victimBody && r.victimBody.master &&
