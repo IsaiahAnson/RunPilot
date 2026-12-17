@@ -124,6 +124,19 @@ class WordTests(ReportTestCase):
         self.assertIn("from A", self.line(r, A))
         self.assertIn("from B", self.line(r, B))
 
+    def test_updates_that_cannot_be_played_apart_are_one_at_least(self):
+        changes = dict(result()["changes"], updates={n: ["1.0.0", "1.1.0"] for n in (A, B, C, D)})
+        r = result(changes=changes, held=[[A, B], [C]], tied=[[A, B]], left=[D], untested={})
+        self.assertIn("at least 2 of 4 updates break something", self.said(r))
+        for name, said in ((A, True), (B, True), (C, False)):
+            self.assertEqual("not narrowed further: one of these 2" in self.line(r, name), said)
+
+    def test_an_error_that_decided_is_not_one_seen_once(self):
+        once = compared(once={"5ce97e12": rec("seen once", runs=1)})
+        r = result(comparison=compared(new={"5ce97e12": rec()}), later=[once])
+        self.assertNotIn("in one run only", self.said(r))
+        self.assertNotIn("in one run only", self.page(r))
+
     def test_an_error_seen_once_without_the_ones_on_hold_is_told(self):
         r = result(later=[compared(once={"0a": rec("seen once", runs=1), "0c": rec("from B", runs=1)})])
         self.assertIn("2 errors were seen in one run only", self.said(r))

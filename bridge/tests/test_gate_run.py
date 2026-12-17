@@ -767,9 +767,26 @@ class NeverFalselyClearTests(GateTestCase):
                 self.errors, self.taken = over, []
                 code, text = self.gate("run", "--fresh")
                 r = self.result()
-                self.assertEqual((code, [sorted(g) for g in r["held"]], r["exact"], r["wide"], len(self.taken)),
-                                 (1, [[BAZAAR, SCEPTER]], False, True, 4), text)
+                self.assertEqual((code, [sorted(g) for g in r["held"]], r["tied"], len(self.taken)),
+                                 (1, [[BAZAAR, SCEPTER]], r["held"], 4), text)
                 self.assertIn("not narrowed further: one of these 2", text)
+                self.assertIn("at least 1 of 2 updates breaks something", text)
+
+    def test_two_that_cannot_be_played_apart_hold_no_others(self):
+        """They land in different halves, because the error names CoreLib, which goes first."""
+        self.bump({SCEPTER: "1.1.39", BAZAAR: "1.0.9", R2API: "5.1.6", CORELIB: "1.1.0"})
+        self.a_bazaar_mod()
+        self.scepter_needs(self.src, BAZAAR_GUID)
+        self.scepter_needs(self.next)
+        for culprit in (SCEPTER, R2API):
+            with self.subTest(culprit):
+                self.errors = lambda taken: [dict(ERROR, source="CoreLib", plugin=None, text="CoreLib: no hook")] * (
+                    culprit in taken)
+                code, text = self.gate("run", "--fresh")
+                r = self.result()
+                held = [BAZAAR, SCEPTER] if culprit == SCEPTER else [R2API]
+                self.assertEqual((code, [sorted(g) for g in r["held"]], sorted(r["left"]), r["left_clear"], r["untested"]),
+                                 (1, [held], sorted({SCEPTER, BAZAAR, R2API, CORELIB} - {*held}), True, {}), text)
 
     def test_an_update_that_comes_on_without_the_one_on_hold_is_left_out(self):
         """The lab has the bazaar mod off on both sides, for another reason on each. Without the new scepter its update is
@@ -783,6 +800,28 @@ class NeverFalselyClearTests(GateTestCase):
         self.assertEqual((code, r["held"], r["left"], r["left_clear"], r["untested"]),
                          (1, [[SCEPTER]], [R2API], True, {BAZAAR: "the lab keeps it off"}), text)
         self.assertEqual(self.taken[4:], [[BAZAAR, SCEPTER], [R2API], [R2API]])
+
+    def test_an_update_that_comes_on_is_left_out_of_the_search_too(self):
+        """As above, and R2API is the one that breaks something: the scepter isn't held with it."""
+        self.bump({SCEPTER: "1.1.39", BAZAAR: "1.0.9", R2API: "5.1.6"})
+        self.a_bazaar_mod(guid="a.bazaar")
+        self.scepter_needs(self.next, BAZAAR_GUID)
+        self.errors = lambda taken: [dict(OTHER, source="AncientScepter")] if R2API in taken else []
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["held"], r["left"], r["left_clear"], r["untested"]),
+                         (1, [[R2API]], [SCEPTER], True, {BAZAAR: "the lab keeps it off"}), text)
+
+    def test_a_known_break_in_one_run_of_what_is_left_holds_it(self):
+        """R2API's error comes only now and then: the short run of the search missed it."""
+        self.starts = lambda taken: [ERROR] * (SCEPTER in taken) + [OTHER] * (
+            R2API in taken and (SCEPTER in taken or self.taken.count(taken) == 2))
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["held"], r["left"], r["left_clear"]), (1, [[SCEPTER], [R2API]], [], False), text)
+        self.assertIn(["0a0a0a0a"], [s["breaks"] for s in r["search"] if s["packages"] == [R2API]])
+        self.assertNotIn("in one run only", text)
+        self.assertNotIn("  clear", text)
 
     def test_an_error_in_one_run_of_what_is_left_is_told(self):
         self.errors = lambda taken: [ERROR] if SCEPTER in taken else [OTHER] if self.taken.count([R2API]) == 2 else []

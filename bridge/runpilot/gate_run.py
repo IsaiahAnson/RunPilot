@@ -155,7 +155,7 @@ def _flat(groups):
 
 
 class _Unlike(Exception):
-    """The lab has other mods on or off with a set of the updates than it had in the runs to compare with."""
+    """The lab has these mods on or off with a set of the updates otherwise than in the runs to compare with."""
 
 
 class _Gate:
@@ -169,6 +169,8 @@ class _Gate:
         self.full = None                  # what it has off with all updates that can be tested, None until that is known
         self.builds = None                # the builds of the game and of RunPilot that all of it is played on
         self.plugged = set()              # the packages of the changes that have a plugin
+        self.turned = {}                  # {the updates of a set that wasn't played: the mods the lab turned on or off}
+        self.early = {}                   # {such a mod: it and the packages that load it before RunPilot, old or new}
         self.budget = None                # launches left for the search, None outside it
         when = rounds.now()
         self.today = when.date().isoformat()
@@ -182,7 +184,7 @@ class _Gate:
             "id": name, "at": when.isoformat(timespec="seconds"), "source": source, "updates_from": updates,
             "play": play_s, "changes": found._asdict(), "before": [], "after": [], "before_from": None, "search": [],
             "comparison": None, "later": [], "word": None, "why": None, "untested": {}, "held": [], "left": [],
-            "exact": True, "wide": False, "left_clear": False, "left_why": None, "stopped": None, "launches": 0,
+            "exact": True, "wide": False, "tied": [], "left_clear": False, "left_why": None, "stopped": None, "launches": 0,
             "notes": list(found.notes)}
 
     def run(self, search, max_search):
@@ -276,10 +278,11 @@ class _Gate:
         if row["run"] not in {r["run"] for r in self.result[side]}:
             self.result[side].append(entry)
 
-    def _showed(self, row, c):
-        """What of c a run of the search showed, which its entry in the result gets."""
-        seen = gate.shown_in(c, row)
-        next(r for r in self.result["search"] if r["run"] == row["run"])["breaks"] = seen
+    def _showed(self, row, *breaks):
+        """What of these comparisons a run of the search showed, which its entry in the result gets."""
+        seen = [what for c in breaks for what in gate.shown_in(c, row)]
+        entry = next(r for r in self.result["search"] if r["run"] == row["run"])
+        entry["breaks"] = [*dict.fromkeys(entry["breaks"] + seen)]
         return seen
 
     def _testable(self):
@@ -351,37 +354,57 @@ class _Gate:
     def _search(self, before, c, groups, off, wanted, most):
         """Narrows the break down to the updates to hold, and plays what is left of them in full. Only that makes the
         rest clear."""
+        every = _flat(groups)
         idle = [g for g in groups if all(name in off for name in g)]        # in the pack, and never loaded
         groups = [g for g in groups if g not in idle]
         self._put(held=[_flat(groups)], exact=len(groups) == 1, wide=len(groups) > 1)
         if len(groups) == 1 or not wanted:
             return
-        self.budget, held = most, []
+        self.budget, held, known = most, [], [c]
         try:
-            while groups and gate.broke(c):
+            while True:
                 groups.sort(key=lambda g: not self._is_named(g, c))
-                got = gate.split(groups, lambda some: self._shows(c, _flat([*some, *idle])))
+                got = gate.split(groups, lambda some: self._shows(c, some, idle),
+                                 lambda parts, *halves: self._tied(every, parts, halves))
                 held, groups = held + [_flat(part) for part in got.held], got.left
-                self._put(held=held, left=_flat(groups), exact=got.exact, wide=got.wide)
+                self._put(held=held, left=_flat(groups), exact=got.exact, wide=got.wide,
+                          tied=self.result["tied"] + [_flat(part) for part in got.tied])
                 if not groups or not got.exact:
                     return
                 groups, idle, why = self._alike(groups, idle)
                 self._not_alone(_flat(groups), why)
                 if not groups:
                     return
-                rows, c = self._against(before, _flat([*groups, *idle]))
+                rows, now = self._against(before, _flat([*groups, *idle]))
+                if gate.broke(now) or now.once:
+                    self._put(later=[*self.result["later"], now._asdict()])
+                known = [now, *known] if gate.broke(now) else known
                 for row in rows:
-                    self._showed(row, c)
-                if gate.broke(c) or c.once:
-                    self._put(later=[*self.result["later"], c._asdict()])
-                if gate.broke(c):                              # so all of what is left is on hold until it is narrowed down
-                    self._put(held=held + [_flat(groups)], left=[], wide=len(groups) > 1)
-                elif not all(map(gate.complete, rows)):
-                    return
-            self._not_alone(_flat(groups), gate.idle(_flat(groups), before, rows, self.full, self.plugged))
-            self._put(left_clear=bool(self.result["left"]), left_why=gate.played(rows))
+                    self._showed(row, *known)
+                again = [k for k in known if any(gate.shown_in(k, row) for row in rows)]
+                if not again:
+                    break
+                c = again[0]                                   # so all of what is left is on hold until it is narrowed down
+                self._put(held=held + [_flat(groups)], left=[], wide=len(groups) > 1)
+            if all(map(gate.complete, rows)):
+                self._not_alone(_flat(groups), gate.idle(_flat(groups), before, rows, self.full, self.plugged))
+                self._put(left_clear=bool(self.result["left"]), left_why=gate.played(rows))
         except gate.Spent:
             return
+
+    def _tied(self, every, parts, halves):
+        """parts, with those put together that the lab can't have apart: one has a mod that the lab turned on or off in
+        one of the halves, and the others load it early, in their old version or the new one. every: all updates tested."""
+        for name in sorted({name for some in halves for name in self.turned.get(tuple(_flat(some)), ())}):
+            if name not in self.early:
+                self.early[name] = {name}
+                for names in ((), every):
+                    self._build(names)
+                    self.early[name] |= profiles.turned_off_by(self.paths, PROFILE, name)
+            hit = [part for part in parts if self.early[name] & {*_flat(part)}]
+            if len(hit) > 1:
+                parts = [[g for part in hit for g in part], *(part for part in parts if part not in hit)]
+        return parts
 
     def _not_alone(self, left, why):
         """Puts what is left into the result without the updates in why, which can't be tested apart from those on hold:
@@ -393,12 +416,13 @@ class _Gate:
         return any(name in c.lost for name in group) or any(
             gate.named(rec, group) for rec in [*c.new.values(), *c.louder.values()])
 
-    def _shows(self, c, names):
-        """Whether the pack with these packages taken has a break of c, or None when the lab has other mods on or off with
-        them. One run says so; it takes as many as a side has to say no, or a short one when all of it was there at the
+    def _shows(self, c, some, idle):
+        """Whether the pack with these groups taken has a break of c, or None when the lab has other mods on or off with
+        them. One that is idle otherwise and would load now is left out. One run says so; it takes as many as a side has to say no, or a short one when all of it was there at the
         start. A louder error is counted over the whole run."""
         short = not c.louder and all(rec["where"] == "boot" for rec in c.new.values())
         want, play_s = (1, min(SHORT_S, self.play_s)) if short else (gate.RUNS, self.play_s)
+        names = _flat([*some, *idle])
         try:
             for row in self._runs("after", names, want, play_s):
                 if self._showed(row, c):
@@ -406,7 +430,12 @@ class _Gate:
                 if not gate.complete(row):
                     self.say("that run proves nothing about its updates, so the search ends here: %s" % row["why"])
                     raise gate.Spent()
-        except _Unlike:
+        except _Unlike as e:
+            turned, = e.args
+            asleep = [g for g in idle if not turned & {*g}]
+            if len(asleep) < len(idle):
+                return self._shows(c, some, asleep)
+            self.turned[tuple(_flat(some))] = turned
             self.say("the lab has other mods on or off with only these updates, so they aren't played: %s" % ", ".join(names))
             return None
         return False
@@ -448,8 +477,9 @@ class _Gate:
         for each that is missing."""
         play_s = play_s or self.play_s
         sc, marker = self._build(names, play_s)
-        if self.budget is not None and any(self._turned(names, _off(marker))):
-            raise _Unlike()
+        turned = set().union(*self._turned(names, _off(marker))) if self.budget is not None else ()
+        if turned:
+            raise _Unlike(turned)
         wanted = gate.pack_of(marker), *self.builds, play_s, gate.plays_of(steps(play_s))
         on_file = gate.stand_ins(self.mine if self.fresh else gate.rows(self.paths), wanted, want)
         if self.budget is None:

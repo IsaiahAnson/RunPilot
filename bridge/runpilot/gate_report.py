@@ -41,9 +41,16 @@ def headline(result):
         return word, result["why"]
     changes, held = result["changes"], result["held"]
     every = {*changes["updates"], *changes["untakeable"]} - {*changes["added"]}
-    n = len(held) if result["wide"] else sum(name in changes["updates"] for group in held for name in group)
+    vague = [_vague(result, n) for n in range(len(held))]
+    n = len(held) if result["wide"] else sum(
+        1 if open_ else sum(name in changes["updates"] for name in group) for open_, group in zip(vague, held))
     return word, "%s%d of %d updates break%s something" % (
-        "at least " if result["wide"] else "", n, len(every), "s" if n == 1 else "")
+        "at least " if any(vague) else "", n, len(every), "s" if n == 1 else "")
+
+
+def _vague(result, n):
+    """Whether one update of the nth group on hold can be to blame alone, and nobody knows which."""
+    return result["wide"] and n == len(result["held"]) - 1 or result["held"][n] in result.get("tied", [])
 
 
 def lines(result, clean=str):
@@ -109,7 +116,7 @@ def _why_held(result, name, n, group, broken):
     alone = [what for run in fits if len(run["packages"]) == least for what in run["breaks"]]
     words = [broken[what] for what in dict.fromkeys(alone) if what in broken] or [*broken.values()]
     said = (words[0] if words else "") + (" (and %d more)" % (len(words) - 1) if len(words) > 1 else "")
-    if result["wide"] and n == len(result["held"]) - 1:
+    if _vague(result, n):
         said = "not narrowed further: one of these %d; %s" % (len(group), said)
     elif len(group) > 1:
         said = "held together with %s; %s" % (", ".join(p for p in group if p != name), said)
@@ -155,7 +162,8 @@ def _small_print(result):
     sides = [(side, result[side]) for side in ("before", "after", "search")]
     if any(rows for _, rows in sides):
         found.append(" · ".join("%s: %s" % (side, _played(rows)) for side, rows in sides if rows or side != "search"))
-    once = {sig for some in [c, *result["later"]] if some for sig in some["once"]}
+    every = [some for some in [c, *result["later"]] if some]
+    once = {sig for some in every for sig in some["once"]} - {sig for some in every for sig in [*some["new"], *some["louder"]]}
     counts = [(len(once), "%s seen in one run only", "error was", "errors were"),
               (len(c["gone"]), "%s " + _gone(result), "error is", "errors are"),
               (len(c["ignored"]), "%s ignored", "known harmless error", "known harmless errors")] if c else []
@@ -252,9 +260,12 @@ def _table(name, caption, heads, rows, empty):
 
 def _errors(result):
     """(text, what it is, in how many runs, the mod or source that logged it, signature), the ones that decided first."""
-    every = [c for c in [result["comparison"], *result["later"]] if c]
+    every, told = [c for c in [result["comparison"], *result["later"]] if c], set()
     for kind in ("new", "louder", "once", "gone"):
         for sig, rec in {sig: rec for c in reversed(every) for sig, rec in c[kind].items()}.items():
+            if kind == "once" and sig in told:
+                continue
+            told.add(sig)
             what = {"once": "seen in one run only", "gone": _gone(result)}.get(kind) or _kind(kind, rec)
             yield rec["text"], what, _of(rec), rec["plugin"] or rec["source"] or "unknown", sig
     for sig in dict.fromkeys(sig for c in every for sig in c["ignored"]):

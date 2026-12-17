@@ -28,7 +28,7 @@ RECKONED = 1                   # raise it when facts() reads a game in another w
 
 Changes = namedtuple("Changes", "updates added untakeable notes")
 Comparison = namedtuple("Comparison", "new louder lost no_start once gone ignored")
-Split = namedtuple("Split", "held left exact wide")
+Split = namedtuple("Split", "held left exact wide tied", defaults=([],))
 
 
 class Spent(Exception):
@@ -461,30 +461,43 @@ def named(record, packages):
     return [p for p in packages if len(_plain(p.split("-", 1)[-1])) >= 4 and _plain(p.split("-", 1)[-1]) in text]
 
 
-def split(groups, shows):
+def split(groups, shows, tie=lambda parts, *halves: parts):
     """groups together show the break. shows(some) plays them and says whether they still do, or None when they can't be
-    played without the others; it raises Spent when no launch is left. When that ends the search, exact is False and nobody
-    has played what is left. wide: the last of held is more than one group, and nobody has played them apart."""
+    played without others; it raises Spent when no launch is left. tie(parts, *halves) is asked when two halves gave no
+    yes and one no answer: it puts the parts, lists of groups, together that can't be played apart, and tied are the ones
+    of held that are such a part. When the search can't go on, exact is False and nobody has played what is left. wide: the
+    last of held is more than one part, and nobody has played them apart."""
     told = {}
 
-    def breaks(some):
+    def breaks(parts):
+        some = _joined(parts)
         if tuple(some) not in told:
             told[tuple(some)] = shows(some)
         return told[tuple(some)]
 
-    held, left, down = [], [*groups], []
+    held, left, down, tied = [], [*groups], [], []
     try:
-        while left and (not held or breaks(left)):
-            down = left
+        while left and (not held or breaks([left])):
+            down = [[g] for g in left]
             while len(down) > 1:
                 half, rest = down[:len(down) // 2], down[len(down) // 2:]
                 if not breaks(half) and not breaks(rest):
-                    if None in (breaks(half), breaks(rest)):
+                    if None not in (breaks(half), breaks(rest)):
+                        break                                  # only together
+                    parts = tie(down, _joined(half), _joined(rest))
+                    if len(parts) == len(down):
                         raise Spent()
-                    break                                      # only together
-                down = half if breaks(half) else rest
-            held.append(down)
-            left, down = [g for g in left if g not in down], []
+                    down = parts
+                else:
+                    down = half if breaks(half) else rest
+            held.append(_joined(down))
+            tied += [held[-1]] * (len(down) == 1 < len(held[-1]))
+            left, down = [g for g in left if g not in held[-1]], []
     except Spent:
-        return Split(held + ([down] if down else []), [g for g in left if g not in down], False, len(down) > 1)
-    return Split(held, left, True, False)
+        last = _joined(down)
+        return Split(held + [last] * bool(last), [g for g in left if g not in last], False, len(down) > 1, tied)
+    return Split(held, left, True, False, tied)
+
+
+def _joined(parts):
+    return [group for part in parts for group in part]

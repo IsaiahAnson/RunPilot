@@ -477,6 +477,17 @@ class SplitTests(unittest.TestCase):
             with self.subTest(answers):
                 self.assertEqual(gate.split(every, lambda some: answers["".join(some)]), gate.Split(*found))
 
+    def test_groups_that_are_tied_are_looked_at_as_one(self):
+        """A and C can't be played apart, and they were in different halves."""
+        def tie(parts, *halves):
+            self.assertEqual(halves, (["A", "B"], ["C", "D"]))
+            return [["A", "C"], ["B"], ["D"]]
+        for bad, held, left, tied in (("AC", [["A", "C"]], ["B", "D"], [["A", "C"]]), ("D", [["D"]], ["A", "B", "C"], [])):
+            def shows(some):
+                return None if ("A" in some) != ("C" in some) else {*bad} <= {*some}
+            with self.subTest(bad):
+                self.assertEqual(gate.split("ABCD", shows, tie), gate.Split(held, left, True, False, tied))
+
     def test_no_launch_left(self):
         self.assertEqual(gate.split("ABCDEFGH", self.world("C", spent_at=3)),
                          gate.Split([["A", "B", "C", "D"]], ["E", "F", "G", "H"], False, True))
