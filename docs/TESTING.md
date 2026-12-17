@@ -132,6 +132,26 @@ The runner saves the requested numbers with the result under `required-checks.js
 its own requirements to the saved ones, so a later summary cannot silently drop an earlier requirement.
 Without a selection, existing smoke tests keep their general coverage rules.
 
+### Wildborn companion recovery
+
+Run the round 61 build with its own watcher from the same checkout.
+
+```powershell
+python -B -I tools/wildborn_lab.py run ..\wildborn-worktrees\round-61 scenarios/wildborn-slide.yaml
+python -B -I tools/wildborn_lab.py table wildborn-slide-
+```
+
+This test holds the player still and compares `wildborn_slideoff 0` with the default speed of 8.
+Both use one pinned build. The slide setting is a live command in the isolated lab.
+The first four watcher rows must pass, covering contact, rest, fighting and a landing on the player's side.
+The runner reads the matching trace again when grading a saved run.
+
+The control must stay on the player for over a second. With sliding enabled, require the beast to
+step off within a second and rest on the ground within healing range until it reaches at least
+half health. Test once without enemies and again with enemies nearby. A new health command cannot
+complete a previous rest. A missed landing, forced placement, missing heal, watcher error or
+unobserved control needs investigation. These automated results leave the owner's playtest open.
+
 ### Iterate and verify
 
 Pass these options to `scenario run`.

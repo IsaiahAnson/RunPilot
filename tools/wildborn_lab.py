@@ -21,8 +21,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "bridge"))
 from runpilot import config, lab, launcher, profiles, scenario as scenarios  # noqa: E402
-ROW = re.compile(r"\| (\d+) \| (.*?) \| \*\*(PASS|LOOK|FAIL|NO DATA)\*\* \| ?(.*?) ?\|$")
-KINDS = ("PASS", "LOOK", "FAIL", "NO DATA")
+ROW = re.compile(r"\| (\d+) \| (.*?) \| \*\*(PASS|LOOK|FAIL|ERROR|NO DATA)\*\* \| ?(.*?) ?\|$")
+KINDS = ("PASS", "LOOK", "FAIL", "ERROR", "NO DATA")
 SAVES_OK = "Your saves and settings didn't change"
 LATE_WAIT_S = 600
 UNCLEAN = 3   # the exit code for it, so that a batch can tell it from a failed row
@@ -55,6 +55,64 @@ def saved_checks(folder):
     return data
 
 
+def slide_rests(trace):
+    """Require the round 61 control and both recoveries. Watcher row 2 also allows a down."""
+    try:
+        events = [json.loads(s) for s in trace.read_text(encoding="utf-8-sig").splitlines()]
+        starts = [e for e in events if e["ev"] == "run_start"]
+        if len(starts) != 1 or starts[0]["survivor"] != "WildbornBody" or "slideOff" not in starts[0]:
+            return False
+        if [e["push"] for e in events if e["ev"] == "slideoff_cmd"] != [0, 8]:
+            return False
+
+        # A new health command ends the previous test. No later heal may
+        # complete an interrupted rest, even if both used the same speed.
+        attempts = []
+        push = None
+        for i, event in enumerate(events):
+            if event["ev"] == "slideoff_cmd":
+                push = event["push"]
+            if event["ev"] == "hurt_cmd" and event["hp"] == .2:
+                end = next((j for j in range(i + 1, len(events))
+                            if events[j]["ev"] in ("hurt_cmd", "slideoff_cmd")), len(events))
+                attempts.append((push, events[i + 1:end]))
+        if [speed for speed, _ in attempts] != [0, 8, 8]:
+            return False
+
+        for n, (speed, attempt) in enumerate(attempts):
+            kinds = [e["ev"] for e in attempt]
+            start = kinds.index("retreat")
+            drop = kinds.index("onyou_cmd")
+            contact = kinds.index("stood_on_you", drop + 1)
+            recovered = kinds.index("retreat_end")
+            if not start < drop < recovered or "down" in kinds[:recovered]:
+                return False
+            if not 0 < attempt[start]["hp"] < .25 or not .5 <= attempt[recovered]["hp"] <= 1:
+                return False
+            touch = attempt[contact]
+            if (touch["rest"] is not True or touch["who"] != "you" or
+                    touch["how"] != "off" or touch["push"] != speed):
+                return False
+            print("  %s: %.2f s on player, retreat ended at %.1f%% health" %
+                  (("control", "slide", "enemies")[n], touch["secs"], 100 * attempt[recovered]["hp"]))
+            if not speed:
+                if not touch["secs"] > 1:
+                    return False
+                continue
+            if not 0 < touch["secs"] <= 1:
+                return False
+            # A real snapshot beside the player during that rest, before the
+            # heal completes. The third attempt needs enemies present too.
+            if not any(e["ev"] == "snap" and e["grounded"] is True and not e.get("onYou")
+                       and 2 < e["ownerDist"] <= 10 and 0 < e["hp"] < .5
+                       and (e["enemies"] > 0 if n == 2 else e["enemies"] == 0)
+                       for e in attempt[contact + 1:recovered]):
+                return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def usable(report, exit_code, required=()):
     # Unrelated checks can lack data. Each selected regression must
     # have one unambiguous, passing observation in this particular trace.
@@ -65,8 +123,15 @@ def usable(report, exit_code, required=()):
     except (OSError, UnicodeError):
         return False
     seen = {row[2] for row in got}
-    ok = "FAIL" not in seen and bool(seen & {"PASS", "LOOK"})
-    for number in sorted(set(required)):
+    ok = seen.isdisjoint({"FAIL", "ERROR"}) and bool(seen & {"PASS", "LOOK"})
+    required = set(required)
+    if report.parent.name.rpartition("-")[0] == "wildborn-slide":
+        required.update((1, 2, 3, 4))
+        trace = report.with_name(report.name.removesuffix(".report.md") + ".jsonl")
+        if not slide_rests(trace):
+            print("Missing or failed round 61 control, slide or recovery in " + report.parent.name)
+            ok = False
+    for number in sorted(required):
         verdicts = [kind for n, _, kind, _ in got if n == str(number)]
         if verdicts != ["PASS"]:
             why = ", ".join(verdicts) or "missing"
@@ -161,8 +226,8 @@ def run_one(rp, watcher, scenario, paths, required=()):
             return 1
         print(", ".join("%s %d" % (k, [x[2] for x in got].count(k)) for k in KINDS), flush=True)
         for number, check, kind, why in got:
-            if kind == "FAIL":
-                print("  FAIL %s %s: %s" % (number, check, why[:200]), flush=True)
+            if kind in ("ERROR", "FAIL"):
+                print("  %s %s %s: %s" % (kind, number, check, why[:200]), flush=True)
                 failed = 1
     if not new:
         print("no trace: Wildborn didn't start a run")
@@ -203,9 +268,9 @@ def table(root, prefixes, required=()):
     totals: dict[str, int] = dict.fromkeys(KINDS, 0)
     for (number, check), got in sorted(checks.items()):
         seen = {kind for _, kind, _ in got}
-        worst = next((k for k in ("FAIL", "LOOK", "PASS") if k in seen), "NO DATA")
+        worst = next((k for k in ("ERROR", "FAIL", "LOOK", "PASS") if k in seen), "NO DATA")
         totals[worst] += 1
-        if worst in ("FAIL", "LOOK"):
+        if worst in ("ERROR", "FAIL", "LOOK"):
             print("%s %d %s" % (worst, number, check))
             for name, kind, why in got:
                 if kind != "NO DATA":
