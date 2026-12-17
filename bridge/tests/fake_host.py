@@ -208,7 +208,8 @@ class FakeProcs:
         self.steam = True
         self.on_create = None
         self.shell_open = False          # inside stay_open(), where scripts don't start a PowerShell each
-        self._next = 5000
+        # Stay off the usual Windows PID sequence. The real runner owns the lab lock.
+        self._next = 5001
         for p in procs:
             self.add(p)
 
@@ -221,6 +222,9 @@ class FakeProcs:
 
     def spawn(self, exe, image, cmdline="", ppid=1, alive=True):
         self._next += 4
+        # open_process and is_running delegate this one PID to the real OS.
+        while self._next == os.getpid() or self._next in self.table:
+            self._next += 4
         now = self.clock.time() if self.clock is not None else time.time()
         return self.add(FakeProc(self._next, exe, image, cmdline, ppid, filetime(now), alive))
 
