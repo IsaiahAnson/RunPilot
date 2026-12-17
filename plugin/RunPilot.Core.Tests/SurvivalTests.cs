@@ -95,6 +95,11 @@ namespace RunPilot.Core.Tests
             T.Check("return_after_heal", !h.Note(5, .72, false, Danger.None, c));
             T.Check("seek_laser_cover", Escape.SeekCover(true, Danger.Laser));
             T.Check("seek_nova_cover", Escape.SeekCover(true, Danger.Nova));
+            var nova = Escape.CoverDistances(Danger.Nova);
+            T.Check("nova_short_walks_before_original_ring", nova.Length == 3 && nova[0] == 4 && nova[1] == 7 && nova[2] == 10);
+            var laser = Escape.CoverDistances(Danger.Laser);
+            T.Check("laser_keeps_original_ring", laser.Length == 1 && laser[0] == 10);
+            T.Check("no_cover_probe_without_warning", Escape.CoverDistances(Danger.None).Length == 0);
             T.Check("no_cover_detour_while_kiting", !Escape.SeekCover(true, Danger.None));
             T.Check("walk_probe_floor", Escape.Probe(0) == 4);
             T.Check("fast_probe_brakes_early", Escape.Probe(25) > 8);

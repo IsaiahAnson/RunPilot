@@ -22,6 +22,9 @@ namespace RunPilot
         V3 lastMove;
         Vector3? refuge;
         float coverUntil;
+        Vector3 novaOrigin;
+        float coverStart;
+        int novaRange;
         public bool SeekingCover => refuge.HasValue;
         public bool Redirected { get; private set; }
 
@@ -83,6 +86,14 @@ namespace RunPilot
             }
             step = move.Next(view);
 
+            // Measure the real walk against the threat position seen at selection.
+            // A lost target alone is not evidence of a wall between them.
+            if (refuge.HasValue && novaRange > 0 && now <= coverUntil &&
+                Physics.Linecast(novaOrigin, body.corePosition, LayerIndex.world.mask, QueryTriggerInteraction.Ignore))
+            {
+                NoteRefuge("occluded", now);
+                novaRange = 0;
+            }
             if (!retreat || now >= coverUntil) refuge = null;
             Vector3 target;
             if (step.toZone && zone != null) target = zone.transform.position;
@@ -94,8 +105,15 @@ namespace RunPilot
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
                 if (!refuge.HasValue && Escape.SeekCover(retreat, danger))
                 {
-                    refuge = Cover(body, enemyAt, dir);
+                    refuge = Cover(body, enemyAt, dir, danger, out int range);
                     coverUntil = now + 1.2f;
+                    novaRange = danger == Danger.Nova ? range : 0;
+                    if (novaRange > 0)
+                    {
+                        novaOrigin = enemyAt;
+                        coverStart = now;
+                        NoteRefuge("selected", now);
+                    }
                 }
                 // Keep the same destination briefly if the threat disappears behind cover.
                 if (refuge.HasValue)
@@ -187,22 +205,37 @@ namespace RunPilot
                 !EdgeAhead(body, body.inputBank.aimDirection, look);
         }
 
+        void NoteRefuge(string phase, float now)
+        {
+            Events.Emit("autopilot.novaCover", w =>
+            {
+                w.Name("phase"); w.Value(phase);
+                w.Name("metres"); w.Value(novaRange);
+                w.Name("elapsed"); w.Value(Math.Round(now - coverStart, 2));
+            });
+        }
+
         // During a nova or laser windup, prefer nearby cover on the same floor to
         // running straight over the rim. Only try points with an unobstructed walk.
-        static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away)
+        static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away, Danger danger, out int range)
         {
+            range = 0;
             if (away.sqrMagnitude < 0.0001f) return null;
             var at = body.corePosition;
             int mask = LayerIndex.world.mask;
+            foreach (int metres in Escape.CoverDistances(danger))
             for (int i = 0; i < 9; i++)
             {
                 int degrees = ((i + 1) / 2) * (i % 2 == 0 ? 45 : -45);
                 var dir = Quaternion.Euler(0, degrees, 0) * away.normalized;
-                var point = at + dir * 10;
+                var point = at + dir * metres;
                 if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f) continue;
                 if (!Physics.Linecast(boss, point, mask, QueryTriggerInteraction.Ignore)) continue;
                 if (Physics.Linecast(at, point, mask, QueryTriggerInteraction.Ignore)) continue;
-                if (!EdgeAhead(body, dir, 10)) return point;
+                // Retain the full ledge margin even for a short sprint.
+                if (EdgeAhead(body, dir, 10)) continue;
+                range = metres;
+                return point;
             }
             return null;
         }
