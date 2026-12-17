@@ -56,6 +56,11 @@ namespace RunPilot.Core
         public static bool SeekCover(bool retreat, Danger danger) =>
             retreat && (danger == Danger.Nova || danger == Danger.Laser);
 
+        // Probe short walks first during the Nova windup. Keep the existing fallback.
+        static readonly int[] NovaRings = { 4, 7, 10 }, LaserRings = { 10 };
+        public static System.ReadOnlySpan<int> CoverDistances(Danger danger) =>
+            danger == Danger.Nova ? NovaRings : danger == Danger.Laser ? LaserRings : System.Array.Empty<int>();
+
         // A flat or gently sloping alternative is better than continuing over a known drop.
         public static int Turn(bool aheadClear, bool leftClear, bool rightClear, bool backClear)
         {

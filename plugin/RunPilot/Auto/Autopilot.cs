@@ -100,6 +100,9 @@ namespace RunPilot
             public Recovery Recovery = new Recovery();
             public Danger Danger;
             public NovaWatch.Charge Nova;
+            public Vector3? VisibleNovaOrigin;
+            public EntityStates.VagrantMonster.ChargeMegaNova LastCharge;
+            public float ExpectedBlast;
             public bool Rejoin;
             public Vector3 LastThreat;
             public HurtBox Enemy;
@@ -310,11 +313,14 @@ namespace RunPilot
                     bool chasing = false;
                     HurtBox aimEnemy = null;
                     double within = 2;
-                    switch (goal)
+                    bool sheltered = mover.HoldNova(body, now, sight.View, goal, sight.Danger);
+                    if (sheltered) fightAt = sight.LastThreat;
+                    else switch (goal)
                     {
                         case Goal.Fight:
                         case Goal.Retreat:
-                            if (goal == Goal.Retreat && sight.Rejoin) goto case Goal.HoldZone;
+                            if (goal == Goal.Retreat && sight.Rejoin && !mover.FinishNova(body, now))
+                                goto case Goal.HoldZone;
                             if (sight.Enemy != null)
                             {
                                 var enemy = sight.Enemy;
@@ -495,10 +501,11 @@ namespace RunPilot
                     }
 
                     // After the walker has had its say: in a fight the mover sets the move, every frame.
-                    if (fightAt != null && body != null)
+                    if (!sheltered && fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
-                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova);
+                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova,
+                            sight.VisibleNovaOrigin, sight.ExpectedBlast);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
@@ -812,13 +819,16 @@ namespace RunPilot
             });
         }
 
-        static Danger Telegraph(CharacterBody body, out NovaWatch.Charge nova)
+        static Danger Telegraph(CharacterBody body, out NovaWatch.Charge nova,
+            out EntityStates.VagrantMonster.ChargeMegaNova visible)
         {
+            visible = null;
             nova = null;
             foreach (var machine in body.GetComponents<EntityStateMachine>())
             {
-                if (machine.state is EntityStates.VagrantMonster.ChargeMegaNova)
+                if (machine.state is EntityStates.VagrantMonster.ChargeMegaNova charge)
                 {
+                    visible = charge;
                     nova = NovaWatch.See(machine);
                     return Danger.Nova;
                 }
@@ -878,6 +888,7 @@ namespace RunPilot
             search.FilterOutGameObject(body.gameObject);
             s.Danger = Danger.None;
             s.Nova = null;
+            s.VisibleNovaOrigin = null;
             s.Boss = null;
             s.TargetBoss = false;
             HurtBox threat = null;
@@ -896,11 +907,19 @@ namespace RunPilot
                 if (!other) continue;
                 if (!s.Boss && squad && other.master && squad.ContainsMember(other.master)) s.Boss = hurt;
                 if (!other.isBoss && hurt != s.Boss) continue;
-                var warning = Telegraph(other, out var nova);
+                var warning = Telegraph(other, out var nova, out var visible);
                 if (warning == Danger.None) continue;
                 threat = hurt;
                 s.Danger = warning;
                 s.Nova = nova;
+                // Anchor only on a visible windup. Losing sight does not reveal the real detonation.
+                if (visible != null && visible != s.LastCharge)
+                {
+                    s.LastCharge = visible;
+                    s.ExpectedBlast = other.attackSpeed > 0
+                        ? now + EntityStates.VagrantMonster.ChargeMegaNova.baseDuration / other.attackSpeed : now;
+                }
+                s.VisibleNovaOrigin = warning == Danger.Nova ? other.transform.position : (Vector3?)null;
             }
 
             v.recovering = s.Recovery.Note(now, v.hpFrac, s.Enemy != null, s.Danger, s.Style);

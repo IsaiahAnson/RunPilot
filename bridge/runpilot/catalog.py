@@ -73,6 +73,8 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.begin": "stage until loot speed charge",
     "autopilot.bossFire": "held",
     "autopilot.cover": "seeking danger",
+    "autopilot.novaCover": "phase metres elapsed",
+    "autopilot.novaSearch": "offset metres angle footing tooClose exposed blocked edge",
     "autopilot.novaImpact": "radius distance coreBlocked surfaceBlocked plannedBlocked tracked leadS searches routes blasts hit reports damage",
     "autopilot.drop": "target why",
     "autopilot.fall": "goal from pos move vel jumped dodged dodgedInAir sawEdge zone airS intent redirected",
