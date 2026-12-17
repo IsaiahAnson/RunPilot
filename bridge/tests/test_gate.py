@@ -261,6 +261,8 @@ class JudgeTests(unittest.TestCase):
                 ("a game update", {"after": ({"build": "2"}, {"build": "2"})}, "not tested", "game was updated", {}),
                 ("a build of ours", {"after": ({"runpilot": "x"},) * 2}, "not tested", "RunPilot's build changed", {}),
                 ("off", {"off": ["Owner-ModA"]}, "not tested", "no update", {"Owner-ModA": "the lab keeps it off"}),
+                ("off, and so nothing was played", {"before": (), "after": (), "off": ["Owner-ModA"]}, "not tested",
+                 "no update", {"Owner-ModA": "the lab keeps it off"}),
                 ("broken anyway", {"before": (broken, broken), "after": (broken, broken)}, "not tested", "no update",
                  {"Owner-ModA": asleep}),
                 ("one broken of two", {"before": (broken, broken), "after": (broken, broken), "updates": self.TWO},
@@ -278,6 +280,15 @@ class JudgeTests(unittest.TestCase):
         why = {"b-BepInExPack": "it has no folder of its own"}
         found = self.judged(untakeable=why)
         self.assertEqual((found["word"], found["untested"]), ("clear", why))
+
+    def test_an_error_names_the_mods_whose_name_it_has(self):
+        packages = ["Owner-ModA", "RiskofThunder-R2API_Core", "Owner-UI", "Some-Other"]
+        for over, names in (({"plugin": "com.owner.ModA", "source": "x"}, ["Owner-ModA"]),
+                            ({"plugin": None, "source": "R2API Core"}, ["RiskofThunder-R2API_Core"]),
+                            ({"plugin": None, "source": "x", "text": "Mod A: no UI"}, ["Owner-ModA"]),
+                            ({"plugin": None, "source": None, "text": "it broke"}, [])):
+            with self.subTest(over):
+                self.assertEqual(gate.named(dict(err(), **over), packages), names)
 
 
 def mod(name, version, enabled=True, deps=()):

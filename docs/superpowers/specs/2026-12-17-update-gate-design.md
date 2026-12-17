@@ -27,6 +27,7 @@ Measured on recorded sessions of a pack of about 170 to 180 mods, and on the lab
 | Three more starts with that change | 3 of 3 played 180 s; 6.5 to 7 minutes a launch in all; nothing dropped; saves unchanged | Two launches a week are about 14 minutes, a first gate about 28 |
 | New error signatures in those three | one start-up error in one run only, none in play | Asking for two sightings is right |
 | What the autopilot did in them | 42 to 57 kills, but 119 to 172 m walked and no chest or item; plain rounds on that stage walk 515 to 688 m and buy 3 or 4 in the same time | Play covers fighting only. The bot found no path most of the time, and that has to be solved before the gate says `clear` |
+| Why (five seeds on a small profile, 75 s each) | It walked 348 to 400 m from each of the five starts, so the bot and the way through the bazaar are fine. The same seed starts the pack in a corner and the small profile elsewhere, so no seed is a fixed start. The scenario now teleports to the spot that other scenarios use. Not seen in the pack yet |
 | Memory of the game with the whole pack | 11 to 12 GB, with 2.4 GB left on the PC in the first run | Close what isn't needed before a gate |
 | Same build, same scenario: new start-up signatures against the two runs before | 0 of 15 runs | A new start-up error is strong evidence |
 | The same for errors in play | 2 of 15 runs | One sighting in play proves nothing; it has to come back |

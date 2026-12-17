@@ -102,6 +102,8 @@ checks:
 - [ ] **Step 7: LIVE, one launch, with the owner's yes: why the autopilot stays in a corner.** `autopilot.where` said `reachable: false` in more than half of its rows, and nothing was bought. Play the same run and phase on the small `smoke` profile. If the bot is stuck there too, the cause is the place the run starts at after the bazaar, not the pack.
 - [ ] **Step 8: Fix it in the setup steps** (another seed or stage), or in the autopilot with its own test and pull request when the pack is the cause. Done when a run of the pack walks 400 m or more and gets 2 items or more in 180 s. Until then no gate says `clear`.
 
+**Result, 2026-12-17:** on a small profile the bot walked 348 to 400 m in 75 s from five different starts. The pack starts in a corner that the same seed doesn't give a small profile, so the setup now teleports to a fixed spot. Whether the pack walks 400 m from there is still to be seen.
+
 ### Task 2: A mirror can take packages from another profile
 
 **Files:**

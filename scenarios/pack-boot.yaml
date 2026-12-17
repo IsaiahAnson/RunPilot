@@ -3,12 +3,15 @@ name: pack-boot
 profile: {name: gate, kind: mirror, source: Default}
 fresh: true
 # The run starts in the bazaar on purpose: a pack can have a mod that sends every new run there (StartInBazaar), and
-# run.start refuses a run that isn't on the stage it asked for. stage.set then goes to the same stage in every pack.
+# run.start refuses a run that isn't on the stage it asked for. stage.set then goes to the same stage in every pack, and
+# teleport to the same spot: where the seed puts the player there differs from pack to pack, and from some corners the
+# autopilot finds no way.
 run: {survivor: CommandoBody, seed: 7, stage: bazaar, pod: false, difficulty: Easy, level: L0, god: master}
 phases:
   play:
     - call: {command: stage.set, args: {scene: golemplains}}
     - wait: {seconds: 2}
+    - teleport: {pos: [-5.8, -142.3, 95.4], yaw: 0}
     - mark: start
     - autopilot: {until: {seconds: 180}, loot: near, speed: 1, timeout_s: 600}
 checks:

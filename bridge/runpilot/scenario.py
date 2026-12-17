@@ -103,11 +103,17 @@ class Scenario:
     def load(path):
         try:
             text = Path(path).read_bytes().decode("utf-8")
-            raw = yaml.safe_load(text)
         except OSError as e:
             raise ScenarioError("can't read the scenario: %s" % e.strerror) from None
         except UnicodeDecodeError:
             raise ScenarioError("the scenario isn't UTF-8 text") from None
+        return Scenario.parse(text, path)
+
+    @staticmethod
+    def parse(text, path):
+        """The scenario in a YAML text. path is where it came from; pictures it names are looked for next to it."""
+        try:
+            raw = yaml.safe_load(text)
         except yaml.YAMLError as e:
             raise ScenarioError("the scenario isn't valid YAML: %s" % str(e).replace("\n", " ")) from None
         _need(isinstance(raw, dict), "a scenario is a mapping")

@@ -20,13 +20,15 @@ import uuid
 import warnings
 from datetime import datetime
 
-from . import (baseline, benchmark, boots, checks, client, config, do, drafts, issuewatch, jsonio, lab, launcher, profiles,
-               quickcheck, ready, redact, report, ring, rounds, scenario, steps)
+from . import (baseline, benchmark, boots, checks, client, config, do, drafts, gate, gate_run, issuewatch, jsonio, lab, launcher,
+               profiles, quickcheck, ready, redact, report, ring, rounds, scenario, steps)
 
 PROG = "rp"
 PAGE = 5000                    # records to ask for at once when only the newest are wanted
 PAGED = ("events", "logs")     # they print records: --tail counts those, and the cursor line stays
 ANSWERS = ("call", "job")      # they print one JSON value: --tail cuts the lists in it
+ERRORS = (launcher.LaunchError, lab.LabError, profiles.ProfileError, baseline.BaselineError, client.RunPilotError,
+          scenario.ScenarioError, config.ConfigError, config.UnsafePathError)       # their text is for the user
 
 
 def stamp():
@@ -266,6 +268,16 @@ def _parser(messages=None, clean=str):
                    help="extra packages from --source to include")
     s.add_argument("--base", default=quickcheck.DEFAULT_BASE,
                    help="baseline profile in boots.jsonl to compare start time against")
+    s = sub.add_parser("gate", help="gate plan | gate run [--source S] [--updates U] [--play N] [--fresh] [--no-search] "
+                                    "[--max-search N]: whether the updates in a second mod-manager profile break the pack")
+    s.add_argument("action", choices=["plan", "run"])
+    s.add_argument("--source", default=gate_run.DEFAULT_SOURCE, help="the mod-manager profile you play")
+    s.add_argument("--updates", default=gate_run.DEFAULT_UPDATES, help="a copy of it with the updates installed")
+    s.add_argument("--play", type=_count, default=gate.PLAY_S, metavar="N", help="game seconds of play in each run")
+    s.add_argument("--fresh", action="store_true", help="play every run again, also those that are on file")
+    s.add_argument("--no-search", action="store_true", help="don't look for the update that breaks it")
+    s.add_argument("--max-search", type=_count, default=gate_run.MAX_SEARCH, metavar="N",
+                   help="the most launches for that search")
     s = sub.add_parser("report", help="report <set> [--ring] [--keep] [--title T] [--note N]: write the report and drafts")
     s.add_argument("set")
     s.add_argument("--ring", action="store_true", help="also put the page on the Agentic OS ring")
@@ -358,9 +370,7 @@ def main(argv=None, out=None, stdin=None, messages=None, progress=None):
         if hasattr(out.stream, "reconfigure"):     # a pipe gets the PC's code page, and a mod can log any character
             out.stream.reconfigure(errors="as-in-json")
         return COMMANDS[ns.cmd](ns, out, stdin)
-    except (launcher.LaunchError, lab.LabError, profiles.ProfileError, baseline.BaselineError, client.RunPilotError,
-            scenario.ScenarioError,
-            config.ConfigError, config.UnsafePathError) as e:
+    except ERRORS as e:
         out.say("failed: %s" % e)
         return 1
     finally:
@@ -1042,7 +1052,42 @@ def cmd_check(ns, out, stdin):
     return code
 
 
-COMMANDS = {"boots": cmd_boots, "check": cmd_check, "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab,
-            "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status,
+def cmd_gate(ns, out, stdin):
+    """Exit code 1 means that an update breaks the pack, so whatever keeps the gate from its work has 2."""
+    try:
+        paths = config.load()
+        if ns.action == "plan":
+            found = gate_run.plan(paths, ns.source, ns.updates, ns.play, ns.fresh)
+            for line in _gate_plan(found):
+                out.say(line)
+            return 0
+        result, code = gate_run.run(paths, ns.source, ns.updates, ns.play, ns.fresh, not ns.no_search, ns.max_search,
+                                    out.progress)
+    except ERRORS + (gate_run.Refused,) as e:
+        out.say("failed: %s" % e)
+        return 2
+    out.say("%s: %s" % (result["word"], result["why"]))
+    return code
+
+
+def _gate_plan(found):
+    changes = found["changes"]
+    if not changes["updates"]:
+        yield "no updates"
+    for name, (old, new) in changes["updates"].items():
+        yield "%s %s -> %s" % (name, old, new)
+    for name, new in changes["added"].items():
+        yield "%s %s comes along: an update needs it" % (name, new)
+    for name, why in changes["untakeable"].items():
+        yield "not tested: %s: %s" % (name, why)
+    yield from changes["notes"]
+    if changes["updates"]:
+        yield "up to %d launches, and %d more at most to find an update that breaks something" % (
+            found["launches"], gate_run.MAX_SEARCH)
+        yield "%.1f GB needed on the lab's disk, %.1f GB free" % (found["gb"], found["free_gb"])
+
+
+COMMANDS = {"boots": cmd_boots, "check": cmd_check, "gate": cmd_gate, "issues": cmd_issues, "report": cmd_report,
+            "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status,
             "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs,
             "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario, "benchmark": cmd_benchmark}

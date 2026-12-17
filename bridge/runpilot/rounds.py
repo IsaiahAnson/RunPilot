@@ -136,6 +136,17 @@ def play(paths, jobs, fresh=False, say=None, prepare=True, keep=False, keep_on_f
                    keep=keep, keep_on_fail=keep_on_fail, prelaunch=prelaunch).play()
 
 
+def settle(paths, run_id, say=None):
+    """Waits until a run whose launch failed lets go of the lab, as play does before its next game. Returns why nothing
+    more may be played, or None: its last save check counts."""
+    info = lab.lock_info(paths)
+    if not (isinstance(info, dict) and info.get("alive") and info.get("runId") == run_id):
+        return None
+    player = _Player(paths, [], True, say or (lambda text: None), True)
+    player._settle(run_id, True)
+    return player.over
+
+
 class _Player:
     def __init__(self, paths, jobs, fresh, say, prepare, keep=False, keep_on_fail=False, prelaunch=False):
         self.paths, self.jobs, self.fresh, self.say, self.prepare = paths, list(jobs), fresh, say, prepare

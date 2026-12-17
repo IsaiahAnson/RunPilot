@@ -1,0 +1,399 @@
+"""`rp gate` from the command to the file it leaves: which games it plays for which updates, when it stops, and what it
+says. The lab profiles are real ones, built from a small made-up mod-manager profile; the game is the fake one."""
+
+import io
+import json
+import os
+import shutil
+import unittest
+from collections import namedtuple
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+import yaml
+
+from runpilot import cli, gate, gate_run, jsonio, lab, launcher, profiles, ready, rounds, scenario
+from tests import fake_host, fixtures, test_scenario
+
+SCEPTER, R2API, CORELIB = "amogus_lovers-StandaloneAncientScepter", "RiskofThunder-R2API_Core", "Other-CoreLib"
+PLUGINS = {
+    R2API: {"guid": "com.bepis.r2api", "name": "R2API", "version": "5.1.5",
+            "file": "plugins/%s/R2API.Core/R2API.Core.dll" % R2API},
+    SCEPTER: {"guid": fixtures.SCEPTER_GUID, "name": "StandaloneAncientScepter", "version": "1.1.38",
+              "file": "plugins/%s/AncientScepter.dll" % SCEPTER}}
+ERROR = {"level": "error", "source": "StandaloneAncientScepter", "plugin": fixtures.SCEPTER_GUID, "sig": "5ce97e12",
+         "text": "NullReferenceException: the scepter has no owner"}
+OTHER = {"level": "error", "source": "R2API", "plugin": "com.bepis.r2api", "sig": "0a0a0a0a", "text": "no such hook"}
+CLEAN = test_scenario.ScenarioTestCase.CLEAN
+Disk = namedtuple("Disk", "total used free")
+
+
+class GateTestCase(test_scenario.ScenarioTestCase):
+    def setUp(self):
+        real = {name: getattr(profiles, name) for name in ("create", "verify", "build_shas", "refresh_runpilot")}
+        same = [(profiles, "list", profiles.list), (profiles, "toggle", profiles.toggle), (ready, "make", ready.make),
+                (ready, "tested", ready.tested)]
+        super().setUp()
+        self.src = fixtures.make_fake_default(self.P)
+        self.next = fixtures.make_updates_profile(self.P, {SCEPTER: "1.1.39", R2API: "5.1.6"})
+        build = fixtures.make_build_dir(self.tmp)
+        lab.init(self.P)
+        fake_host.mark_members_ok(self.P)
+        fake_host.set_manifest(self.P)
+        for name, fn in real.items():
+            self.patch(profiles, name, lambda *a, _fn=fn, **kw: _fn(*a, **dict(kw, build_dir=build)))
+        for target, name, fn in same:
+            self.patch(target, name, fn)
+        self.build_id = fake_host.BUILD_ID
+        self.patch(launcher, "app_state", lambda paths: {"buildid": self.build_id})
+        self.patch(gate_run.shutil, "disk_usage", lambda path: Disk(10 ** 12, 0, 10 ** 12))
+        self.taken = []                                 # for each launch, the packages its profile took
+        self.asked_s = []                               # for each game played, the seconds asked for
+        self.starts = self.errors = lambda taken: []    # what the game logs while it starts, and in play
+        self.fails = lambda taken: None                 # what the launch raises
+        self.at_launch = {}                             # nth launch -> called before it
+        self.setup_game = self.make_game
+
+    def patch(self, target, name, value):
+        patcher = mock.patch.object(target, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fake_launch(self, paths, profile, **kw):
+        marker = profiles.marker_of(self.P, profile)
+        taken = sorted((marker.get("take") or {}).get("packages") or {})
+        self.at_launch.get(len(self.taken) + 1, lambda: None)()
+        self.taken.append(taken)
+        error = self.fails(taken)
+        if error is not None:
+            raise error
+        return super().fake_launch(paths, profile, **kw)
+
+    def make_game(self, game, variant):
+        marker, taken = profiles.marker_of(self.P, "gate"), self.taken[-1]
+        off = {path.split("/")[1] for path, state in marker["toggles"].items() if state == "off"}
+        game.hello = {"plugins": [p for package, p in PLUGINS.items() if package in marker["packages"]
+                                  and package not in off], "start": fake_host.start_block(None)}
+        game.push_log({"level": "info", "source": "BepInEx", "text": "BepInEx 5.4.2121", "startup": True})
+        for rec in self.starts(taken):
+            game.push_log(dict(rec, startup=True))
+        real_start = game.on_call["run.start"]
+
+        def run_start(args):
+            game.push_event("run.start", {})            # what comes after it is play, what came before is the start
+            for rec in self.errors(taken):
+                game.push_log(dict(rec))
+            return real_start(args)
+
+        def autopilot(args):
+            self.asked_s.append(args["until"]["seconds"])
+            return {"ended": "done"}
+        game.on_call.update({"run.start": run_start, "stage.set": lambda a: {}, "autopilot.start": autopilot})
+
+    def gate(self, *argv):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, fixtures.world_env(self.tmp)):
+            code = cli.main(["gate", *argv], out=out)
+        return code, out.getvalue()
+
+    def result(self):
+        return jsonio.read(sorted((self.P.lab_root / "gate").glob("*/gate.json"))[-1])
+
+    def dead(self, text="the game exited during the start", came_up=True):
+        """What a launch raises whose game came up and ended, or that never had one."""
+        if not came_up:
+            return launcher.LaunchError("Steam isn't running")
+        run_id = "20261209-1016%02d-gate" % len(self.taken)
+        fixtures.put(self.P.lab_root / "runs" / run_id / "run.json", json.dumps({"runId": run_id, "pid": 4711}).encode())
+        return launcher.LaunchError(text, stop={"runId": run_id, "diff": dict(CLEAN), "exit": "gone"})
+
+    def rewrite_ledger(self, change):
+        """Puts the rows on file through change, which returns None for one to drop."""
+        rows = [r for r in map(change, gate.rows(self.P)) if r is not None]
+        gate.ledger(self.P).write_text("".join(json.dumps(r) + "\n" for r in rows), "utf-8")
+
+    def bump(self, versions):
+        """The updates profile as it is after the next "Update all"."""
+        shutil.rmtree(self.next)
+        fixtures.make_updates_profile(self.P, versions)
+
+
+class VerdictTests(GateTestCase):
+    def test_clean_updates_are_clear(self):
+        code, text = self.gate("run")
+        found = self.result()
+        self.assertEqual((code, found["word"], self.taken), (0, "clear", [[], [], [R2API, SCEPTER], [R2API, SCEPTER]]), text)
+        self.assertEqual((found["launches"], found["held"], found["left"], self.asked_s), (4, [], [], [180] * 4))
+        self.assertEqual(found["changes"]["updates"], {R2API: ["5.1.5", "5.1.6"], SCEPTER: ["1.1.38", "1.1.39"]})
+        self.assertIn("clear", text)
+
+    def test_next_week_the_update_is_the_before_side(self):
+        self.gate("run")
+        for package, version in ((SCEPTER, "1.1.39"), (R2API, "5.1.6")):           # the owner installs them
+            shutil.copytree(self.next / "BepInEx" / "plugins" / package, self.src / "BepInEx" / "plugins" / package,
+                            dirs_exist_ok=True)
+            fixtures.set_version(self.src, package, version)
+        self.bump({CORELIB: "1.1.0"})
+        del self.taken[:]
+        code, text = self.gate("run")
+        self.assertEqual((code, self.taken), (0, [[CORELIB], [CORELIB]]), text)
+        self.assertIsNotNone(self.result()["before_from"])
+
+    def test_the_broken_one_of_two_is_held_and_the_other_is_clear(self):
+        self.errors = lambda taken: [ERROR] if SCEPTER in taken else []
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["word"], r["held"], r["left"], r["exact"], r["left_clear"]),
+                         (1, "hold", [[SCEPTER]], [R2API], True, True), text)
+        self.assertEqual(self.taken[4:], [[SCEPTER], [R2API], [R2API]], "the one that the error names goes first")
+        self.assertEqual([*r["comparison"]["new"]], ["5ce97e12"])
+
+    def test_an_error_at_the_start_is_searched_with_short_runs_and_the_rest_is_played_in_full(self):
+        self.starts = lambda taken: [ERROR] if SCEPTER in taken else []
+        code, _ = self.gate("run")
+        self.assertEqual((code, self.result()["left_clear"]), (1, True))
+        self.assertEqual([*zip(self.taken[4:], self.asked_s[4:])],
+                         [([SCEPTER], 10), ([R2API], 10), ([R2API], 180), ([R2API], 180)])
+
+    def test_an_error_that_only_got_louder_is_searched_with_full_runs(self):
+        self.starts = lambda taken: [dict(ERROR, repeat=500 if SCEPTER in taken else 1)]
+        self.gate("run")
+        self.assertEqual(([*self.result()["comparison"]["louder"]], set(self.asked_s)), (["5ce97e12"], {180}))
+
+    def test_what_is_left_can_break_too(self):
+        self.starts = lambda taken: [ERROR] if SCEPTER in taken else []
+        self.errors = lambda taken: [OTHER] if taken == [R2API] else []             # the scepter's error hid it
+        self.gate("run")
+        r = self.result()
+        self.assertEqual((r["held"], r["left"], r["left_clear"]), ([[SCEPTER], [R2API]], [], False))
+
+    def test_one_update_needs_no_search(self):
+        self.bump({SCEPTER: "1.1.39"})
+        self.errors = lambda taken: [ERROR] if taken else []
+        code, _ = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, len(self.taken), r["held"], r["exact"]), (1, 4, [[SCEPTER]], True))
+
+    def test_without_a_search_all_are_held_together(self):
+        self.errors = lambda taken: [ERROR] if taken else []
+        code, _ = self.gate("run", "--no-search")
+        r = self.result()
+        self.assertEqual((code, len(self.taken), r["held"], r["left"], r["exact"]), (1, 4, [[R2API, SCEPTER]], [], False))
+
+    def test_a_search_that_ran_out_calls_nothing_clear(self):
+        self.errors = lambda taken: [ERROR] if SCEPTER in taken else []
+        code, _ = self.gate("run", "--max-search", "1")
+        r = self.result()
+        self.assertEqual((code, len(self.taken), r["held"], r["left"], r["exact"], r["left_clear"]),
+                         (1, 5, [[SCEPTER]], [R2API], False, False))
+
+    def test_a_search_run_that_ended_early_proves_nothing(self):
+        self.errors = lambda taken: [ERROR] if SCEPTER in taken else []
+        self.fails = lambda taken: self.dead(came_up=False) if taken == [R2API] else None
+        code, _ = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["held"], r["left"], r["exact"], r["left_clear"]),
+                         (1, [[SCEPTER]], [R2API], False, False))
+
+    def test_an_error_seen_once_is_played_a_third_time(self):
+        self.errors = lambda taken: [ERROR] if len(self.taken) == 3 else []
+        code, _ = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, len(self.taken), r["word"], [*r["comparison"]["once"]]), (0, 5, "clear", ["5ce97e12"]))
+
+    def test_old_before_rows_are_checked_once_before_a_mod_is_named(self):
+        self.gate("run")
+        week = (datetime.now().astimezone() - timedelta(days=7)).isoformat(timespec="seconds")
+        self.rewrite_ledger(lambda r: dict(r, at=week) if r["side"] == "before" else None)
+        del self.taken[:]
+        self.errors = lambda taken: [ERROR]                     # since then it comes without the updates as well
+        code, text = self.gate("run")
+        self.assertEqual((code, self.result()["word"]), (0, "clear"), text)
+        self.assertEqual(self.taken, [[R2API, SCEPTER], [R2API, SCEPTER], []])
+
+    def test_fresh_takes_nothing_from_the_file(self):
+        self.gate("run")
+        self.assertEqual((self.gate("run")[0], len(self.taken)), (0, 4))
+        self.assertEqual((self.gate("run", "--fresh")[0], len(self.taken)), (0, 8))
+
+
+class MissingDataTests(GateTestCase):
+    def test_a_second_call_goes_on_where_the_first_stopped(self):
+        def ctrl_c():
+            raise KeyboardInterrupt
+        self.at_launch[4] = ctrl_c
+        with self.assertRaises(KeyboardInterrupt):
+            self.gate("run")
+        self.at_launch.clear()
+        del self.taken[:]
+        self.assertEqual((self.gate("run")[0], len(self.taken)), (0, 1))
+
+    def test_an_update_the_lab_turns_off_is_taken_out_and_the_rest_goes_on(self):
+        fixtures.make_plugin_dll(self.next / "BepInEx" / "plugins" / SCEPTER / "AncientScepter.dll",
+                                 fixtures.SCEPTER_GUID, deps=["com.bepis.r2api"], persist=True)
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["word"], [*r["untested"]]), (0, "clear", [SCEPTER]), text)
+        self.assertIn("outside the profile", r["untested"][SCEPTER])
+        self.assertEqual(self.taken, [[], [], [R2API], [R2API]])
+
+    def test_updates_that_are_all_off_in_the_lab_cost_no_launch(self):
+        self.bump({SCEPTER: "1.1.39"})
+        for profile in (self.src, self.next):
+            fixtures.make_plugin_dll(profile / "BepInEx" / "plugins" / SCEPTER / "AncientScepter.dll",
+                                     fixtures.SCEPTER_GUID, persist=True)
+        code, text = self.gate("run")
+        self.assertEqual((code, self.taken), (4, []), text)
+        self.assertIn("no update could be tested", text)
+
+    def test_a_main_profile_that_changes_half_way_is_not_tested(self):
+        def install():
+            fixtures.put(self.src / "BepInEx" / "plugins" / "Owner-New" / "New.dll", b"MZ new")
+            entries = yaml.safe_load((self.src / "mods.yml").read_text("utf-8"))
+            fixtures.write_mods(self.src, entries + [fixtures.mods_entry("Owner-New", "1.0.0")])
+        self.at_launch[2] = install
+        code, text = self.gate("run")
+        self.assertEqual((code, self.result()["word"], len(self.taken)), (4, "not tested", 2), text)
+        self.assertIn("the main profile changed while the gate ran", text)
+
+    def test_a_patched_dll_in_the_main_profile_is_another_pack(self):
+        self.gate("run")
+        fixtures.put(self.src / "BepInEx" / "patchers" / "Mentalize-SomePatch" / "SomePatch.dll", b"MZ a new build")
+        self.assertEqual((self.gate("run")[0], len(self.taken)), (0, 8))
+
+    def test_half_a_before_side_ends_it(self):
+        self.fails = lambda taken: self.dead(came_up=False)
+        code, text = self.gate("run")
+        self.assertEqual((code, self.taken), (4, [[]]), text)
+        self.assertIn("without the updates", self.result()["why"])
+
+    def test_two_refused_launches_are_not_a_pack_that_does_not_start(self):
+        self.fails = lambda taken: self.dead(came_up=False) if taken else None
+        code, _ = self.gate("run")
+        self.assertEqual((code, self.result()["word"]), (4, "not tested"))
+
+    def test_two_dead_starts_hold_the_updates(self):
+        self.fails = lambda taken: self.dead() if SCEPTER in taken else None
+        code, _ = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["word"], r["comparison"]["no_start"], r["held"], r["left"], r["left_clear"]),
+                         (1, "hold", True, [[SCEPTER]], [R2API], True))
+
+    def test_a_dead_start_is_waited_out_and_its_last_save_check_counts(self):
+        """The watcher keeps the lab for some minutes after a crash, and the next launch would be refused for it."""
+        dirty = dict(CLEAN, changed=["UserProfiles/x.xml"])
+        for found, code, launches in ((CLEAN, 1, 4), (dirty, 4, 3)):
+            with self.subTest(code):
+                looks = []
+                gate.ledger(self.P).unlink(missing_ok=True)
+                del self.taken[:]
+
+                def lock(paths, real=lab.lock_info):
+                    if len(self.taken) < 3 or len(looks) > 8:
+                        return real(paths)
+                    run_id = "20261209-1016%02d-gate" % len(self.taken)
+                    looks.append(run_id)
+                    jsonio.write_atomic(paths.lab_root / "runs" / run_id / "stop.json",
+                                        {"runId": run_id, "diff": CLEAN, "diffAfterSettle": found})
+                    return {"runId": run_id, "alive": True}
+                self.bump({SCEPTER: "1.1.39"})
+                self.fails = lambda taken: self.dead() if taken else None
+                with mock.patch.object(rounds.lab, "lock_info", lock):
+                    self.assertEqual(self.gate("run")[0], code)
+                self.assertEqual(len(self.taken), launches)
+                self.assertGreater(len(looks), 8)
+
+    def test_a_held_run_ends_the_gate(self):
+        self.steam_changed = ["UserProfiles/x.xml"]
+        self.stop_answers["20261209-101500-gate"] = {"steam_changed": ["UserProfiles/x.xml"], "paused": True, "held": True}
+        code, text = self.gate("run")
+        self.assertEqual((code, len(self.taken)), (3, 1), text)
+        self.assertIn("rp stop 20261209-101500-gate --yes", text)
+
+    def test_a_save_check_that_is_not_clean_ends_the_gate(self):
+        self.stop_answers["20261209-101500-gate"] = {
+            "runId": "20261209-101500-gate", "exit": {"reason": "quit-requested", "code": 0}, "registry": None,
+            "steam": None, "focus": [], "diff": dict(CLEAN, changed=["UserProfiles/x.xml"])}
+        code, text = self.gate("run")
+        self.assertEqual((code, len(self.taken), self.result()["word"]), (4, 1, "not tested"), text)
+        self.assertIn("save check", text)
+
+
+class BeforeTheFirstLaunchTests(GateTestCase):
+    def nothing_made(self):
+        self.assertEqual(self.taken, [])
+        self.assertIsNone(profiles.marker_of(self.P, "gate"))
+        self.assertFalse((self.P.lab_root / "gate").exists())
+
+    def test_an_unknown_updates_profile_names_the_ones_there_are(self):
+        code, text = self.gate("run", "--updates", "Nope")
+        self.assertEqual(code, 2)
+        for word in ("Default", "Updates", "Update all"):
+            self.assertIn(word, text)
+        self.nothing_made()
+
+    def test_one_profile_cannot_be_both(self):
+        self.assertEqual(self.gate("run", "--updates", "default")[0], 2)
+        self.nothing_made()
+
+    def test_no_updates_builds_and_launches_nothing(self):
+        self.bump({})
+        for action in ("run", "plan"):
+            code, text = self.gate(action)
+            self.assertEqual(code, 0)
+            self.assertIn("no updates", text)
+        self.nothing_made()
+
+    def test_too_little_disk_is_refused(self):
+        self.patch(gate_run.shutil, "disk_usage", lambda path: Disk(10 ** 12, 0, 3 * 10 ** 9))
+        code, text = self.gate("run")
+        self.assertEqual(code, 2)
+        self.assertIn("3.0 GB", text)
+        self.assertIn("5.0 GB", text)
+        self.nothing_made()
+
+    def test_a_lab_in_use_is_refused_and_is_no_verdict(self):
+        """Exit code 1 says that an update breaks something, so a command that couldn't begin has another one."""
+        with mock.patch.object(ready.lab.Lock, "acquire", side_effect=lab.LabError("the lab is locked by run x")):
+            code, text = self.gate("run")
+        self.assertEqual(code, 2)
+        self.assertIn("locked by run x", text)
+        self.nothing_made()
+
+    def test_plan_changes_nothing(self):
+        before = fixtures.tree_state(self.P.lab_root, self.P.tmm_profiles)
+        code, text = self.gate("plan")
+        self.assertEqual((code, fixtures.tree_state(self.P.lab_root, self.P.tmm_profiles)), (0, before))
+        for word in (SCEPTER, "1.1.38", "1.1.39", "5 launches"):
+            self.assertIn(word, text)
+        self.nothing_made()
+
+    def test_both_mod_manager_profiles_are_untouched(self):
+        before = fixtures.tree_state(self.P.tmm_profiles)
+        self.errors = lambda taken: [ERROR] if SCEPTER in taken else []
+        self.gate("run")
+        self.assertEqual(fixtures.tree_state(self.P.tmm_profiles), before)
+
+
+class ScenarioTests(unittest.TestCase):
+    def test_the_gate_plays_what_the_pack_scenario_plays(self):
+        there = scenario.Scenario.load(Path(__file__).resolve().parents[2] / "scenarios" / "pack-boot.yaml")
+        here = gate_run.build_scenario("Default", None, gate.PLAY_S)
+        for field in ("profile", "run", "fresh", "phases", "checks", "start"):
+            self.assertEqual(getattr(here, field), getattr(there, field), field)
+        take = {"from": "Updates", "packages": ["O-A"]}
+        self.assertEqual(gate_run.build_scenario("Default", take, 10).profile["take"], take)
+
+    def test_two_markers_are_the_same_pack_but_for_the_named_packages(self):
+        def marker(version="1", dll="aa", other="bb", off="off"):
+            return {"packages": {"O-A": version, "O-B": "1"}, "toggles": {"plugins/O-A": off, "plugins/O-B": "off"},
+                    "files": {"BepInEx/plugins/O-A/A.dll": dll, "BepInEx/plugins/O-B/B.dll": other, "winhttp.dll": "w"}}
+        same = gate_run.same_base
+        self.assertTrue(same(marker(), marker(version="2", dll="cc", off="on"), ["O-A"]))
+        self.assertFalse(same(marker(), marker(version="2"), ["O-B"]))
+        self.assertFalse(same(marker(), marker(other="cc"), ["O-A"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -321,7 +321,7 @@ def _at_title(row):
 def judge(before, after, c, found, off):
     """{word, why, untested} for the rows of both sides, their comparison c, the changes found and the packages the lab
     keeps off. word is clear, hold or not tested. What is missing on the "before" side leaves nothing to hold a break
-    against, so that comes first; a break that two "after" runs showed counts whatever else is missing there."""
+    against, so that goes first; a break that two "after" runs showed counts whatever else is missing there."""
     dead = {name for r in before for name in r["broken"]} & {name for r in after for name in r["broken"]}
     untested = dict(found.untakeable)
     for name in [*found.updates, *found.added]:
@@ -338,11 +338,11 @@ def judge(before, after, c, found, off):
         return said("not tested", "the game was updated meanwhile")
     if len({r["runpilot"] for r in every}) > 1:
         return said("not tested", "RunPilot's build changed meanwhile")
+    if all(name in untested for name in found.updates):
+        return said("not tested", "no update could be tested in the lab")
     short = _short(before, "without the updates")
     if short:
         return said("not tested", short)
-    if all(name in untested for name in found.updates):
-        return said("not tested", "no update could be tested in the lab")
     if c.no_start:
         return said("hold", "the pack doesn't start with these updates: %s" % after[-1]["why"])
     if broke(c):
@@ -372,6 +372,12 @@ def _count(n, what):
 
 
 # ---- which update did it ---------------------------------------------------------------------------------------
+
+def named(record, packages):
+    """The packages whose name an error has in its plugin, source or text. Names under four letters are in any text."""
+    text = _plain(" ".join(str(record.get(k) or "") for k in ("plugin", "source", "text")))
+    return [p for p in packages if len(_plain(p.split("-", 1)[-1])) >= 4 and _plain(p.split("-", 1)[-1]) in text]
+
 
 def split(groups, shows):
     """groups together show the break. shows(some) plays them and says whether they still do; it raises Spent when no
