@@ -133,6 +133,22 @@ namespace RunPilot.Core
 
         static bool InReach(AttackRange range, double metres) =>
             range == AttackRange.Melee ? metres <= 6 : range != AttackRange.Close || metres <= 16;
+        // Keep the primary free on approach so an equipped ranged opener can start.
+        // Check the next slot sooner for the brief period in contact.
+        // A boss can be in contact while its aim point is several metres away.
+        // Zero means no target to the input planner, so preserve actual overlap.
+        public double Contact(double center, double? surface) =>
+            Melee && surface >= 0 && surface < center ? Math.Max(.01, surface.Value) : center;
+
+        public bool UsePrimary(double metres) => !Melee || (metres > 0 && metres <= Far);
+        static bool Ranged(AttackRange skill) => skill == AttackRange.Ranged || skill == AttackRange.Long;
+        public bool RangedReady(bool secondary, bool special) =>
+            (secondary && Ranged(Secondary)) || (special && Ranged(Special));
+
+        public bool CanAnswer(double metres, bool secondary, bool special) =>
+            metres > 0 && (metres <= Far || (metres <= 40 && RangedReady(secondary, special)));
+
+        public double TapInterval => Melee ? .3 : 1;
         public bool SecondaryInReach(double metres) => InReach(Secondary, metres);
         public bool SpecialInReach(double metres) => InReach(Special, metres);
 
@@ -154,6 +170,10 @@ namespace RunPilot.Core
 
         public bool SpecialFirst(double metres, bool boss)
         {
+            // Spend a short opening on the contact skill. The ranged follow-up
+            // is still usable as the target pulls away or the secondary cools down.
+            if (Melee && Secondary == AttackRange.Melee && metres <= Far &&
+                (Special == AttackRange.Ranged || Special == AttackRange.Long)) return false;
             return SpecialInReach(metres) && (Special == AttackRange.Melee ||
                 (specialRange > 0 && metres <= specialRange) || (boss && bossFirst));
         }

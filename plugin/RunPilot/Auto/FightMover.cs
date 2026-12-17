@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using RoR2;
 using RunPilot.Core;
 using UnityEngine;
@@ -22,12 +23,15 @@ namespace RunPilot
         V3 lastMove;
         Vector3? refuge;
         float coverUntil;
-        public bool SeekingCover => refuge.HasValue;
+        Danger plannedDanger;
+        bool sheltered;
+        public bool SeekingCover => refuge.HasValue && sheltered;
         public bool Redirected { get; private set; }
 
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
-        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger)
+        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger,
+            List<Vector3> contacts, bool pressure, double contact)
         {
             float now = Time.time;
             if (body != bound)
@@ -56,7 +60,7 @@ namespace RunPilot
             var view = new FightView
             {
                 dist = dist,
-                targetDistance = Vector3.Distance(body.corePosition, enemyAt),
+                targetDistance = contact > 0 ? contact : Vector3.Distance(body.corePosition, enemyAt),
                 style = style,
                 danger = danger,
                 hpFrac = body.healthComponent != null ? body.healthComponent.combinedHealthFraction : 1,
@@ -67,7 +71,7 @@ namespace RunPilot
             // Along the way it was last moving, or toward the enemy when it stands: a dodge with no move goes
             // the way it looks.
             var going = new Vector3((float)lastMove.X, 0f, (float)lastMove.Z);
-            view.edgeAhead = EdgeAhead(body, going.sqrMagnitude > 0.0001f ? going : to);
+            view.edgeAhead = CliffGuard.EdgeAhead(body, going.sqrMagnitude > 0.0001f ? going : to);
             var skills = body.skillLocator;
             view.utilityReady = skills != null && skills.utility != null && skills.utility.IsReady();
             if (retreat && style.Melee && skills)
@@ -83,7 +87,9 @@ namespace RunPilot
             }
             step = move.Next(view);
 
-            if (!retreat || now >= coverUntil) refuge = null;
+            if (!retreat || now >= coverUntil || (danger != Danger.None && plannedDanger != danger)
+                || (refuge.HasValue && (body.corePosition - refuge.Value).sqrMagnitude < 2))
+                refuge = null;
             Vector3 target;
             if (step.toZone && zone != null) target = zone.transform.position;
             else
@@ -92,19 +98,16 @@ namespace RunPilot
                 Vector3 side = Vector3.Cross(Vector3.up, ahead);
                 Vector3 dir = side * step.strafe + ahead * step.radial;
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
-                if (!refuge.HasValue && Escape.SeekCover(retreat, danger))
+                if (!refuge.HasValue && retreat && (pressure || Escape.SeekCover(retreat, danger) || view.hpFrac < .5)
+                    && (now >= coverUntil || danger != plannedDanger))
                 {
-                    refuge = Cover(body, enemyAt, dir);
-                    coverUntil = now + 1.2f;
+                    refuge = Destination(body, enemyAt, dir, danger, contacts, zone, out sheltered);
+                    plannedDanger = danger;
+                    coverUntil = now + (sheltered ? 1.2f : .55f);
                 }
-                // Keep the same destination briefly if the threat disappears behind cover.
-                if (refuge.HasValue)
-                {
-                    target = refuge.Value;
-                    step.sprint = true;
-                    step.fire = false;
-                    step.jump = step.dodge = false;
-                }
+                // Only an active warning can interrupt a counter to reach shelter.
+                if (refuge.HasValue) target = refuge.Value;
+                if (SeekingCover) step = Escape.Shelter(step, danger);
             }
             local.targetPosition = target;
             local.allowWalkOffCliff = false;
@@ -117,33 +120,14 @@ namespace RunPilot
             // and rolls left ordinary strafes free to walk over the rim (#106).
             var motor = body.characterMotor;
             bool grounded = motor == null || motor.isGrounded;
-            var drift = motor ? motor.velocity : Vector3.zero;
-            drift.y = 0;
-            double probe = Escape.Probe(drift.magnitude);
-            // A turn does not instantly cancel lateral velocity. Check both directions
-            // while there is still ground to brake against, including a return to zone.
-            bool braking = Escape.Brake(drift.magnitude, grounded && drift.sqrMagnitude > 16 &&
-                EdgeAhead(body, drift, probe), grounded);
-            bool blocked = mv.sqrMagnitude > 0.0001f && EdgeAhead(body, mv, probe);
-            Redirected = blocked || braking;
-            if (braking)
-            {
-                var reverse = -drift.normalized;
-                mv = EdgeAhead(body, reverse, probe) ? Vector3.zero : reverse;
-                step.sprint = step.jump = step.dodge = false;
-            }
-            else if (blocked)
-            {
-                var left = Vector3.Cross(Vector3.up, mv);
-                int turn = Escape.Turn(false, !EdgeAhead(body, left, probe), !EdgeAhead(body, -left, probe), !EdgeAhead(body, -mv, probe));
-                mv = turn == 90 ? left : turn == -90 ? -left : turn == 180 ? -mv : Vector3.zero;
-                step.dodge = step.jump = false;
-            }
+            Vector3 preferred = zone && danger == Danger.None ? zone.transform.position - at : target - at;
+            Redirected = CliffGuard.Steer(body, preferred, ref mv);
+            if (Redirected) step.sprint = step.jump = step.dodge = false;
             lastMove = new V3(mv.x, 0, mv.z);
             VirtualInput.SetMoveWorld(lastMove);
             // The plan may have turned since the look ahead: the new way is looked along too, or the way to the
             // enemy when it stands (a dodge with no move goes the way it looks).
-            bool edgeNow = EdgeAhead(body, mv.sqrMagnitude > 0.0001f ? mv : to);
+            bool edgeNow = CliffGuard.EdgeAhead(body, mv.sqrMagnitude > 0.0001f ? mv : to);
             if (edgeNow) step.jump = step.dodge = false;
             LastEdge = Redirected || view.edgeAhead || edgeNow;
 
@@ -159,8 +143,8 @@ namespace RunPilot
                 // The camera can still point at the enemy as a retreat begins. Do not let
                 // a dash carry the player over the edge in either direction.
                 bool unsafeDash = !grounded || mv.sqrMagnitude < 0.0001f ||
-                    (style.UtilityLook > FightMove.EdgeLookM && EdgeAhead(body, mv, style.UtilityLook)) ||
-                    (body.inputBank && EdgeAhead(body, body.inputBank.aimDirection, style.UtilityLook));
+                    (style.UtilityLook > FightMove.EdgeLookM && CliffGuard.EdgeAhead(body, mv, style.UtilityLook)) ||
+                    (body.inputBank && CliffGuard.EdgeAhead(body, body.inputBank.aimDirection, style.UtilityLook));
                 if (unsafeDash) step.dodge = false;
                 else if (!buttons.Pending(Btn.Utility)) { buttons.Tap(Btn.Utility); DodgeAt = now; }
             }
@@ -183,53 +167,48 @@ namespace RunPilot
             if (LastEdge || !body.characterMotor || !body.characterMotor.isGrounded || !body.inputBank) return false;
             Vector3 dir = target - body.corePosition;
             dir.y = 0;
-            return dir.sqrMagnitude > .001f && !EdgeAhead(body, dir, look) &&
-                !EdgeAhead(body, body.inputBank.aimDirection, look);
+            return dir.sqrMagnitude > .001f && !CliffGuard.EdgeAhead(body, dir, look) &&
+                !CliffGuard.EdgeAhead(body, body.inputBank.aimDirection, look);
         }
 
-        // During a nova or laser windup, prefer nearby cover on the same floor to
-        // running straight over the rim. Only try points with an unobstructed walk.
-        static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away)
+        // Sample two rings a few times per second. Require both a clear walk and
+        // continuous ground. A nearby second threat can make otherwise good cover lethal.
+        static Vector3? Destination(CharacterBody body, Vector3 threat, Vector3 away, Danger danger,
+            List<Vector3> contacts, HoldoutZoneController zone, out bool sheltered)
         {
-            if (away.sqrMagnitude < 0.0001f) return null;
+            sheltered = false;
+            if (away.sqrMagnitude < .0001f) return null;
             var at = body.corePosition;
             int mask = LayerIndex.world.mask;
-            for (int i = 0; i < 9; i++)
+            var forward = away.normalized;
+            float range = Vector3.Distance(threat, at);
+            double best = double.NegativeInfinity;
+            Vector3? destination = null;
+            for (int i = 0; i < 8; i++)
             {
-                int degrees = ((i + 1) / 2) * (i % 2 == 0 ? 45 : -45);
-                var dir = Quaternion.Euler(0, degrees, 0) * away.normalized;
-                var point = at + dir * 10;
-                if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f) continue;
-                if (!Physics.Linecast(boss, point, mask, QueryTriggerInteraction.Ignore)) continue;
-                if (Physics.Linecast(at, point, mask, QueryTriggerInteraction.Ignore)) continue;
-                if (!EdgeAhead(body, dir, 10)) return point;
+                var dir = Quaternion.Euler(0, 45 * i, 0) * forward;
+                for (int distance = 6; distance <= 12; distance += 6)
+                {
+                    var point = at + dir * distance;
+                    if (Physics.Linecast(at, point, mask, QueryTriggerInteraction.Ignore)) break;
+                    bool hidden = Physics.Linecast(threat, point, mask, QueryTriggerInteraction.Ignore);
+                    float room = 24;
+                    foreach (var other in contacts)
+                    {
+                        if ((other - threat).sqrMagnitude < 1) continue;
+                        room = Mathf.Min(room, Vector3.Distance(other, point));
+                    }
+                    double zoneFrac = zone && zone.currentRadius > 0 ?
+                        Vector3.Distance(point, zone.transform.position) / zone.currentRadius : 0;
+                    double score = Escape.Score(danger, hidden, Vector3.Dot(forward, dir),
+                        Vector3.Distance(threat, point) - range, room, zoneFrac);
+                    if (score <= best || CliffGuard.EdgeAhead(body, dir, distance)) continue;
+                    best = score;
+                    destination = point;
+                    sheltered = hidden;
+                }
             }
-            return null;
-        }
-
-        /// <summary>Whether the ground drops away within FightMove.EdgeLookM of the body along dir: no ground
-        /// within EdgeDropM below the body's feet at a sample on the way. A wall or ground that rises
-        /// past head height on the way ends the look: it stops a roll too, and a ray that starts inside rock sees
-        /// no ground under it. Something low on the way (the teleporter's rim, a rock) does not: a roll from the
-        /// middle of the teleporter went over the plateau's edge 9 m off when it did.</summary>
-        static bool EdgeAhead(CharacterBody body, Vector3 dir, double look = FightMove.EdgeLookM)
-        {
-            dir.y = 0f;
-            if (dir.sqrMagnitude < 0.0001f) return false;
-            dir.Normalize();
-            Vector3 foot = body.footPosition;
-            const float up = 3f;
-            Vector3 knee = foot + Vector3.up, head = foot + Vector3.up * up;
-            int samples = Math.Max(4, (int)Math.Ceiling(look / 4));
-            for (int i = 1; i <= samples; i++)
-            {
-                float d = (float)(look * i / samples);
-                if (Physics.Linecast(knee, knee + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
-                    && Physics.Linecast(head, head + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return false;
-                Vector3 from = foot + dir * d + Vector3.up * up;
-                if (!Physics.Raycast(from, Vector3.down, up + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return true;
-            }
-            return false;
+            return destination;
         }
 
         /// <summary>A point 20 m along the planned move, for looking where it runs. Null with no body or no move.</summary>
@@ -255,6 +234,7 @@ namespace RunPilot
             if (!active) return;
             active = false;
             refuge = null;
+            coverUntil = 0;
             Redirected = false;
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
             sprinting = false;

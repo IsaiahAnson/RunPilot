@@ -186,6 +186,7 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **A command that flips something flips it back in the second run of a shared game.** A mod's static field keeps its value when a run ends. Use a command that takes on or off, or give the scenario `fresh: true`.
 - **A stand-in for the game has to be as strict as the game.** Four faults got through every test and showed in the first live run: `state.wait` refused the conditions it lists, the type that was found twice, the repeated log line, and a field of `state.get` that only the test's game had. Play each new command once in the real game before it counts.
 - **A new command, argument, event or event field also goes into `bridge/runpilot/catalog.py`.** The scenario check reads that copy, because it runs without a game. `test_lint` compares it with the plugin's source and names what is missing. An event whose kind is a variable in the source (`stage.start`, `buff.added`, `boss.start`) isn't compared: add it by hand.
+- **A fight can use the walker.** A distant enemy sends the pilot along the ground graph. A fall marked `Fight` and `walk` therefore needs a check in the pursuit path as well as the local fight mover. Preserve planned jump links and intentional drops on fixed routes.
 
 ## Wildborn scenarios (2026-12-12)
 

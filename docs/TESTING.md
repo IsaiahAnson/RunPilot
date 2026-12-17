@@ -183,6 +183,13 @@ ambiguous. Inspect unmatched purchases for reachability before grading the 95% t
 
 ### Investigate failures and check reliability
 
+For rapid goal changes, expand the trial in the dashboard or read `switch_bursts` in `results.json`.
+Seven goal changes between two goals in three seconds trigger a flag. Overlapping windows with the same
+pair count once. Compare the distance between the sampled positions with the net displacement and the
+counts of visibility changes, aim changes, walker stops and path resets. These are samples at goal changes.
+A turn or a detour can be useful. A flag alone does not establish that time was lost. Older traces leave
+unmeasured fields blank. The `activation` record uses the last observed idle teleporter tap before charging.
+
 Each scored stage includes the last goal, final retreat duration, cover attempts, last visible boss health,
 primary fire time against the boss and sampled player damage to the teleporter squad. These use different
 signals. Issuing fire can miss, and reported damage may include overkill. Older traces show blanks for

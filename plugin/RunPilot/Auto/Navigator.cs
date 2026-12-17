@@ -23,7 +23,11 @@ namespace RunPilot
         bool hasAgent;
         CharacterBody agentBody, noAgentFor;
         readonly StuckDetector stuck = new StuckDetector();
-        bool sprinting;
+        bool sprinting, walking;
+        // A pause keeps the current agent. Count explicit invalidations and
+        // agent replacements separately from a change in the requested move.
+        public int WalkStops { get; private set; }
+        public int PathResets { get; private set; }
         // With no path the walk is a straight line; the game's local navigator keeps that line off cliffs.
         readonly LocalNavigator local = new LocalNavigator();
         CharacterBody localBody;
@@ -47,6 +51,12 @@ namespace RunPilot
         float fallWatchUntil = -1f;
         Vector3 fallGoal;
         bool lastGrounded = true;
+        public bool Redirected { get; private set; }
+        public bool Fallback { get; private set; }
+        public bool PlannedDrop => dropping;
+        public Vector3 LastMove => lastDir;
+        float nextGuard;
+        Vector3 guardedDir;
 
         // How much walking is left to the goal, along the path. The straight-line distance says nothing on a
         // winding map: the way to Aphelian Sanctuary's teleporter leads away from it for a minute.
@@ -194,6 +204,7 @@ namespace RunPilot
             if (!hasAgent) return;
             agent.maxJumpHeight = on ? Mathf.Max(body.maxJumpHeight, BoldJumpM) : body.maxJumpHeight;
             agent.InvalidatePath();
+            PathResets++;
         }
 
         /// <summary>How many times the walk has been stuck since it last moved on.</summary>
@@ -225,9 +236,12 @@ namespace RunPilot
 
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
-        public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true)
+        public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true,
+            bool guardFallback = false)
         {
             if (body == null) { Release(); return NavResult.Moving; }
+            bool wasRedirected = Redirected;
+            Redirected = false;
             Vector3 foot = body.footPosition;
             Vector3 flat = goal - foot;
             float dy = Mathf.Abs(flat.y);
@@ -267,6 +281,7 @@ namespace RunPilot
             lastFoot = foot;
             Vector3 next = goal;
             bool reachable = true;
+            Fallback = true;
             float jump = 0f;
             if (hasAgent)
             {
@@ -275,6 +290,7 @@ namespace RunPilot
                 var o = agent.output;
                 if (o.nextPosition.HasValue) next = o.nextPosition.Value;
                 reachable = o.targetReachable;
+                Fallback = !reachable || !o.nextPosition.HasValue;
                 jump = o.desiredJumpVelocity;
             }
             LastReachable = reachable;
@@ -308,18 +324,36 @@ namespace RunPilot
             dropping = hasAgent && !reachable && unreachableSince >= 0f && falls.Allowed(goal.x, goal.y, goal.z)
                 && DropDown.Allowed(fixedGoal, LastHeightGap, flat.magnitude, now - unreachableSince);
             if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
+            var motor = body.characterMotor;
+            bool grounded = motor == null || motor.isGrounded;
+            bool cautious = guardFallback && Fallback;
+            if (Escape.GuardWalk(fixedGoal, grounded, jump, !cautious, dropping))
+            {
+                if (now >= nextGuard)
+                {
+                    Redirected = CliffGuard.Steer(body, flat, ref dir);
+                    guardedDir = dir;
+                    nextGuard = now + .10f;
+                }
+                else if (wasRedirected)
+                {
+                    dir = guardedDir;
+                    Redirected = true;
+                }
+            }
+            else nextGuard = 0;
             lastDir = dir;
+            walking = true;
             aheadBody = body;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
-            bool far = flat.magnitude > SprintBeyondM;
+            // Leave room to stop when following a local direction without a path.
+            bool far = !Redirected && Escape.CanSprint(cautious, dropping, jump) && flat.magnitude > SprintBeyondM;
             if (far != sprinting)
             {
                 if (far) VirtualInput.Buttons.Hold(Btn.Sprint); else VirtualInput.Buttons.Release(Btn.Sprint);
                 sprinting = far;
             }
-            var motor = body.characterMotor;
-            bool grounded = motor == null || motor.isGrounded;
             lastGrounded = grounded;
             if (jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
             {
@@ -351,7 +385,7 @@ namespace RunPilot
             {
                 // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
                 if (hasAgent && reachable) Replan(body);
-                else if (hasAgent) agent.InvalidatePath();
+                else if (hasAgent) { agent.InvalidatePath(); PathResets++; }
                 if (grounded && !VirtualInput.Buttons.Pending(Btn.Jump)) VirtualInput.Buttons.Tap(Btn.Jump);
                 // At a ledge over the goal it waits for the drop: giving up there, and starting over, would
                 // set the wait back to nought every time.
@@ -392,6 +426,11 @@ namespace RunPilot
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
         {
+            if (walking) WalkStops++;
+            walking = false;
+            Redirected = false;
+            nextGuard = 0;
+            lastDir = Vector3.zero;
             stuck.Reset();
             VirtualInput.SetMoveWorld(new V3(0, 0, 0));
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
@@ -434,6 +473,7 @@ namespace RunPilot
         void Return()
         {
             if (!hasAgent) return;
+            PathResets++;
             hasAgent = false;
             agentBody = null;
             try { BaseAI.nodeGraphNavigationSystem.ReturnAgent(ref agent); } catch (Exception) { }

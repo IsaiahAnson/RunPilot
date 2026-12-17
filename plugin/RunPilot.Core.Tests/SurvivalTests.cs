@@ -5,6 +5,53 @@ namespace RunPilot.Core.Tests
     {
         public static void Run()
         {
+            var trend = new Recovery();
+            var rifle = CombatStyle.Commando;
+            trend.Note(0, .72, true, Danger.None, rifle);
+            T.Check("pressure_one_sample_is_not_a_trend", !trend.Note(.25, .64, true, Danger.None, rifle));
+            T.Check("pressure_before_next_hits", trend.Note(.5, .55, true, Danger.None, rifle) && trend.Reason == "pressure");
+            T.Check("pressure_rejoin_after_quiet", !trend.Note(2.5, .62, true, Danger.None, rifle));
+            T.Check("pressure_old_hits_expire", !trend.Note(4, .53, true, Danger.None, rifle));
+            trend.Note(4.25, .58, true, Danger.None, rifle);
+            T.Check("pressure_heal_breaks_trend", !trend.Note(4.5, .49, true, Danger.None, rifle));
+            var rifleStep = new FightMove().Next(new FightView { style = rifle, retreat = true, dist = 16, hpFrac = .35 });
+            T.Check("retreat_fires_inside_rifle_band", rifleStep.fire && !rifleStep.sprint && rifleStep.strafe != 0);
+            T.Check("brake_slow_arrival_drift", Escape.Brake(1.67, true, true));
+            T.Check("do_not_brake_at_rest", !Escape.Brake(.05, true, true));
+            T.Check("guard_unrouted_teleporter", Escape.GuardWalk(true, true, 0, routed: false, dropping: false));
+            T.Check("preserve_fixed_graph_walk", !Escape.GuardWalk(true, true, 0, routed: true, dropping: false));
+            T.Check("preserve_allowed_drop", !Escape.GuardWalk(true, true, 0, routed: false, dropping: true));
+            T.Check("preserve_jump_without_path", !Escape.GuardWalk(true, true, 9, routed: false, dropping: false));
+            T.Check("slow_unplanned_approach", !Escape.CanSprint(true, false, 0));
+            T.Check("keep_planned_jump_speed", Escape.CanSprint(true, false, 10));
+            T.Check("keep_planned_route_speed", Escape.CanSprint(false, false, 0));
+            T.Check("keep_deliberate_drop_speed", Escape.CanSprint(true, true, 0));
+            T.Check("guard_chase_walk", Escape.GuardWalk(false, true, 0));
+            T.Check("keep_planned_jump_link", !Escape.GuardWalk(false, true, 11));
+            T.Check("do_not_block_deliberate_drop", !Escape.GuardWalk(true, true, 0));
+            T.Check("keep_air_control", !Escape.GuardWalk(false, false, 0));
+            var firing = new FightStep { fire = true, dodge = true, jump = true, radial = -1 };
+            var ordinary = Escape.Shelter(firing, Danger.None);
+            T.Check("shelter_keeps_counter", ordinary.fire && !ordinary.sprint && ordinary.radial == -1);
+            T.Check("shelter_no_move_skill", !ordinary.dodge && !ordinary.jump);
+            var sprint = Escape.Shelter(new FightStep { sprint = true }, Danger.None);
+            T.Check("shelter_keeps_sprint", sprint.sprint && !sprint.fire);
+            foreach (var warning in new[] { Danger.Nova, Danger.Laser })
+            {
+                var urgent = Escape.Shelter(firing, warning);
+                T.Check("shelter_urgent_" + warning, !urgent.fire && urgent.sprint && !urgent.dodge && !urgent.jump);
+            }
+            T.Check("ordinary_cover_cannot_reverse_escape",
+                double.IsNegativeInfinity(Escape.Score(Danger.None, true, -1, -5, 10, .2)));
+            var open = Escape.Score(Danger.Laser, false, 1, 0, 15, .6);
+            T.Check("laser_prefers_shelter", Escape.Score(Danger.Laser, true, .6, 0, 15, .6) > open);
+            T.Check("escape_avoids_crowd", Escape.Score(Danger.Laser, false, 1, 0, 2, .6) < open);
+            T.Check("escape_stays_inside_if_equal", Escape.Score(Danger.Laser, false, 1, 0, 15, 1.1) < open);
+            T.Check("nova_no_exposed_shortcut", double.IsNegativeInfinity(Escape.Score(Danger.Nova, false, .7, -2, 6, .4)));
+            T.Check("escape_does_not_run_into_add", double.IsNegativeInfinity(Escape.Score(Danger.Laser, true, 1, 0, 1, .3)));
+            T.Check("steer_left_toward_zone", Escape.Turn(false, true, true, true, 1) == 90);
+            T.Check("steer_right_toward_zone", Escape.Turn(false, true, true, true, -1) == -90);
+            T.Check("steer_ignores_unsafe_preference", Escape.Turn(false, true, false, true, -1) == 90);
             var r = new Recovery();
             var c = CombatStyle.Commando;
             T.Check("retreat_below_40", r.Note(0, .38, true, Danger.None, c));

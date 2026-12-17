@@ -38,6 +38,34 @@ namespace RunPilot.Core.Tests
 
         static void AdaptiveLoadouts()
         {
+            var sword = CombatStyle.Resolve("MercBody", AttackRange.Melee, AttackRange.Melee, AttackRange.Ranged,
+                movement: MovementSkill.Engage);
+            T.Check("melee_reaches_near_side_of_large_target", sword.UsePrimary(sword.Contact(9, 2.4)));
+            T.Check("contact_inside_collider", sword.UsePrimary(sword.Contact(6, 0)));
+            T.Check("no_contact_from_missing_shape", sword.Contact(9, null) == 9);
+            T.Check("no_contact_from_bad_shape", sword.Contact(9, double.NaN) == 9 && sword.Contact(9, -1) == 9);
+            T.Check("no_range_extension_for_rifle", CombatStyle.Commando.Contact(17, 1) == 17);
+            T.Check("no_infinite_reach", !sword.UsePrimary(sword.Contact(20, 15)));
+            var large = new FightView { style = sword, dist = 9, targetDistance = 3, hpFrac = 1, utilityReady = true };
+            var orbit = new FightMove().Next(large);
+            T.Check("orbit_in_contact_instead_of_pushing", orbit.strafe != 0 && orbit.radial == 0 && !orbit.dodge);
+            large.retreat = true;
+            T.Check("counter_at_surface", new FightMove().Next(large).fire);
+            T.Check("melee_contact_before_projectile", !sword.SpecialFirst(3, true));
+            T.Check("melee_projectile_outside_contact", sword.SpecialFirst(10, false));
+            T.Check("melee_defers_primary_on_approach", !sword.UsePrimary(12));
+            T.Check("hybrid_can_answer_from_range", sword.CanAnswer(20, false, true));
+            T.Check("hybrid_melee_secondary_only", !sword.CanAnswer(20, true, false));
+            T.Check("archer_does_not_target_far_boss", !CombatStyle.Huntress.CanAnswer(75, false, false));
+            T.Check("rifle_can_answer", CombatStyle.Commando.CanAnswer(24, false, false));
+            T.Check("melee_connects_in_reach", sword.UsePrimary(3));
+            T.Check("ranged_primary_stays_available", CombatStyle.Huntress.UsePrimary(24));
+            T.Check("short_window_for_melee_followup", sword.TapInterval < .5 && CombatStyle.Huntress.TapInterval == 1);
+            var flying = new FightView { style = sword, dist = 9, targetDistance = 22, hpFrac = 1, utilityReady = true };
+            T.Check("no_lunge_under_airborne_target", !new FightMove().Next(flying).dodge);
+            flying.dist = 1;
+            var under = new FightMove().Next(flying);
+            T.Check("no_hopping_under_airborne_target", !under.jump && under.strafe != 0);
             var blade = CombatStyle.Resolve("ModBody", AttackRange.Melee, driverMax: 50);
             T.Check("melee_primary_beats_long_ai_chase", blade.Melee && blade.Source == "primary" && blade.Far <= 5);
             var step = new FightMove().Next(new FightView { style = blade, hpFrac = 1, dist = 9, utilityReady = true });
