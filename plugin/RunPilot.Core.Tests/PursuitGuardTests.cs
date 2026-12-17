@@ -71,6 +71,47 @@ namespace RunPilot.Core.Tests
             for (int i = 0; i <= 6; i++) Walk(35 + i * .25, south);
             T.Check("pursuit_no_refresh_storm", !p.Replan);
 
+            // The moving goal slides along a straight approach. Neither the heading
+            // nor the ground changes. Do not let the moving point erase a stall.
+            p.End();
+            Walk(50, south);
+            var shifted = new V3(11.5, 0, 0);
+            T.Check("pursuit_same_approach_keeps_side",
+                p.Steer(50.25, default, shifted, east, north, default, Rim).Move.Z == -1 && p.KeptSide);
+            T.Check("pursuit_shift_report", p.WaypointChanged && p.Continued && p.PreviousGain == 0 &&
+                p.PreviousWaypoint.X == 10 && p.Anchor.X == 10);
+            for (int i = 2; i <= 6; i++)
+                p.Steer(50 + i * .25, default, i % 2 == 0 ? wp : shifted, east, north, default, Rim);
+            T.Check("pursuit_drift_still_retries", p.Replan && p.Gain == 0 && !p.WaypointChanged);
+            p.End();
+            Walk(60, south);
+            p.Steer(60.25, default, shifted, east, north, default, Rim);
+            T.Check("pursuit_drift_limit_from_anchor",
+                p.Steer(60.45, default, new V3(13.25, 0, 0), east, north, default, Rim).Move.Z == 1 && !p.KeptSide);
+            p.End();
+            Walk(61, south, new V3(8.5, 0, 0));
+            p.Steer(61.1, new V3(8.75, 0, 0), shifted, east, north, default, Rim);
+            T.Check("pursuit_near_corner_resets", p.WaypointChanged && !p.Continued &&
+                p.Reason == SideReset.Waypoint && p.PreviousGain == .25 && !p.KeptSide);
+            p.End();
+            Walk(62, south);
+            T.Check("pursuit_changed_height",
+                p.Steer(62.4, default, new V3(10, 1.1, 0), east, north, default, Rim).Move.Z == 1);
+            p.End();
+            Walk(63, south);
+            T.Check("pursuit_lateral_waypoint",
+                p.Steer(63.1, default, new V3(10, 0, 2.9), new V3(.96, 0, .28), north, default, Rim).Move.Z > 0);
+            p.End();
+            Walk(64, south);
+            T.Check("pursuit_drift_unsafe",
+                p.Steer(64.3, default, shifted, east, south, default, (d, m) => d.X > .9 || d.Z < 0).Move.Z == 1 &&
+                p.Reason == SideReset.Unsafe && p.PreviousSafe == false);
+            p.End();
+            Walk(65, south);
+            p.ResetRoute();
+            T.Check("pursuit_route_break",
+                p.Steer(65.2, default, shifted, east, north, default, Rim).Move.Z == 1 && !p.KeptSide);
+
             // Three sampled requests from the 708035 pursuit. Model the same rim with
             // both tangents supported and the target preference changing sides.
             p.End();

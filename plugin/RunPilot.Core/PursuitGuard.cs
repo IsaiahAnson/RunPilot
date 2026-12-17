@@ -16,7 +16,12 @@ namespace RunPilot.Core
         V3 route, heading;
         int side, corrections;
         double until, since, last, nextCount, distance, retryAt;
-        bool tracking, retried;
+        bool tracking, retried, reportedShift;
+        public V3 Anchor => route;
+        public bool WaypointChanged { get; private set; }
+        public bool Continued { get; private set; }
+        public V3 PreviousWaypoint { get; private set; }
+        public double PreviousGain { get; private set; }
         double clearSince = -1;
         int previous;
         public bool PickedSide { get; private set; }
@@ -44,7 +49,7 @@ namespace RunPilot.Core
         // Losing the route while waiting for a new agent must not refill the retry budget.
         public void ResetRoute(SideReset why = SideReset.Route)
         {
-            tracking = KeptSide = Replan = PickedSide = false;
+            tracking = KeptSide = Replan = PickedSide = WaypointChanged = Continued = false;
             Release(why);
         }
 
@@ -60,6 +65,7 @@ namespace RunPilot.Core
         void StartWindow(double now, V3 foot, V3 waypoint)
         {
             tracking = true;
+            reportedShift = false;
             route = waypoint;
             distance = Math.Sqrt(Squared(foot, route));
             Gain = 0;
@@ -67,14 +73,37 @@ namespace RunPilot.Core
             corrections = 0;
         }
 
+        // A moving enemy can drag the last waypoint along the same approach.
+        // Compare with the fixed progress anchor so small shifts cannot accumulate.
+        bool SameApproach(V3 foot, V3 waypoint)
+        {
+            if (Squared(route, waypoint) > 9 || Math.Abs(route.Y - waypoint.Y) > 1) return false;
+            double before = Squared(foot, route), after = Squared(foot, waypoint);
+            if (before < 4 || after < 4) return false;
+            double dot = (route.X - foot.X) * (waypoint.X - foot.X) +
+                         (route.Z - foot.Z) * (waypoint.Z - foot.Z);
+            return dot >= .97 * Math.Sqrt(before * after);
+        }
+
         public LedgeGuard Steer(double now, V3 foot, V3 waypoint, V3 move, V3 target, V3 velocity,
             Func<V3, double, bool> edge)
         {
-            Replan = KeptSide = PickedSide = false;
+            Replan = KeptSide = PickedSide = WaypointChanged = Continued = false;
             PreviousSafe = null;
             if (tracking && now - last > GapS) ResetRoute(SideReset.Gap);
             else if (tracking && (Squared(route, waypoint) > 1 || Math.Abs(route.Y - waypoint.Y) > 1))
-                ResetRoute(SideReset.Waypoint);
+            {
+                bool same = SameApproach(foot, waypoint);
+                if (!same || !reportedShift)
+                {
+                    PreviousWaypoint = route;
+                    PreviousGain = distance - Math.Sqrt(Squared(foot, route));
+                    if (!same) ResetRoute(SideReset.Waypoint);
+                    WaypointChanged = true;
+                    Continued = same;
+                    reportedShift = true;
+                }
+            }
             if (now >= until) Release(SideReset.Expired);
             else if (heading.X * move.X + heading.Z * move.Z < .85) Release(SideReset.Heading);
             else if (clearSince >= 0 && now - clearSince >= .2) Release(SideReset.Clear);

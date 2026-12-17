@@ -336,7 +336,7 @@ namespace RunPilot
             bool grounded = motor == null || motor.isGrounded;
             Requested = dir;
             bool check = autopilot && LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping);
-            bool follow = check && !fixedGoal && routed && pursuit;
+            bool follow = check && !warning && !fixedGoal && routed && pursuit;
             if (!follow || !GuardedPursuit)
                 pursuitGuard.ResetRoute(warning ? SideReset.Warning : !grounded ? SideReset.Airborne :
                     jump > 0 ? SideReset.Jump : SideReset.Route);
@@ -358,6 +358,7 @@ namespace RunPilot
                     checkedVelocity = velocity;
                     Correction = guard.Check(body, flat, velocity, grounded, ref dir, follow ? pursuitGuard : null, next);
                     KeptSide = follow && pursuitGuard.KeptSide;
+                    if (follow && pursuitGuard.WaypointChanged) ReportWaypoint(foot, next);
                     if (follow && pursuitGuard.PickedSide) ReportSide(foot, Requested, dir);
                     refresh = follow && pursuitGuard.Replan;
                     nextGuard = now + .10f;
@@ -413,7 +414,8 @@ namespace RunPilot
             {
                 // The current frame still uses the freshly checked correction, never a
                 // jump or an unguarded straight line while the new route is pending.
-                ReportRefresh(foot, next, pursuitGuard.Gain);
+                var anchor = pursuitGuard.Anchor;
+                ReportRefresh(foot, new Vector3((float)anchor.X, (float)anchor.Y, (float)anchor.Z), pursuitGuard.Gain);
                 Replan(body);
                 return NavResult.Moving;
             }
@@ -466,6 +468,21 @@ namespace RunPilot
                 w.Name("pos"); EventHooks.Vec(w, foot);
                 w.Name("waypoint"); EventHooks.Vec(w, waypoint);
                 w.Name("gain"); w.Value(Math.Round(gain, 2));
+            });
+        }
+
+        void ReportWaypoint(Vector3 foot, Vector3 waypoint)
+        {
+            var old = pursuitGuard.PreviousWaypoint;
+            Events.Emit("autopilot.pursuitWaypoint", w =>
+            {
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("anchor"); EventHooks.Vec(w, new Vector3((float)old.X, (float)old.Y, (float)old.Z));
+                w.Name("waypoint"); EventHooks.Vec(w, waypoint);
+                w.Name("gain"); w.Value(Math.Round(pursuitGuard.PreviousGain, 2));
+                w.Name("continued"); w.Value(pursuitGuard.Continued);
+                w.Name("keptSide"); w.Value(pursuitGuard.KeptSide);
+                w.Name("correction"); w.Value(Correction.ToString());
             });
         }
 
