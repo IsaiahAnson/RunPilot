@@ -17,10 +17,33 @@ namespace RunPilot
             public Vector3 position;
             public V3 offset;
             public float start, at;
+            public int crossing;
         }
 
         readonly List<Flight> flights = new List<Flight>(32);
+        readonly CrossingLog crossings = new CrossingLog();
+        int selected;
+
+        public IncomingShots() { crossings.Closed += Report; }
+
         public void Clear() => flights.Clear();
+        public void Tick() => crossings.Tick(Time.time);
+        public void Finish() => crossings.Clear(Time.time);
+        public void Damage(GameObject shot, CharacterBody victim, float health) =>
+            crossings.Damage(shot, victim, Time.time, health);
+
+        static void Report(CrossingResult r)
+        {
+            Events.Emit("autopilot.shotOutcome", w =>
+            {
+                w.Name("crossing"); w.Value((long)r.Id);
+                w.Name("outcome"); w.Value(r.Outcome.ToString());
+                if (r.Outcome == ShotOutcome.Hit)
+                {
+                    w.Name("health"); w.Value(Math.Round(r.Health, 3));
+                }
+            });
+        }
 
         static bool Read(ref Flight f, CharacterBody body, float now)
         {
@@ -43,6 +66,10 @@ namespace RunPilot
 
         public void Observe(ProjectileController shot, CharacterBody body)
         {
+            if (!shot) return;
+            crossings.Spawn(shot.gameObject, Time.time);
+            for (int i = flights.Count - 1; i >= 0; --i)
+                if (ReferenceEquals(flights[i].shot, shot)) flights.RemoveAt(i);
             if (!body || flights.Count >= 32) return;
             var f = new Flight { shot = shot, start = Time.time };
             if (Read(ref f, body, f.start)) flights.Add(f);
@@ -50,6 +77,7 @@ namespace RunPilot
 
         public double Approach(CharacterBody body, float now)
         {
+            selected = 0;
             double best = 0;
             for (int i = flights.Count - 1; i >= 0; --i)
             {
@@ -63,19 +91,45 @@ namespace RunPilot
                     flights.RemoveAt(i);
                     continue;
                 }
-                flights[i] = f;
+                if (f.crossing != 0 && elapsed <= .35f)
+                    crossings.Visible(f.crossing, now, prior, f.offset);
                 var travel = f.position - from;
                 double lead = Incoming.Approach(prior, f.offset, new V3(travel.x, travel.y, travel.z), elapsed);
-                if (lead >= .14 && lead <= .5 && (best == 0 || lead < best) &&
-                    !Blocked(f.position, f.position + travel * (float)(lead / elapsed))) best = lead;
+                if (lead >= .14 && lead <= .5 &&
+                    !Blocked(f.position, f.position + travel * (float)(lead / elapsed)))
+                {
+                    int id = crossings.Predict(f.shot.gameObject, body, now, lead);
+                    if (id != f.crossing)
+                    {
+                        f.crossing = id;
+                        Predict(id, EventHooks.Clean(f.shot.name), lead);
+                    }
+                    if (best == 0 || lead < best)
+                    {
+                        selected = id;
+                        best = lead;
+                    }
+                }
+                flights[i] = f;
             }
             return best;
         }
 
-        public static void Requested(double lead, bool retreat)
+        static void Predict(int id, string projectile, double lead)
+        {
+            Events.Emit("autopilot.crossing", w =>
+            {
+                w.Name("crossing"); w.Value((long)id);
+                w.Name("projectile"); w.Value(projectile);
+                w.Name("lead"); w.Value(Math.Round(lead, 3));
+            });
+        }
+
+        public void Requested(double lead, bool retreat)
         {
             Events.Emit("autopilot.evade", w =>
             {
+                w.Name("crossing"); w.Value((long)selected);
                 w.Name("lead"); w.Value(Math.Round(lead, 3));
                 w.Name("retreat"); w.Value(retreat);
             });

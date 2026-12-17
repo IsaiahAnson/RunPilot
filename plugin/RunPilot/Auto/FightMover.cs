@@ -16,7 +16,15 @@ namespace RunPilot
         readonly IncomingShots shots = new IncomingShots();
         internal void Observe(RoR2.Projectile.ProjectileController shot)
         {
-            if (active) shots.Observe(shot, bound);
+            shots.Observe(shot, active ? bound : null);
+        }
+
+        internal void TickShots() => shots.Tick();
+        internal void FinishShots() => shots.Finish();
+        internal void ShotDamage(DamageReport report)
+        {
+            if (report.damageInfo != null)
+                shots.Damage(report.damageInfo.inflictor, report.victimBody, report.effectiveDamageToHealth);
         }
 
         readonly LocalNavigator local = new LocalNavigator();
@@ -38,6 +46,7 @@ namespace RunPilot
             float now = Time.time;
             if (body != bound)
             {
+                shots.Finish();
                 shots.Clear();
                 bound = body;
                 local.SetBody(body);
@@ -171,7 +180,7 @@ namespace RunPilot
                 (drift.sqrMagnitude < 1f || !EdgeAhead(body, drift)))
             {
                 step.jump = true;
-                IncomingShots.Requested(lead, retreat);
+                shots.Requested(lead, retreat);
             }
             if ((step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
             if (step.dodge)
@@ -285,6 +294,7 @@ namespace RunPilot
         public void Release()
         {
             Stop();
+            shots.Finish();
             bound = null;
             local.SetBody(null);
         }

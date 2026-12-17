@@ -36,6 +36,57 @@ namespace RunPilot.Core.Tests
             T.Check("incoming_windup", !Allow(danger: Danger.Nova) && !Allow(danger: Danger.Laser));
             T.Check("incoming_cover_or_utility", !Allow(busy: true));
             T.Check("incoming_cooldown", !Allow(last: 1));
+
+            var log = new CrossingLog();
+            object shot = new object(), other = new object(), player = new object();
+            int calls = 0;
+            CrossingResult result = default;
+            log.Closed += r => { calls++; result = r; };
+            int id = log.Predict(shot, player, 1, .25);
+            T.Check("crossing_repeat_sample", id > 0 && id == log.Predict(shot, player, 1.1, .15));
+            log.Damage(other, player, 1.2, 20);
+            log.Damage(shot, other, 1.2, 20);
+            log.Damage(null, player, 1.2, 20);
+            T.Check("crossing_requires_both_identities", calls == 0);
+            log.Damage(shot, player, 1.25, 11.5);
+            log.Damage(shot, player, 1.26, 10);
+            T.Check("crossing_first_hit_once", calls == 1 && result.Id == id && result.Health == 11.5 &&
+                result.Outcome == ShotOutcome.Hit);
+            int next = log.Predict(other, player, 2, .25);
+            log.Visible(next, 2.35, new V3(-1, 0, 0), new V3(-3, 0, 0));
+            log.Tick(2.4);
+            T.Check("crossing_wait_for_splash", calls == 1);
+            log.Damage(other, player, 2.5, 4);
+            T.Check("crossing_hit_beats_pass", calls == 2 && result.Outcome == ShotOutcome.Hit);
+            next = log.Predict(shot, player, 3, .25);
+            log.Visible(next, 3.3, new V3(2, 0, 0), new V3(4, 0, 0));
+            log.Tick(3.8);
+            T.Check("crossing_outbound_after_due", calls == 3 && result.Id == next && result.Outcome == ShotOutcome.Passed);
+            next = log.Predict(shot, player, 4, .25);
+            log.Visible(next, 4.1, new V3(2, 0, 0), new V3(4, 0, 0));
+            log.Visible(next, 4.4, new V3(4, 0, 0), new V3(3, 0, 0));
+            log.Tick(4.8);
+            T.Check("crossing_early_or_approaching_unknown", calls == 4 && result.Outcome == ShotOutcome.Unknown);
+            next = log.Predict(shot, player, 5, .25);
+            log.Damage(shot, player, 5.2, 0);
+            log.Tick(5.8);
+            T.Check("crossing_zero_contact", calls == 5 && result.Outcome == ShotOutcome.Contact);
+            next = log.Predict(shot, player, 6, .25);
+            log.Damage(shot, player, 6.9, 5);
+            log.Tick(7);
+            T.Check("crossing_late_damage_unknown", calls == 6 && result.Outcome == ShotOutcome.Unknown);
+            next = log.Predict(shot, player, 7, .25);
+            log.Spawn(shot, 7.1);
+            log.Damage(shot, player, 7.2, 1);
+            T.Check("crossing_pooled_object", calls == 7 && result.Id == next && result.Outcome == ShotOutcome.Unknown);
+            next = log.Predict(shot, player, 8, .25);
+            log.Visible(next, 8.3, new V3(1, 0, 0), new V3(3, 0, 0));
+            log.Clear(8.4);
+            T.Check("crossing_ended_early", calls == 8 && result.Outcome == ShotOutcome.Unknown);
+            for (int i = 0; i < 65; i++) log.Predict(new object(), player, 10, .3);
+            T.Check("crossing_bounded", calls == 9 && result.Outcome == ShotOutcome.Unknown);
+            log.Clear(10.1);
+            T.Check("crossing_all_closed", calls == 73);
         }
     }
 }

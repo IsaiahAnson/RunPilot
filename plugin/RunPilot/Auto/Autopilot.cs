@@ -188,6 +188,7 @@ namespace RunPilot
                 long cursor = Events.Ring.LastSeq;
                 while (true)
                 {
+                    mover.TickShots();
                     string lastEvent = null;
                     foreach (var e in Events.Ring.Read(cursor, null, 256).Items)
                     {
@@ -685,6 +686,7 @@ namespace RunPilot
             {
                 NovaWatch.Clear();
                 if (WatchSets.Pilot == mover) WatchSets.Pilot = null;
+                mover.FinishShots();
                 run.End();
                 nav.Release(letGo: VirtualInput.Owner != InputOwner.Claude);
                 if (VirtualInput.Owner != InputOwner.Claude) mover.Release();
