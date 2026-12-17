@@ -89,6 +89,7 @@ Reports and issue drafts stay local. RunPilot never publishes them.
 | [Stage one](scenarios/autopilot-stage1.yaml) | Can the autopilot resume after a respawn and reach the next stage? |
 | [Autopilot benchmark](docs/TESTING.md#benchmark-the-autopilot) | Compare Commando, Huntress and Mercenary on one seed. Add another survivor by name and see the range the pilot chose. |
 | [Combat](scenarios/sight-proof.yaml) | Does the damage from ten shots match the golem's lost health? |
+| [Mod updates](docs/TESTING.md#test-updates-before-you-install-them) | Do the updates waiting for your mod pack break it, and which one does? |
 | [Ancient Scepter](scenarios/ancientscepter-flower.yaml) | How does the flower behave with the patch off and on? Requires the mod and a local patch build. |
 
 <details>
