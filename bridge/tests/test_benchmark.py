@@ -52,6 +52,53 @@ class BenchmarkTests(unittest.TestCase):
             code = cli.main(["benchmark", *args], out=out, messages=out)
         return code, out.getvalue()
 
+    def test_report_separates_launches_and_loss_resets_from_gameplay(self):
+        rows = []
+        for n in range(1, 4):
+            rs = example(self.case, loss=n == 1)
+            v = rs["variants"][0]
+            v.update(game=dict(nth=n, afterLoss=n == 2, privateMb=12345), times=dict(start=5.5))
+            if n == 1:
+                v["times"].update(launch=41.12, back=2.2)
+            rows.append(report.measure(asdict(self.case), rs))
+        self.assertEqual(["loss", "pass", "pass"], [r["status"] for r in rows])
+        self.assertEqual(dict(slot=1, after_loss=False, launch_s=41.12, start_s=5.5, return_s=2.2), rows[0]["session"])
+        self.assertTrue(rows[1]["session"]["after_loss"])
+        self.assertIsNone(rows[2]["session"]["launch_s"])
+        report.write(self.root, [self.case]*3, rows, None, str)
+        page = (self.root / "index.html").read_text(encoding="utf8")
+        self.assertIn("Game starts (wall seconds)", page)
+        self.assertIn("Cold launches</td><td>1", page)
+        self.assertIn("Same game</td><td>2", page)
+        self.assertIn("After loss</td><td>1", page)
+        self.assertIn("41.12", page)
+        self.assertNotIn("12345", page)
+
+    def test_report_omits_unknown_session_or_invalid_wall_time_without_altering_score(self):
+        rs = example(self.case)
+        v = rs["variants"][0]
+        for game in (None, [], {"nth": True}, {"nth": -1}, {"nth": "2"}):
+            v["game"] = game
+            row = report.measure(asdict(self.case), rs)
+            self.assertNotIn("session", row)
+            self.assertEqual("pass", row["status"])
+        report.write(self.root, [self.case], [row], None, str)
+        self.assertNotIn("Game starts", (self.root / "index.html").read_text(encoding="utf8"))
+        v.update(game=dict(nth=2, afterLoss="false"), times=dict(launch=44, start=float("nan"), back=-1))
+        row = report.measure(asdict(self.case), rs)
+        self.assertEqual(dict(slot=2, after_loss=False, launch_s=None, start_s=None, return_s=None), row["session"])
+
+    def test_reuse_after_loss_is_an_execution_option(self):
+        with mock.patch.object(bench.rounds, "play", return_value=([], None)) as play:
+            code, output = self.command("--seed", "123", "--survivors", "Mercenary", "Huntress", "--reuse-after-loss")
+            self.assertTrue(play.called, output)
+            self.assertTrue(all(j.reuse_after_loss for j in play.call_args.args[1]))
+            self.command("--seed", "123")
+            self.assertFalse(any(j.reuse_after_loss for j in play.call_args.args[1]))
+            play.reset_mock()
+            self.assertNotEqual(0, self.command("--list", "--reuse-after-loss")[0])
+            play.assert_not_called()
+
     def test_planning_is_offline_and_reproducible(self):
         with mock.patch.object(bench.rounds, "play") as play:
             code, output = self.command("--seed", "17", "--seed", "20", "--survivors", "HuntressBody", "MercBody",

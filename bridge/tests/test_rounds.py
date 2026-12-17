@@ -308,6 +308,107 @@ class SharedGameTests(RoundsTestCase):
         self.assertEqual(sets[2]["variants"][0]["collect_missing"], [])
 
 
+class BenchmarkResetTests(RoundsTestCase):
+    def bench(self, body="MercBody", opt=True):
+        job = rounds.Job(self.load("""
+name: bench-test
+profile: {name: smoke, kind: minimal, source: Default, packages: []}
+run: {survivor: %s, seed: 123, stage: snowyforest, pod: false, level: L0, difficulty: Easy}
+phases:
+  play:
+    - autopilot: {until: {stage: 2}, speed: 1, loot: full, timeout_s: 850}
+checks:
+  all:
+    - event: {kind: run.gameover, max: 0}
+""" % body))
+        job.reuse_after_loss = opt
+        return job
+
+    def simulate(self, ending="StandardLoss", death=True, teardown=True, title="title", unlocks=485):
+        def setup(game, variant):
+            def start(args):
+                return dict(args, ready=True, god="off", applied=[{"ok": True}],
+                            runSeedRead=args["seed"], unlocks=self.UNLOCKS)
+
+            def pilot(args):
+                game.push_event("autopilot.begin", args)
+                if death:
+                    game.push_event("character.death", {"player": True})
+                if ending:
+                    game.push_event("run.gameover", {"ending": ending, "win": False})
+                return {"ended": "run over", "loot": "full", "speed": 1}
+
+            def end(args):
+                if teardown:
+                    game.push_event("run.end", {})
+                return dict(stage=title, settingsStuck=[], settingsRestored=[], unlocks=unlocks)
+
+            game.on_call.update({"run.start": start, "autopilot.start": pilot, "run.end": end})
+        self.setup_game = setup
+
+    def test_confirmed_loss_restarts_and_switches_survivor(self):
+        self.simulate()
+        sets = self.play(self.bench(), self.bench("HuntressBody"), self.bench("HuntressBody"))
+        self.assertEqual(len(self.launches), 1, self.said)
+        self.assertEqual(self.commands(self.games[0]).count("run.end"), 2)
+        self.assertEqual([s["verdicts"]["default"] for s in sets], ["FAIL"] * 3)
+        variants = [s["variants"][0] for s in sets]
+        self.assertEqual([v["manifest"]["survivor"] for v in variants], ["MercBody", "HuntressBody", "HuntressBody"])
+        self.assertEqual([v["game"].get("afterLoss", False) for v in variants], [False, True, True])
+        for v in variants:
+            self.assertEqual(sum(e["kind"] == "run.gameover" for e in v["events"]), 1)
+            self.assertFalse(any(e["kind"] == "run.end" for e in v["events"]))
+
+    def test_both_jobs_must_allow_loss_reset(self):
+        self.simulate()
+        self.play(self.bench(), self.bench(opt=False), self.bench())
+        self.assertEqual(len(self.launches), 3)
+
+    def test_loss_reset_requires_both_death_and_standard_ending(self):
+        for change in (dict(death=False), dict(ending=None), dict(ending="Other")):
+            with self.subTest(change=change):
+                self.launches.clear()
+                self.simulate(**change)
+                self.play(self.bench(), self.bench())
+                self.fresh_after("died")
+
+    def test_loss_reset_needs_title_destroy_and_unchanged_unlocks(self):
+        for change in (dict(teardown=False), dict(title="run"), dict(unlocks=self.UNLOCKS+1)):
+            with self.subTest(change=change):
+                self.launches.clear()
+                self.simulate(**change)
+                self.play(self.bench(), self.bench())
+                self.assertEqual(len(self.launches), 2, self.said)
+                self.assertIn("run.end", self.commands(self.games[-2]))
+
+    def test_missing_pair_cannot_masquerade_as_a_normal_clear(self):
+        self.simulate(ending=None, death=False)
+        self.play(self.bench(), self.bench())
+        self.fresh_after("loss")
+
+    def test_loss_reset_rejects_incomplete_traces_or_wrong_start(self):
+        self.simulate()
+        result = self.play(self.bench())[0]
+        job = self.bench()
+        sample = types.SimpleNamespace(job=job, v=result["variants"][0], step_failed=False, refused=None, done=True)
+        self.assertTrue(rounds._standard_loss(sample))
+        v = sample.v
+        for update in ({"logs_dropped": 1}, {"events_dropped": 2}, {"results": {}}, {"error": "failed"},
+                       {"manifest": dict(v["manifest"], survivor="AnotherBody")},
+                       {"manifest": dict(v["manifest"], unlocks=None)},
+                       {"manifest": dict(v["manifest"], runSeedRead=999)},
+                       {"manifest": dict(v["manifest"], applied=[dict(ok=False)])},
+                       {"events": list(reversed(v["events"]))},
+                       {"events": v["events"] + [{"kind": "character.death", "data": {"player": True}}]}):
+            with mock.patch.dict(v, update):
+                self.assertFalse(rounds._standard_loss(sample), list(update))
+
+    def test_loss_reset_keeps_game_limit(self):
+        self.simulate()
+        self.play(*(self.bench() for _ in range(rounds.RUNS_PER_GAME + 1)))
+        self.assertEqual(len(self.launches), 2, self.said)
+
+
 class FreshGameTests(RoundsTestCase):
     def test_after_an_error(self):
         def act(n, game, args):
