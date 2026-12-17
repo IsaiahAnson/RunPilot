@@ -178,6 +178,8 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 
 ## Starting, waiting and sharing a game (2026-12-13)
 
+- **A late Steam launch can escape the registry watcher.** If RunPilot never attached, look for `registryAfterSettle` in `stop.json`. After Steam goes quiet, the helper compares a read-only snapshot against the original before launch. A match cannot rule out temporary changes. The launch remains unverified and the run is kept. A timeout or failed read leaves this comparison unverified too.
+
 - **In the lab the title used to come up twice.** Symptom: the title screen was there and nothing could be done on it for a minute and a half. Cause: the lab left the splash long before the game had loaded, and behind the title that came then, with nobody signed in, the game loaded its content, the intro and the title once more. RunPilot holds the splash now and loads the title once, when the game is ready for a run. `rp boots` shows what each stage of a start took, so a mod or a game update that makes it longer is seen.
 - **"More than one assembly has a type" was one type.** `Assembly-CSharp.dll` forwards the game's types to `RoR2.dll`, so asking every assembly for a name finds the same type twice. Compare the types, not the assemblies. The first guess, that the game was loaded twice, was wrong; printing which assemblies name the type settled it.
 - **A log line that comes again has no new number.** RunPilot keeps one record for it, with the `seq` of the first one and a `repeat` count. A wait that only looks at `seq` never sees the second, so compare both. In a shared game the first lines of the second run are often repeats.
