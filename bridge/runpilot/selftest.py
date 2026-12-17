@@ -165,7 +165,7 @@ def _same_number(a, b):
 # ---- item 1 (with 3 and 6): boot, isolation, API ------------------------------------------------------------
 
 def _is_external(paths):
-    return paths.spec.connector == "external-watch"
+    return paths is not None and paths.spec.connector == "external-watch"
 
 
 def _probe_call(paths):
@@ -560,7 +560,8 @@ def _dll_on(paths, dll):
 
 def fail_dead(paths, profile, rows):
     if _is_external(paths) or not paths.spec.has_doorstop:
-        rows.add("2 fail dead: not applicable for %s connector" % paths.spec.connector, PASS, "no in-process guard")
+        rows.add("2 fail dead: no in-process guard for %s connector" % paths.spec.connector, UNPROVEN,
+                 "no Doorstop guard to prove fail-dead")
         return
     prof = launcher.profile_dir(paths, profile) / "BepInEx"
     patcher_src = paths.repo_root / "plugin" / "out" / "RunPilot.SelfTest.dll"
@@ -644,7 +645,8 @@ def _launch(paths, profile, label, reason, **kw):
 
 def exit_paths(paths, profile, rows):
     if _is_external(paths):
-        rows.add("4 exit: in-process hang/orphan/AppQuit checks not applicable for external-watch", PASS, "Tier 0")
+        rows.add("4 exit: no in-process API for external-watch", UNPROVEN,
+                 "Tier 0 external-watch has no in-process hang/orphan/AppQuit path")
         return
     handle = _launch(paths, profile, "selftest-quit", "selftest: quit during a hang")
     try:

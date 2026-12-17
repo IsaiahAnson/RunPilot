@@ -120,10 +120,11 @@ def _inside(path, root):
     return _norm(path).startswith(_norm(root).rstrip("\\/") + os.sep)
 
 
-def classify(cmdline, run_id, paths, pid=None, launched_pid=None):
-    """ours (it carries this run's --runpilot session, or matches a direct-exe launchedPid), his (its Doorstop target
-    is in the mod manager's profiles), lab (its target is in the lab's profiles) or foreign. his is checked first: a
-    game booting his own profile is never ours, whatever else its command line holds."""
+def classify(cmdline, run_id, paths, pid=None, launched_pid=None, claim_external=False):
+    """ours (it carries this run's --runpilot session, matches a direct-exe launchedPid, or is the sole unclaimed
+    steam-direct external-watch process), his (its Doorstop target is in the mod manager's profiles), lab (its target
+    is in the lab's profiles) or foreign. his is checked first: a game booting his own profile is never ours, whatever
+    else its command line holds."""
     args = split_cmdline(cmdline or "")
     target = _value_after(args, "--doorstop-target-assembly", "--doorstop-target")
     if target and _inside(target, paths.tmm_profiles):
@@ -133,7 +134,8 @@ def classify(cmdline, run_id, paths, pid=None, launched_pid=None):
         return "ours"
     if launched_pid is not None and pid is not None and pid == launched_pid:
         return "ours"
-    if not paths.spec.has_doorstop and paths.spec.connector == "external-watch" and launched_pid is None:
+    if (claim_external and not paths.spec.has_doorstop and paths.spec.connector == "external-watch"
+            and paths.spec.launch.provider == "steam-direct" and launched_pid is None):
         return "ours"
     if target and _inside(target, paths.lab_root / "profiles"):
         return "lab"
@@ -214,9 +216,10 @@ class Watcher:
         self._clip = None
         self._windows = []
         if own_handle is not None:
-            kind = classify(own_handle.cmdline(), run_id, paths)
+            kind = classify(own_handle.cmdline(), run_id, paths, pid=own_handle.pid,
+                            launched_pid=self._launched_pid, claim_external=True)
             rec = Seen(own_handle.pid, own_handle, kind,
-                       own_handle.expect(run_id=run_id if kind == "ours" else None), self.clock)
+                       own_handle.expect(run_id=run_id if (kind == "ours" and paths.spec.has_doorstop) else None), self.clock)
             self.seen[rec.pid] = rec
             self.game = rec
 
@@ -268,8 +271,11 @@ class Watcher:
         handle = procs.open_process(pid)
         if handle is None:
             return None
+        can_claim = (self.game is None and not self.quiet
+                     and not any(r.kind == "ours" for r in self.seen.values()))
         try:
-            kind = classify(handle.cmdline(), self.run_id, self.paths, pid=pid, launched_pid=self._launched_pid)
+            kind = classify(handle.cmdline(), self.run_id, self.paths, pid=pid,
+                            launched_pid=self._launched_pid, claim_external=can_claim)
             expect = handle.expect(run_id=self.run_id if (kind == "ours" and self.paths.spec.has_doorstop) else None)
         except procs.ProcError:
             handle.close()

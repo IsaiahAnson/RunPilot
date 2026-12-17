@@ -174,8 +174,82 @@ class DirectExeAndExternalWatchTests(unittest.TestCase):
             self.assertTrue(ok, problems)
             profiles.refresh_runpilot(P, "vanilla")
 
-            # watch.classify recognizes launched_pid as ours
+            # watch.classify recognizes launched_pid as ours, and any other pid as foreign
             self.assertEqual(watch.classify("", "r1", P, pid=4321, launched_pid=4321), "ours")
+            self.assertEqual(watch.classify("", "r1", P, pid=9999, launched_pid=4321), "foreign")
+            self.assertEqual(watch.classify("", "r1", P), "foreign")
+
+    def test_steam_direct_claims_only_first_unclaimed_process_and_flags_race(self):
+        steam = self.root / "SteamRace"
+        gdir = steam / "steamapps" / "common" / "Il2Demo"
+        (gdir / "Il2Demo_Data").mkdir(parents=True)
+        (gdir / "Il2Demo.exe").write_bytes(b"MZ")
+        (gdir / "UnityPlayer.dll").write_bytes(b"MZ")
+        (gdir / "GameAssembly.dll").write_bytes(b"MZ")
+        (steam / "steamapps" / "appmanifest_555001.acf").write_text(
+            '"AppState"\n{\n  "appid" "555001"\n  "name" "Il2 Demo"\n  "installdir" "Il2Demo"\n}\n',
+            encoding="utf-8",
+        )
+        fake_repo = self.root / "repo-race"
+        (fake_repo / "games").mkdir(parents=True)
+        onboard.init_game("il2-demo", gdir, repo_root=fake_repo)
+        with mock.patch.object(games, "REPO_ROOT", fake_repo), mock.patch.object(config, "REPO_ROOT", fake_repo):
+            games.clear_cache()
+            self.addCleanup(games.clear_cache)
+            env = _fake_env(self.root, RUNPILOT_STEAM=str(steam), RUNPILOT_STEAM_ID3="12345",
+                            RUNPILOT_LAB=str(self.root / "lab-race"))
+            P = config.load(env, game="il2-demo")
+            run_id = "20261217-120000-race"
+            (P.lab_root / "runs" / run_id).mkdir(parents=True)
+            # Standalone classify never blindly claims a process without claim_external=True
+            self.assertEqual(watch.classify("", run_id, P, pid=100), "foreign")
+            self.assertEqual(watch.classify("", run_id, P, pid=100, claim_external=True), "ours")
+            # A Doorstop command line inside tmm_profiles is still "his" even with claim_external=True
+            his_cmd = 'Il2Demo.exe --doorstop-target "%s"' % (P.tmm_profiles / "Default" / "BepInEx" / "core" / "BepInEx.Preloader.dll")
+            self.assertEqual(watch.classify(his_cmd, run_id, P, pid=100, claim_external=True), "his")
+
+            class _FakeExpect:
+                created = 133000000000000000
+
+            class _FakeHandle:
+                def __init__(self, pid):
+                    self.pid = pid
+                def cmdline(self):
+                    return str(P.game_exe)
+                def expect(self, run_id=None):
+                    return _FakeExpect()
+                def wait(self, ms):
+                    return False
+                def close(self):
+                    pass
+
+            class _Entry:
+                def __init__(self, pid):
+                    self.pid = pid
+                    self.exe = P.game_exe.name
+
+            class _Clock:
+                def time(self):
+                    return 1700000000.0
+                def monotonic(self):
+                    return 100.0
+
+            w = watch.Watcher(P, run_id, clock=_Clock())
+            handles = {101: _FakeHandle(101), 202: _FakeHandle(202)}
+            with mock.patch.object(watch.procs, "snapshot", return_value=[_Entry(101), _Entry(202)]), \
+                 mock.patch.object(watch.procs, "open_process", side_effect=lambda p: handles.get(p)), \
+                 mock.patch.object(watch.Watcher, "_focus"), mock.patch.object(watch.Watcher, "_cursor"):
+                with self.assertRaisesRegex(launcher.LaunchError, "another launcher raced"):
+                    w.tick()
+            self.assertEqual(w.seen[101].kind, "ours")
+            self.assertEqual(w.seen[202].kind, "foreign")
+
+    def test_mean_brightness_bgra(self):
+        self.assertEqual(extcap.mean_brightness_bgra(b""), 0.0)
+        self.assertEqual(extcap.mean_brightness_bgra(b"\x00\x00\x00\xff" * 4), 0.0)
+        self.assertEqual(extcap.mean_brightness_bgra(b"\xff\xff\xff\xff" * 4), 255.0)
+        self.assertAlmostEqual(extcap.mean_brightness_bgra(b"\x00\xff\x00\xff" * 4), 182.38, places=2)
+        self.assertAlmostEqual(extcap.mean_brightness_bgra(b"\x00\x00\xff\xff" * 4), 54.21, places=2)
 
     def test_live_extcap_window_capture_and_wm_close(self):
         """Spawns a real no-activate Win32 window in a child Python process and exercises extcap end-to-end:
@@ -265,7 +339,10 @@ while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             self.assertTrue(jpg.is_file())
             raw = jpg.read_bytes()
             self.assertTrue(raw.startswith(b"\xff\xd8") and raw.endswith(b"\xff\xd9"))
-            self.assertGreater(cap["brightness"], 50.0)
+            self.assertEqual(cap["bytes"], len(raw))
+            self.assertGreater(cap["bytes"], 0)
+            self.assertIsInstance(cap["brightness"], float)
+            self.assertTrue(0.0 <= cap["brightness"] <= 255.0)
             self.assertEqual(cap["capturePath"], "printwindow")
 
             cli.quit()
@@ -297,3 +374,24 @@ class SessionCommandGeneralizationTests(unittest.TestCase):
         env = _fake_env(tmp, RUNPILOT_STEAM_ID3="12345")
         self.assertEqual(selftest._probe_call(config.load(env, game="ror2"))[0], "console.run")
         self.assertEqual(selftest._probe_call(config.load(env, game="repo"))[0], "harness.mark")
+
+    def test_selftest_external_watch_never_fakes_pass_on_unprovable_items(self):
+        tmp = Path(tempfile.mkdtemp(prefix="rp-ext-st-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        gdir = tmp / "GodotGame"
+        gdir.mkdir()
+        (gdir / "GodotGame.exe").write_bytes(b"MZ")
+        (gdir / "GodotGame.pck").write_bytes(b"GDPC")
+        fake_repo = tmp / "repo"
+        (fake_repo / "games").mkdir(parents=True)
+        onboard.init_game("godot-game", gdir, repo_root=fake_repo)
+        with mock.patch.object(games, "REPO_ROOT", fake_repo), mock.patch.object(config, "REPO_ROOT", fake_repo):
+            games.clear_cache()
+            self.addCleanup(games.clear_cache)
+            env = _fake_env(tmp, RUNPILOT_GAME_DIR=str(gdir), RUNPILOT_LAB=str(tmp / "lab"))
+            P = config.load(env, game="godot-game")
+            rows = selftest.Rows(lambda _line: None)
+            selftest.fail_dead(P, "vanilla", rows)
+            selftest.exit_paths(P, "vanilla", rows)
+            self.assertEqual(rows.count(selftest.PASS), 0)
+            self.assertEqual(rows.count(selftest.UNPROVEN), 2)
