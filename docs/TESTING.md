@@ -106,6 +106,25 @@ Names are case-insensitive. Exact body IDs such as `MercBody` also work. Only su
 benchmark's minimal lab profile can play. To exercise a modded survivor in another profile, run an
 autopilot scenario in that profile. The same skill detection applies.
 
+To change survivors between runs and repeat the same matrix in a single command, use
+
+```powershell
+python -B -I bridge/rp.py benchmark --seed 708035 --survivors Mercenary Huntress --repeat 2 --reuse-after-loss
+```
+
+Each case gets a new run, a separate result and a check of the survivor, seed and opening scene. Compatible
+trials already share a process after a clear, up to four per game. By default a death starts a fresh game.
+`--reuse-after-loss` also allows a confirmed ordinary player loss to return to the title for the next case.
+The loss still counts. The bridge checks for a complete trace, a successful reset, a destroyed run,
+restored settings and unchanged unlocks. Uncertain resets require a new launch. The lab protections and
+final save checks still apply to every result. A held game stops the batch.
+
+A later trial's raw result records `game.nth` and, after a verified loss reset, `game.afterLoss`.
+The benchmark page counts launches and same-game starts, including starts after verified losses.
+It reports median launch, return attempt and run start times in wall seconds. Each trial with a known slot
+keeps its own measurements in `results.json` under `session`. Missing times stay empty.
+Use the same option for both sides of a timing comparison. Repeat it on `--resume` or `--replay` if desired.
+
 For a repeatable three-survivor regression check, use `--replay scenarios/autopilot-benchmark.json`.
 It contains the nine cases behind issues #106 through #111. Saved plans retain their original selection.
 

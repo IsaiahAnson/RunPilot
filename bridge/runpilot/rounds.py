@@ -2,8 +2,8 @@
 
 A launch takes the better part of a minute and the next run in the same game a few seconds, so runs that need the same
 profile, files, level and start share a game, through run.end. Whatever leaves doubt gets a fresh launch: an
-error, a death, an unlock. Nothing is played after a save check that isn't clean, nor after a run whose plugin settings
-may not be back: the mods keep them in the lab's profile, so the next launch would start with them. Each set is graded
+error, an unlock or a death without a verified benchmark reset. Nothing is played after a save check that isn't
+clean, nor after a run whose plugin settings may not be back: the mods keep them in the lab's profile, so the next launch would start with them. Each set is graded
 and written after every run, and again when its game has stopped and the save check is in. A game that crashed gets a
 second save check minutes later, and that one counts for every run it played."""
 
@@ -52,7 +52,8 @@ class Job:
     """One result set to play: a scenario, and the variants and phases of it to play (all, unless some are named).
     Named phases bring those they stand on: one called setup always, and the ones their needs name."""
 
-    def __init__(self, sc, variants=None, phases=None, extra_rows=None):
+    def __init__(self, sc, variants=None, phases=None, extra_rows=None, *, reuse_after_loss=False):
+        self.reuse_after_loss = reuse_after_loss  # internal to benchmark, never loaded from scenario text
         self.extra_rows = extra_rows      # checks specific to this job, included before any verdict is written
         self.sc, self.rs = sc, None
         self.prepared = None              # what making the lab ready for it did, once that was asked
@@ -77,6 +78,7 @@ class _Run:
         self.runner = None                # what plays it
         self.back = False                 # run.end was sent for it
         self.refused = None               # (phase or None, error) when the game refused a request as wrong
+        self.after_loss = False
         self.step_failed = False          # a step failed during this run (for --keep-on-fail)
         sc = job.sc
         self.kind = json.dumps([sc.profile, sc.run.get("level") == "L1", sorted(scenario.toggles(sc, variant).items()),
@@ -589,23 +591,30 @@ class _Player:
                               if self._shares(run, r) and not (run.refused and _same_refused(run, r))), None)
             if following is None:
                 return
-            why = self._doubt(game, run) or self._back(game, run)
+            reset_loss = run.job.reuse_after_loss and following.job.reuse_after_loss and _standard_loss(run)
+            why = self._doubt(game, run, reset_loss) or self._back(game, run, reset_loss)
             if why is not None:
                 if self.over is None and why != CLOUD_CHANGED:         # after that one the stop holds the run
                     self.say("the next run gets a fresh game: %s" % why)
                 return
+            following.after_loss = reset_loss
             run = following
 
-    def _doubt(self, game, run):
+    def _doubt(self, game, run, reset_loss=False):
         """Why this game shouldn't be used for another run, or None."""
         v = run.v
         if v["error"]:
             return "this run ended with an error"
         if _inconclusive(v):
             return "a phase was inconclusive"
-        if any(e.get("kind") == "run.gameover" or (e.get("kind") == "character.death"
-                                                   and (e.get("data") or {}).get("player") is True) for e in v["events"]):
-            return "the player died"
+        if not reset_loss:
+            if any(e.get("kind") == "run.gameover" or (e.get("kind") == "character.death"
+                   and (e.get("data") or {}).get("player") is True) for e in v["events"]):
+                return "the player died"
+            pilot = (v.get("results") or {}).get("autopilot")
+            if run.job.reuse_after_loss and (not isinstance(pilot, dict) or pilot.get("ended") != "done"
+                                            or v.get("events_dropped") != 0 or v.get("logs_dropped") != 0):
+                return "incomplete evidence of benchmark completion or loss"
         if game.prior_runs + len(game.played) >= RUNS_PER_GAME:
             return "%d runs in one game are enough" % RUNS_PER_GAME
         now_mem = _memory(game.handle)
@@ -649,7 +658,7 @@ class _Player:
         else:
             self._left(run, why)
 
-    def _back(self, game, run):
+    def _back(self, game, run, reset_loss=False):
         """Ends the run and goes back to the title. Why the game can't be used again, or None. It ends the play when a
         plugin setting is, or may be, still as the run set it."""
         v, runner, started = run.v, run.runner, time.monotonic()
@@ -681,6 +690,18 @@ class _Player:
         had = v["manifest"].get("unlocks") if isinstance(v["manifest"], dict) else None
         if had is not None and r.get("unlocks") != had:
             return "the run unlocked something, so the next one could find other items"
+        if reset_loss:
+            # The command must have torn down this run. Its events belong to
+            # the failed trial only. A new run gets its own cursor and manifest.
+            if (r.get("stage") != "title" or type(r.get("unlocks")) is not int or r.get("settingsStuck") != []
+                    or not isinstance(r.get("settingsRestored"), list)
+                    or runner.events_dropped or runner.logs_dropped
+                    or sum(e.get("kind") == "run.end" for e in v["after"]["events"]) != 1):
+                return "could not verify the return to title after a loss"
+            problem = self._cloud(game)
+            if problem:
+                return problem
+            self.say("verified a clean return after a benchmark loss")
         self.say("back at the title after %d s" % v["times"]["back"])
         return None
 
@@ -691,6 +712,8 @@ class _Player:
         handle, nth = game.handle, game.prior_runs + len(game.played)
         v = self._begin(run)
         game_info = dict(_memory(handle), nth=nth)
+        if run.after_loss:
+            game_info["afterLoss"] = True
         if game.reused:
             game_info["kept"] = True
         if game.first_private_mb is None and "privateMb" in game_info:
@@ -1011,6 +1034,32 @@ def _memory(handle):
         return {"privateMb": handle.proc.private_mb(), "freeMb": procs.free_mb()}
     except procs.ProcError:
         return {}
+
+
+def _standard_loss(run):
+    """Only a completed autopilot benchmark with both signals can reset after death."""
+    v, spec = run.v, run.job.sc.run
+    manifest = v.get("manifest") or {}
+    pilot = (v.get("results") or {}).get("autopilot") or {}
+    if (run.step_failed or run.refused or not run.done or v.get("error") or v.get("events_dropped") != 0
+            or v.get("logs_dropped") != 0 or not isinstance(pilot, dict) or pilot.get("ended") != "run over"
+            or not isinstance(manifest, dict) or manifest.get("ready") is not True
+            or type(manifest.get("unlocks")) is not int or manifest["unlocks"] < 0
+            or not isinstance(manifest.get("applied"), list) or not manifest["applied"]
+            or not all(isinstance(a, dict) and a.get("ok") is True for a in manifest["applied"])
+            or manifest.get("runSeedRead") != spec["seed"]
+            or any(manifest.get(k) != spec[k] for k in ("survivor", "stage", "seed", "level", "difficulty"))
+            or manifest.get("god") != "off" or manifest.get("pod") is not False):
+        return False
+    signals = []
+    for e in v["events"]:
+        kind, data = e["kind"], e.get("data") or {}
+        if kind == "run.gameover" and (data.get("ending") != "StandardLoss" or data.get("win") is not False):
+            return False
+        if kind in ("autopilot.begin", "run.gameover", "run.end") or (
+                kind == "character.death" and data.get("player") is True):
+            signals.append(kind)
+    return signals == ["autopilot.begin", "character.death", "run.gameover"]
 
 
 def _inconclusive(v):

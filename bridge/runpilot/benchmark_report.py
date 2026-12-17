@@ -159,6 +159,47 @@ def confirmed_stall(variant, events, starts, requested):
     return bool(goal and data.get("stage") == len(starts) and data.get("why") == why and variant.get("error") == expected)
 
 
+def session_timing(variant):
+    """Only measured wall times. A new process and a new run are different events."""
+    game, times = variant.get("game"), variant.get("times")
+    slot = game.get("nth") if isinstance(game, dict) else None
+    if type(slot) is not int or slot < 1:
+        return None
+
+    def elapsed(key):
+        value = times.get(key) if isinstance(times, dict) else None
+        if type(value) in (int, float) and 0 <= value < math.inf:
+            return value
+
+    return dict(slot=slot, after_loss=slot > 1 and game.get("afterLoss") is True,
+                launch_s=elapsed("launch") if slot == 1 else None, start_s=elapsed("start"), return_s=elapsed("back"))
+
+
+def session_summary(rows):
+    sessions = [r["session"] for r in rows if r.get("session")]
+    if not sessions:
+        return ""
+
+    reused = [s for s in sessions if s["slot"] > 1]
+    loss = [s for s in reused if s["after_loss"]]
+    stats = []
+    for name, group in (("Cold launches", [s for s in sessions if s["slot"] == 1]),
+                        ("Same game", reused), ("After loss", loss)):
+        if group:
+            starts = [s["start_s"] for s in group if s["start_s"] is not None]
+            stats.append([name, len(group), round(median(starts), 2) if starts else None])
+    durations = []
+    for name, key in (("Launch to title", "launch_s"), ("Return attempt", "return_s")):
+        values = [s[key] for s in sessions if s[key] is not None]
+        if values:
+            durations.append([name, len(values), round(median(values), 2)])
+    return ("<section><h2>Game starts (wall seconds)</h2>"
+            + table(["Start", "Trials", "Median title to play"], stats)
+            + (table(["Transition", "Samples", "Median seconds"], durations) if durations else "")
+            + "<small>After loss is a subset of same-game starts. Medians use recorded times only. "
+              "Return attempts include failed resets and belong to the preceding trial.</small></section>")
+
+
 def measure(case, rs):
     """Missing or unreliable evidence is incomplete, never a win or a player loss."""
     row = dict(case, result=rs.get("set_id"), status="incomplete", stages_requested=case["stages"], stages=[])
@@ -166,6 +207,9 @@ def measure(case, rs):
             or rs.get("held") or rs.get("ended_early") or rs.get("comparable") is False):
         return row
     v = rs["variants"][0]
+    session = session_timing(v)
+    if session:
+        row["session"] = session
     m = v.get("manifest") or {}
     game = m.get("game") or {}
     build = (v.get("build") or {}).get("runpilot") or {}
@@ -376,6 +420,7 @@ def dashboard(rows, total, stopped, plans, cases):
         if plan:
             parts.append(' · <a href="%s.json">Replay %s (%d)</a>' % (name, name, len(plan)))
     parts.append("</p>")
+    parts.append(session_summary(rows))
     parts.append("<section><h2>By survivor</h2>")
     stats = []
     wanted = Counter(c["survivor"] for c in cases)

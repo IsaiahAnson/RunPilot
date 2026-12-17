@@ -44,6 +44,8 @@ def arguments(parser):
     source.add_argument("--report", metavar="ID", help="rebuild a dashboard from archived results without launching")
     source.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), help="compare two lab IDs offline")
     s.add_argument("--repeat", type=int, metavar="N", help="repeat a newly generated matrix N times on the same seeds")
+    s.add_argument("--reuse-after-loss", action="store_true",
+                   help="try the next trial in the same game after a verified normal loss and return to title")
     s.add_argument("--limit", type=int, metavar="N", help="play at most N new trials and pause for --resume")
     s.add_argument("--dry-run", action="store_true", help="show the planned trials without launching")
 
@@ -238,7 +240,7 @@ def refresh(paths, ns, out, clean):
 
 def run(ns, out, clean):
     if ns.list or ns.compare or ns.report is not None:
-        need(not generating(ns) and ns.limit is None and not ns.dry_run,
+        need(not generating(ns) and ns.limit is None and not ns.dry_run and not ns.reuse_after_loss,
              "offline benchmark reports cannot take run settings")
         paths = config.load()
         if ns.list:
@@ -287,7 +289,7 @@ def run(ns, out, clean):
             path = dest / (name + ".yaml")
             with path.open("x", encoding="utf-8") as f:
                 yaml.safe_dump(case.spec(name), f, sort_keys=False)
-            jobs.append(rounds.Job(scenario.Scenario.load(path)))
+            jobs.append(rounds.Job(scenario.Scenario.load(path), reuse_after_loss=ns.reuse_after_loss))
         _, over = rounds.play(paths, jobs, say=out.progress)
         for job, i in zip(jobs, group):
             case = cases[i]
