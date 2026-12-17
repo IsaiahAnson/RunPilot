@@ -21,6 +21,10 @@ namespace RunPilot.Core
             return ((index + 1) / 2) * (index % 2 == 0 ? 45 : -45);
         }
 
+        // A zone rejoin can arrive the moment the rock hides the boss. Never extend the old deadline.
+        public static bool FinishRoute(bool sameBody, bool hasRoute, Danger planned, double secondsLeft) =>
+            sameBody && hasRoute && planned == Danger.Nova && secondsLeft > 0;
+
         // Reject a cliff or the roof of a rock even when the flat endpoint looked sheltered.
         public static bool Walkable(float heightChange, float normalY) =>
             heightChange >= -2.5f && heightChange <= 2.5f && normalY >= .7f;

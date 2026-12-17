@@ -25,6 +25,8 @@ namespace RunPilot
         Vector3 novaOrigin;
         float coverStart;
         int novaRange;
+        Danger planned;
+        bool notedRejoin, occluded;
         readonly NovaSweep sweep = new NovaSweep();
         public bool SeekingCover => refuge.HasValue;
         public bool Redirected { get; private set; }
@@ -92,11 +94,11 @@ namespace RunPilot
 
             // Measure the real walk against the threat position seen at selection.
             // A lost target alone is not evidence of a wall between them.
-            if (refuge.HasValue && novaRange > 0 && now <= coverUntil &&
+            if (refuge.HasValue && novaRange > 0 && !occluded && now <= coverUntil &&
                 Physics.Linecast(novaOrigin, body.corePosition, LayerIndex.world.mask, QueryTriggerInteraction.Ignore))
             {
                 NoteRefuge("occluded", now);
-                novaRange = 0;
+                occluded = true;
             }
             if (!retreat || now >= coverUntil) refuge = null;
             if (!retreat || danger != Danger.Nova) sweep.Reset();
@@ -113,6 +115,8 @@ namespace RunPilot
                     refuge = Cover(body, enemyAt, dir, danger, visibleNovaOrigin, out int range);
                     nova?.Search(enemyAt, refuge.HasValue);
                     coverUntil = now + 1.2f;
+                    planned = danger;
+                    notedRejoin = occluded = false;
                     novaRange = danger == Danger.Nova ? range : 0;
                     if (novaRange > 0)
                     {
@@ -209,6 +213,20 @@ namespace RunPilot
             dir.y = 0;
             return dir.sqrMagnitude > .001f && !EdgeAhead(body, dir, look) &&
                 !EdgeAhead(body, body.inputBank.aimDirection, look);
+        }
+
+        // Keep following an accepted route during a rejoin request. The walker will retest ledges
+        // on every plan as usual, and coverUntil is never moved by this check.
+        public bool FinishNova(CharacterBody body, float now)
+        {
+            if (!NovaSweep.FinishRoute(body && body == bound, refuge.HasValue, planned, coverUntil - now))
+                return false;
+            if (!notedRejoin)
+            {
+                NoteRefuge("rejoinDeferred", now);
+                notedRejoin = true;
+            }
+            return true;
         }
 
         void NoteRefuge(string phase, float now)

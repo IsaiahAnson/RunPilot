@@ -315,7 +315,8 @@ namespace RunPilot
                     {
                         case Goal.Fight:
                         case Goal.Retreat:
-                            if (goal == Goal.Retreat && sight.Rejoin) goto case Goal.HoldZone;
+                            if (goal == Goal.Retreat && sight.Rejoin && !mover.FinishNova(body, now))
+                                goto case Goal.HoldZone;
                             if (sight.Enemy != null)
                             {
                                 var enemy = sight.Enemy;

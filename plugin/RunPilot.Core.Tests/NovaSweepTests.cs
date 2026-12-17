@@ -28,6 +28,11 @@ namespace RunPilot.Core.Tests
             sweep.Finish(false);
             sweep.Finish(true);
             Check("nova_route_resets_search", !sweep.Offset);
+            Check("nova_keeps_unexpired_route_on_lost_sight", NovaSweep.FinishRoute(true, true, Danger.Nova, .93));
+            Check("nova_zone_return_after_timeout", !NovaSweep.FinishRoute(true, true, Danger.Nova, 0));
+            Check("nova_no_transfer_between_bodies", !NovaSweep.FinishRoute(false, true, Danger.Nova, .3));
+            Check("nova_no_delay_without_route", !NovaSweep.FinishRoute(true, false, Danger.Nova, .3));
+            Check("nova_no_change_to_laser_route", !NovaSweep.FinishRoute(true, true, Danger.Laser, .3));
             Check("nova_reject_wall", !NovaSweep.Walkable(0, .1f));
             Check("nova_reject_high_step", !NovaSweep.Walkable(2.9f, 1));
             Check("nova_reject_low_floor", !NovaSweep.Walkable(-5, 1));
