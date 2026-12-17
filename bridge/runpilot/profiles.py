@@ -139,26 +139,26 @@ def _read_mods(profile_dir):
     return mods, entries
 
 
-def closure(mods, wanted):
+def closure(mods, wanted, excluded=None):
     """The packages in wanted and everything they depend on, in mods' order. Dependencies are followed
     breadth-first by base name (Owner-Name-1.2.3 is Owner-Name). EXCLUDED packages are left out."""
-    return _closure(mods, wanted)[0]
+    return _closure(mods, wanted, excluded)[0]
 
 
-def _closure(mods, wanted):
+def _closure(mods, wanted, excluded=None):
     by_name = {m.name: m for m in mods}
     for name in wanted:
-        if _is_excluded(name):
+        if _is_excluded(name, excluded):
             raise ProfileError("%s is left out of every lab profile" % name)
-    keep, excluded, missing, seen = set(), [], [], set()
+    keep, left_out, missing, seen = set(), [], [], set()
     todo = [(name, None) for name in wanted]
     while todo:
         name, needed_by = todo.pop(0)
         if name in seen:
             continue
         seen.add(name)
-        if _is_excluded(name):
-            excluded.append(name)
+        if _is_excluded(name, excluded):
+            left_out.append(name)
             continue
         mod = by_name.get(name)
         if mod is None:
@@ -168,8 +168,8 @@ def _closure(mods, wanted):
         todo.extend((_base_name(dep), name) for dep in mod.deps)
     if missing:
         raise ProfileError("not in the source profile: %s" % ", ".join(missing))
-    in_source = [m.name for m in mods if m.name in excluded]
-    return [m for m in mods if m.name in keep], in_source + [n for n in excluded if n not in by_name]
+    in_source = [m.name for m in mods if m.name in left_out]
+    return [m for m in mods if m.name in keep], in_source + [n for n in left_out if n not in by_name]
 
 
 def _base_name(dep):
@@ -177,8 +177,9 @@ def _base_name(dep):
     return m.group(1) if m else dep
 
 
-def _is_excluded(name):
-    return name.casefold() in {e.casefold() for e in EXCLUDED}
+def _is_excluded(name, excluded=None):
+    pool = EXCLUDED if excluded is None else excluded
+    return name.casefold() in {e.casefold() for e in pool}
 
 
 # ---- creating a profile ----------------------------------------------------------------------------------
@@ -204,15 +205,16 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
         raise ProfileError("a mirror copies every enabled package, so it takes no package list")
     src = _source_dir(paths, source)
     mods, entries = _read_mods(src)
+    excluded_list = paths.spec.mod_manager.excluded_packages
     if kind == "minimal":
-        chosen, excluded = _closure(mods, requested)
+        chosen, excluded = _closure(mods, requested, excluded_list)
         disabled = [m.name for m in chosen if not m.enabled]
         if disabled:
             raise ProfileError("disabled in the source profile: %s" % ", ".join(disabled))
     else:
-        chosen = [m for m in mods if m.enabled and not _is_excluded(m.name)]
-        excluded = [m.name for m in mods if m.enabled and _is_excluded(m.name)]
-    copies, unlisted, left_out = _plan(src, mods, chosen, kind == "mirror")
+        chosen = [m for m in mods if m.enabled and not _is_excluded(m.name, excluded_list)]
+        excluded = [m.name for m in mods if m.enabled and _is_excluded(m.name, excluded_list)]
+    copies, unlisted, left_out = _plan(src, mods, chosen, kind == "mirror", excluded_list)
     build = _build_files(paths, build_dir)
     loads = _check_sideloads(paths, sideloads)
 
@@ -249,7 +251,7 @@ def _source_dir(paths, source):
     return paths.tmm_profiles / source
 
 
-def _plan(src, mods, chosen, mirror):
+def _plan(src, mods, chosen, mirror, excluded_list=None):
     """(copies, unlisted, left_out) for a new profile. copies are (source file, rel, hashed) with rel relative to
     the profile and written with "/"; config files aren't hashed, since mods rewrite them. unlisted names the
     package folders a mirror copies without a mods.yml entry. left_out lists, in this order, the EXCLUDED
@@ -275,7 +277,7 @@ def _plan(src, mods, chosen, mirror):
         if cf in wanted:
             return True
         if mirror and cf not in listed:
-            if _is_excluded(folder_name):
+            if _is_excluded(folder_name, excluded_list):
                 excluded_folders.append(folder_name)
                 return False
             unlisted.append(folder_name)
@@ -379,7 +381,7 @@ def build_shas(paths, build_dir=None):
 
 
 def _home(paths):
-    return paths.locallow.parents[3]          # <home>\AppData\LocalLow\Hopoo Games, LLC\Risk of Rain 2
+    return config.home_dir(paths)
 
 
 @_file_errors("can't read the sideload")
@@ -517,7 +519,8 @@ def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, exclu
         "files": files,
         "sideloads": records,
         "runpilot": {key: hashlib.sha256(data).hexdigest() for key, (_, _, data) in build.items()},
-        "contaminated": [n for n in folders if any(c.casefold() in n.casefold() for c in CONTAMINATING)],
+        "contaminated": [n for n in folders
+                         if any(c.casefold() in n.casefold() for c in paths.spec.mod_manager.contaminating_packages)],
         "outsideWriters": writers,
         "toggles": toggles,
         "created": datetime.now().isoformat(timespec="seconds"),
@@ -562,10 +565,11 @@ def _swap(paths, temp, final, name, old):
 
 
 def _keep_hooks(paths, old, new):
-    """Moves the generated MMHOOK file from the old profile into the new one; making it again takes the next boot 5 to
-    21 s. It stays out of the marker, since no package brought it. One made for another RoR2.dll does no harm:
-    HookGenPatcher sees that and replaces it. Without it a boot only takes longer, so a failure is ignored."""
-    src, dst = (folder.joinpath(*MMHOOK_FILE.split("/")) for folder in (old, new))
+    """Moves the generated MMHOOK file from the old profile into the new one when this game uses one."""
+    mmhook = paths.spec.mod_manager.mmhook_file
+    if not mmhook:
+        return
+    src, dst = (folder.joinpath(*mmhook.split("/")) for folder in (old, new))
     with contextlib.suppress(Exception):
         if plain_file(src) and not os.path.lexists(dst):
             config.assert_writable(paths, dst)
@@ -1094,10 +1098,11 @@ def read_ahead(paths, name):
 
 
 def _boot_files(paths, name):
-    """The profile's generated MMHOOK file (28 MB, so it goes first) and the game's Managed DLLs, every one of which
+    """The profile's generated MMHOOK file (when the game uses one) and the game's Managed DLLs, every one of which
     BepInEx opens before the first patcher runs."""
-    hooks = (paths.lab_root / "profiles" / name).joinpath(*MMHOOK_FILE.split("/"))
-    return [hooks] + sorted(paths.managed_dir.glob("*.dll"))
+    mmhook = paths.spec.mod_manager.mmhook_file
+    head = [(paths.lab_root / "profiles" / name).joinpath(*mmhook.split("/"))] if mmhook else []
+    return head + (sorted(paths.managed_dir.glob("*.dll")) if paths.managed_dir.is_dir() else [])
 
 
 def _read_through(path, stop):
@@ -1274,8 +1279,9 @@ def _source_drift(paths, marker):
         out.append("source profile changed: %s %s %s %s" % (package, old, ARROW, new))
     if marker.get("kind") == "mirror":
         known = {p.casefold() for p in marker.get("packages", {})}
+        excluded_list = paths.spec.mod_manager.excluded_packages
         for mod in mods:
-            if mod.enabled and not _is_excluded(mod.name) and mod.name.casefold() not in known:
+            if mod.enabled and not _is_excluded(mod.name, excluded_list) and mod.name.casefold() not in known:
                 out.append("source profile changed: %s (none) %s %s" % (mod.name, ARROW, mod.version))
     files = []
     for rel, digest in marker.get("files", {}).items():

@@ -3,6 +3,13 @@ lists of names. It is a copy, so that a scenario can be checked without a game; 
 source, and docs/PROTOCOL.md says what each one does."""
 
 import difflib
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+
+from . import games
 
 SLOTS = ("primary", "secondary", "utility", "special")
 GOD = ("off", "master", "buddha")
@@ -153,3 +160,163 @@ def near(word, words):
     plain = {str(w).casefold().replace("_", "").replace(".", ""): str(w) for w in words}
     found = difflib.get_close_matches(str(word).casefold().replace("_", "").replace(".", ""), plain, 1, 0.6)
     return " (did you mean %s?)" % plain[found[0]] if found else ""
+
+
+# ---- Protocol v1.1 multi-game catalog --------------------------------------------------------------------
+
+CORE_COMMAND_NAMES = (
+    "act", "calls.read", "calls.watch", "capture.save", "config.get", "config.set", "console.run",
+    "debug.app_quit", "debug.hang", "events.watch", "game.status", "harness.mark", "input.release",
+    "input.set", "look.at", "state.get", "state.peek", "state.sample", "state.wait", "time.scale",
+)
+CORE_COMMANDS = {name: COMMANDS[name] for name in CORE_COMMAND_NAMES}
+
+CORE_EVENT_NAMES = (
+    "boot.mark", "calls.window", "harness.console_blocked", "harness.cursor_released", "harness.exit",
+    "harness.guard_blocked", "harness.lease_expired", "harness.mark", "harness.ready", "harness.stall",
+    "input.owner", "log.error_loop", "log.new_error", "log.storm", "pause.changed", "scene.changed",
+    "time.scale",
+)
+CORE_EVENTS = {name: EVENTS[name] for name in CORE_EVENT_NAMES}
+
+CORE_SETUP_COMMANDS = frozenset((
+    "config.get", "config.set", "events.watch", "harness.mark", "state.sample", "time.scale",
+))
+ROR2_SETUP_COMMANDS = frozenset((
+    "items.give", "items.remove", "equipment.give", "money.set", "level.set", "spawn",
+    "enemies.kill_all", "director.set", "player.god", "player.respawn", "player.teleport",
+    "stage.set", "time.scale", "stopwatch.set", "config.get", "config.set", "harness.mark", "events.watch",
+    "state.sample", "skills.ready",
+))
+
+
+@dataclass(frozen=True)
+class GameCatalog:
+    game: str
+    session_command: str
+    commands: dict
+    events: dict
+    buttons: tuple
+    slots: tuple
+    god: tuple
+    teams: tuple
+    levels: tuple
+    sample_fields: tuple
+    act_steps: dict
+    autopilot_until: dict
+    watcher_events: dict
+    setup_commands: frozenset
+
+
+def _parse_schema_file(game_id, path):
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    commands = dict(CORE_COMMANDS)
+    setup = set(CORE_SETUP_COMMANDS)
+    for name, entry in (raw.get("commands") or {}).items():
+        if isinstance(entry, str):
+            commands[name] = _args(entry)
+        elif isinstance(entry, dict):
+            choices = {k: tuple(v) for k, v in (entry.get("choices") or {}).items()}
+            commands[name] = _args(entry.get("args") or "", **choices)
+            if entry.get("category") == "setup":
+                setup.add(name)
+    events = dict(CORE_EVENTS)
+    for kind, fields in (raw.get("events") or {}).items():
+        events[kind] = tuple(fields.split()) if isinstance(fields, str) else tuple(fields or ())
+    act_steps = {}
+    raw_acts = raw.get("act_steps")
+    if isinstance(raw_acts, dict):
+        for k, v in raw_acts.items():
+            act_steps[k] = _args(v) if isinstance(v, str) and v else None
+    else:
+        act_steps = {k: ACT_STEPS[k] for k in ("hold", "tap", "release", "move", "look", "wait", "wait_for")}
+    god = tuple(raw.get("god") or ((commands.get("player.god") or {}).get("mode", (None, None, None))[2] or ("off", "on")))
+    return GameCatalog(
+        game=game_id,
+        session_command=str(raw.get("session_command") or "session.start"),
+        commands=commands,
+        events=events,
+        buttons=tuple(str(b).casefold() for b in (raw.get("buttons") or ())),
+        slots=tuple(raw.get("slots") or ()),
+        god=god,
+        teams=tuple(raw.get("teams") or ()),
+        levels=LEVELS,
+        sample_fields=tuple(raw.get("sample_fields") or ("pos", "hp", "alive")),
+        act_steps=act_steps,
+        autopilot_until=AUTOPILOT_UNTIL,
+        watcher_events=WATCHER_EVENTS,
+        setup_commands=frozenset(setup),
+    )
+
+
+@lru_cache(maxsize=64)
+def _for_game_cached(root_str, game_id):
+    if game_id == games.DEFAULT_GAME:
+        return GameCatalog(
+            game=game_id,
+            session_command="run.start",
+            commands=COMMANDS,
+            events=EVENTS,
+            buttons=BUTTONS,
+            slots=SLOTS,
+            god=GOD,
+            teams=TEAMS,
+            levels=LEVELS,
+            sample_fields=SAMPLE_FIELDS,
+            act_steps=ACT_STEPS,
+            autopilot_until=AUTOPILOT_UNTIL,
+            watcher_events=WATCHER_EVENTS,
+            setup_commands=ROR2_SETUP_COMMANDS,
+        )
+    path = games.schema_path(game_id, repo_root=Path(root_str))
+    if path is not None:
+        return _parse_schema_file(game_id, path)
+    return GameCatalog(
+        game=game_id,
+        session_command="session.start",
+        commands=dict(CORE_COMMANDS),
+        events=dict(CORE_EVENTS),
+        buttons=(),
+        slots=(),
+        god=("off", "on"),
+        teams=(),
+        levels=LEVELS,
+        sample_fields=("pos", "hp", "alive"),
+        act_steps={k: ACT_STEPS[k] for k in ("wait", "wait_for")},
+        autopilot_until=AUTOPILOT_UNTIL,
+        watcher_events=WATCHER_EVENTS,
+        setup_commands=CORE_SETUP_COMMANDS,
+    )
+
+
+def for_game(game_id=games.DEFAULT_GAME, repo_root=None):
+    """GameCatalog for game_id (ror2 returns the full RoR2 catalog; other games merge core + schema.yaml)."""
+    gid = games.check_id(game_id)
+    root = Path(games.REPO_ROOT if repo_root is None else repo_root).resolve()
+    return _for_game_cached(str(root), gid)
+
+
+def protocol_capabilities(hello):
+    """Normalized Protocol v1 / v1.1 capability view from a /v1/hello payload."""
+    hello = hello if isinstance(hello, dict) else {}
+    caps = hello.get("capabilities")
+    if isinstance(caps, list):
+        cap_set = frozenset(str(c) for c in caps if isinstance(c, str))
+    else:
+        # Protocol v1.0 (RoR2) plugins predate explicit capabilities lists.
+        cap_set = frozenset((
+            "guard.fail_dead", "save.isolated", "focus.shield", "logs.capture",
+            "capture.frame", "peek", "calls.watch", "config.rw", "input.virtual",
+            "session.control", "autopilot",
+        ))
+    connector = hello.get("connector") if isinstance(hello.get("connector"), dict) else {"id": "unity-bepinex5"}
+    adapter = hello.get("adapter") if isinstance(hello.get("adapter"), dict) else {"game": games.DEFAULT_GAME, "tier": 3}
+    return {
+        "protocol": hello.get("protocol", 1),
+        "protocolMinor": hello.get("protocolMinor", 0),
+        "connector": connector,
+        "adapter": adapter,
+        "capabilities": cap_set,
+        "safety": hello.get("safety") if isinstance(hello.get("safety"), dict) else {},
+        "schema": hello.get("schema") if isinstance(hello.get("schema"), dict) else {},
+    }

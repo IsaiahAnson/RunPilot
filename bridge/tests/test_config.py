@@ -189,6 +189,46 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(config.ConfigError, msg=repr(broken)[:80]):
                 config.from_json(broken)
 
+    def test_multi_game_repo_paths_and_round_trip(self):
+        env = fake_env(self.root)
+        P = config.load(env, game="repo")
+        home = Path(env["USERPROFILE"])
+        game = STEAM_DEFAULT / "steamapps" / "common" / "REPO"
+        self.assertEqual(P.game, "repo")
+        self.assertEqual(P.lab_root, home / "RunPilotLab" / "repo")
+        self.assertEqual(P.game_dir, game)
+        self.assertEqual(P.game_exe, game / "REPO.exe")
+        self.assertEqual(P.game_data_dir, game / "REPO_Data")
+        self.assertEqual(P.managed_dir, game / "REPO_Data" / "Managed")
+        self.assertEqual(P.appmanifest, STEAM_DEFAULT / "steamapps" / "appmanifest_3241660.acf")
+        self.assertEqual(P.tmm_profiles, Path(env["APPDATA"]) / "Thunderstore Mod Manager" / "DataFolder" / "REPO" / "profiles")
+        self.assertEqual(P.locallow, home / "AppData" / "LocalLow" / "semiwork" / "Repo")
+        self.assertEqual(P.steam_app_id, "3241660")
+
+        # Non-default games serialize their game id and round-trip cleanly.
+        d = json.loads(json.dumps(config.to_json(P)))
+        self.assertEqual(d["game"], "repo")
+        self.assertEqual(config.from_json(d), P)
+        with self.assertRaises(config.ConfigError):
+            config.from_json(dict(d, game="unknown-game"))
+
+        # RUNPILOT_GAME selects the game from env too.
+        self.assertEqual(config.load(fake_env(self.root, RUNPILOT_GAME="repo")), P)
+
+        # Steam account discovery falls back to localconfig.vdf for non-cloud games like R.E.P.O.
+        steam = self.root / "steam-repo"
+        cfg = steam / "userdata" / "555" / "config" / "localconfig.vdf"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('"UserLocalConfigStore" {}', encoding="utf-8")
+        env2 = fake_env(self.root, RUNPILOT_STEAM_DIR=str(steam))
+        del env2["RUNPILOT_STEAM_ID3"]
+        self.assertEqual(config.load(env2, game="repo").steam_id3, "555")
+
+        # Unified RunPilotLab/ror2 is picked up automatically for ror2 once it exists.
+        unified = home / "RunPilotLab" / "ror2"
+        unified.mkdir(parents=True)
+        self.assertEqual(config.load(env).lab_root, unified)
+
 
 if __name__ == "__main__":
     unittest.main()

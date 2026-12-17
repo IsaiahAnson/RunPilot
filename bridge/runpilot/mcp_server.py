@@ -26,8 +26,8 @@ import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import (baseline, checks, cli, client, config, do, fsutil, lab, launcher, picture, procs, profiles, redact, report,
-               rounds, scenario, steps)
+from . import (baseline, catalog, checks, cli, client, config, do, fsutil, games, lab, launcher, picture, procs,
+               profiles, redact, report, rounds, scenario, steps)
 
 MAX_CHARS = 2000
 MAX_WAIT_S = 90
@@ -139,8 +139,9 @@ def _saved_capture(run_dir, saved):
 class Server:
     """The state behind the tools: the attached run, its lease and the jobs."""
 
-    def __init__(self, paths=None):
+    def __init__(self, paths=None, game=None):
         self._paths = paths
+        self._game = game
         self.handle = None
         self.held = False
         self.jobs = {}
@@ -152,8 +153,13 @@ class Server:
     @property
     def paths(self):
         if self._paths is None:
-            self._paths = config.load()
+            self._paths = config.load(game=self._game) if self._game is not None else config.load()
         return self._paths
+
+    def _paths_for(self, game=""):
+        if not game or game == self.paths.game:
+            return self.paths
+        return config.load(game=game)
 
     # --- the run ---
 
@@ -365,9 +371,13 @@ class Server:
                 lines.append("job %s (%s) is running, %d s so far" % (j.id, j.kind, time.monotonic() - j.started))
         return self.reply(lines, not_over=not_over)
 
-    def launch(self, profile, reason="", label="", wait_s=60):
+    def launch(self, profile, reason="", label="", wait_s=60, game="", allow_experimental=False):
         if not isinstance(reason, str) or not reason.strip():
             raise ToolFail("invalid_request", "launch needs a reason: one line on why this run is needed (it is logged)")
+        target_paths = self._paths_for(game)
+        if game and game != self.paths.game:
+            with self._lock:
+                self._paths, self._game, self._ctx = target_paths, game, None
         try:
             live = self.run()
         except launcher.LaunchError:
@@ -377,7 +387,8 @@ class Server:
 
         def work(job):
             warning = launcher.settle_warning(self.paths)
-            handle = launcher.launch(self.paths, profile, label=label, reason=reason.strip())
+            extra = {"allow_experimental": True} if allow_experimental else {}
+            handle = launcher.launch(self.paths, profile, label=label, reason=reason.strip(), **extra)
             self.keep(handle)
             return self.reply([warning] * bool(warning) + ["run %s is ready (game pid %d)" % (handle.run_id, handle.pid)])
         return self.start("launch", work, wait_s)
@@ -410,16 +421,23 @@ class Server:
             return self.reply(lines, not_over=handle.run_id if result.get("running") or result.get("closing") else None)
         return self.start("quit", work, wait_s)
 
-    def run_start(self, survivor, seed=None, stage=None, options=None, wait_s=60):
+    def run_start(self, survivor="", seed=None, stage=None, options=None, wait_s=60):
         args = dict(options or {})
-        for name, value in (("survivor", survivor), ("seed", seed), ("stage", stage)):
-            if value is not None:
-                args[name] = value
+        cat = catalog.for_game(self.paths.game)
+        if cat.session_command == "run.start":
+            for name, value in (("survivor", survivor), ("seed", seed), ("stage", stage)):
+                if value is not None:
+                    args[name] = value
+        else:
+            if seed is not None and "seed" not in args:
+                args["seed"] = seed
+            if stage is not None and "level" not in args:
+                args["level"] = stage
         handle = self.run(lease=True)
 
         def work(job):
             runner = steps.Runner(handle)
-            manifest = runner.call("run.start", args, timeout_s=scenario.RUN_START_S)
+            manifest = runner.call(cat.session_command, args, timeout_s=scenario.RUN_START_S)
             ready = manifest.get("ready") if isinstance(manifest, dict) else None
             if ready is not True:
                 runner.settle()
@@ -431,8 +449,9 @@ class Server:
         return self.start("run_start", work, wait_s)
 
     def setup(self, command, args=None):
-        if command not in SETUP:
-            raise ToolFail("invalid_request", "setup takes %s" % ", ".join(sorted(SETUP)))
+        allowed = catalog.for_game(self.paths.game).setup_commands
+        if command not in allowed:
+            raise ToolFail("invalid_request", "setup takes %s" % ", ".join(sorted(allowed)))
         return self.reply(["%s: %s" % (command, compact(self.game(command, args, setup_deadline(command, args))))])
 
     def act(self, steps_, wait_s=60):
@@ -570,7 +589,7 @@ class Server:
         return self.reply(lines)
 
     def scenario_run(self, file, variants=None, phases=None, times=1, fresh=False, keep=False, keep_on_fail=False,
-                     prelaunch=False, wait_s=60):
+                     prelaunch=False, wait_s=60, allow_experimental=False):
         if fresh and keep:
             raise ToolFail("invalid_request",
                            "fresh and keep can't be used together: fresh is for a final verdict, and a kept game never gives one")
@@ -597,6 +616,7 @@ class Server:
         argv += [_Flag("--keep")] * bool(keep)
         argv += [_Flag("--keep-on-fail")] * bool(keep_on_fail)
         argv += [_Flag("--prelaunch")] * bool(prelaunch)
+        argv += [_Flag("--allow-experimental")] * bool(allow_experimental)
 
         def work(job):
             code, lines = self.cli(argv, progress=job.say)
@@ -662,9 +682,10 @@ def build(server):
         return server.profile_toggle(name, file, on)
 
     @tool
-    def launch(profile: str, reason: str = "", label: str = "", wait_s: float = 60) -> CallToolResult:
-        """Launch a lab profile and attach. reason is required and logged. Takes a few minutes: follow the job with status."""
-        return server.launch(profile, reason, label, wait_s)
+    def launch(profile: str, reason: str = "", label: str = "", wait_s: float = 60, game: str = "",
+               allow_experimental: bool = False) -> CallToolResult:
+        """Launch a lab profile and attach. reason is required and logged. game selects a registered game id."""
+        return server.launch(profile, reason, label, wait_s, game=game, allow_experimental=allow_experimental)
 
     @tool
     def quit(wait_s: float = 60) -> CallToolResult:
@@ -730,13 +751,14 @@ def build(server):
     def scenario_run(file: Union[str, list[str]], variants: Optional[list[str]] = None,
                      phases: Optional[list[str]] = None, times: int = 1, fresh: bool = False,
                      keep: bool = False, keep_on_fail: bool = False, prelaunch: bool = False,
-                     wait_s: float = 60) -> CallToolResult:
+                     wait_s: float = 60, allow_experimental: bool = False) -> CallToolResult:
         """Run one scenario file or several (all variants, or the ones named), each times over. Runs that need the same
         game share one; fresh=true gives each its own launch, which is the final proof. keep=true leaves the last game
         warm at the title for the next command (never gives the final verdict; quit ends it). keep_on_fail=true leaves
         a failed step's run open for inspection. prelaunch=true starts the next launch right after a clean stop while
         results are read. phases plays only those, for a quick look that is never a pass."""
-        return server.scenario_run(file, variants, phases, times, fresh, keep, keep_on_fail, prelaunch, wait_s)
+        return server.scenario_run(file, variants, phases, times, fresh, keep, keep_on_fail, prelaunch, wait_s,
+                                   allow_experimental=allow_experimental)
 
     @tool
     def report(set_id: str, ring: bool = False, title: str = "", note: str = "", keep: bool = False) -> CallToolResult:

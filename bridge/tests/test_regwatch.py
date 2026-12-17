@@ -199,6 +199,24 @@ class PureTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in outside.iterdir()), [])
         self.assertEqual(sorted(p.name for p in run.iterdir()), [])
 
+    def test_regwatch_game_flag_uses_manifest_allowlist(self):
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        _, paths = world(self)
+        run = new_run(paths, "20261217-010500-repo")
+        repo_key = "HKCU\\Software\\semiwork\\Repo"
+        self.assertEqual(regwatch.game_key("repo"), repo_key)
+        self.assertEqual(regwatch.game_key("ror2"), regwatch.HOPOO_KEY)
+        # --key still refuses real game keys; --game resolves only checked-in manifests.
+        self.assertEqual(regwatch.main(["snapshot", str(run / "registry.json"), "--key", repo_key]), 2)
+        self.assertEqual(regwatch.main(["snapshot", str(run / "registry.json"), "--game", "unknown"]), 2)
+        self.assertEqual(regwatch.main(["snapshot", str(run / "registry.json"), "--game", "repo",
+                                        "--key", TEST_ROOT + "x"]), 2)
+        seen = []
+        with mock.patch.object(regwatch, "snapshot", side_effect=lambda k: (seen.append(k), dict(SNAP, key=k))[1]):
+            self.assertEqual(regwatch.main(["snapshot", str(run / "registry.json"), "--game", "repo"]), 0)
+        self.assertEqual(seen, [repo_key])
+        self.assertEqual(jsonio.read(run / "registry.json")["key"], repo_key)
+
     def test_no_winreg_outside_regwatch(self):
         bridge = config.REPO_ROOT / "bridge"
         sources = sorted((bridge / "runpilot").glob("*.py")) + sorted(p for p in bridge.glob("*.py")

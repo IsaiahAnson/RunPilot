@@ -123,7 +123,8 @@ class _Game:
             self.hello = None
 
 
-def play(paths, jobs, fresh=False, say=None, prepare=True, keep=False, keep_on_fail=False, prelaunch=False):
+def play(paths, jobs, fresh=False, say=None, prepare=True, keep=False, keep_on_fail=False, prelaunch=False,
+         allow_experimental=False):
     """Plays the jobs, each into its own result set (lab/results/<setId>/results.json), in as few games as they allow;
     fresh gives every run its own. say gets a line at each stage. Before a job's first game the lab is made ready for
     it (ready.make, which takes prepare); a job that it can't be made ready for isn't played, and its refused says why.
@@ -133,15 +134,18 @@ def play(paths, jobs, fresh=False, say=None, prepare=True, keep=False, keep_on_f
     Returns the sets that began, in order, and why nothing more may be played (None when nothing is wrong). That can
     come from the very last game as well, with everything played."""
     return _Player(paths, jobs, fresh, say or (lambda text: None), prepare,
-                   keep=keep, keep_on_fail=keep_on_fail, prelaunch=prelaunch).play()
+                   keep=keep, keep_on_fail=keep_on_fail, prelaunch=prelaunch,
+                   allow_experimental=allow_experimental).play()
 
 
 class _Player:
-    def __init__(self, paths, jobs, fresh, say, prepare, keep=False, keep_on_fail=False, prelaunch=False):
+    def __init__(self, paths, jobs, fresh, say, prepare, keep=False, keep_on_fail=False, prelaunch=False,
+                 allow_experimental=False):
         self.paths, self.jobs, self.fresh, self.say, self.prepare = paths, list(jobs), fresh, say, prepare
         self.keep = bool(keep) and not bool(fresh)
         self.keep_on_fail = bool(keep_on_fail)
         self.prelaunch = bool(prelaunch)
+        self.allow_experimental = bool(allow_experimental)
         self.todo = [_Run(job, name) for job in self.jobs for name in job.variants]
         self.over = None                  # why nothing more is played
         self.failed = {}                  # a run's kind -> its launches that failed in a row
@@ -199,7 +203,8 @@ class _Player:
         try:
             toggles = scenario._ensure_profile(self.paths, first.job.sc, first.variant)
             toggled = scenario._toggled_plugins(self.paths, first.job.sc.profile["name"], toggles)
-            handle = scenario._launch_when_free(self.paths, first.job.sc, first.variant, allowed, collect)
+            extra = {"allow_experimental": True} if self.allow_experimental else {}
+            handle = scenario._launch_when_free(self.paths, first.job.sc, first.variant, allowed, collect, **extra)
         except LAUNCH_ERRORS as e:
             self._no_game(first, e, before)
             return
@@ -494,9 +499,10 @@ class _Player:
             try:
                 toggles = scenario._ensure_profile(self.paths, first.job.sc, first.variant)
                 toggled = scenario._toggled_plugins(self.paths, first.job.sc.profile["name"], toggles)
+                extra = {"allow_experimental": True} if self.allow_experimental else {}
                 s = launcher.start(self.paths, first.job.sc.profile["name"], label=first.variant,
                                    reason="scenario %s variant %s" % (first.job.sc.name, first.variant),
-                                   scenario=scenario.launch_info(first.job.sc, allowed, collect))
+                                   scenario=scenario.launch_info(first.job.sc, allowed, collect), **extra)
                 if s.watcher is not None:
                     s.watcher.close()
                 launcher.write_kept(self.paths, s.run_id, {
@@ -516,9 +522,10 @@ class _Player:
         last = game.played[-1]
         sc = last.job.sc
         try:
+            extra = {"allow_experimental": True} if self.allow_experimental else {}
             s = launcher.start(self.paths, sc.profile["name"], label=last.variant,
                                reason="prelaunch after %s %s" % (sc.name, last.variant),
-                               scenario=scenario.launch_info(sc, game.allowed, game.collect))
+                               scenario=scenario.launch_info(sc, game.allowed, game.collect), **extra)
             if s.watcher is not None:
                 s.watcher.close()
             launcher.write_kept(self.paths, s.run_id, {
@@ -664,8 +671,9 @@ class _Player:
         v, runner, started = run.v, run.runner, time.monotonic()
         logs, events = len(runner.logs), len(runner.events)
         why, r = None, {}
+        end_cmd = "run.end" if run.job.sc.session_command == "run.start" else "session.end"
         try:
-            r = runner.call("run.end", timeout_s=RUN_END_S)
+            r = runner.call(end_cmd, timeout_s=RUN_END_S)
             runner.pull()
         except steps.StepFailed as e:
             why = "the way back to the title failed: %s" % e
@@ -765,9 +773,12 @@ class _Player:
         if sc.watch:                       # at the title: it needs no run, and its scan would stall the first steps
             sight.start_watch(runner, sc.watch, scenario.WATCH_S)
         self._boot(game, runner)
-        v["manifest"] = runner.call("run.start", dict(sc.run), timeout_s=scenario.RUN_START_S)
-        if not (isinstance(v["manifest"], dict) and v["manifest"].get("ready") is True):
-            runner.settle()
+        if sc.run:
+            v["manifest"] = runner.call(sc.session_command, dict(sc.run), timeout_s=scenario.RUN_START_S)
+            if not (isinstance(v["manifest"], dict) and v["manifest"].get("ready") is True):
+                runner.settle()
+        else:
+            v["manifest"] = {"game": sc.game, "bootOnly": True, "ready": True}
         playing = time.monotonic()
         v["times"]["start"] = round(playing - started, 2)
         try:

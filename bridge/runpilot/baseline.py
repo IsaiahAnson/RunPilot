@@ -12,7 +12,7 @@ import shutil
 import uuid
 from pathlib import Path
 
-from . import config, fsutil, jsonio, procs
+from . import config, fsutil, games, jsonio, procs
 
 TAGS = ("pre", "steam-live")
 UNCHANGED = "Your saves and settings didn't change"
@@ -27,15 +27,26 @@ class BaselineError(Exception):
     """The baseline can't be taken or checked."""
 
 
+def _resolve_source_path(paths, template):
+    mapping = {
+        "app_user_dir": str(paths.app_user_dir),
+        "game_config_dir": str(paths.game_config_dir),
+        "run_history_dir": str(paths.run_history_dir),
+        "game_dir": str(paths.game_dir),
+        "game_data_dir": str(paths.game_data_dir),
+        "locallow": str(paths.locallow),
+        "stats_bin": str(paths.stats_bin),
+    }
+    try:
+        return Path(template.format(**mapping))
+    except KeyError as e:
+        raise BaselineError("unknown baseline path placeholder: %s" % e) from None
+
+
 def sources(paths):
-    """Every place a run could change his saves or settings, in a fixed order."""
-    return [Source("steam_app", paths.app_user_dir, "tree", True),
-            Source("game_config", paths.game_config_dir, "tree", True),
-            Source("run_history", paths.run_history_dir, "tree", True),
-            Source("game_root", paths.game_dir, "top", True),
-            Source("game_data", paths.game_dir / (config.GAME_NAME + "_Data"), "top", True),
-            Source("locallow", paths.locallow, "tree", False),
-            Source("stats_bin", paths.stats_bin, "file", True)]
+    """Every place a run could change saves or settings for this game, in manifest order."""
+    return [Source(s.key, _resolve_source_path(paths, s.path), s.kind, s.required)
+            for s in paths.spec.safety.baseline_sources]
 
 
 # --- listing and hashing -------------------------------------------------------------------------------------------
@@ -273,6 +284,8 @@ def steam_check(paths, run_dir):
 def registry_unchanged(chk):
     """True when a registry check found nothing that changed; a missing check, or one with an error, never is.
     The watcher's early diff is evidence only and doesn't count."""
+    if isinstance(chk, dict) and chk.get("notApplicable") is True and "error" not in chk:
+        return True
     return (isinstance(chk, dict) and "error" not in chk and not chk.get("changed") and not chk.get("added")
             and not chk.get("removed") and not chk.get("lastWriteChanged") and not chk.get("unityKeyAppeared")
             and chk.get("deviceId") == "unchanged")
@@ -284,9 +297,15 @@ def _regwatch(paths, run_dir, args, result, key):
     out = run_dir / result
     config.assert_writable(paths, out)
     fsutil.unlink(out)
+    if key is None and paths.spec.safety.registry_key is None:
+        na = {"notApplicable": True}
+        jsonio.write_atomic(out, na)
+        return na
     argv = [str(paths.python_exe), "-B", "-I", str(paths.repo_root / "bridge" / "regwatch.py"), *args]
     if key is not None:
         argv += ["--key", key]
+    elif paths.game != games.DEFAULT_GAME:
+        argv += ["--game", paths.game]
     pid = procs.wmi_create(argv, str(run_dir))
     proc = procs.open_process(pid)
     if proc is not None:
