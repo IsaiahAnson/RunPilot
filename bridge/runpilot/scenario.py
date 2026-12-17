@@ -25,7 +25,7 @@ BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
 KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "collect", "fresh",
         "start", "phases", "steps", "checks", "contrasts", "expect_startup_errors"}
-PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload"}
+PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload", "take"}
 
 
 class ScenarioError(Exception):
@@ -227,8 +227,16 @@ def _profile(profile):
             _need(item["log"] is False or item["log"] and isinstance(item["log"], str),
                   "profile.sideload %d: log is the name it logs under, or false when it writes nothing" % (i + 1))
             sideload[-1]["log"] = item["log"]
-    return {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
-            "packages": list(packages), "sideload": sideload}
+    found = {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
+             "packages": list(packages), "sideload": sideload}
+    if "take" in profile:                      # only then, so every other file keeps the run kind it had
+        take = profile["take"]
+        _need(isinstance(take, dict) and set(take) == {"from", "packages"} and isinstance(take["from"], str)
+              and isinstance(take["packages"], list) and take["packages"]
+              and all(isinstance(p, str) for p in take["packages"]),
+              "profile.take is {from: another mod-manager profile, packages: [at least one name]}")
+        found["take"] = {"from": take["from"], "packages": list(take["packages"])}
+    return found
 
 
 def _broken(raw, variants):

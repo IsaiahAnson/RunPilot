@@ -114,7 +114,7 @@ def _profile_job(paths, p, prepare):
                     "profile create %s --kind minimal --source \"%s\" --packages <Package-Folder>%s"
                     % (name, name, p["source"], " --replace" if again else ""))
         return profiles.create(paths, name, p["kind"], p["source"], packages, sideloads=[load for _, load in loads],
-                               replace=again, check_only=check_only)
+                               replace=again, check_only=check_only, **({"take": p["take"]} if p.get("take") else {}))
 
     def way(verb):
         """The command that builds the profile, or what would stop it."""
@@ -250,6 +250,10 @@ def _differences(p, loads, marker):
         have, want = ({n.casefold(): n for n in names} for names in (marker.get("requested") or [], p["packages"]))
         pairs += [("no " + n, n) for key, n in want.items() if key not in have]
         pairs += [(n, "no " + n) for key, n in have.items() if key not in want]
+    have, want = ({n.casefold(): "%s from %s" % (n, take["from"]) for n in take["packages"]} if take else {}
+                  for take in (marker.get("take"), p.get("take")))
+    pairs += [("no " + n, n) for key, n in want.items() if have.get(key, "").casefold() != n.casefold()]
+    pairs += [(n, "no " + n) for key, n in have.items() if want.get(key, "").casefold() != n.casefold()]
     have = {record["dest"].casefold(): record for record in marker.get("sideloads") or []}
     for dest, load in loads:
         record = have.pop(dest.casefold(), None)
@@ -301,14 +305,17 @@ def _other_build(marker, build):
 def _source_changes(old, new):
     """What is different in the source profile between the times of two markers, in words: the mods with another
     version, then those with other files under the same one. Nothing that follows from what was asked for: a mod that
-    came or went counts only when both were asked for the same kind and list, and a side-loaded file never does."""
+    came or went counts only when both were asked for the same kind and list, and a side-loaded file or a mod that was
+    taken from another profile never does."""
     if str(old.get("source")).casefold() != new["source"].casefold():
         return []
     had, has, alike = _mods(old), _mods(new), _asked(old) == _asked(new)
+    taken = {mod for marker in (old, new) for mod in (marker.get("take") or {}).get("packages") or ()}
+    had, has = ({mod: version for mod, version in mods.items() if mod not in taken} for mods in (had, has))
     other = [mod for mod in dict.fromkeys([*had, *has]) if had.get(mod) != has.get(mod)]
     found = ["%s %s %s %s" % (mod, had.get(mod, "(none)"), profiles.ARROW, has.get(mod, "(none)"))
              for mod in other if alike or (mod in had and mod in has)]
-    return found + _other_files(old, new, {mod.casefold() for mod in other})
+    return found + _other_files(old, new, {mod.casefold() for mod in [*other, *taken]})
 
 
 def _turned_off(old, new):

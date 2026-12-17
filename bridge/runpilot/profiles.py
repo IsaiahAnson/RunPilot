@@ -184,13 +184,17 @@ def _is_excluded(name):
 # ---- creating a profile ----------------------------------------------------------------------------------
 
 @_file_errors("couldn't build the profile")
-def create(paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None, check_only=False):
+def create(paths, name, kind, source, packages, sideloads=(), replace=False, build_dir=None, check_only=False,
+           take=None):
     r"""Builds lab profile `name` from the mod-manager profile `source` and returns its marker.
 
     kind "minimal" copies `packages` and their closure; "mirror" copies every enabled package (and takes no
     package list). Sideloads add local builds. With replace an existing profile is swapped for the new one
     once the new one is complete; without it an existing profile is an error. With check_only nothing is made:
     it refuses what it would refuse before the first copy, and returns None.
+
+    take, {"from": another mod-manager profile, "packages": [names]}, has a mirror hold those packages as that
+    profile has them, also ones the source doesn't have. BepInEx and every setting stay the source's.
     """
     check_name(name)
     if kind not in ("minimal", "mirror"):
@@ -202,6 +206,8 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
         raise ProfileError("a minimal profile needs at least one package")
     if kind == "mirror" and requested:
         raise ProfileError("a mirror copies every enabled package, so it takes no package list")
+    if take is not None and kind != "mirror":
+        raise ProfileError("only a mirror can take packages from another profile")
     src = _source_dir(paths, source)
     mods, entries = _read_mods(src)
     if kind == "minimal":
@@ -212,7 +218,18 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
     else:
         chosen = [m for m in mods if m.enabled and not _is_excluded(m.name)]
         excluded = [m.name for m in mods if m.enabled and _is_excluded(m.name)]
-    copies, unlisted, left_out = _plan(src, mods, chosen, kind == "mirror")
+    if take is None:
+        copies, unlisted, left_out = _plan(src, mods, chosen, kind == "mirror")
+    else:
+        taken, taken_entries, taken_copies, taken_left_out = _take(paths, source, take)
+        own = [m for m in chosen if m.name not in taken]
+        copies, unlisted, left_out = _plan(src, mods + [*taken.values()], own, True)
+        copies, left_out = copies + taken_copies, left_out + taken_left_out
+        place = {m.name: i for i, m in enumerate(mods)}
+        chosen = sorted(own + [*taken.values()], key=lambda m: place.get(m.name, len(place)))
+        entries = [e for e in entries if e["name"] not in taken] + taken_entries
+        entries.sort(key=lambda e: place.get(e["name"], len(place)))
+        take = {"from": take["from"], "packages": {name: mod.version for name, mod in taken.items()}}
     build = _build_files(paths, build_dir)
     loads = _check_sideloads(paths, sideloads)
 
@@ -232,7 +249,7 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
         config.assert_writable(paths, temp)
         temp.mkdir()
         marker = _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, excluded + left_out,
-                       copies, build, loads)
+                       copies, build, loads, take)
         _swap(paths, temp, final, name, old)
     except BaseException:
         with contextlib.suppress(OSError, ProfileError):
@@ -240,6 +257,38 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
                 _remove_tree(paths, temp, name)
         raise
     return marker
+
+
+def _take(paths, source, take):
+    """({name: Mod}, their mods.yml entries, copies, left_out) for the packages that take names, the last two as _plan
+    gives them. Only what is in a package's own folders counts: BepInEx's files and the settings are the source's."""
+    other, names = take["from"], [*take["packages"]]
+    if not names:
+        raise ProfileError("take names no package")
+    src = _source_dir(paths, other)
+    if other.casefold() == source.casefold():
+        raise ProfileError("packages are taken from another profile than the source")
+    try:
+        mods, entries = _read_mods(src)
+        taken = {m.name: m for m in mods if m.name in names}
+        for problem, found in (
+                ("left out of every lab profile", [n for n in names if _is_excluded(n)]),
+                ("not in %s" % other, [n for n in names if n not in taken]),
+                ("disabled in %s" % other, [n for n, m in taken.items() if not m.enabled]),
+                ("no folder of its own in %s" % other, [n for n in names if not own_folder(src, n)])):
+            if found:
+                raise ProfileError("%s: %s" % (problem, ", ".join(found)))
+        copies, _, left_out = _plan(src, mods, [*taken.values()], False)
+    except ProfileError as e:
+        raise ProfileError("can't take packages from %s: %s" % (other, e)) from None
+    wanted = {name.casefold() for name in taken}
+    return (taken, [e for e in entries if e["name"] in taken],
+            [copy for copy in copies if copy[2] and (package_of(copy[1]) or "").casefold() in wanted], left_out)
+
+
+def own_folder(profile_dir, name):
+    """Whether package name has a folder of its own in a mod-manager profile. BepInEx itself has none."""
+    return any(plain_dir(Path(profile_dir) / "BepInEx" / root / name) for root in PACKAGE_ROOTS + ("core",))
 
 
 def _source_dir(paths, source):
@@ -454,7 +503,7 @@ def _rel_parts(rel):
     return parts
 
 
-def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, excluded, copies, build, loads):
+def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, excluded, copies, build, loads, take=None):
     """Writes the new profile into temp and returns its marker."""
     real_temp = os.path.realpath(temp)
     made = set()
@@ -522,6 +571,8 @@ def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, exclu
         "toggles": toggles,
         "created": datetime.now().isoformat(timespec="seconds"),
     }
+    if take:
+        marker["take"] = take
     _write_marker(paths, temp, marker)
     return marker
 
@@ -1249,16 +1300,21 @@ def _all_files(folder):
 
 def _source_drift(paths, marker):
     """(problems, files): what changed in the source profile's packages since, and the files it gave that have to be
-    the same still, as (rel, path, sha256). A changed package's own files are covered by its line."""
-    source = marker.get("source")
-    src = paths.tmm_profiles / str(source)
-    if not isinstance(source, str) or not plain_dir(src):
-        return ["source profile missing: %s" % source], []
-    try:
-        mods = read_mods(src)
-    except ProfileError as e:
-        return ["source profile unreadable: %s" % e], []
-    now = {m.name: m for m in mods}
+    the same still, as (rel, path, sha256). A changed package's own files are covered by its line. A package that was
+    taken from a second profile is held against that one."""
+    take = marker.get("take") or {"from": None, "packages": {}}
+    found = []
+    for source in [marker.get("source")] + [take["from"]] * bool(take["packages"]):
+        if not isinstance(source, str) or not plain_dir(paths.tmm_profiles / source):
+            return ["source profile missing: %s" % source], []
+        try:
+            found.append((paths.tmm_profiles / source, read_mods(paths.tmm_profiles / source)))
+        except ProfileError as e:
+            return ["source profile unreadable: %s" % e], []
+    (src, mods), (other, other_mods) = found[0], found[-1]
+    now = {m.name: m for m in mods if m.name not in take["packages"]}
+    now.update({m.name: m for m in other_mods if m.name in take["packages"]})
+    taken = {p.casefold() for p in take["packages"]}
     out, changed = [], set()
     for package, old in marker.get("packages", {}).items():
         mod = now.get(package)
@@ -1279,9 +1335,9 @@ def _source_drift(paths, marker):
                 out.append("source profile changed: %s (none) %s %s" % (mod.name, ARROW, mod.version))
     files = []
     for rel, digest in marker.get("files", {}).items():
-        package = package_of(rel)
-        if package is None or package.casefold() not in changed:
-            files.append((rel, src.joinpath(*rel.split("/")), digest))
+        package = (package_of(rel) or "").casefold()
+        if package not in changed:
+            files.append((rel, (other if package in taken else src).joinpath(*rel.split("/")), digest))
     return out, files
 
 

@@ -27,6 +27,7 @@ SCEPTER = "BepInEx/plugins/amogus_lovers-StandaloneAncientScepter/AncientScepter
 TOOLKIT = "BepInEx/plugins/IHarbHD-DebugToolkit/DebugToolkit.dll"
 R2API = "BepInEx/plugins/RiskofThunder-R2API_Core/R2API.Core/R2API.Core.dll"
 ARROW = "\u2192"
+SCEPTER_MOD, R2API_MOD = "amogus_lovers-StandaloneAncientScepter", "RiskofThunder-R2API_Core"
 DEST = "patchers/Mentalize-AncientScepter_Unofficial_Patch"
 PATCH = b"MZ the patch"
 
@@ -1092,6 +1093,94 @@ class ListTests(ProfilesTestCase):
         self.assertEqual((listed[0]["kind"], listed[1]["kind"]), ("mirror", "minimal"))
         self.assertEqual(listed[1]["packages"], {n: VERSIONS[n] for n in CLOSURE})
         self.assertIn("error", listed[2])
+
+
+class TakeTests(ProfilesTestCase):
+    """A mirror of one mod-manager profile with some of its packages taken from a second one."""
+
+    def setUp(self):
+        super().setUp()
+        self.next = fixtures.make_updates_profile(self.P, {SCEPTER_MOD: "1.1.39", R2API_MOD: "5.1.6"})
+
+    def taken(self, *names, **kw):
+        return self.mirror("gate", take={"from": "Updates", "packages": [*names]}, **kw)
+
+    def test_only_the_named_package_comes_from_the_other_profile(self):
+        marker = self.taken(SCEPTER_MOD)
+        rel = Path("plugins", SCEPTER_MOD, "AncientScepter.dll")
+        self.assertEqual((self.bx("gate") / rel).read_bytes(), (self.next / "BepInEx" / rel).read_bytes())
+        self.assertNotEqual((self.bx("gate") / rel).read_bytes(), (self.src / "BepInEx" / rel).read_bytes())
+        self.assertEqual((self.prof("gate") / R2API).read_bytes(), (self.src / R2API).read_bytes())
+        self.assertEqual(marker["packages"], dict({n: v for n, v in VERSIONS.items() if n not in (
+            "RiskofThunder-BepInEx_GUI", "Fake-Disabled")}, **{SCEPTER_MOD: "1.1.39"}))
+        self.assertEqual(marker["take"], {"from": "Updates", "packages": {SCEPTER_MOD: "1.1.39"}})
+        self.assertIn("Mentalize-SomePatch", marker["unlisted"])
+        self.assertEqual(profiles.read_mods(self.prof("gate"))[2:4], [
+            profiles.Mod(R2API_MOD, "5.1.5", True, MODS[3].deps),
+            profiles.Mod(SCEPTER_MOD, "1.1.39", True, MODS[4].deps)])
+        self.assertEqual(self.verify("gate"), (True, []))
+
+    def test_a_plain_mirror_says_nothing_about_taking(self):
+        self.assertNotIn("take", self.mirror())
+
+    def test_settings_and_bepinex_stay_the_main_profiles(self):
+        for root in (("core", "BepInEx.dll"), ("config", "other.cfg"), ("config", SCEPTER_MOD, "own.json")):
+            fixtures.put(self.next.joinpath("BepInEx", *root), b"of the other profile")
+        self.taken(SCEPTER_MOD)
+        self.assertEqual((self.bx("gate") / "core" / "BepInEx.dll").read_bytes(), b"MZ core BepInEx")
+        self.assertEqual(sorted(p.name for p in (self.bx("gate") / "config").iterdir()),
+                         sorted(p.name for p in (self.src / "BepInEx" / "config").iterdir()))
+
+    def test_a_package_the_main_profile_does_not_have_comes_along(self):
+        """An update can need a package that nobody had before. A folder of that name that the main profile holds
+        without listing it stays behind, or the two would be mixed."""
+        fixtures.add_package(self.next, "Owner-New", "2.0.0")
+        fixtures.put(self.next / "BepInEx" / "plugins" / "Owner-New" / "New.dll", b"MZ new")
+        fixtures.put(self.src / "BepInEx" / "plugins" / "Owner-New" / "Local.dll", b"MZ a local build")
+        marker = self.taken("Owner-New")
+        self.assertEqual(os.listdir(self.bx("gate") / "plugins" / "Owner-New"), ["New.dll"])
+        self.assertEqual((marker["packages"]["Owner-New"], "Owner-New" in marker["unlisted"]), ("2.0.0", False))
+        self.assertEqual(self.verify("gate"), (True, []))
+
+    def test_a_package_the_main_profile_has_off_comes_along_on(self):
+        edit_mods(self.src, lambda mods: mods[4].update(enabled=False))
+        self.assertEqual(self.taken(SCEPTER_MOD)["packages"][SCEPTER_MOD], "1.1.39")
+
+    def test_a_taken_package_is_held_against_the_profile_it_came_from(self):
+        self.taken(SCEPTER_MOD)
+        fixtures.set_version(self.src, SCEPTER_MOD, "1.1.40")          # the main profile's own copy isn't in there
+        fixtures.put(self.src / SCEPTER, b"MZ patched in place")
+        self.assertEqual(self.verify("gate"), (True, []))
+        fixtures.put(self.next / SCEPTER, b"MZ patched in place")
+        self.assertEqual(self.verify("gate")[1], ["source profile changed: " + SCEPTER])
+        fixtures.set_version(self.next, SCEPTER_MOD, "1.1.41")
+        self.assertEqual(self.verify("gate")[1],
+                         ["source profile changed: %s 1.1.39 %s 1.1.41" % (SCEPTER_MOD, ARROW)])
+
+    def test_without_the_profile_it_took_from_it_is_not_sound(self):
+        self.taken(SCEPTER_MOD)
+        self.next.rename(self.next.with_name("Elsewhere"))
+        self.assertEqual(self.verify("gate"), (False, ["source profile missing: Updates"]))
+
+    def test_what_cannot_be_taken_is_refused_before_anything_is_made(self):
+        for take, kind, why in (
+                ({"from": "Updates", "packages": ["No-Such"]}, "mirror", "not in Updates: No-Such"),
+                ({"from": "Updates", "packages": ["Fake-Disabled"]}, "mirror", "disabled in Updates: Fake-Disabled"),
+                ({"from": "Updates", "packages": ["bbepis-BepInExPack"]}, "mirror", "no folder of its own"),
+                ({"from": "Updates", "packages": ["RiskofThunder-BepInEx_GUI"]}, "mirror", "left out of every lab"),
+                ({"from": "Updates", "packages": []}, "mirror", "names no package"),
+                ({"from": "default", "packages": [SCEPTER_MOD]}, "mirror", "another profile than the source"),
+                ({"from": "Elsewhere", "packages": [SCEPTER_MOD]}, "mirror", "no mod-manager profile named"),
+                ({"from": "Updates", "packages": [SCEPTER_MOD]}, "minimal", "only a mirror")):
+            with self.subTest(why), self.assertRaisesRegex(profiles.ProfileError, why):
+                self.create("gate", kind, [SCEPTER_MOD] if kind == "minimal" else (), take=take)
+        self.assert_no_profiles()
+
+    def test_own_folder(self):
+        for name, own in ((SCEPTER_MOD, True), ("Other-CoreLib", True), ("RiskofThunder-HookGenPatcher", True),
+                          ("bbepis-BepInExPack", False), ("No-Such", False)):
+            with self.subTest(name):
+                self.assertIs(profiles.own_folder(self.src, name), own)
 
 
 if __name__ == "__main__":
