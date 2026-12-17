@@ -2,8 +2,10 @@
 commands that show them, with the fake game of test_gate_run."""
 
 import json
+import os
 import re
 import unittest
+from pathlib import Path
 
 from runpilot import gate_report, jsonio, redact
 from tests import test_gate_run, test_redact
@@ -68,7 +70,8 @@ class ReportTestCase(unittest.TestCase):
 
     def page(self, r):
         target = gate_report.write(self.P, r, redact.Context.load(self.P, self.env))
-        self.assertEqual(target, self.P.lab_root / "gate" / r["id"] / "index.html")
+        # assert_writable hands back the real path, which spells out a short temp name such as RUNNER~1
+        self.assertEqual(target, Path(os.path.realpath(self.P.lab_root / "gate" / r["id"] / "index.html")))
         return target.read_text("utf-8")
 
     def line(self, r, name):
