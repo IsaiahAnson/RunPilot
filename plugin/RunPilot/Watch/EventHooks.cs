@@ -262,6 +262,9 @@ namespace RunPilot
                     chargingSquad.ContainsMember(r.victimBody.master)) bossDealt += amount;
             }
             if (r.victimBody != player) return;
+            // Observe even small contacts, independently of the large-hit event.
+            try { WatchSets.Pilot?.ShotDamage(r); }
+            catch (Exception e) { Warn("autopilot.shotOutcome", e); }
             taken += amount;
             hitsTaken++;
             var hc = player.healthComponent;

@@ -356,6 +356,7 @@ namespace RunPilot
         public static readonly GameMember BullResults = M(R, Bull, "GetResults", None, "autopilot: enemies, nearest first");
         public static readonly GameMember BullLoS = Fld(Bull, "filterByLoS", "autopilot: only enemies it can see");
         public static readonly GameMember BullTeams = Fld(Bull, "teamMaskFilter", "autopilot: enemy teams only");
+        public static readonly GameMember HasTeam = M(R, "RoR2.TeamMask", "HasTeam", new[] { "RoR2.TeamIndex" }, "autopilot: ignore friendly projectiles");
         public static readonly GameMember EnemyTeams = M(R, "RoR2.TeamMask", "GetEnemyTeams", null, "autopilot: enemy teams only");
         public static readonly GameMember HealthFraction = Prop(R, "RoR2.HealthComponent", "combinedHealthFraction", "autopilot: retreat when low");
         public static readonly GameMember SkillSecondary = Fld(Skills, "secondary", "autopilot: fires when ready");
@@ -543,7 +544,7 @@ namespace RunPilot
             NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodySprintMult, BodyMoveSpeed, BodyLevel, SceneInfoInstance, SceneInfoGraph, GraphComputePath, GraphNodePosition, PathReqStart, PathReqEnd, PathReqHull, PathReqJump, PathReqSlope, PathReqSpeed, PathReqPath, PathTaskReachable, PathCtor, PathReqCtor, PathCount, PathItem, PathDispose, WaypointNode, BodyHull, AgentSlope, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFootPosition, BodyMotor, MotorGrounded, DriverFindBest, DriverInteractor, InteractorRange,
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
-            BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
+            BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HasTeam, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
             TpIdle, TpIdleToCharging, TpCharging, TpCharged, TpFinal, TpZone, ZoneHasBody, RunStageClears,
             LocalNavCtor, LocalNavSetBody, LocalNavUpdate, LocalNavTarget, LocalNavCliff, LocalNavObstructed, LocalNavMove, LocalNavJump, ZoneRadius,
         }, LobbyBlock);
