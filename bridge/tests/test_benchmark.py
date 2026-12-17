@@ -514,14 +514,70 @@ class ComparisonTests(unittest.TestCase):
         jsonio.write_atomic(dest / "plan.json", [asdict(c) for c, _ in items])
         jsonio.write_atomic(dest / "results.json", {"trials": trials, "requested": len(items)})
 
-    def compare(self):
+    def compare(self, *args):
         out = io.StringIO()
         with mock.patch.object(bench.config, "load", return_value=self.paths), \
                 mock.patch.object(bench.report, "load", side_effect=lambda paths, key: self.evidence[key]), \
                 mock.patch.object(bench.rounds, "play") as play:
-            code = cli.main(["benchmark", "--compare", self.old, self.new], out=out, messages=out)
+            code = cli.main(["benchmark", "--compare", self.old, self.new, *args], out=out, messages=out)
             play.assert_not_called()
         return code, out.getvalue()
+
+    def test_observe_filters_decisions_and_replays_only_exposed_pairs(self):
+        for ident in (self.old, self.new):
+            self.save(ident, (self.a, "pass"), (self.b, "loss"), (self.a, "pass"))
+        stream = self.evidence[self.new + "-1"]["variants"][0]["events"]
+        for t, metres, phase in ((55, 4, "selected"), (60, 4, "selected"), (61, 4, "occluded"),
+                                 (62, 10, "selected"), (71, 4, "selected")):
+            stream.append(event("autopilot.novaCover", t, metres=metres, phase=phase, unrelated="never publish"))
+        stream.sort(key=lambda e: e["gt"])
+        code, output = self.compare("--observe", "autopilot.novaCover", "--where", "phase=selected", "--where", "metres=4")
+        self.assertEqual(0, code, output)
+        path, = self.base.glob("*/comparison.json")
+        result = jsonio.read(path)
+        self.assertEqual(result["observation"]["after_cases"], 1)
+        self.assertEqual(result["observation"]["before_cases"], 0)
+        self.assertEqual(result["pairs"][1]["after"]["observed"], 2)
+        self.assertEqual(result["pairs"][1]["after"]["status"], "loss")
+        self.assertEqual(jsonio.read(path.parent / "observed.json"), [asdict(self.b)])
+        self.assertNotIn("never publish", path.read_text(encoding="utf-8"))
+        self.assertIn("observed.json", (path.parent / "index.html").read_text(encoding="utf-8"))
+
+    def test_no_candidate_observation_does_not_credit_an_improvement(self):
+        self.save(self.old, (self.a, "loss"), (self.b, None))
+        self.save(self.new, (self.a, "pass"), (self.b, "pass"))
+        for key in (self.old + "-0", self.new + "-1"):
+            self.evidence[key]["variants"][0]["events"][5]["data"]["danger"] = "Nova"
+        code, output = self.compare("--observe", "autopilot.combat", "--where", "danger=Nova")
+        self.assertEqual(1, code, output)
+        self.assertIn("No matching candidate event", output)
+        path, = self.base.glob("*/comparison.json")
+        data = jsonio.read(path)
+        self.assertEqual(data["counts"], {"improved": 1})
+        self.assertEqual(data["observation"]["after_cases"], 0)
+        self.assertEqual(data["excluded"], [1, 1])
+
+    def test_boolean_filters_and_only_the_requested_stages(self):
+        events = [event("autopilot.cover", 0, seeking=True), event("autopilot.begin", 1),
+                  event("autopilot.cover", 2, seeking=False), event("autopilot.cover", 3),
+                  event("stage.complete", 4), event("autopilot.cover", 5, seeking=True),
+                  event("stage.complete", 6), event("autopilot.cover", 7, seeking=True)]
+        query = dict(kind="autopilot.cover", fields={"seeking": "true"})
+        self.assertEqual(bench.observations(events, query, 1), 0)
+        self.assertEqual(bench.observations(events, query, 2), 1)
+        query["fields"]["seeking"] = "false"
+        self.assertEqual(bench.observations(events, query, 1), 1)
+
+    def test_observe_is_offline_only_and_rejects_ambiguous_filters(self):
+        for args in (["--where", "hp=1"], ["--observe", "other.kind"], ["--observe", "autopilot."],
+                     ["--observe", "autopilot.cover", "--where", "seeking"],
+                     ["--observe", "autopilot.cover", "--where", "a=1", "--where", "a=2"]):
+            with self.subTest(args=args):
+                self.assertNotEqual(0, self.compare(*args)[0])
+        with mock.patch.object(bench.rounds, "play") as play:
+            out = io.StringIO()
+            self.assertNotEqual(0, cli.main(["benchmark", "--observe", "autopilot.cover"], out=out, messages=out))
+            play.assert_not_called()
 
     def test_regrades_matches_by_case_and_exports_regressions(self):
         self.save(self.old, (self.a, "pass"), (self.b, "loss"), (self.a, "loss"))

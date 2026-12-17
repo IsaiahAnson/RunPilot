@@ -103,6 +103,18 @@ def dashboard(data):
         r = pairs[0][side]
         parts.append("<small>%s · %s · game %s · plugin %s · core %s</small><br>" %
                      (side.capitalize(), cell(ident), cell(r["game"]), cell(r["plugin"][:12]), cell(r["core"][:12])))
+    observed = data.get("observation")
+    if observed:
+        selector = " ".join([observed["kind"]] + ["%s=%s" % item for item in observed["fields"].items()])
+        parts.append("</section><section><h2>Observed action</h2><code>%s</code>" % cell(selector))
+        parts.append("<p>Recorded in %d before and %d after out of %d matched trials.</p>" %
+                     (observed["before_cases"], observed["after_cases"], len(pairs)))
+        if not observed["after_cases"]:
+            parts.append("<p><strong>No matching candidate event recorded.</strong> "
+                         "Check exposure, filters and instrumentation.</p>")
+        parts.append("<p>An observation confirms a recorded event only. Inspect the outcome separately.</p>")
+        if observed["before_cases"] or observed["after_cases"]:
+            parts.append('<a href="observed.json">Replay cases with a match on either side</a>')
     parts.append("</section><section><h2>First-stage timing</h2>")
     timings = [p["first_clear_deltas"] for p in pairs if p["first_clear_deltas"]]
     if timings:
@@ -140,6 +152,9 @@ def dashboard(data):
                          first["boss"], r["stages"][-1]["killer"], r["result"]])
         parts.append(table(["Run", "Result", "Clears", "Stage 1 (s)", "Charge (s)", "Boss (s)", "Killer", "Result ID"], rows))
         parts.append(warning_table([("Before", p["before"]), ("After", p["after"])]))
+        if observed:
+            parts.append("<p>Matching events before %d · after %d</p>" %
+                         (p["before"]["observed"], p["after"]["observed"]))
         for label, flags in (("New flags", p["flags_added"]), ("Flags no longer seen", p["flags_removed"])):
             if flags:
                 parts.append("<p><b>%s</b> · %s</p>" % (label, cell(", ".join(flags))))
@@ -169,6 +184,10 @@ def write(dest, result, clean):
     regressions = [p["case"] for p in data["pairs"] if p["change"] == "regressed"]
     if regressions:
         jsonio.write_atomic(dest / "regressions.json", regressions)
+    if "observation" in data:
+        hits = [p["case"] for p in data["pairs"] if p["before"]["observed"] or p["after"]["observed"]]
+        if hits:
+            jsonio.write_atomic(dest / "observed.json", hits)
     for kind in WARNINGS:
         cases = [p["case"] for p in data["pairs"] if first_warning(p["before"], kind) or first_warning(p["after"], kind)]
         if cases:

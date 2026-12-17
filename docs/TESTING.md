@@ -340,6 +340,26 @@ when either side saw that warning in stage one. Use the same subset with `benchm
 both builds and compare the two new studies. Subsets renumber repeats and cannot guarantee a warning.
 These observations leave stage scores, the comparison exit code and release targets unchanged.
 
+### Did the candidate exercise a particular behavior?
+
+Add `--observe` to an offline comparison to look for one autopilot event. For example, count
+trials that started seeking cover during a Nova.
+
+```powershell
+python -B -I bridge/rp.py benchmark --compare $before $after --observe autopilot.cover --where seeking=true --where danger=Nova
+```
+
+Use one `--where FIELD=VALUE` per field. All fields must match on the same event. Comparison
+uses exact text for strings and numbers, and `true` or `false` for booleans. The event can come
+from an experimental build. Check spelling against that build. Counting starts at autopilot
+begin and ends at death, game over, a stall or the last requested stage completion.
+
+The dashboard and JSON include counts per matched trial. If either side has matches,
+`observed.json` replays those cases. The plan keeps repeat order and renumbers occurrences.
+No matching candidate event returns 1 even if the clear count improved. This could mean that
+the action never occurred, the build lacked the event, or the selector missed it. A recorded
+event is evidence of the action only. Check survival and damage separately.
+
 The comparison writes `index.html`, `comparison.csv` and `comparison.json`. Clearing fewer stages is a
 regression and produces a `regressions.json` replay plan. Timing changes use only pairs that both cleared
 the first stage. A negative change means fewer game seconds. Repeat a study before drawing conclusions.
@@ -347,7 +367,7 @@ the first stage. A negative change means fewer game seconds. Repeat a study befo
 | Operation | Exit codes |
 | --- | --- |
 | Play or resume | 0 for all passes on one build, 1 for losses, incomplete or mixed builds, 3 for a held game, 4 for an intentional pause with work left |
-| Compare | 0 for no regressions among matched cases, 1 for regressions or an invalid comparison |
+| Compare | 0 for no matched regressions and any requested observation found on the candidate, 1 for regressions, missing observation or an invalid comparison |
 | List, preview or rebuild a report | 0 when successful, independent of recorded gameplay outcomes |
 
 ### How the pilot chooses
