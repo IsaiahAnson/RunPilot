@@ -78,6 +78,23 @@ def new_run(paths, name):
 
 
 class PureTests(unittest.TestCase):
+    def test_settle_reads_only_and_preserves_the_initial_snapshot(self):
+        _, paths = world(self)
+        run = new_run(paths, "unattached")
+        pre = run / "registry.json"
+        for before, status in ((None, "unverified"), (dict(SNAP, key="other"), "unverified"),
+                               (dict(SNAP, lastWrite=0), "changed"), (dict(SNAP, unityDeviceId=None), "changed"),
+                               (without(SNAP, H), "changed"), (SNAP, "match")):
+            with self.subTest(status=status), mock.patch.object(regwatch, "snapshot", return_value=SNAP):
+                if before is not None:
+                    jsonio.write_atomic(pre, before)
+                code = regwatch.main(["settle", str(run)])
+                self.assertEqual(code, 0 if status == "match" else 1)
+                self.assertEqual(jsonio.read(run / "registry-settle.json"), {"status": status})
+                self.assertEqual(jsonio.read(pre), before)
+                self.assertFalse((run / "registry-check.json").exists())
+                self.assertFalse((paths.lab_root / "golden" / "registry.json").exists())
+
     def test_registry_diff_lists_values(self):
         d = regwatch.diff(SNAP, with_value(SNAP, "Screenmanager Resolution Width_h182942802", "dword", 1280))
         self.assertEqual(d["changed"], [{"name": "Screenmanager Resolution Width_h182942802", "type": "dword",
@@ -167,14 +184,15 @@ class PureTests(unittest.TestCase):
                     "HKCU\\Software\\RunPilotTest\\a\\..\\..\\Other", "HKCU\\Software\\RunPilotTest\\a/b",
                     "HKCU\\Software\\RunPilotTest\\a\\\\b", "HKCU\\Software\\RunPilotTest\\a\x00b"):
             for args in (["snapshot", str(run / "registry.json")], ["restore", str(run), "--yes"],
-                         ["watch", str(pid), str(created), str(run)]):
+                         ["watch", str(pid), str(created), str(run)], ["settle", str(run)]):
                 with self.subTest(key=key, cmd=args[0]):
                     self.assertEqual(regwatch.main(args + ["--key", key]), 2)
         self.assertEqual(sorted(p.name for p in run.iterdir()), [])
         outside = root / "elsewhere"
         outside.mkdir()
         for args in (["snapshot", str(outside / "registry.json")], ["watch", str(pid), str(created), str(outside)],
-                     ["restore", str(outside), "--yes"], ["snapshot", str(run / "missing" / "registry.json")],
+                     ["restore", str(outside), "--yes"], ["settle", str(outside)], ["settle", str(run), "--yes"],
+                     ["snapshot", str(run / "missing" / "registry.json")],
                      ["nonsense"], [], ["watch", "x", "1", str(run)], ["watch", str(pid), "-1", str(run)]):
             with self.subTest(args=args):
                 self.assertEqual(regwatch.main(args), 2)
@@ -315,6 +333,8 @@ class RegistryTests(unittest.TestCase):
             "Binary": {"type": "binary", "data": "deadbeef"}})
         self.assertEqual((snap["key"], snap["exists"]), (key, True))
         self.assertIsInstance(snap["lastWrite"], int)
+        self.assertEqual(baseline.registry_after_settle(self.P, self.poll_run, key=key), "match")
+        self.assertFalse((self.poll_run / "registry-check.json").exists())
         missing = self.poll(key + "-missing", lambda s: True)
         self.assertEqual((missing["exists"], missing["values"], missing["lastWrite"]), (False, {}, None))
         self.assertFalse((self.P.lab_root / "golden" / "registry.json").exists())

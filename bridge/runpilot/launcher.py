@@ -1257,6 +1257,11 @@ def ended_report(paths, run_id=None):
         else:
             text += "\nThe check after Steam settles never ran: the watcher ended first. rp doctor checks the saves now."
         ok = False
+    if "registryAfterSettle" in stop:
+        detail = {"match": "matched the pre-launch snapshot", "changed": "differed from the pre-launch snapshot"}
+        text += "\nThe later registry snapshot %s. The unattached launch remains unverified." % (
+            detail.get(stop["registryAfterSettle"], "could not be verified"))
+        ok = False
     return text, ok
 
 
