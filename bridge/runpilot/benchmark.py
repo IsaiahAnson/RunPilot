@@ -37,6 +37,7 @@ def arguments(parser):
     s.add_argument("--stages", type=int, choices=range(1, 6), help="number of stages to clear (default 1)")
     s.add_argument("--speed", type=int, choices=(1, 2, 3), help="game speed (default 1)")
     source = s.add_mutually_exclusive_group()
+    source.add_argument("--quick", action="store_true", help="four fixed one-stage development cases at 3x")
     source.add_argument("--resume", metavar="ID", help="recheck completed results and continue in a new lab folder")
     source.add_argument("--replay", type=Path, help="replay a saved plan.json, including its original speed")
     source.add_argument("--list", action="store_true", help="list local benchmark IDs and progress without launching")
@@ -103,6 +104,12 @@ def plan(ns, saved=None):
             return [Case(**row) for row in data], False
         except (TypeError, ValueError, OSError) as e:
             raise scenario.ScenarioError("cannot read the benchmark plan") from e
+    if ns.quick:
+        need(not generating(ns), "--quick has fixed survivors, maps, seeds, speed and stage count")
+        return [Case("MercBody", 370983, "snowyforest", 1, 3),
+                Case("HuntressBody", 708035, "snowyforest", 1, 3),
+                Case("CommandoBody", 464825, "golemplains", 1, 3),
+                Case("MercBody", 708035, "blackbeach", 1, 3)], False
     if ns.seed:
         seeds = ns.seed
     else:
@@ -250,6 +257,8 @@ def run(ns, out, clean):
         cases, discover = plan(ns)
         rows = []
     todo = [i for i in range(len(cases)) if i >= len(rows) or rows[i]["status"] == "incomplete"]
+    if ns.quick:
+        out.say("Accelerated development checks at 3x. Confirm changes at 1x before release.")
     if ns.dry_run:
         if discover:
             out.say("Commando shown first. The live game will supply the rest of the survivor catalog.")

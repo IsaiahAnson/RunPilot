@@ -52,6 +52,26 @@ class BenchmarkTests(unittest.TestCase):
             code = cli.main(["benchmark", *args], out=out, messages=out)
         return code, out.getvalue()
 
+    def test_quick_is_a_fixed_accelerated_screen(self):
+        with mock.patch.object(bench.rounds, "play") as play:
+            code, output = self.command("--quick", "--dry-run")
+            self.assertEqual(0, code, output)
+            self.assertEqual(output.count("clear 1 at 3x"), 4)
+            self.assertIn("MercBody on snowyforest seed 370983", output)
+            self.assertIn("MercBody on blackbeach seed 708035", output)
+            self.assertIn("HuntressBody on snowyforest seed 708035", output)
+            self.assertIn("CommandoBody on golemplains seed 464825", output)
+            self.assertIn("development", output)
+            def settings(text):
+                return [line.split(" on ", 1)[1] for line in text.splitlines() if " on " in line]
+            self.assertEqual(settings(output), settings(self.command("--quick", "--dry-run")[1]))
+            code, limited = self.command("--quick", "--limit", "1", "--dry-run")
+            self.assertEqual((code, limited.count("clear 1 at 3x")), (0, 1))
+            for option in ("--seed", "--speed", "--stages", "--repeat"):
+                code, message = self.command("--quick", option, "1")
+                self.assertNotEqual(0, code, message)
+            play.assert_not_called()
+
     def test_report_separates_launches_and_loss_resets_from_gameplay(self):
         rows = []
         for n in range(1, 4):
