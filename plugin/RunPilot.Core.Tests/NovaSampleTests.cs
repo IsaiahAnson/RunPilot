@@ -1,0 +1,34 @@
+using static RunPilot.Core.Tests.T;
+
+namespace RunPilot.Core.Tests
+{
+    [Suite("core")]
+    public static class NovaSampleTests
+    {
+        public static void Run()
+        {
+            var sample = new NovaSample();
+            Check("nova_unseen", sample.SeenAt == null && sample.Searches == 0);
+            sample.See(1.25);
+            sample.See(1.5);
+            Equal("nova_first_sighting", 1.25, sample.SeenAt.Value);
+            sample.Search(false);
+            Check("nova_no_route", sample.Searches == 1 && sample.Routes == 0);
+            sample.Search(true);
+            Check("nova_route", sample.Searches == 2 && sample.Routes == 1);
+            Check("nova_no_hit_list_unknown", sample.Hit == null);
+            sample.Blast(false);
+            Check("nova_empty_list_miss", sample.Hit == false && sample.Damage == null);
+            sample.Blast(true);
+            Check("nova_nested_blast_ambiguous", sample.Hit == null);
+            var next = new NovaSample();
+            next.Blast(true);
+            Check("nova_contact_without_report", next.Hit == true && next.Damage == null);
+            next.Report(0);
+            Check("nova_reported_zero", next.Damage == 0);
+            next.Report(2.5);
+            Check("nova_subthreshold_damage", next.Damage == 2.5 && next.Reports == 2);
+            Check("nova_no_carry_over", next.SeenAt == null && next.Routes == 0);
+        }
+    }
+}

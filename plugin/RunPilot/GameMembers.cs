@@ -416,6 +416,9 @@ namespace RunPilot
         public static readonly GameMember PauseStart = Fld("RoR2.PauseManager", "onPauseStartGlobal", "events: pause.changed (a public static Action field, not an event)");
         public static readonly GameMember PauseEnd = Fld("RoR2.PauseManager", "onPauseEndGlobal", "events: pause.changed (a public static Action field, not an event)");
 
+        public static readonly GameMember NovaDetonate = M(R, "EntityStates.VagrantMonster.FireMegaNova", "Detonate", None, "autopilot.novaImpact: sample at detonation");
+        public static readonly GameMember BlastHits = Ev("RoR2.BlastAttack", "BlastAttackMultiHit", "autopilot.novaImpact: actual blast contacts");
+
         // events.watch (Task 17): watched projectiles and states
         public static readonly GameMember ProjectileStart = M(R, "RoR2.Projectile.ProjectileController", "Start", None, "events.watch: the projectile.spawned postfix");
         public static readonly GameMember ProjectileCatalogIndex = Fld("RoR2.Projectile.ProjectileController", "catalogIndex", "events.watch: the watched-prefab check");
@@ -523,6 +526,7 @@ namespace RunPilot
             PurchaseGlobalServer, RunStartGlobal, RunDestroyGlobal, ServerGameOver, StageStartGlobal, ServerStageComplete, SceneDefChanged,
             ChatChanged, ChatLog, BuffFirstStackGained, BuffFinalStackLost, BodyStartGlobal, BossGroupStart, BossGroupDefeated,
             EquipmentActivated, PauseStart, PauseEnd,
+            NovaDetonate, BlastHits,
             ProjectileStart, ProjectileCatalogIndex, FindProjectileIndex, StateMachineSetState, StateMachineCustomName,
             ObjectiveTrackers, FindBuffIndex, SoundPostEvent,
             MasterGodMode, MasterUpdateBodyGodMode, MasterAiComponents, MasterMoney, MasterLoadout, MasterRespawn,

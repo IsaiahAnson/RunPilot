@@ -51,6 +51,7 @@ namespace RunPilot
             AddToField(failed, PluginRows.PauseEnd, (Action)OnPauseEnd);
             Sub(failed, PluginRows.CharacterDeathServer, (Action<DamageReport>)OnDeath);
             Sub(failed, PluginRows.ServerDamageDealt, (Action<DamageReport>)OnDamage);
+            Sub(failed, PluginRows.BlastHits, (Action<BlastAttack.HitPoint[], GameObject>)NovaWatch.Blast);
             Sub(failed, PluginRows.CharacterPickupItem, (Action<CharacterBody, PickupIndex, int>)OnPickup);
             Sub(failed, PluginRows.PurchaseGlobalServer, (Action<CostTypeDef.PayCostContext, CostTypeDef.PayCostResults>)OnPurchase);
             Sub(failed, PluginRows.InteractionsGlobal, (Action<Interactor, IInteractable, GameObject>)OnInteract);
@@ -248,6 +249,7 @@ namespace RunPilot
         static void Damage(DamageReport r)
         {
             if (r == null) return;
+            NovaWatch.Damage(r);
             CombatLog.Hit(r);
             var player = GameReads.PlayerBody();
             if (player == null) return;

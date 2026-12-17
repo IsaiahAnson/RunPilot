@@ -1,0 +1,169 @@
+using System;
+using System.Collections.Generic;
+using EntityStates.VagrantMonster;
+using HarmonyLib;
+using RoR2;
+using RunPilot.Core;
+using UnityEngine;
+
+namespace RunPilot
+{
+    /// <summary>Read-only, main-thread observations. Detonate runs synchronously during FireMegaNova.OnEnter,
+    /// before the state postfix. A charge belongs to one state machine, even with two Vagrants present.</summary>
+    internal static class NovaWatch
+    {
+        internal sealed class Charge
+        {
+            public readonly NovaSample Sample = new NovaSample();
+            public Vector3? PlannedFrom;
+
+            public void Search(Vector3 origin, bool found)
+            {
+                Sample.Search(found);
+                if (found) PlannedFrom = origin;
+            }
+        }
+
+        sealed class Impact
+        {
+            public Impact Previous;
+            public GameObject Boss;
+            public HealthComponent Player;
+            public NovaSample Sample;
+            public float Radius, Distance;
+            public bool CoreBlocked;
+            public bool? PlannedBlocked, SurfaceBlocked;
+            public double? Lead;
+            public bool Tracked;
+        }
+
+        static readonly Dictionary<EntityStateMachine, Charge> charges = new Dictionary<EntityStateMachine, Charge>();
+        static Impact active;
+        const string Kind = "autopilot.novaImpact";
+
+        public static void Install(Harmony h)
+        {
+            string error = null;
+            try
+            {
+                h.Patch(RunPilot.Bind.Method(PluginRows.NovaDetonate),
+                    prefix: new HarmonyMethod(typeof(NovaWatch), nameof(Begin)),
+                    finalizer: new HarmonyMethod(typeof(NovaWatch), nameof(End)));
+            }
+            catch (Exception e) { error = e.Message; }
+            lock (RunPilotState.SelfTests)
+                RunPilotState.SelfTests.Add(new SelfTest("nova_impact", error == null, error ?? "detonation observer installed"));
+        }
+
+        public static void Clear() => charges.Clear();
+
+        public static void Start(EntityStateMachine machine)
+        {
+            if (VirtualInput.Owner == InputOwner.Autopilot && machine) charges[machine] = new Charge();
+        }
+
+        public static Charge See(EntityStateMachine machine)
+        {
+            if (!charges.TryGetValue(machine, out var charge)) return null;
+            charge.Sample.See(Time.time);
+            return charge;
+        }
+
+        static void Begin(FireMegaNova __instance, out Impact __state)
+        {
+            __state = null;
+            if (VirtualInput.Owner != InputOwner.Autopilot) return;
+            try
+            {
+                var machine = __instance.outer;
+                bool tracked = charges.TryGetValue(machine, out var charge);
+                charges.Remove(machine);
+                var player = GameReads.PlayerBody();
+                if (!player || !player.healthComponent || !player.healthComponent.alive) return;
+                var origin = machine.transform.position;
+                var core = player.corePosition;
+                int mask = LayerIndex.world.mask;
+                var sample = charge?.Sample ?? new NovaSample();
+                var impact = new Impact
+                {
+                    Previous = active, Boss = machine.gameObject, Player = player.healthComponent,
+                    Radius = __instance.novaRadius, Distance = Vector3.Distance(origin, core),
+                    Sample = sample, Tracked = tracked, Lead = Time.time - sample.SeenAt,
+                    CoreBlocked = Physics.Linecast(origin, core, mask, QueryTriggerInteraction.Ignore)
+                };
+                if (charge?.PlannedFrom is Vector3 planned)
+                    impact.PlannedBlocked = Physics.Linecast(planned, core, mask, QueryTriggerInteraction.Ignore);
+                // The game tests its nearest eligible hurt box. A single main hurt box is only a diagnostic.
+                var hurt = player.mainHurtBox;
+                if (hurt && hurt.collider && hurt.collider.Raycast(new Ray(origin, hurt.transform.position - origin),
+                    out var contact, impact.Radius))
+                    impact.SurfaceBlocked = Physics.Linecast(origin, contact.point, mask, QueryTriggerInteraction.Collide);
+                active = __state = impact;
+            }
+            catch (Exception e) { EventHooks.Warn(Kind, e); }
+        }
+
+        public static void Blast(BlastAttack.HitPoint[] hits, GameObject attacker)
+        {
+            var current = active;
+            if (current == null || !ReferenceEquals(attacker, current.Boss) || hits == null) return;
+            try
+            {
+                bool found = false;
+                foreach (var point in hits)
+                    if (point.hurtBox && ReferenceEquals(point.hurtBox.healthComponent, current.Player))
+                    {
+                        found = true;
+                        break;
+                    }
+                current.Sample.Blast(found);
+            }
+            catch (Exception e) { EventHooks.Warn(Kind, e); }
+        }
+
+        public static void Damage(DamageReport report)
+        {
+            var current = active;
+            if (current == null) return;
+            try
+            {
+                var info = report.damageInfo;
+                if (ReferenceEquals(report.victim, current.Player) && info != null &&
+                    ReferenceEquals(info.attacker, current.Boss) && ReferenceEquals(info.inflictor, current.Boss) &&
+                    info.damageType.damageSource == DamageSource.Special)
+                    current.Sample.Report(report.damageDealt);
+            }
+            catch (Exception e) { EventHooks.Warn(Kind, e); }
+        }
+
+        // A void finalizer leaves the game's exception untouched and always closes the observation scope.
+        static void End(Impact __state, Exception __exception)
+        {
+            if (__state == null) return;
+            active = __state.Previous;
+            if (__exception != null) return;
+            try
+            {
+                var i = __state;
+                var s = i.Sample;
+                Events.Emit(Kind, w =>
+                {
+                    w.Name("radius"); w.Value(Math.Round(i.Radius, 2));
+                    w.Name("distance"); w.Value(Math.Round(i.Distance, 2));
+                    w.Name("coreBlocked"); w.Value(i.CoreBlocked);
+                    w.Name("surfaceBlocked"); if (i.SurfaceBlocked is bool surface) w.Value(surface); else w.Null();
+                    w.Name("plannedBlocked"); if (i.PlannedBlocked is bool planned) w.Value(planned); else w.Null();
+                    w.Name("tracked"); w.Value(i.Tracked);
+                    w.Name("leadS"); if (i.Lead is double lead) w.Value(Math.Round(lead, 2)); else w.Null();
+                    w.Name("searches"); if (i.Tracked) w.Value(s.Searches); else w.Null();
+                    w.Name("routes"); if (i.Tracked) w.Value(s.Routes); else w.Null();
+                    w.Name("blasts"); w.Value(s.Blasts);
+                    w.Name("hit"); if (s.Hit is bool hit) w.Value(hit); else w.Null();
+                    w.Name("reports"); w.Value(s.Reports);
+                    w.Name("damage"); if (s.Damage is double damage) w.Value(Math.Round(damage, 2)); else w.Null();
+                });
+            }
+            catch (Exception e) { EventHooks.Warn(Kind, e); }
+        }
+    }
+}
