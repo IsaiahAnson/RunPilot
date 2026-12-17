@@ -1,0 +1,41 @@
+namespace RunPilot.Core.Tests
+{
+    [Suite("core")]
+    public static class LedgeGuardTests
+    {
+        public static void Run()
+        {
+            T.Check("brake_slow_slide", Escape.Brake(1.67, true, true));
+            T.Check("ignore_stationary_noise", !Escape.Brake(.1, true, true));
+            T.Check("pursuit_checks_even_a_graph_route", LedgeGuard.CheckWalk(false, true, true, 0, false));
+            T.Check("fixed_fallback_checks", LedgeGuard.CheckWalk(true, false, true, 0, false));
+            T.Check("keep_routed_fixed_walk", !LedgeGuard.CheckWalk(true, true, true, 0, false));
+            T.Check("keep_jump_link", !LedgeGuard.CheckWalk(false, false, true, 7, false));
+            T.Check("keep_deliberate_drop", !LedgeGuard.CheckWalk(true, false, true, 0, true));
+            T.Check("no_midair_walk_check", !LedgeGuard.CheckWalk(false, true, false, 0, false));
+            var east = new V3(1, 0, 0);
+            var north = new V3(0, 0, 1);
+            // Running parallel to the rim, a strafe would cross it. Only south is safe.
+            var s = LedgeGuard.Steer(east, north, default, true, (d, m) => d.Z >= 0);
+            T.Check("strafe_uses_safe_side", s.Action == EdgeAction.Turn && s.Move.Z == -1);
+            // Either turn is supported. Follow the zone, even when that is the second turn.
+            var z = LedgeGuard.Steer(east, north, default, true, (d, m) => d.X > 0);
+            T.Check("turn_toward_zone", z.Action == EdgeAction.Turn && z.Move.Z == 1);
+            var back = LedgeGuard.Steer(east, north, default, true, (d, m) => d.X >= 0);
+            T.Check("back_out_on_narrow_path", back.Move.X == -1 && back.Move.Z == 0);
+            var stop = LedgeGuard.Steer(east, north, default, true, (d, m) => true);
+            T.Check("no_exit_no_input", stop.Action == EdgeAction.Stop && stop.Move.X == 0 && stop.Move.Z == 0);
+            var slide = new V3(0, 7, -1.67);
+            var b = LedgeGuard.Steer(east, east, slide, true, (d, m) => d.Z < 0);
+            T.Check("brake_before_strafe", b.Action == EdgeAction.Brake && b.Move.Z == 1 && b.Move.Y == 0);
+            var narrow = LedgeGuard.Steer(east, east, slide, true, (d, m) => d.Z != 0);
+            T.Check("no_reverse_over_opposite_edge", narrow.Action == EdgeAction.Stop);
+            var air = LedgeGuard.Steer(east, east, slide, false, (d, m) => d.Z < 0);
+            T.Check("no_reverse_in_air", air.Action == EdgeAction.Clear && air.Move.X == 1);
+            var momentum = LedgeGuard.Steer(default, east, new V3(10, 0, 0), true, (d, m) => d.X > 0 && m >= 5);
+            T.Check("brake_even_when_stopped", momentum.Action == EdgeAction.Brake && momentum.Move.X == -1);
+            var walk = LedgeGuard.Steer(new V3(.5, 0, 0), north, default, true, (d, m) => false);
+            T.Check("safe_input_unchanged", walk.Action == EdgeAction.Clear && walk.Move.X == .5);
+        }
+    }
+}
