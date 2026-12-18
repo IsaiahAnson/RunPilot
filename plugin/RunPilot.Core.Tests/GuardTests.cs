@@ -444,6 +444,19 @@ namespace RunPilot.Core.Tests
                 && repoManifest.TargetDlls.Contains("PhotonUnityNetworking.dll")
                 && repoManifest.Blocks.Length >= 70 && repoManifest.Members.Length >= 40);
 
+            // Below PhotonNetwork and the game's lobby calls: a mod could reach Photon's client or Steam's lobby directly.
+            bool Blocks(string asm, string type, string method, params string[] parms) => repoManifest.Blocks.Any(b =>
+                b.Asm == asm && b.Type == type && b.Method == method && b.Params != null && b.Params.SequenceEqual(parms));
+            T.Check("manifest_repo_blocks_lower_network", repoManifest.TargetDlls.Contains("PhotonRealtime.dll")
+                && Blocks("PhotonRealtime.dll", "Photon.Realtime.LoadBalancingClient", "ConnectUsingSettings", "Photon.Realtime.AppSettings")
+                && Blocks("PhotonRealtime.dll", "Photon.Realtime.LoadBalancingClient", "ConnectToRegionMaster", "System.String")
+                && Blocks("PhotonRealtime.dll", "Photon.Realtime.LoadBalancingClient", "ConnectToNameServer")
+                && Blocks("Facepunch.Steamworks.Win64.dll", "Steamworks.Data.Lobby", "Join")
+                && Blocks("Facepunch.Steamworks.Win64.dll", "Steamworks.ISteamMatchmaking", "JoinLobby", "Steamworks.SteamId")
+                && Blocks("PhotonUnityNetworking.dll", "Photon.Pun.PhotonNetwork", "JoinRandomOrCreateRoom", "ExitGames.Client.Photon.Hashtable",
+                    "System.Byte", "Photon.Realtime.MatchmakingMode", "Photon.Realtime.TypedLobby", "System.String", "System.String",
+                    "Photon.Realtime.RoomOptions", "System.String[]"));
+
             // When R.E.P.O. is installed locally, verify EVERY Cecil block, member row, and UnityPlayer IAT slot
             // against the real shipped R.E.P.O. assemblies (read-only; writes patched copies only to TempDir).
             string repoManaged = MembersTests.Meta("RepoManaged");

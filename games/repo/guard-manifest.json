@@ -6,12 +6,30 @@
   "targetDlls": [
     "Assembly-CSharp.dll",
     "Facepunch.Steamworks.Win64.dll",
-    "PhotonUnityNetworking.dll"
+    "PhotonUnityNetworking.dll",
+    "PhotonRealtime.dll"
   ],
   "steamPacks": [
     "facepunch-v2"
   ],
   "blocks": [
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ConnectUsingSettings", "params": ["Photon.Realtime.AppSettings"], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "Connect", "params": [], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "Connect", "params": ["System.String", "System.String", "Photon.Realtime.ServerConnection"], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ConnectToMasterServer", "params": [], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ConnectToNameServer", "params": [], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ConnectToRegionMaster", "params": ["System.String"], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ReconnectToMaster", "params": [], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ReconnectAndRejoin", "params": [], "kind": "end-always"},
+    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "JoinRandomRoom", "params": ["ExitGames.Client.Photon.Hashtable", "System.Int32"], "kind": "end-always"},
+    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "JoinRandomRoom", "params": ["ExitGames.Client.Photon.Hashtable", "System.Int32", "Photon.Realtime.MatchmakingMode", "Photon.Realtime.TypedLobby", "System.String", "System.String[]"], "kind": "end-always"},
+    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "JoinRandomOrCreateRoom", "params": ["ExitGames.Client.Photon.Hashtable", "System.Byte", "Photon.Realtime.MatchmakingMode", "Photon.Realtime.TypedLobby", "System.String", "System.String", "Photon.Realtime.RoomOptions", "System.String[]"], "kind": "end-always"},
+    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "RejoinRoom", "params": ["System.String"], "kind": "end-always"},
+    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "Reconnect", "params": [], "kind": "end-always"},
+    {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "ReconnectAndRejoin", "params": [], "kind": "end-always"},
+    {"asm": "Facepunch.Steamworks.Win64.dll", "type": "Steamworks.Data.Lobby", "method": "Join", "params": [], "kind": "end-always"},
+    {"asm": "Facepunch.Steamworks.Win64.dll", "type": "Steamworks.ISteamMatchmaking", "method": "JoinLobby", "params": ["Steamworks.SteamId"], "kind": "end-always"},
+    {"asm": "Facepunch.Steamworks.Win64.dll", "type": "Steamworks.ISteamMatchmaking", "method": "CreateLobby", "params": ["Steamworks.LobbyType", "System.Int32"], "kind": "end-always"},
     {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "ConnectUsingSettings", "params": [], "kind": "end-always"},
     {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "ConnectUsingSettings", "params": ["Photon.Realtime.AppSettings", "System.Boolean"], "kind": "end-always"},
     {"asm": "PhotonUnityNetworking.dll", "type": "Photon.Pun.PhotonNetwork", "method": "ConnectToMaster", "params": ["System.String", "System.Int32", "System.String"], "kind": "end-always"},
