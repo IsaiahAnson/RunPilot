@@ -876,6 +876,19 @@ class VerifyTests(ProfilesTestCase):
         self.assertEqual(self.verify(), (True, []))
         self.assertTrue((self.bx() / "plugins" / "RunPilot" / "RunPilot.dll").is_file())
 
+    def test_refresh_never_deletes_through_a_junction_in_runpilots_folder(self):
+        # A junction there would let the clean-up of stray files delete what it points at, such as a held run's files.
+        self.create()
+        outside = self.P.lab_root / "runs" / "20261217-held"
+        fixtures.put(outside / "held.json", b"{}")
+        self.junction(outside, self.bx() / "plugins" / "RunPilot" / "linked")
+        ok, problems = self.verify()
+        self.assertFalse(ok)
+        self.assertIn("RunPilot's folder BepInEx/plugins/RunPilot holds a link or junction; remove it by hand", problems)
+        with self.assertRaisesRegex(profiles.ProfileError, "holds a link or junction"):
+            profiles.refresh_runpilot(self.P, "scepter", build_dir=self.build)
+        self.assertTrue((outside / "held.json").is_file())
+
     def test_verify_follows_toggled_names(self):
         self.create()
         profiles.toggle(self.P, "scepter", "plugins/IHarbHD-DebugToolkit", False)

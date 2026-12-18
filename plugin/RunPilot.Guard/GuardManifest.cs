@@ -78,6 +78,8 @@ namespace RunPilot.Guard
             if (!(o["registryBlock"] is JsonBool rb))
                 throw new FormatException("guard manifest 'registryBlock' must be stated, true or false");
             bool registryBlock = rb.Value;
+            if (!o.Has("localLowRel"))
+                throw new FormatException("guard manifest 'localLowRel' must be stated (null if the game has no LocalLow folder)");
             if (!(o["steamPacks"] is JsonArray))
                 throw new FormatException("guard manifest 'steamPacks' must be stated, as an array of pack names ([] for none)");
 
@@ -148,6 +150,9 @@ namespace RunPilot.Guard
                 {
                     if (!(item is JsonObject b))
                         throw new FormatException("guard manifest 'blocks' entries must be objects");
+                    OnlyKeys(b, BlockKeys, "block");
+                    if (!(b["params"] is JsonArray))
+                        throw new FormatException("block 'params' must be stated, as an array of parameter type names ([] for none)");
                     string asm = ReqStr(b, "asm");
                     if (!SteamPacks.IsPlainDllName(asm))
                         throw new FormatException("block asm '" + asm + "' must be a plain .dll name");
@@ -171,6 +176,7 @@ namespace RunPilot.Guard
                 {
                     if (!(item is JsonObject m))
                         throw new FormatException("guard manifest 'members' entries must be objects");
+                    OnlyKeys(m, MemberKeys, "member");
                     string kind = ReqStr(m, "kind");
                     string asm = ReqStr(m, "assembly");
                     if (!SteamPacks.IsPlainDllName(asm))
@@ -186,6 +192,16 @@ namespace RunPilot.Guard
         }
 
         static readonly string[] Keys = { "version", "game", "registryBlock", "localLowRel", "targetDlls", "steamPacks", "networkPacks", "blocks", "members" };
+
+        static readonly string[] BlockKeys = { "asm", "type", "method", "params", "kind" };
+        static readonly string[] MemberKeys = { "kind", "assembly", "type", "name", "params" };
+
+        static void OnlyKeys(JsonObject o, string[] known, string what)
+        {
+            foreach (string key in o.Keys)
+                if (Array.IndexOf(known, key) < 0)
+                    throw new FormatException(what + " key '" + key + "' isn't one the guard knows");
+        }
 
         static long ReqInt(JsonObject o, string key)
         {

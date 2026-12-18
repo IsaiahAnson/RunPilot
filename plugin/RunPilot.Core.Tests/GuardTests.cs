@@ -359,6 +359,7 @@ namespace RunPilot.Core.Tests
                 ""version"": 1,
                 ""game"": ""demo"",
                 ""registryBlock"": false,
+                ""localLowRel"": null,
                 ""targetDlls"": [""DemoGame.dll""],
                 ""steamPacks"": [""steamworks-net""],
                 ""blocks"": [
@@ -382,13 +383,25 @@ namespace RunPilot.Core.Tests
             T.Check("manifest_rejects_bad_version", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":2,\"game\":\"x\"}")));
             T.Check("manifest_rejects_missing_game", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":1}")));
             T.Check("manifest_rejects_block_not_in_targets", T.Throws<FormatException>(() => GuardManifest.Parse(
-                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],\"blocks\":[{\"asm\":\"B.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[],\"kind\":\"skip\"}]}")));
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],\"blocks\":[{\"asm\":\"B.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[],\"kind\":\"skip\"}]}")));
             T.Check("manifest_rejects_traversal_dll", T.Throws<FormatException>(() => GuardManifest.Parse(
-                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"../A.dll\"]}")));
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"targetDlls\":[\"../A.dll\"]}")));
 
             // A manifest states its Steam packs and its registry block, and a key the guard doesn't know is refused:
             // a misspelt "steampacks" would otherwise leave every Steam write of the game unblocked.
-            const string Minimal = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[]}";
+            const string Minimal = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[]}";
+            // Leaving localLowRel out would leave the game's LocalLow folder unguarded; null says it has none.
+            T.Check("manifest_requires_locallow_rel", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("\"localLowRel\":null,", ""))));
+            // Block and member entries are as strict as the top level: a misspelt "params" would block another overload.
+            const string Block = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],"
+                + "\"blocks\":[{\"asm\":\"A.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[\"System.Int32\"],\"kind\":\"end-always\"}]}";
+            T.Check("manifest_block_parses", GuardManifest.Parse(Block).Blocks.Length == 1);
+            T.Check("manifest_block_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(Block.Replace("\"params\"", "\"param\""))));
+            T.Check("manifest_block_requires_params", T.Throws<FormatException>(() => GuardManifest.Parse(Block.Replace("\"params\":[\"System.Int32\"],", ""))));
+            const string Member = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],"
+                + "\"members\":[{\"kind\":\"method\",\"assembly\":\"A.dll\",\"type\":\"T\",\"name\":\"M\",\"params\":[]}]}";
+            T.Check("manifest_member_parses", GuardManifest.Parse(Member).Members.Length == 1);
+            T.Check("manifest_member_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(Member.Replace("\"params\"", "\"prams\""))));
             T.Check("manifest_minimal_parses", GuardManifest.Parse(Minimal).Game == "x" && GuardManifest.Parse(Minimal).RegistryBlock);
             T.Check("manifest_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(
                 Minimal.Replace("\"steamPacks\":[]", "\"steamPacks\":[],\"steampacks\":[\"facepunch-v2\"]"))));
@@ -459,6 +472,9 @@ namespace RunPilot.Core.Tests
             bool Blocks(string asm, string type, string method, params string[] parms) => repoManifest.Blocks.Any(b =>
                 b.Asm == asm && b.Type == type && b.Method == method && b.Params != null && b.Params.SequenceEqual(parms));
             T.Check("manifest_repo_blocks_lower_network", repoManifest.TargetDlls.Contains("PhotonRealtime.dll")
+                && repoManifest.TargetDlls.Contains("Photon3Unity3D.dll")
+                && Blocks("Photon3Unity3D.dll", "ExitGames.Client.Photon.PhotonPeer", "Connect", "System.String", "System.String", "System.Object", "System.Object")
+                && Blocks("Photon3Unity3D.dll", "ExitGames.Client.Photon.PhotonPeer", "Connect", "System.String", "System.String", "System.String", "System.Object", "System.Object")
                 && Blocks("PhotonRealtime.dll", "Photon.Realtime.LoadBalancingClient", "ConnectUsingSettings", "Photon.Realtime.AppSettings")
                 && Blocks("PhotonRealtime.dll", "Photon.Realtime.LoadBalancingClient", "ConnectToRegionMaster", "System.String")
                 && Blocks("PhotonRealtime.dll", "Photon.Realtime.LoadBalancingClient", "ConnectToNameServer")

@@ -52,6 +52,11 @@ namespace RunPilot.Core.Tests
                 T.Check("host_lobby_check_uses_host_rule", Calls("RunPilot.Core.LobbyRules", "HostShouldExit")
                     && !Calls("RunPilot.Core.LobbyRules", "ShouldExit"));
                 // The adapter comes only from the file the session names, never from whatever is loaded.
+                // A named adapter that can't be loaded ends the run: nothing in the loader catches and goes on without it.
+                var loader = asm.MainModule.GetTypes().FirstOrDefault(t => t.Name == "AdapterLoader");
+                T.Check("host_adapter_load_fails_loudly", loader != null
+                    && loader.Methods.All(m => !m.HasBody || m.Body.ExceptionHandlers.All(h =>
+                        h.HandlerType == Mono.Cecil.Cil.ExceptionHandlerType.Finally)));
                 T.Check("host_adapter_from_named_file", Calls("RunPilot.Core.AdapterFile", "Resolve")
                     && !calls.Any(c => c.Caller.DeclaringType.Name == "AdapterLoader" && c.Callee.Name == "GetAssemblies"));
             }

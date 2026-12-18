@@ -10,11 +10,11 @@ namespace RunPilot.Core
             return inLobby || (runStarted && clientActive && !singlePlayer);
         }
 
-        /// <summary>The Unity host's decision. It has no network client of its own to ask, so a session that isn't
-        /// single player counts as network play.</summary>
-        public static bool HostShouldExit(bool inLobby, bool inSession, bool singlePlayer)
+        /// <summary>The Unity host's decision. It has no network client of its own to ask, so any state that isn't
+        /// single player counts as network play, in a session or between sessions (R.E.P.O.'s truck).</summary>
+        public static bool HostShouldExit(bool inLobby, bool singlePlayer)
         {
-            return ShouldExit(inLobby, inSession, inSession, singlePlayer);
+            return inLobby || !singlePlayer;
         }
     }
 }
