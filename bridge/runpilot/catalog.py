@@ -165,12 +165,19 @@ def near(word, words):
 # ---- Protocol v1.1 multi-game catalog --------------------------------------------------------------------
 
 CORE_COMMAND_NAMES = (
-    "act", "calls.read", "calls.watch", "capture.save", "config.get", "config.set", "console.run",
+    "act", "calls.read", "calls.watch", "capture.save", "config.get", "config.set",
     "debug.app_quit", "debug.hang", "events.watch", "game.status", "harness.mark", "input.release",
     "input.set", "look.at", "state.get", "state.peek", "state.sample", "state.wait", "time.scale",
 )
 CORE_COMMANDS = {
     **{name: COMMANDS[name] for name in CORE_COMMAND_NAMES},
+    "config.get": _args("file:string guid:string plugin:string section:string key:string"),
+    "config.set": _args("file:string guid:string plugin:string section:string! key:string! value:string!"),
+    "events.watch": _args("kind:string! match:object timeout_s:number count:integer"),
+    "state.sample": _args("for_s:number hz:number sections:string[]"),
+    "scene.tree": _args("depth:integer filter:string max:integer"),
+    "ui.list": _args("filter:string max:integer"),
+    "ui.click": _args("text:string path:string index:integer"),
     "input.key": _args("key:string button:string for_s:number"),
     "input.axis": _args("axis:string! value:number! for_s:number"),
 }
@@ -187,7 +194,8 @@ CORE_EVENTS = {
 }
 
 CORE_SETUP_COMMANDS = frozenset((
-    "config.get", "config.set", "events.watch", "harness.mark", "state.sample", "time.scale",
+    "config.get", "config.set", "events.watch", "harness.mark", "input.axis", "input.key",
+    "input.release", "scene.tree", "state.sample", "time.scale", "ui.click", "ui.list",
 ))
 ROR2_SETUP_COMMANDS = frozenset((
     "items.give", "items.remove", "equipment.give", "money.set", "level.set", "spawn",

@@ -80,6 +80,8 @@ namespace RunPilot.Guard
             bool registryBlock = rb.Value;
             if (!o.Has("localLowRel"))
                 throw new FormatException("guard manifest 'localLowRel' must be stated (null if the game has no LocalLow folder)");
+            if (!(o["networkPacks"] is JsonArray))
+                throw new FormatException("guard manifest 'networkPacks' must be stated, as an array of pack names ([] for none)");
             if (!(o["steamPacks"] is JsonArray))
                 throw new FormatException("guard manifest 'steamPacks' must be stated, as an array of pack names ([] for none)");
 
@@ -123,6 +125,20 @@ namespace RunPilot.Guard
                     if (!(item is JsonString s))
                         throw new FormatException("guard manifest 'steamPacks' entries must be strings");
                     var (asm, rows) = SteamPacks.Resolve(s.Value);
+                    AddTarget(asm);
+                    blocks.AddRange(rows);
+                }
+            }
+
+            if (o.Has("networkPacks") && !(o["networkPacks"] is JsonNull))
+            {
+                if (!(o["networkPacks"] is JsonArray packs))
+                    throw new FormatException("guard manifest 'networkPacks' must be an array of pack names");
+                foreach (var item in packs)
+                {
+                    if (!(item is JsonString s))
+                        throw new FormatException("guard manifest 'networkPacks' entries must be strings");
+                    var (asm, rows) = SteamPacks.ResolveNetwork(s.Value);
                     AddTarget(asm);
                     blocks.AddRange(rows);
                 }
@@ -177,7 +193,7 @@ namespace RunPilot.Guard
             return new GuardManifest(game, registryBlock, targets.ToArray(), blocks.ToArray(), members.ToArray(), localLowRel);
         }
 
-        static readonly string[] Keys = { "version", "game", "registryBlock", "localLowRel", "targetDlls", "steamPacks", "blocks", "members" };
+        static readonly string[] Keys = { "version", "game", "registryBlock", "localLowRel", "targetDlls", "steamPacks", "networkPacks", "blocks", "members" };
 
         static readonly string[] BlockKeys = { "asm", "type", "method", "params", "kind" };
         static readonly string[] MemberKeys = { "kind", "assembly", "type", "name", "params" };

@@ -1,0 +1,27 @@
+name: repo-smoke
+game: repo
+profile:
+  name: repo-smoke
+  kind: minimal
+  source: Default
+  packages:
+    - BepInEx-BepInExPack
+session: {mode: singleplayer, level: Manor, seed: 42}
+phases:
+  manor-and-shop:
+    - mark: start-manor
+    - call: {command: state.sample, args: {for_s: 1, hz: 5, sections: [perf, session, player]}}
+    - call: {command: player.teleport, args: {target: extraction}}
+    - act:
+        - {tap: jump}
+        - {move: {x: 0, y: 1}, for_s: 0.4}
+    - capture: {name: manor-extraction}
+    - call: {command: level.set, args: {level: Shop}}
+    - capture: {name: service-station}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: level.loaded, min: 1}
+    - event: {kind: input.owner, match: {owner: Claude}, min: 1}

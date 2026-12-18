@@ -12,6 +12,7 @@ using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using RunPilot.Core;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace RunPilot
 {
@@ -88,13 +89,70 @@ namespace RunPilot
             Add("calls.read", "what calls.watch counted in the open window and closed windows still in memory", false, Needs.None, new ArgSpec[0],
                 args => Once(CallWatch.Read));
 
-            Add("config.get", "reads one BepInEx config entry of a loaded plugin", false, Needs.None,
-                new[] { A("file", "string"), A("guid", "string"), A("section", "string", true), A("key", "string", true) },
+            Add("config.get", "reads one BepInEx config entry or lists entries when section/key are omitted", false, Needs.None,
+                new[] { A("file", "string"), A("guid", "string"), A("plugin", "string"), A("section", "string"), A("key", "string") },
                 args => ConfigCall(args, false));
 
             Add("config.set", "writes one BepInEx config entry of a loaded plugin, then reads it back", true, Needs.None,
-                new[] { A("file", "string"), A("guid", "string"), A("section", "string", true), A("key", "string", true), A("value", "string", true) },
+                new[] { A("file", "string"), A("guid", "string"), A("plugin", "string"), A("section", "string", true), A("key", "string", true), A("value", "string", true) },
                 args => ConfigCall(args, true));
+
+            Add("events.watch", "waits for matching events from the ring buffer up to timeout_s", false, Needs.None,
+                new[] { A("kind", "string", true), A("match", "object"), A("timeout_s", "number"), A("count", "integer") },
+                args =>
+                {
+                    string kind = args.Str("kind", required: true);
+                    var match = args.Obj("match");
+                    double timeoutS = args.Num("timeout_s", def: 10, min: 0.05, max: 120);
+                    int count = (int)args.Int("count", def: 1, min: 1, max: 32);
+                    args.Done();
+                    return WatchEvents(kind, match, timeoutS, count);
+                });
+
+            Add("state.sample", "samples state.get over for_s seconds at hz Hz for telemetry and regression checks", false, Needs.None,
+                new[] { A("for_s", "number"), A("hz", "number"), A("sections", "string[]") },
+                args =>
+                {
+                    double forS = args.Num("for_s", def: 2.0, min: 0.1, max: 30.0);
+                    double hz = args.Num("hz", def: 5.0, min: 0.5, max: 10.0);
+                    string[] sections = Snapshot.Check(args.List("sections"));
+                    args.Done();
+                    return SampleState(forS, hz, sections);
+                });
+
+            Add("scene.tree", "inspects active scene GameObjects and component types (read-only)", false, Needs.None,
+                new[] { A("depth", "integer"), A("filter", "string"), A("max", "integer") },
+                args =>
+                {
+                    int depth = (int)args.Int("depth", def: 2, min: 0, max: 6);
+                    string filter = args.Str("filter");
+                    int max = (int)args.Int("max", def: 80, min: 1, max: 200);
+                    args.Done();
+                    return Once(() => SceneTree(depth, filter, max));
+                });
+
+            Add("ui.list", "lists active clickable Unity UI buttons and their visible text labels", false, Needs.None,
+                new[] { A("filter", "string"), A("max", "integer") },
+                args =>
+                {
+                    string filter = args.Str("filter");
+                    int max = (int)args.Int("max", def: 40, min: 1, max: 100);
+                    args.Done();
+                    return Once(() => UiList(filter, max));
+                });
+
+            Add("ui.click", "clicks an active Unity UI button by text, hierarchy path, or index (zero OS input)", true, Needs.None,
+                new[] { A("text", "string"), A("path", "string"), A("index", "integer") },
+                args =>
+                {
+                    string text = args.Str("text");
+                    string path = args.Str("path");
+                    int? index = args.Raw("index") != null ? (int?)args.Int("index", min: 0, max: 999) : null;
+                    args.Done();
+                    if (text == null && path == null && !index.HasValue)
+                        throw ArgReader.Invalid("text", "text, path, or index");
+                    return Once(() => UiClick(text, path, index));
+                }, drivesInput: true);
 
             Add("time.scale", "sets Unity Time.timeScale from 0 to 4 (0 pauses)", true, Needs.None,
                 new[] { A("value", "number", true) },
@@ -308,17 +366,351 @@ namespace RunPilot
             return false;
         }
 
+        // --- events.watch, state.sample, scene.tree, ui.list & ui.click ---
+
+        static IEnumerator WatchEvents(string kind, JsonObject match, double timeoutS, int wantCount)
+        {
+            long cursor = Events.Ring.LastSeq;
+            long startMs = Clock.Ms;
+            long deadlineMs = startMs + (long)Math.Round(timeoutS * 1000.0);
+            var kinds = new HashSet<string>(StringComparer.Ordinal) { kind };
+            var matched = new List<EventRecord>();
+            while (matched.Count < wantCount && Clock.Ms < deadlineMs)
+            {
+                var read = Events.Ring.Read(cursor, kinds, 64);
+                cursor = read.Next;
+                foreach (var ev in read.Items)
+                {
+                    if (match != null && !MatchEventData(ev.Data, match)) continue;
+                    matched.Add(ev);
+                    if (matched.Count >= wantCount) break;
+                }
+                if (matched.Count >= wantCount) break;
+                yield return null;
+            }
+            double elapsed = Math.Round((Clock.Ms - startMs) / 1000.0, 3);
+            yield return Obj(w =>
+            {
+                w.Name("kind"); w.Value(kind);
+                w.Name("count"); w.Value((long)matched.Count);
+                w.Name("elapsedS"); w.Value(elapsed);
+                w.Name("timedOut"); w.Value(matched.Count < wantCount);
+                w.Name("events");
+                w.BeginArray();
+                foreach (var ev in matched)
+                {
+                    w.BeginObject();
+                    w.Name("seq"); w.Value(ev.Seq);
+                    w.Name("t"); w.Value(ev.T);
+                    w.Name("frame"); w.Value(ev.Frame);
+                    w.Name("data"); w.Value(ev.Data ?? new JsonObject());
+                    w.EndObject();
+                }
+                w.EndArray();
+            });
+        }
+
+        static bool MatchEventData(JsonValue raw, JsonObject expected)
+        {
+            if (expected == null || expected.Count == 0) return true;
+            if (!(raw is JsonObject data)) return false;
+            foreach (var k in expected.Keys)
+            {
+                if (!data.Has(k)) return false;
+                if (Json.Write(data[k]) != Json.Write(expected[k])) return false;
+            }
+            return true;
+        }
+
+        static IEnumerator SampleState(double forS, double hz, string[] sections)
+        {
+            long startMs = Clock.Ms;
+            long endMs = startMs + (long)Math.Round(forS * 1000.0);
+            long stepMs = Math.Max(100, (long)Math.Round(1000.0 / hz));
+            var samples = new JsonArray();
+            long nextMs = startMs;
+            while (true)
+            {
+                long now = Clock.Ms;
+                if (now >= nextMs)
+                {
+                    samples.Add(Snapshot.Build(sections, false));
+                    nextMs = now + stepMs;
+                    if (samples.Count >= 120 || now >= endMs) break;
+                }
+                if (now >= endMs) break;
+                yield return null;
+            }
+            double elapsed = Math.Round((Clock.Ms - startMs) / 1000.0, 3);
+            var outObj = new JsonObject();
+            outObj["count"] = new JsonNumber(samples.Count);
+            outObj["elapsedS"] = new JsonNumber(elapsed);
+            outObj["samples"] = samples;
+            JsonFit.Fit(outObj, Snapshot.FullBytes);
+            yield return outObj;
+        }
+
+        static JsonValue SceneTree(int maxDepth, string filter, int maxNodes)
+        {
+            var scene = SceneManager.GetActiveScene();
+            var roots = scene.IsValid() ? scene.GetRootGameObjects() : new GameObject[0];
+            int count = 0;
+            bool truncated = false;
+            string needle = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
+
+            void WriteNode(JsonWriter w, GameObject go, string parentPath, int depth)
+            {
+                string path = string.IsNullOrEmpty(parentPath) ? go.name : parentPath + "/" + go.name;
+                var comps = go.GetComponents<Component>();
+                bool selfMatch = needle == null
+                    || go.name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
+                    || comps.Any(c => c != null && c.GetType().Name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0);
+
+                if (selfMatch)
+                {
+                    if (count >= maxNodes) { truncated = true; return; }
+                    count++;
+                    w.BeginObject();
+                    w.Name("name"); w.Value(go.name);
+                    w.Name("path"); w.Value(path);
+                    w.Name("active"); w.Value(go.activeInHierarchy);
+                    w.Name("components");
+                    w.BeginArray();
+                    foreach (var c in comps)
+                        if (c != null) w.Value(c.GetType().Name);
+                    w.EndArray();
+                    w.EndObject();
+                }
+
+                if (depth < maxDepth && !truncated)
+                {
+                    var tr = go.transform;
+                    for (int i = 0; i < tr.childCount && !truncated; i++)
+                    {
+                        var child = tr.GetChild(i);
+                        if (child != null) WriteNode(w, child.gameObject, path, depth + 1);
+                    }
+                }
+            }
+
+            return Obj(w =>
+            {
+                w.Name("scene"); w.Value(scene.IsValid() ? scene.name : "");
+                w.Name("rootCount"); w.Value((long)roots.Length);
+                w.Name("nodes");
+                w.BeginArray();
+                foreach (var root in roots)
+                {
+                    if (root == null || truncated) continue;
+                    WriteNode(w, root, "", 0);
+                }
+                w.EndArray();
+                if (truncated) { w.Name("truncated"); w.Value(true); }
+            });
+        }
+
+        sealed class UiButtonInfo
+        {
+            public int Index;
+            public Component Button;
+            public string Name, Path, Text;
+            public bool Interactable;
+        }
+
+        static List<UiButtonInfo> FindButtons(string filter)
+        {
+            var result = new List<UiButtonInfo>();
+            var btnType = Type.GetType("UnityEngine.UI.Button, UnityEngine.UI");
+            if (btnType == null) return result;
+            var interactProp = btnType.GetProperty("interactable", BindingFlags.Public | BindingFlags.Instance);
+            var textType = Type.GetType("UnityEngine.UI.Text, UnityEngine.UI");
+            var tmpType = Type.GetType("TMPro.TMP_Text, Unity.TextMeshPro");
+            var textProp = textType?.GetProperty("text", BindingFlags.Public | BindingFlags.Instance);
+            var tmpProp = tmpType?.GetProperty("text", BindingFlags.Public | BindingFlags.Instance);
+
+            string needle = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
+            var all = Resources.FindObjectsOfTypeAll(btnType);
+            int idx = 0;
+            foreach (var obj in all)
+            {
+                var comp = obj as Component;
+                if (comp == null || comp.gameObject == null) continue;
+                var go = comp.gameObject;
+                if (!go.activeInHierarchy || !go.scene.IsValid()) continue;
+                string label = ExtractLabel(go, textType, textProp, tmpType, tmpProp);
+                string path = HierarchyPath(go.transform);
+                if (needle != null
+                    && label.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0
+                    && go.name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0
+                    && path.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                bool interactable = interactProp == null || (bool)interactProp.GetValue(comp, null);
+                result.Add(new UiButtonInfo { Index = idx++, Button = comp, Name = go.name, Path = path, Text = label, Interactable = interactable });
+            }
+            return result;
+        }
+
+        static string ExtractLabel(GameObject go, Type textType, PropertyInfo textProp, Type tmpType, PropertyInfo tmpProp)
+        {
+            if (tmpType != null && tmpProp != null)
+            {
+                var c = go.GetComponentInChildren(tmpType, false);
+                if (c != null)
+                {
+                    string s = (tmpProp.GetValue(c, null) as string)?.Trim();
+                    if (!string.IsNullOrEmpty(s)) return s;
+                }
+            }
+            if (textType != null && textProp != null)
+            {
+                var c = go.GetComponentInChildren(textType, false);
+                if (c != null)
+                {
+                    string s = (textProp.GetValue(c, null) as string)?.Trim();
+                    if (!string.IsNullOrEmpty(s)) return s;
+                }
+            }
+            return "";
+        }
+
+        static string HierarchyPath(Transform tr)
+        {
+            var parts = new List<string>();
+            for (var cur = tr; cur != null; cur = cur.parent) parts.Add(cur.name);
+            parts.Reverse();
+            return string.Join("/", parts);
+        }
+
+        static JsonValue UiList(string filter, int max)
+        {
+            var buttons = FindButtons(filter);
+            return Obj(w =>
+            {
+                w.Name("count"); w.Value((long)buttons.Count);
+                w.Name("buttons");
+                w.BeginArray();
+                foreach (var b in buttons.Take(max))
+                {
+                    w.BeginObject();
+                    w.Name("index"); w.Value((long)b.Index);
+                    w.Name("text"); w.Value(b.Text);
+                    w.Name("name"); w.Value(b.Name);
+                    w.Name("path"); w.Value(b.Path);
+                    w.Name("interactable"); w.Value(b.Interactable);
+                    w.EndObject();
+                }
+                w.EndArray();
+                if (buttons.Count > max) { w.Name("truncated"); w.Value(true); }
+            });
+        }
+
+        static JsonValue UiClick(string text, string path, int? index)
+        {
+            var buttons = FindButtons(null);
+            UiButtonInfo target = null;
+            if (index.HasValue)
+            {
+                target = buttons.FirstOrDefault(b => b.Index == index.Value);
+            }
+            else if (path != null)
+            {
+                target = buttons.FirstOrDefault(b => string.Equals(b.Path, path, StringComparison.OrdinalIgnoreCase))
+                    ?? buttons.FirstOrDefault(b => b.Path.IndexOf(path, StringComparison.OrdinalIgnoreCase) >= 0);
+            }
+            else if (text != null)
+            {
+                target = buttons.FirstOrDefault(b => string.Equals(b.Text, text, StringComparison.OrdinalIgnoreCase) && b.Interactable)
+                    ?? buttons.FirstOrDefault(b => b.Text.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0 && b.Interactable)
+                    ?? buttons.FirstOrDefault(b => string.Equals(b.Name, text, StringComparison.OrdinalIgnoreCase) && b.Interactable);
+            }
+            if (target == null)
+                throw new ApiException(ErrorKind.NotFound, "no matching active UI button found");
+            if (!target.Interactable)
+                throw new ApiException(ErrorKind.PreconditionFailed, "button '" + (string.IsNullOrEmpty(target.Text) ? target.Name : target.Text) + "' is not interactable");
+
+            var onClickProp = target.Button.GetType().GetProperty("onClick", BindingFlags.Public | BindingFlags.Instance);
+            var onClick = onClickProp?.GetValue(target.Button, null);
+            var invoke = onClick?.GetType().GetMethod("Invoke", Type.EmptyTypes);
+            if (invoke == null)
+                throw new ApiException(ErrorKind.Internal, "Button.onClick.Invoke not available");
+            invoke.Invoke(onClick, null);
+            return Obj(w =>
+            {
+                w.Name("clicked"); w.Value(string.IsNullOrEmpty(target.Text) ? target.Name : target.Text);
+                w.Name("path"); w.Value(target.Path);
+            });
+        }
+
         // --- config.get & config.set (identical safety model to RoR2 SetupCommands) ---
 
         static IEnumerator ConfigCall(ArgReader args, bool set)
         {
-            string file = args.Str("file"), guid = args.Str("guid");
-            string section = args.Str("section", required: true), key = args.Str("key", required: true);
+            string file = args.Str("file"), guid = args.Str("guid") ?? args.Str("plugin");
+            string section = args.Str("section", required: set), key = args.Str("key", required: set);
             string value = set ? args.Str("value", required: true) : null;
             args.Done();
+            if (!set && file == null && guid == null)
+                return Once(ListConfigPlugins);
             if ((file == null) == (guid == null)) throw ArgReader.Invalid("file", "file or guid, exactly one of them");
             if (file != null) ConfigRules.File(Paths.ConfigPath, file);
+            if (!set && (section == null || key == null))
+                return Once(() => ConfigList(file, guid, section));
             return Once(() => Config(file, guid, section, key, value, set));
+        }
+
+        static JsonValue ListConfigPlugins()
+        {
+            return Obj(w =>
+            {
+                w.Name("plugins");
+                w.BeginArray();
+                foreach (var info in Chainloader.PluginInfos.Values.OrderBy(i => i.Metadata.GUID, StringComparer.Ordinal))
+                {
+                    var cfg = info.Instance?.Config;
+                    if (cfg == null) continue;
+                    w.BeginObject();
+                    w.Name("guid"); w.Value(info.Metadata.GUID);
+                    w.Name("entries"); w.Value((long)cfg.Count);
+                    w.Name("file"); w.Value(Path.GetFileName(cfg.ConfigFilePath ?? ""));
+                    w.EndObject();
+                }
+                w.EndArray();
+            });
+        }
+
+        static JsonValue ConfigList(string file, string guid, string sectionFilter)
+        {
+            ConfigFile cfg = guid != null ? ByGuid(guid) : ByFile(file);
+            var entries = new List<KeyValuePair<ConfigDefinition, ConfigEntryBase>>();
+            foreach (var def in cfg.Keys)
+            {
+                if (sectionFilter != null && !string.Equals(def.Section, sectionFilter, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                entries.Add(new KeyValuePair<ConfigDefinition, ConfigEntryBase>(def, cfg[def]));
+            }
+            return Obj(w =>
+            {
+                w.Name("count"); w.Value((long)entries.Count);
+                w.Name("entries");
+                w.BeginArray();
+                foreach (var pair in entries.Take(120))
+                {
+                    var e = pair.Value;
+                    w.BeginObject();
+                    w.Name("section"); w.Value(pair.Key.Section);
+                    w.Name("key"); w.Value(pair.Key.Key);
+                    w.Name("value"); w.Value(e.GetSerializedValue());
+                    w.Name("default"); w.Value(e.DefaultValue != null ? TomlTypeConverter.ConvertToString(e.DefaultValue, e.SettingType) : "");
+                    w.Name("type"); w.Value(e.SettingType.Name);
+                    if (!string.IsNullOrEmpty(e.Description?.Description))
+                    {
+                        w.Name("description"); w.Value(e.Description.Description);
+                    }
+                    w.EndObject();
+                }
+                w.EndArray();
+                if (entries.Count > 120) { w.Name("truncated"); w.Value(true); }
+            });
         }
 
         static JsonValue Config(string file, string guid, string section, string key, string value, bool set)

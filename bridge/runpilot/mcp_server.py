@@ -35,9 +35,9 @@ ACT_S = 600                      # an act list's own deadline in the game
 AUTOPILOT_S = 1800               # an autopilot run's deadline unless options.timeout_s says otherwise
 PROGRESS_LINES = 6               # how many of a long job's latest stage lines status shows
 LIST_CHARS = 1400                # how much of a result an event or log listing may fill
-NAMES = ("status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
-         "do", "observe", "events", "logs", "check", "scenario_run", "report")
-NEXT_NONE = ("launch", "profile_create", "profile_toggle", "scenario_run", "check", "report", "status")
+NAMES = ("games", "status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act",
+         "autopilot", "do", "observe", "events", "logs", "check", "scenario_run", "report")
+NEXT_NONE = ("games", "launch", "profile_create", "profile_toggle", "scenario_run", "check", "report", "status")
 NEXT_RUN = ("run_start", "setup", "act", "do", "observe", "events", "logs", "quit")
 NEXT_HELD = ("status", "observe", "events", "logs")
 # What `setup` may send: the run-setup commands of PROTOCOL section 4. Control, console and debug commands have
@@ -78,7 +78,7 @@ def setup_deadline(command, args):
         return 3 * number("forS") + steps.CALL_S
     if command == "skills.ready":
         return number("wait_s") + steps.CALL_S
-    if command == "stage.set":
+    if command in ("stage.set", "level.set"):
         return steps.STAGE_SET_S
     return steps.CALL_S
 
@@ -301,7 +301,7 @@ class Server:
             raise job.error
         return job.result
 
-    def cli(self, argv, progress=None):
+    def cli(self, argv, progress=None, game=""):
         """A CLI command's lines, without their time stamps. A `failed:` line becomes the tool's error. The lines a long
         command says on its way go to progress instead: a reply has room for the outcome only.
         Flags are _Flag values; any other argument is a caller's value, and one that starts with a dash is
@@ -309,12 +309,14 @@ class Server:
         for arg in argv:
             if not isinstance(arg, _Flag) and str(arg).startswith("-"):
                 raise ToolFail("invalid_request", "a value can't start with a dash: %s" % str(arg)[:40])
+        target_game = game or self.paths.game
+        full_argv = ([_Flag("--game"), target_game] if target_game and target_game != games.DEFAULT_GAME else []) + list(argv)
         out = io.StringIO()
         # argparse's own text goes to a stream of this call's. Swapping sys.stdout and sys.stderr for the call
         # would be shared by every thread: a background job's command and a direct one that overlap and end in
         # the other order would leave the process writing into a buffer nobody reads.
         try:
-            code = cli.main([str(a) for a in argv], out=out, stdin=io.StringIO(), messages=io.StringIO(), progress=progress)
+            code = cli.main([str(a) for a in full_argv], out=out, stdin=io.StringIO(), messages=io.StringIO(), progress=progress)
         except SystemExit:                       # argparse refused the arguments; its text stays off the channel
             raise ToolFail("invalid_request", "the arguments were refused")
         lines = [_STAMP.sub("", line) for line in out.getvalue().splitlines()]
@@ -327,16 +329,25 @@ class Server:
 
     # --- the tools ---
 
-    def status(self, job="", wait_s=0):
+    def list_games(self):
+        lines = []
+        for g in games.list_games(repo_root=self.paths.repo_root):
+            lines.append("%s: %s [connector=%s, tier=%d, status=%s, launch=%s, save=%s]" % (
+                g.id, g.name, g.connector, g.tier, g.status, g.launch.provider, g.safety.save_mode))
+        return self.reply(lines or ["no games registered"])
+
+    def status(self, job="", wait_s=0, game=""):
         if job:
             if job not in self.jobs:
                 raise ToolFail("invalid_request", "no job %s; this server has %s" % (job, ", ".join(self.jobs) or "none"))
             return self.follow(self.jobs[job], wait_s)
+        paths = self._paths_for(game)
         lines, not_over = [], None
-        info = lab.lock_info(self.paths)
-        lines.append("the lab is unlocked" if info is None else "the lab is locked by run %s (%s)"
-                     % (info.get("runId"), "watcher running" if info.get("alive") else "its holder is gone"))
-        kept_id, kept_rec = launcher.find_kept(self.paths)
+        info = lab.lock_info(paths)
+        lines.append("game %s: the lab is unlocked" % paths.game if info is None else
+                     "game %s: the lab is locked by run %s (%s)"
+                     % (paths.game, info.get("runId"), "watcher running" if info.get("alive") else "its holder is gone"))
+        kept_id, kept_rec = launcher.find_kept(paths)
         if kept_rec is not None:
             state = kept_rec.get("state")
             if state == "title":
@@ -447,6 +458,8 @@ class Server:
                 if value is not None:
                     args[name] = value
         else:
+            if "mode" not in args:
+                args["mode"] = "singleplayer"
             if seed is not None and "seed" not in args:
                 args["seed"] = seed
             if stage is not None and "level" not in args:
@@ -587,14 +600,16 @@ class Server:
                 for r in got]
         return self._listing(rows, nxt, dropped, extra=["errors: %s" % self.clean(compact(summary))[:300]])
 
-    def check(self, file="", set_id=""):
+    def check(self, file="", set_id="", game=""):
         if file:
             sc = scenario.Scenario.load(file)
-            return self.reply(["valid: %d variants, %d phases, %d checks" % (len(sc.variant_names), len(sc.phases),
-                                                                           sc.check_count)] + sc.missing_pictures)
+            extra = "" if sc.game == games.DEFAULT_GAME else " (%s)" % sc.game
+            return self.reply(["valid: %d variants, %d phases, %d checks%s" % (
+                len(sc.variant_names), len(sc.phases), sc.check_count, extra)] + sc.missing_pictures)
         if not set_id:
             raise ToolFail("invalid_request", "check takes a scenario file to validate or a result set to read")
-        rs = report.load(self.paths, set_id)
+        paths = self._paths_for(game)
+        rs = report.load(paths, set_id)
         word, sentence = report.overall(rs)
         lines = ["%s: %s" % (word, sentence)]
         bad = [(name, r) for name, rows in (rs.get("rows") or {}).items() for r in rows if checks.stands_out(r)]
@@ -647,33 +662,35 @@ class Server:
             return self.reply(lines, nxt=nxt)
         return self.start("scenario_run", work, wait_s)
 
-    def report(self, set_id, ring=False, title="", note="", keep=False):
+    def report(self, set_id, ring=False, title="", note="", keep=False, game=""):
         argv = [_Flag("report"), set_id] + [_Flag("--ring")] * bool(ring) + [_Flag("--keep")] * bool(keep)
         for flag, value in ((_Flag("--title"), title), (_Flag("--note"), note)):
             if value:
                 argv += [flag, value]
-        return self.reply(self.cli(argv)[1])
+        return self.reply(self.cli(argv, game=game)[1])
 
     def profile_create(self, name, source="Default", kind="minimal", packages=None, sideloads=None, replace=False,
-                       wait_s=60):
+                       wait_s=60, game=""):
         argv = [_Flag("profile"), _Flag("create"), name, _Flag("--kind"), kind, _Flag("--source"), source]
         if packages:
             argv += [_Flag("--packages")] + list(packages)
         if sideloads:
             argv += [_Flag("--sideloads")] + list(sideloads)
         argv += [_Flag("--replace")] * bool(replace)
-        return self.start("profile_create", lambda job: self.reply(self.cli(argv)[1]), wait_s)
+        return self.start("profile_create", lambda job: self.reply(self.cli(argv, game=game)[1]), wait_s)
 
-    def profile_toggle(self, name, file, on):
-        return self.reply(self.cli([_Flag("profile"), _Flag("toggle"), name, _Flag("--file"), file, _Flag("--on" if on else "--off")])[1])
+    def profile_toggle(self, name, file, on, game=""):
+        return self.reply(self.cli([_Flag("profile"), _Flag("toggle"), name, _Flag("--file"), file,
+                                    _Flag("--on" if on else "--off")], game=game)[1])
 
 
 def build(server):
     """The FastMCP app over server. A tool's body runs on a worker thread, so a long wait doesn't stop the loop."""
     app = FastMCP("runpilot", instructions=(
-        "RunPilot drives modded Risk of Rain 2 on a separate lab profile, offline and single-player. Launch only for "
-        "a task Mentalize gave that needs an in-game check. After every quit, the save line must say nothing "
-        "changed; if it doesn't, or a run is held, stop and tell him."))
+        "RunPilot drives modded and unmodded games on isolated lab profiles, offline and single-player. Call games to "
+        "see connected games, connectors and tiers. Launch only for a task Mentalize gave that needs an in-game check. "
+        "After every "
+        "quit, the save line must say nothing changed; if it doesn't, or a run is held, stop and report."))
 
     def tool(fn):
         @functools.wraps(fn)
@@ -683,21 +700,27 @@ def build(server):
         return fn
 
     @tool
-    def status(job: str = "", wait_s: float = 0) -> CallToolResult:
+    def games() -> CallToolResult:
+        """List registered games, their connectors, capability tiers, safety status, launch provider and save mode."""
+        return server.list_games()
+
+    @tool
+    def status(job: str = "", wait_s: float = 0, game: str = "") -> CallToolResult:
         """Lab, game, run and lease state. With job, waits up to wait_s (90 at most) for that job and gives its result."""
-        return server.status(job, wait_s)
+        return server.status(job, wait_s, game=game)
 
     @tool
     def profile_create(name: str, source: str = "Default", kind: str = "minimal", packages: Optional[list[str]] = None,
-                       sideloads: Optional[list[str]] = None, replace: bool = False, wait_s: float = 60) -> CallToolResult:
+                       sideloads: Optional[list[str]] = None, replace: bool = False, wait_s: float = 60,
+                       game: str = "") -> CallToolResult:
         """Build a minimal or mirror lab profile from a mod-manager profile. packages are package folder names;
         each sideload is 'src|package folder under the profile's BepInEx|md5'."""
-        return server.profile_create(name, source, kind, packages, sideloads, replace, wait_s)
+        return server.profile_create(name, source, kind, packages, sideloads, replace, wait_s, game=game)
 
     @tool
-    def profile_toggle(name: str, file: str, on: bool) -> CallToolResult:
+    def profile_toggle(name: str, file: str, on: bool, game: str = "") -> CallToolResult:
         """Turn a mod or patcher of a lab profile on or off; file is its folder or DLL under the profile."""
-        return server.profile_toggle(name, file, on)
+        return server.profile_toggle(name, file, on, game=game)
 
     @tool
     def launch(profile: str, reason: str = "", label: str = "", wait_s: float = 60, game: str = "",
@@ -711,10 +734,10 @@ def build(server):
         return server.quit(wait_s)
 
     @tool
-    def run_start(survivor: str, seed: Optional[int] = None, stage: Optional[str] = None, options: Optional[dict] = None,
-                  wait_s: float = 60) -> CallToolResult:
-        """Start a single-player run. options takes the other run.start arguments: pod, difficulty, loadout,
-        artifacts, rules, level, god."""
+    def run_start(survivor: str = "", seed: Optional[int] = None, stage: Optional[str] = None,
+                  options: Optional[dict] = None, wait_s: float = 60) -> CallToolResult:
+        """Start a single-player run/session. For RoR2 pass survivor/seed/stage; for other games (e.g. R.E.P.O.)
+        survivor is optional and stage maps to level, with extra args in options."""
         return server.run_start(survivor, seed, stage, options, wait_s)
 
     @tool
@@ -761,9 +784,9 @@ def build(server):
         return server.logs(after, min, sig, plugin)
 
     @tool
-    def check(file: str = "", set_id: str = "") -> CallToolResult:
+    def check(file: str = "", set_id: str = "", game: str = "") -> CallToolResult:
         """Validate a scenario file, or read a result set's verdict, failing rows and frames a person has to judge."""
-        return server.check(file, set_id)
+        return server.check(file, set_id, game=game)
 
     @tool
     def scenario_run(file: Union[str, list[str]], variants: Optional[list[str]] = None,
@@ -779,10 +802,11 @@ def build(server):
                                    allow_experimental=allow_experimental)
 
     @tool
-    def report(set_id: str, ring: bool = False, title: str = "", note: str = "", keep: bool = False) -> CallToolResult:
+    def report(set_id: str, ring: bool = False, title: str = "", note: str = "", keep: bool = False,
+               game: str = "") -> CallToolResult:
         """Write a result set's report and its TESTING.md and issue-comment drafts; ring=true also puts the page
         on the Agentic OS ring. Drafts are never posted."""
-        return server.report(set_id, ring, title, note, keep)
+        return server.report(set_id, ring, title, note, keep, game=game)
 
     return app
 

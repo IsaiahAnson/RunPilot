@@ -194,6 +194,8 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
     it refuses what it would refuse before the first copy, and returns None.
     """
     check_name(name)
+    if paths.spec.mod_manager.provider == "none":
+        return _create_unmodded(paths, name, replace=replace, check_only=check_only)
     if kind not in ("minimal", "mirror"):
         raise ProfileError("a profile's kind is minimal or mirror, not %r" % (kind,))
     if isinstance(packages, (str, bytes)):
@@ -1136,6 +1138,50 @@ def _read_through(path, stop):
             pass
 
 
+def _create_unmodded(paths, name, replace=False, check_only=False):
+    """Lightweight marker-only lab profile for games with mod_manager.provider == 'none' (e.g. external-watch)."""
+    root = paths.lab_root / "profiles"
+    final = root / name
+    old = os.path.lexists(final)
+    if old and not replace:
+        raise ProfileError("profile %s already exists; replace it to build it again" % name)
+    if old:
+        _collect(final, [], [])
+    config.assert_writable(paths, root)
+    if check_only:
+        return None
+    root.mkdir(parents=True, exist_ok=True)
+    temp = root / (".%s.%s.new" % (name, uuid.uuid4().hex[:8]))
+    try:
+        config.assert_writable(paths, temp)
+        temp.mkdir()
+        marker = {
+            "kind": "vanilla",
+            "modManager": "none",
+            "game": paths.game,
+            "source": "none",
+            "requested": [],
+            "packages": {},
+            "closure": [],
+            "unlisted": [],
+            "excluded": [],
+            "files": {},
+            "sideloads": [],
+            "runpilot": {},
+            "contaminated": [],
+            "outsideWriters": [],
+            "toggles": {},
+            "created": datetime.now().isoformat(timespec="seconds"),
+        }
+        _write_marker(paths, temp, marker)
+        _swap(paths, temp, final, name, old)
+        return marker
+    except BaseException:
+        with contextlib.suppress(OSError, ProfileError):
+            _remove_tree(paths, temp)
+        raise
+
+
 def verify(paths, name, build_dir=None):
     """(ok, problems) for lab profile name: its files against the marker (toggled DLLs under their current
     names), RunPilot's files against the marker and the build, the sideloads and their sources, the lab config,
@@ -1144,6 +1190,11 @@ def verify(paths, name, build_dir=None):
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
+    if paths.spec.mod_manager.provider == "none" or marker.get("modManager") == "none":
+        if paths.spec.mod_manager.provider != "none":
+            return False, ["profile %s is an unmodded profile, but game %s uses %s" % (
+                name, paths.game, paths.spec.mod_manager.provider)]
+        return True, []
     toggles = _toggles(marker)
     own = [(rel, _current(prof, rel, toggles), digest) for rel, digest in marker.get("files", {}).items()]
     expected = set()
@@ -1359,6 +1410,8 @@ def refresh_runpilot(paths, name, build_dir=None):
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
+    if paths.spec.mod_manager.provider == "none":
+        return marker
     build = _build_files(paths, build_dir)
     for root in ("patchers", "plugins"):
         _runpilot_files(prof, root)                  # refuses a link or junction before anything is written
