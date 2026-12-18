@@ -6,10 +6,12 @@ import io
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from runpilot import catalog, checks, cli, config, games, lab, launcher, mcp_server, procs, profiles, redact, scenario, watch
+from runpilot import (catalog, checks, cli, config, games, lab, launcher, mcp_server, procs, profiles,
+                      ready, redact, scenario, watch)
 from tests import fixtures
 
 
@@ -77,7 +79,9 @@ class MultiGameLabAndLauncherTests(unittest.TestCase):
                 mock.patch.object(procs, "snapshot", return_value=[]):
             problems = launcher.preflight(self.P, None, end_stale=False)
             self.assertTrue(any("experimental" in p for p in problems), problems)
-            # Passing allow_experimental clears the gate; no RoR2 GameMembers.cs check is demanded.
+            pending = launcher.preflight(self.P, None, end_stale=False, allow_experimental=True)
+            self.assertTrue(any("doctor --members" in p for p in pending), pending)
+            launcher.record_members_checked(self.P, "999")
             self.assertEqual(launcher.preflight(self.P, None, end_stale=False, allow_experimental=True), [])
 
             # Detecting REPO.exe as already running (not Risk of Rain 2.exe).
@@ -93,6 +97,50 @@ class MultiGameLabAndLauncherTests(unittest.TestCase):
         self.assertFalse(launcher._crossplay_on({"values": {"egsToggle_h1": {"type": "dword", "data": 1}}}, self.P))
         # Verify non-cloud games do not fail C# SessionFile.Parse due to null testProfileGuid.
         self.assertEqual(self.P.spec.safety.save_mode, "persist-redirect")
+
+    def test_manifest_check_follows_the_build_and_manifest_across_checkouts(self):
+        p = replace(self.P, repo_root=self.root / "checkout")
+        game = self.P.repo_root / "games" / "repo"
+        folder = p.repo_root / "games" / "repo"
+        for name in ("game.yaml", "schema.yaml", "guard-manifest.json"):
+            fixtures.put(folder / name, (game / name).read_bytes())
+        manifest = folder / "guard-manifest.json"
+        original = manifest.read_bytes()
+        lab.init(p)
+        fixtures.put(p.appmanifest, b'"AppState" { "buildid" "999" }')
+        fixtures.put(p.lab_root / "members-ok.json", b'{"buildId":"999","gameMembersSha":null}')
+        self.assertFalse(launcher.members_checked(p, "999"))
+        with mock.patch.object(procs, "run_ps", return_value="RESULT manifest pass=13 fail=0") as run:
+            job = ready._members_job(p, lambda line: None)
+            job[2]()
+            self.assertIn("--verify-manifest", run.call_args.args[0])
+            self.assertIsNone(ready._members_job(p, lambda line: None))
+        self.assertFalse(launcher.members_checked(p, "1000"))
+        manifest.write_bytes(original + b" ")
+        self.assertFalse(launcher.members_checked(p, "999"))
+        launcher.record_members_checked(p, "999")
+        manifest.write_bytes(original)
+        self.assertTrue(launcher.members_checked(p, "999"))
+
+        def update_during_check(*args, **kwargs):
+            manifest.write_bytes(original + b"\n")
+            return "RESULT manifest pass=13 fail=0"
+
+        with mock.patch.object(procs, "run_ps", side_effect=update_during_check):
+            self.assertIsNone(ready.check_members(p, lambda line: None))
+        self.assertFalse(launcher.members_checked(p, "999"))
+        manifest.unlink()
+        self.assertFalse(launcher.members_checked(p, "999"))
+
+    def test_missing_install_or_missing_manifest_result_cannot_mark_a_game_checked(self):
+        lab.init(self.P)
+        with mock.patch.object(procs, "run_ps", return_value="PASS manifest_file_exists") as run:
+            self.assertIsNone(ready.check_members(self.P, lambda line: None))
+            run.assert_not_called()
+            fixtures.put(self.P.appmanifest, b'"AppState" { "buildid" "999" }')
+            self.assertIsNone(ready.check_members(self.P, lambda line: None))
+            run.assert_called_once()
+        self.assertFalse(launcher.members_checked(self.P, "999"))
 
     def test_session_names_the_game_connector_and_adapter(self):
         # The host loads only the adapter the session names; no name means no adapter.

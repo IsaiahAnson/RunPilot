@@ -225,6 +225,8 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 
 ## The Unity connector (2026-12-17)
 
+- **An empty `members_file` can still mean a check is due.** Unity host games use `guard_manifest` instead. Match the installed build and the manifest's SHA-256 before a launch. Old checks with a null hash prove nothing. Run `rp --game repo doctor repo-smoke --members --allow-experimental` to check the installed R.E.P.O. build again.
+
 - **A file in RunPilot's own folder of a lab profile can switch protection off.** The guard loads any `guard-manifest.json` next to it in place of its built-in list, and the host loaded any `RunPilot.Adapter.*.dll` it found. `profiles.verify` now names every file in `BepInEx/patchers/RunPilot` and `BepInEx/plugins/RunPilot` that the game doesn't list, and `rp profile refresh` clears them. The host loads only the adapter the session names.
 - **The Unity host has no network client to ask.** Passing `false` for the client made its lobby check ignore a multiplayer session; it uses `LobbyRules.HostShouldExit` now, where any state that isn't single player is network play. That includes states outside a session: R.E.P.O.'s truck between levels isn't one.
 - **`os.walk` follows junctions here.** A clean-up that walked RunPilot's folder with it deleted files a junction pointed at, outside the profile. Walk folders you delete from with `profiles._files_under`, which refuses a link or junction, and check each file's real path is inside the profile.
