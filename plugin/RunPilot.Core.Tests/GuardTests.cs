@@ -351,7 +351,7 @@ namespace RunPilot.Core.Tests
             var mir = SteamPacks.ResolveNetwork("mirror");
             T.Equal("manifest_netpack_mirror", ("Mirror.dll", 2), (mir.asm, mir.rows.Length));
             T.Check("manifest_netpack_unknown", T.Throws<FormatException>(() => SteamPacks.ResolveNetwork("bogus-net")));
-            var netManifest = GuardManifest.Parse(@"{""version"":1,""game"":""coop"",""registryBlock"":true,""steamPacks"":[],""networkPacks"":[""photon-pun""]}");
+            var netManifest = GuardManifest.Parse(@"{""version"":1,""game"":""coop"",""registryBlock"":true,""localLowRel"":null,""steamPacks"":[],""networkPacks"":[""photon-pun""]}");
             T.Equal("manifest_parse_netpacks", 11, netManifest.Blocks.Length);
 
             // Parse a custom game manifest with custom blocks, members, and a Steam pack
@@ -360,6 +360,7 @@ namespace RunPilot.Core.Tests
                 ""game"": ""demo"",
                 ""registryBlock"": false,
                 ""localLowRel"": null,
+                ""networkPacks"": [],
                 ""targetDlls"": [""DemoGame.dll""],
                 ""steamPacks"": [""steamworks-net""],
                 ""blocks"": [
@@ -383,22 +384,23 @@ namespace RunPilot.Core.Tests
             T.Check("manifest_rejects_bad_version", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":2,\"game\":\"x\"}")));
             T.Check("manifest_rejects_missing_game", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":1}")));
             T.Check("manifest_rejects_block_not_in_targets", T.Throws<FormatException>(() => GuardManifest.Parse(
-                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],\"blocks\":[{\"asm\":\"B.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[],\"kind\":\"skip\"}]}")));
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"networkPacks\":[],\"targetDlls\":[\"A.dll\"],\"blocks\":[{\"asm\":\"B.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[],\"kind\":\"skip\"}]}")));
             T.Check("manifest_rejects_traversal_dll", T.Throws<FormatException>(() => GuardManifest.Parse(
-                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"targetDlls\":[\"../A.dll\"]}")));
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"networkPacks\":[],\"targetDlls\":[\"../A.dll\"]}")));
 
             // A manifest states its Steam packs and its registry block, and a key the guard doesn't know is refused:
             // a misspelt "steampacks" would otherwise leave every Steam write of the game unblocked.
-            const string Minimal = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[]}";
+            const string Minimal = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"networkPacks\":[]}";
             // Leaving localLowRel out would leave the game's LocalLow folder unguarded; null says it has none.
             T.Check("manifest_requires_locallow_rel", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("\"localLowRel\":null,", ""))));
+            T.Check("manifest_requires_network_packs", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace(",\"networkPacks\":[]", ""))));
             // Block and member entries are as strict as the top level: a misspelt "params" would block another overload.
-            const string Block = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],"
+            const string Block = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"networkPacks\":[],\"targetDlls\":[\"A.dll\"],"
                 + "\"blocks\":[{\"asm\":\"A.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[\"System.Int32\"],\"kind\":\"end-always\"}]}";
             T.Check("manifest_block_parses", GuardManifest.Parse(Block).Blocks.Length == 1);
             T.Check("manifest_block_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(Block.Replace("\"params\"", "\"param\""))));
             T.Check("manifest_block_requires_params", T.Throws<FormatException>(() => GuardManifest.Parse(Block.Replace("\"params\":[\"System.Int32\"],", ""))));
-            const string Member = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],"
+            const string Member = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"localLowRel\":null,\"steamPacks\":[],\"networkPacks\":[],"
                 + "\"members\":[{\"kind\":\"method\",\"assembly\":\"A.dll\",\"type\":\"T\",\"name\":\"M\",\"params\":[]}]}";
             T.Check("manifest_member_parses", GuardManifest.Parse(Member).Members.Length == 1);
             T.Check("manifest_member_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(Member.Replace("\"params\"", "\"prams\""))));
@@ -657,8 +659,8 @@ namespace RunPilot.Core.Tests
             T.Equal("locallow_norm_nt_prefix", @"c:\fake\locallow\studio\game", LocalLowBlock.NormalizePrefix(@"\??\C:\Fake\LocalLow\Studio\Game"));
             T.Check("locallow_rejects_traversal", T.Throws<FormatException>(() => LocalLowBlock.ValidateRel("../escape")));
             T.Check("locallow_rejects_rooted", T.Throws<FormatException>(() => LocalLowBlock.ValidateRel(@"C:\abs\path")));
-            T.Check("locallow_manifest_bad_rel", T.Throws<FormatException>(() => GuardManifest.Parse(@"{""version"":1,""game"":""x"",""registryBlock"":true,""steamPacks"":[],""localLowRel"":""../bad""}")));
-            T.Equal("locallow_manifest_rel", "Studio/Game", GuardManifest.Parse(@"{""version"":1,""game"":""x"",""registryBlock"":true,""steamPacks"":[],""localLowRel"":""Studio/Game""}").LocalLowRel);
+            T.Check("locallow_manifest_bad_rel", T.Throws<FormatException>(() => GuardManifest.Parse(@"{""version"":1,""game"":""x"",""registryBlock"":true,""steamPacks"":[],""networkPacks"":[],""localLowRel"":""../bad""}")));
+            T.Equal("locallow_manifest_rel", "Studio/Game", GuardManifest.Parse(@"{""version"":1,""game"":""x"",""registryBlock"":true,""steamPacks"":[],""networkPacks"":[],""localLowRel"":""Studio/Game""}").LocalLowRel);
 
             uint lastErr = 0;
             int cfCalls = 0, dirCalls = 0, delCalls = 0, mvCalls = 0, repCalls = 0;

@@ -78,6 +78,7 @@ class OnboardScanTests(unittest.TestCase):
         # Refuses overwrite without --force
         with self.assertRaises(onboard.OnboardError):
             onboard.init_game("coop-demo", gdir, repo_root=fake_repo)
+        onboard.init_game("coop-demo", gdir, repo_root=fake_repo, force=True)
 
     def test_scaffolded_manifest_states_every_key_the_guard_requires(self):
         # The guard refuses a manifest that leaves out registryBlock or steamPacks, so a game with no Steam
@@ -100,7 +101,9 @@ class OnboardScanTests(unittest.TestCase):
         gm = json.loads((fake_repo / "games" / "solo-demo" / "guard-manifest.json").read_text(encoding="utf-8"))
         self.assertIs(gm["registryBlock"], True)
         self.assertEqual(gm["steamPacks"], [])
-        onboard.init_game("coop-demo", gdir, repo_root=fake_repo, force=True)
+        self.assertEqual(gm["networkPacks"], [])
+        self.assertIn("localLowRel", gm)
+        self.assertIsNone(gm["localLowRel"])
 
     def test_scan_unity_mono_steamworks_net_and_mirror(self):
         steam = self.root / "Steam2"

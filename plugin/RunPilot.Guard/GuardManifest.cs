@@ -80,6 +80,8 @@ namespace RunPilot.Guard
             bool registryBlock = rb.Value;
             if (!o.Has("localLowRel"))
                 throw new FormatException("guard manifest 'localLowRel' must be stated (null if the game has no LocalLow folder)");
+            if (!(o["networkPacks"] is JsonArray))
+                throw new FormatException("guard manifest 'networkPacks' must be stated, as an array of pack names ([] for none)");
             if (!(o["steamPacks"] is JsonArray))
                 throw new FormatException("guard manifest 'steamPacks' must be stated, as an array of pack names ([] for none)");
 
