@@ -29,7 +29,7 @@ from pathlib import Path, PureWindowsPath
 
 import yaml
 
-from . import config, jsonio, lab
+from . import config, games, jsonio, lab
 from .fsutil import READONLY, REPARSE, plain_dir, plain_file, retrying, strictly_under, unlink
 
 MARKER = "runpilot.profile.json"
@@ -362,16 +362,41 @@ def _plan_tree(folder, rel, out, gui):
             _plan_file(Path(entry.path), child, out)
 
 
+def _expected_build_files(paths):
+    """[(key, root, dest_name, kind, source)] for this game's RunPilot connector files.
+    kind is 'build' (under plugin/out or build_dir) or 'repo' (relative to repo root)."""
+    mm = paths.spec.mod_manager
+    plugin_dll = mm.plugin_dll or ("RunPilot.dll" if paths.game == games.DEFAULT_GAME else "RunPilot.Unity.Host.dll")
+    items = [
+        ("guard", "patchers", "RunPilot.Guard.dll", "build", "RunPilot.Guard.dll"),
+        ("dll", "plugins", plugin_dll, "build", plugin_dll),
+        ("core", "plugins", "RunPilot.Core.dll", "build", "RunPilot.Core.dll"),
+    ]
+    if mm.adapter_dll:
+        items.append(("adapter", "plugins", mm.adapter_dll, "build", mm.adapter_dll))
+    if mm.guard_manifest:
+        items.append(("manifest", "patchers", "guard-manifest.json", "repo", mm.guard_manifest))
+    return items
+
+
 @_file_errors("can't read RunPilot's build")
 def _build_files(paths, build_dir):
-    """{key: (root, file name, bytes)} for RunPilot's three DLLs; ProfileError names a missing one."""
+    """{key: (root, file name, bytes)} for this game's RunPilot connector files; ProfileError names a missing one."""
     build = Path(build_dir) if build_dir is not None else Path(paths.repo_root) / "plugin" / "out"
+    repo = Path(paths.repo_root)
+    if not (repo / "games").is_dir():
+        repo = games.REPO_ROOT
     found = {}
-    for key, root, file_name in BUILD_FILES:
-        path = build / file_name
-        if not plain_file(path):
-            raise ProfileError("the RunPilot build has no %s; run tools/build.ps1" % file_name)
-        found[key] = (root, file_name, retrying(path.read_bytes))         # a build that is finishing still holds it
+    for key, root, dest_name, kind, source in _expected_build_files(paths):
+        if kind == "build":
+            path = build / source
+            if not plain_file(path):
+                raise ProfileError("the RunPilot build has no %s; run tools/build.ps1" % source)
+        else:
+            path = repo.joinpath(*source.split("/"))
+            if not plain_file(path):
+                raise ProfileError("the game's guard manifest is missing: %s" % source)
+        found[key] = (root, dest_name, retrying(path.read_bytes))         # a build that is finishing still holds it
     return found
 
 
@@ -1121,9 +1146,11 @@ def verify(paths, name, build_dir=None):
     marker = _read_marker(prof, name)
     toggles = _toggles(marker)
     own = [(rel, _current(prof, rel, toggles), digest) for rel, digest in marker.get("files", {}).items()]
-    for key, root, file_name in BUILD_FILES:
+    expected = set()
+    for key, root, file_name, _, _ in _expected_build_files(paths):
         rel = "BepInEx/%s/%s/%s" % (root, RUNPILOT_FOLDER, file_name)
         own.append((rel, prof / rel, marker.get("runpilot", {}).get(key)))
+        expected.add(rel.casefold())
     loads = [(record, _current(prof, "BepInEx/" + record["dest"], toggles), source_of(paths, record))
              for record in marker.get("sideloads", [])]
     source_problems, given = _source_drift(paths, marker)
@@ -1138,14 +1165,27 @@ def verify(paths, name, build_dir=None):
     except ProfileError as e:
         problems.append(str(e))
     else:
-        if any(hashlib.sha256(data).hexdigest() != marker.get("runpilot", {}).get(key)
-               for key, (_, _, data) in build.items()):
+        if set(build) != set(marker.get("runpilot", {})) or any(
+                hashlib.sha256(data).hexdigest() != marker.get("runpilot", {}).get(key)
+                for key, (_, _, data) in build.items()):
             problems.append("RunPilot build changed; run rp profile refresh %s" % name)
     for record, copy, source in loads:
         if sha[copy] != record["sha256"]:
             problems.append(("sideload missing: " if sha[copy] is None else "sideload changed: ") + record["dest"])
         if source is None or sha[source] != record["sha256"]:
             problems.append("sideload source changed: " + record["dest"])
+    # The guard loads a guard-manifest.json it finds next to it, and the host could find an adapter there, so
+    # RunPilot's folders hold its own files and nothing else.
+    for root in ("patchers", "plugins"):
+        try:
+            found = _runpilot_files(prof, root)
+        except ProfileError as e:
+            problems.append(str(e))
+            continue
+        for path in found:
+            rel = path.relative_to(prof).as_posix()
+            if rel.casefold() not in expected:
+                problems.append("unexpected file in RunPilot's folder: %s; run rp profile refresh %s" % (rel, name))
     if any(p.name.casefold() == GUI_EXE for p in _all_files(prof)):
         problems.append("bepinex_gui.exe is in the profile")
     problems.extend("lab config changed: " + key for key in _lab_config_drift(prof))
@@ -1246,6 +1286,22 @@ def source_holds(paths, record):
     return source is not None and _sha_or_none(source) == record["sha256"]
 
 
+def _runpilot_files(prof, root):
+    """The files in RunPilot's folder under BepInEx/root. A link or junction there, or the folder being one, raises
+    ProfileError: removing stray files must never follow one out of the profile."""
+    folder = prof / "BepInEx" / root / RUNPILOT_FOLDER
+    if not os.path.lexists(folder):
+        return []
+    rel = folder.relative_to(prof).as_posix()
+    problem = "RunPilot's folder %s holds a link or junction; remove it by hand" % rel
+    if not plain_dir(folder):
+        raise ProfileError(problem)
+    try:
+        return sorted(_files_under(folder))
+    except ProfileError:
+        raise ProfileError(problem) from None
+
+
 def _all_files(folder):
     for dirpath, _, filenames in os.walk(folder):
         for file_name in filenames:
@@ -1298,16 +1354,33 @@ def package_of(rel):
 
 
 def refresh_runpilot(paths, name, build_dir=None):
-    """Installs the current RunPilot build into lab profile name and returns the updated marker."""
+    """Installs the current RunPilot build into lab profile name, removes any other file from RunPilot's folders
+    there, and returns the updated marker."""
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
     build = _build_files(paths, build_dir)
+    for root in ("patchers", "plugins"):
+        _runpilot_files(prof, root)                  # refuses a link or junction before anything is written
     for root, file_name, data in build.values():
         try:
             _write(paths, prof / "BepInEx" / root / RUNPILOT_FOLDER / file_name, data)
         except OSError:
             raise ProfileError("couldn't replace %s; is the game running from this profile?" % file_name) from None
+    keep = {(root, file_name.casefold()) for root, file_name, _ in build.values()}
+    real_prof = os.path.realpath(prof)
+    for root in ("patchers", "plugins"):
+        folder = prof / "BepInEx" / root / RUNPILOT_FOLDER
+        for path in _runpilot_files(prof, root):
+            if path.parent == folder and (root, path.name.casefold()) in keep:
+                continue
+            if not strictly_under(os.path.realpath(path), real_prof):
+                raise ProfileError("%s isn't inside the profile; nothing was removed past it" % path.name)
+            config.assert_writable(paths, path)
+            try:
+                retrying(os.unlink, path)
+            except OSError:
+                raise ProfileError("couldn't remove %s; is the game running from this profile?" % path.name) from None
     marker["runpilot"] = {key: hashlib.sha256(data).hexdigest() for key, (_, _, data) in build.items()}
     _write_marker(paths, prof, marker)
     return marker

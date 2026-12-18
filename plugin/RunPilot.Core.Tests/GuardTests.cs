@@ -26,6 +26,7 @@ namespace RunPilot.Core.Tests
             CecilRows();
             ContractRows();
             DecisionRows();
+            ManifestRows();
         }
 
         // ---- the registry block's import reader ----------------------------------------------------------------
@@ -316,6 +317,138 @@ namespace RunPilot.Core.Tests
             T.Equal("hooks_pong", 0x52554E50, Hooks.Pong());
             // Finish proves a marker reaches this loaded guard by this count growing.
             T.Equal("hooks_pong_counts", pongs + 1, Hooks.PongCount);
+        }
+
+        // ---- guard-manifest.json and Steam packs ---------------------------------------------------------------
+
+        static void ManifestRows()
+        {
+            var ror2 = GuardManifest.DefaultRor2();
+            T.Equal("manifest_default_ror2_game", "ror2", ror2.Game);
+            T.Check("manifest_default_ror2_targets", ror2.TargetDlls.SequenceEqual(Targets) && ror2.RegistryBlock && ror2.Blocks.Length == CecilBlocks.Table.Length);
+
+            // Round-trip WireName <-> ParseWireName
+            foreach (BlockKind k in new[] { BlockKind.Skip, BlockKind.SkipFalse, BlockKind.KillAlways, BlockKind.KillIfWrite, BlockKind.KillUnlessArmedLoad, BlockKind.KillUnlessArmedSave })
+                T.Equal("manifest_wire_roundtrip_" + k, k, CecilBlocks.ParseWireName(CecilBlocks.WireName(k)));
+            T.Check("manifest_wire_unknown", T.Throws<FormatException>(() => CecilBlocks.ParseWireName("allow-all")));
+
+            // SteamPacks resolution and custom assembly override
+            var fp1 = SteamPacks.Resolve("facepunch");
+            T.Check("manifest_pack_fp1", fp1.assembly == "Facepunch.Steamworks.dll" && fp1.rows.Length > 70 && fp1.rows.All(r => r.Asm == "Facepunch.Steamworks.dll"));
+            var fp2 = SteamPacks.Resolve("facepunch-v2");
+            T.Check("manifest_pack_fp2", fp2.assembly == "Facepunch.Steamworks.Win64.dll" && fp2.rows.Any(r => r.Type == "Steamworks.SteamRemoteStorage" && r.Method == "FileWrite"));
+            var swn = SteamPacks.Resolve("steamworks-net:Assembly-CSharp-firstpass.dll");
+            T.Check("manifest_pack_swn_override", swn.assembly == "Assembly-CSharp-firstpass.dll" && swn.rows.Length > 15 && swn.rows.All(r => r.Asm == "Assembly-CSharp-firstpass.dll"));
+            T.Check("manifest_pack_unknown", T.Throws<FormatException>(() => SteamPacks.Resolve("epic-eos")));
+            T.Check("manifest_pack_bad_asm", T.Throws<FormatException>(() => SteamPacks.Resolve("facepunch:..\\evil.dll")));
+
+            // Parse a custom game manifest with custom blocks, members, and a Steam pack
+            string customJson = @"{
+                ""version"": 1,
+                ""game"": ""demo"",
+                ""registryBlock"": false,
+                ""targetDlls"": [""DemoGame.dll""],
+                ""steamPacks"": [""steamworks-net""],
+                ""blocks"": [
+                    {""asm"": ""DemoGame.dll"", ""type"": ""Demo.Saver"", ""method"": ""SaveSlot"", ""params"": [""System.String""], ""kind"": ""end-always""},
+                    {""asm"": ""DemoGame.dll"", ""type"": ""Demo.Saver"", ""method"": ""TryAward"", ""params"": [], ""kind"": ""skip-false""},
+                    {""asm"": ""DemoGame.dll"", ""type"": ""Demo.Saver"", ""method"": ""FlushConfig"", ""params"": [], ""kind"": ""skip""}
+                ],
+                ""members"": [
+                    {""kind"": ""method"", ""assembly"": ""DemoGame.dll"", ""type"": ""Demo.Saver"", ""name"": ""SaveSlot"", ""params"": [""System.String""]},
+                    {""kind"": ""type"", ""assembly"": ""DemoGame.dll"", ""type"": ""Demo.Saver""}
+                ]
+            }";
+            var m = GuardManifest.Parse(customJson);
+            T.Equal("manifest_parse_game", "demo", m.Game);
+            T.Check("manifest_parse_fields", !m.RegistryBlock
+                && m.TargetDlls.SequenceEqual(new[] { "DemoGame.dll", "com.rlabrecque.steamworks.net.dll" })
+                && m.Blocks.Length == 3 + SteamPacks.SteamworksNet().Length
+                && m.Members.Length == 2);
+
+            // Fail-closed validation checks
+            T.Check("manifest_rejects_bad_version", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":2,\"game\":\"x\"}")));
+            T.Check("manifest_rejects_missing_game", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":1}")));
+            T.Check("manifest_rejects_block_not_in_targets", T.Throws<FormatException>(() => GuardManifest.Parse(
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],\"blocks\":[{\"asm\":\"B.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[],\"kind\":\"skip\"}]}")));
+            T.Check("manifest_rejects_traversal_dll", T.Throws<FormatException>(() => GuardManifest.Parse(
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"../A.dll\"]}")));
+
+            // A manifest states its Steam packs and its registry block, and a key the guard doesn't know is refused:
+            // a misspelt "steampacks" would otherwise leave every Steam write of the game unblocked.
+            const string Minimal = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[]}";
+            // Block and member entries are as strict as the top level: a misspelt "params" would block another overload.
+            const string Block = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],"
+                + "\"blocks\":[{\"asm\":\"A.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[\"System.Int32\"],\"kind\":\"end-always\"}]}";
+            T.Check("manifest_block_parses", GuardManifest.Parse(Block).Blocks.Length == 1);
+            T.Check("manifest_block_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(Block.Replace("\"params\"", "\"param\""))));
+            T.Check("manifest_block_requires_params", T.Throws<FormatException>(() => GuardManifest.Parse(Block.Replace("\"params\":[\"System.Int32\"],", ""))));
+            const string Member = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],"
+                + "\"members\":[{\"kind\":\"method\",\"assembly\":\"A.dll\",\"type\":\"T\",\"name\":\"M\",\"params\":[]}]}";
+            T.Check("manifest_member_parses", GuardManifest.Parse(Member).Members.Length == 1);
+            T.Check("manifest_member_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(Member.Replace("\"params\"", "\"prams\""))));
+            T.Check("manifest_minimal_parses", GuardManifest.Parse(Minimal).Game == "x" && GuardManifest.Parse(Minimal).RegistryBlock);
+            T.Check("manifest_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(
+                Minimal.Replace("\"steamPacks\":[]", "\"steamPacks\":[],\"steampacks\":[\"facepunch-v2\"]"))));
+            T.Check("manifest_requires_steam_packs", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace(",\"steamPacks\":[]", ""))));
+            T.Check("manifest_rejects_null_steam_packs", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("\"steamPacks\":[]", "\"steamPacks\":null"))));
+            T.Check("manifest_requires_registry_block", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("\"registryBlock\":true,", ""))));
+            T.Check("manifest_rejects_null_registry_block", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("true", "null"))));
+
+            // LoadNextTo: absent -> DefaultRor2, present -> parsed, malformed -> throws
+            string dir = TempDir();
+            string fakeDll = Path.Combine(dir, "RunPilot.Guard.dll");
+            T.Equal("manifest_load_absent_defaults_ror2", "ror2", GuardManifest.LoadNextTo(fakeDll).Game);
+            File.WriteAllText(Path.Combine(dir, GuardManifest.FileName), customJson);
+            T.Equal("manifest_load_present", "demo", GuardManifest.LoadNextTo(fakeDll).Game);
+            File.WriteAllText(Path.Combine(dir, GuardManifest.FileName), "{not valid json");
+            T.Check("manifest_load_malformed_throws", T.Throws<guard::RunPilot.Core.JsonException>(() => GuardManifest.LoadNextTo(fakeDll)));
+
+            // Apply custom manifest blocks + marker + member check to a synthetic Mono.Cecil assembly
+            using (var synth = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("DemoGame", new Version(1, 0, 0, 0)), "DemoGame.dll", ModuleKind.Dll))
+            {
+                var mod = synth.MainModule;
+                var saver = new TypeDefinition("Demo", "Saver", TypeAttributes.Public | TypeAttributes.Class, mod.TypeSystem.Object);
+                var saveSlot = new MethodDefinition("SaveSlot", MethodAttributes.Public | MethodAttributes.Static, mod.TypeSystem.Void);
+                saveSlot.Parameters.Add(new ParameterDefinition(mod.TypeSystem.String));
+                saveSlot.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                saver.Methods.Add(saveSlot);
+
+                var tryAward = new MethodDefinition("TryAward", MethodAttributes.Public | MethodAttributes.Static, mod.TypeSystem.Boolean);
+                tryAward.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                tryAward.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                saver.Methods.Add(tryAward);
+
+                var flushConfig = new MethodDefinition("FlushConfig", MethodAttributes.Public | MethodAttributes.Static, mod.TypeSystem.Void);
+                flushConfig.Body.Instructions.Add(Instruction.Create(OpCodes.Nop));
+                flushConfig.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                saver.Methods.Add(flushConfig);
+                mod.Types.Add(saver);
+
+                var patched = CecilBlocks.Apply(synth, m.Blocks);
+                GuardPatcher.AddMarker(synth);
+                T.Equal("manifest_synth_applied", "Demo.Saver.SaveSlot,Demo.Saver.TryAward,Demo.Saver.FlushConfig", string.Join(",", patched));
+                T.Equal("manifest_synth_kill_always", "ldstr \"Demo.Saver.SaveSlot\"|call System.Void RunPilot.Guard.Hooks::Kill(System.String)",
+                    string.Join("|", saveSlot.Body.Instructions.Take(2).Select(x => Render(x, saveSlot.Body.Instructions))));
+                T.Equal("manifest_synth_skip_false", "ldc.i4.0|ret",
+                    string.Join("|", tryAward.Body.Instructions.Select(x => Render(x, tryAward.Body.Instructions))));
+                T.Equal("manifest_synth_skip", "ret",
+                    string.Join("|", flushConfig.Body.Instructions.Select(x => Render(x, flushConfig.Body.Instructions))));
+                T.Check("manifest_synth_marker", mod.GetType(MarkerType) != null);
+                T.Check("manifest_synth_members_ok", m.Members.All(row => MemberCheck.Resolve(row, f => f == "DemoGame.dll" ? synth : null) == null));
+            }
+
+            // Custom target list MarkerMissing
+            T.Equal("manifest_marker_missing_custom", "DemoGame loaded without the guard's patches",
+                GuardPatcher.MarkerMissing("DemoGame", false, m.TargetDlls));
+            T.Equal("manifest_marker_present_custom", null, GuardPatcher.MarkerMissing("DemoGame", true, m.TargetDlls));
+            T.Equal("manifest_marker_other_custom", null, GuardPatcher.MarkerMissing("RoR2", false, m.TargetDlls));
+
+            // Checked-in games/repo/guard-manifest.json parses cleanly
+            string repoManifestPath = Path.GetFullPath(Path.Combine(MembersTests.Meta("PluginSource"), "..", "games", "repo", "guard-manifest.json"));
+            var repoManifest = GuardManifest.Parse(File.ReadAllText(repoManifestPath));
+            T.Check("manifest_repo_checked_in", repoManifest.Game == "repo" && repoManifest.RegistryBlock
+                && repoManifest.TargetDlls.Contains("Assembly-CSharp.dll"));
         }
 
         // ---- helpers ---------------------------------------------------------------------------------------------

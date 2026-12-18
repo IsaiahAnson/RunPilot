@@ -63,6 +63,9 @@ class ModManagerSpec:
     contaminating_packages: tuple
     mmhook_file: str | None
     members_file: str | None
+    plugin_dll: str | None = None
+    adapter_dll: str | None = None
+    guard_manifest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,12 @@ def _check_registry_key(key, where):
     return key
 
 
+def _file_name(value, where):
+    """A file directly in RunPilot's folder: refresh removes anything in a sub-folder there."""
+    _need(value is None or not re.search(r"[\\/:]", value), "%s must be a plain file name, not %r" % (where, value))
+    return value
+
+
 def _check_rel(value, where):
     if value is None:
         return None
@@ -210,6 +219,11 @@ def _parse_mod_manager(raw, where):
         mmhook_file=_check_rel(_opt_str(raw, "mmhook_file", where + ".mod_manager"), where + ".mod_manager.mmhook_file"),
         members_file=_check_rel(_opt_str(_stated(raw, "members_file", where + ".mod_manager"), "members_file",
                                          where + ".mod_manager"), where + ".mod_manager.members_file"),
+        plugin_dll=_file_name(_check_rel(_opt_str(raw, "plugin_dll", where + ".mod_manager"), where + ".mod_manager.plugin_dll"),
+                              where + ".mod_manager.plugin_dll"),
+        adapter_dll=_file_name(_check_rel(_opt_str(raw, "adapter_dll", where + ".mod_manager"), where + ".mod_manager.adapter_dll"),
+                               where + ".mod_manager.adapter_dll"),
+        guard_manifest=_check_rel(_opt_str(raw, "guard_manifest", where + ".mod_manager"), where + ".mod_manager.guard_manifest"),
     )
 
 
