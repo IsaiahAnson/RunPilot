@@ -51,6 +51,13 @@ namespace RunPilot.Core.Tests
                 // The host's lobby check uses the rule that ends a multiplayer session (before, it passed no client).
                 T.Check("host_lobby_check_uses_host_rule", Calls("RunPilot.Core.LobbyRules", "HostShouldExit")
                     && !Calls("RunPilot.Core.LobbyRules", "ShouldExit"));
+                var pump = asm.MainModule.GetType("RunPilot.Pump");
+                var update = pump.Methods.Single(m => m.Name == "Update");
+                var steps = update.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
+                int safety = Array.FindIndex(steps, m => m.DeclaringType.FullName == "RunPilot.Core.HostWatchdog" && m.Name == "AllowsFrame");
+                int frame = Array.FindIndex(steps, m => m.DeclaringType == pump && m.Name == "Frame");
+                T.Check("host_safety_precedes_fallible_frame", safety >= 0 && safety < frame);
+                T.Check("host_unsafe_update_exits", steps.Any(m => m.DeclaringType.FullName == "RunPilot.LabExit" && m.Name == "Now"));
                 // The adapter comes only from the file the session names, never from whatever is loaded.
                 // A named adapter that can't be loaded ends the run: nothing in the loader catches and goes on without it.
                 var loader = asm.MainModule.GetTypes().FirstOrDefault(t => t.Name == "AdapterLoader");

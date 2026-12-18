@@ -83,8 +83,24 @@ namespace RunPilot
             }
         }
 
+        readonly HostWatchdog watchdog = new HostWatchdog();
+        static readonly Func<bool> SessionSafe = () =>
+        {
+            var adapter = HostRuntime.Adapter;
+            inLobby = adapter != null && adapter.IsInLobby();
+            return !LobbyRules.HostShouldExit(inLobby, adapter == null || adapter.IsSinglePlayer());
+        };
+
         void Update()
         {
+            // Independent of the frame, the once-a-second jobs and their error throttle.
+            if (LabExit.Exiting) return;
+            if (!watchdog.AllowsFrame(Clock.Ms, SessionSafe))
+            {
+                LabExit.Now("lobby", 1);
+                return;
+            }
+
             try
             {
                 Frame();
@@ -147,17 +163,7 @@ namespace RunPilot
             var adapter = HostRuntime.Adapter;
             adapter?.OnSecond();
 
-            bool lobby = adapter != null && adapter.IsInLobby();
-            inLobby = lobby;
-            bool single = adapter == null || adapter.IsSinglePlayer();
             string managerName = adapter?.LobbyManagerName();
-
-            if (LobbyRules.HostShouldExit(lobby, single))
-            {
-                RunPilotState.Log?.LogWarning("RunPilot: a lobby or multiplayer session started; ending the lab game");
-                LabExit.Now("lobby", 1);
-                return;
-            }
 
             bool ready = adapter != null
                 ? adapter.EvaluateReadiness(out string stage, out string why)

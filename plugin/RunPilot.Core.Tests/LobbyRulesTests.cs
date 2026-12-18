@@ -16,6 +16,23 @@ namespace RunPilot.Core.Tests
             T.Check("lobby_rules_host_lobby_exits", LobbyRules.HostShouldExit(true, true));
             T.Check("lobby_rules_host_networked_exits", LobbyRules.HostShouldExit(false, false));
             T.Check("lobby_rules_host_single_player_stays", !LobbyRules.HostShouldExit(false, true));
+            var watchdog = new HostWatchdog();
+            int checks = 0, failedFrames = 0;
+            bool lobby = false;
+            bool Safe() { checks++; return !LobbyRules.HostShouldExit(lobby, true); }
+            for (int time = 0; time < 1000; time += 10)
+            {
+                if (!watchdog.AllowsFrame(time, Safe)) break;
+                try { throw new System.InvalidOperationException("adapter frame failed"); }
+                catch (System.InvalidOperationException) { failedFrames++; }
+            }
+            T.Check("host_checks_without_spinning", checks == 1 && failedFrames == 100);
+            lobby = true;
+            T.Check("host_lobby_after_broken_frames", !watchdog.AllowsFrame(1000, Safe) && checks == 2);
+            T.Check("host_unreadable_session_exits",
+                !watchdog.AllowsFrame(1001, () => throw new System.InvalidOperationException()));
+            T.Check("host_multiplayer_first_frame_exits",
+                !new HostWatchdog().AllowsFrame(0, () => !LobbyRules.HostShouldExit(false, false)));
             // a run with no active client (torn down) and a client with no run (character select) both stay.
             T.Check("lobby_rules_run_without_client_stays", !LobbyRules.ShouldExit(false, true, false, false));
             T.Check("lobby_rules_client_without_run_stays", !LobbyRules.ShouldExit(false, false, true, false));
