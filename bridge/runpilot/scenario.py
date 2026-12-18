@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from . import boots, lab, launcher, lint, picture, profiles, sight, steps
+from . import boots, catalog, games, lab, launcher, lint, picture, profiles, sight, steps
 from .catalog import near
 
 CHECK_KINDS = ("log", "event", "series", "state", "screen", "saves_unchanged", "single_player", "pc_untouched",
@@ -23,8 +23,8 @@ WATCH_S = 30                  # events.watch lists state types in about 1 s (it 
 BUSY_WAIT_S = 900             # how long a variant's launch waits for a full-screen app to leave the front
 BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
-KEYS = {"name", "issue", "regression", "profile", "variants", "run", "watch", "console_allow", "collect", "fresh",
-        "start", "phases", "steps", "checks", "contrasts", "expect_startup_errors"}
+KEYS = {"name", "game", "issue", "regression", "profile", "variants", "run", "session", "watch", "console_allow",
+        "collect", "fresh", "start", "phases", "steps", "checks", "contrasts", "expect_startup_errors"}
 PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload", "take"}
 
 
@@ -63,8 +63,10 @@ class Scenario:
     """A loaded, checked scenario. phases keeps file order; a file with top-level steps has one phase, main."""
 
     def __init__(self, name, issue, regression, profile, variants, run, watch, console_allow, fresh, phases, needs,
-                 checks, path, start=None, expect_startup_errors=(), text="", collect=()):
+                 checks, path, start=None, expect_startup_errors=(), text="", collect=(),
+                 game=games.DEFAULT_GAME, session_command="run.start"):
         self.name, self.issue, self.regression, self.profile = name, issue, regression, profile
+        self.game, self.session_command = game, session_command
         self.variants, self.run, self.watch, self.console_allow = variants, run, watch, console_allow
         self.collect = list(collect)           # relative globs inside the lab profile to copy into each run folder
         self.fresh = fresh                     # every run needs its own launch
@@ -121,6 +123,12 @@ class Scenario:
         _need(not unknown, "unknown scenario keys: %s%s; it takes %s"
               % (", ".join(map(str, unknown)), near(unknown[0], KEYS) if unknown else "", ", ".join(sorted(KEYS))))
         _name(raw.get("name"), "the scenario's name")
+        game_id = raw.get("game", games.DEFAULT_GAME)
+        try:
+            games.load(game_id)
+            cat = catalog.for_game(game_id)
+        except games.GameError as e:
+            raise ScenarioError("game: %s" % e) from None
         issue = raw.get("issue")
         _need(issue is None or isinstance(issue, str), "issue is text like Owner/Repo#3")
         regression = raw.get("regression") or []
@@ -140,12 +148,18 @@ class Scenario:
             variants[vname] = {"toggle": {str(rel): _on(state, "variant %s toggle %s" % (vname, rel))
                                           for rel, state in (v.get("toggle") or {}).items()}}
 
-        run = raw.get("run")
-        _need(isinstance(run, dict), "a scenario needs run: the run.start args")
-        try:
-            lint.run(run)
-        except lint.Wrong as e:
-            raise ScenarioError("run: %s" % e) from None
+        _need(not ("run" in raw and "session" in raw), "a scenario uses either run or session, not both")
+        run_key = "session" if "session" in raw else "run"
+        run = raw.get(run_key)
+        if run is None and game_id != games.DEFAULT_GAME:
+            run = {}
+        else:
+            _need(isinstance(run, dict), "a scenario needs %s: the %s args" % (run_key, cat.session_command))
+            if run or game_id == games.DEFAULT_GAME:
+                try:
+                    lint.run(run, cat=cat)
+                except lint.Wrong as e:
+                    raise ScenarioError("%s: %s" % (run_key, e)) from None
         watch = raw.get("watch") or {}
         _need(isinstance(watch, dict) and set(watch) <= {"projectiles", "states", "calls"},
               "watch takes projectiles, states and calls")
@@ -184,10 +198,10 @@ class Scenario:
                       "phase %s needs phases that come before it: %s" % (pname, ", ".join(phases) or "there are none"))
             _need(isinstance(plist, list) and plist, "phase %s needs a list of steps" % pname)
             try:
-                phases[pname] = [steps.parse(s, "phase %s step %d" % (pname, i + 1)) for i, s in enumerate(plist)]
+                phases[pname] = [steps.parse(s, "phase %s step %d" % (pname, i + 1), cat=cat) for i, s in enumerate(plist)]
             except steps.StepError as e:
                 raise ScenarioError(str(e)) from None
-        wrong = lint.names(phases, watch)
+        wrong = lint.names(phases, watch, cat=cat)
         _need(wrong is None, wrong)
         # A console command can leave something switched on that nothing here knows how to put back (DebugToolkit keeps its
         # toggles to itself), so a scenario that sends or allows any gets its own launches unless it says it leaves the
@@ -195,16 +209,16 @@ class Scenario:
         sends = any(s["kind"] == "console" or (s["kind"] == "call" and s["arg"]["command"] == "console.run")
                     for plist in phases.values() for s in plist)
         folder = Path(path).parent
-        checks = _checks(raw.get("checks") or {}, variants, phases, folder, watch)
+        checks = _checks(raw.get("checks") or {}, variants, phases, folder, watch, cat=cat)
         pairs = raw.get("contrasts", {})
-        _contrasts(pairs, variants, phases, folder, watch, checks)
+        _contrasts(pairs, variants, phases, folder, watch, checks, cat=cat)
         fresh = raw.get("fresh", bool(console_allow) or sends or bool(pairs))
         _need(not pairs or fresh, "contrasts need fresh launches to isolate the two variants")
         _need(isinstance(fresh, bool), "fresh is true or false")
         return Scenario(raw["name"], issue, list(regression), profile, variants, dict(run), dict(watch),
                         list(console_allow), fresh, phases, needs,
                         checks, str(path), start,
-                        broken, text, collect=collect)
+                        broken, text, collect=collect, game=game_id, session_command=cat.session_command)
 
 
 def _profile(profile):
@@ -264,7 +278,7 @@ _OUTCOMES = {"event": {"min", "max"}, "log": {"min", "max"}, "calls": {"min", "m
              "state": {"op", "value"}, "series": {"expect", "min", "max", "first", "last", "change"}}
 
 
-def _contrasts(raw, variants, phases, folder, watch, checks):
+def _contrasts(raw, variants, phases, folder, watch, checks, cat=None):
     _need(isinstance(raw, dict), "contrasts is a mapping of names to paired observations")
     for name, pair in raw.items():
         _name(name, "a contrast's name")
@@ -288,12 +302,12 @@ def _contrasts(raw, variants, phases, folder, watch, checks):
             _need(isinstance(outcome, dict) and outcome and set(outcome) <= _OUTCOMES[kind],
                   "%s may change only the expected outcome" % where)
         parsed = _checks({v: [{kind: dict(measure, **outcome)}] for v, outcome in sides.items()},
-                         variants, phases, folder, watch)
+                         variants, phases, folder, watch, cat=cat)
         for v, other in ((left, right), (right, left)):
             checks.setdefault(v, []).append(dict(parsed[v][0], contrast=name, opposite=parsed[other][0]["args"]))
 
 
-def _checks(raw_checks, variants, phases, folder, watch):
+def _checks(raw_checks, variants, phases, folder, watch, cat=None):
     _need(isinstance(raw_checks, dict), "checks is a mapping of all or a variant's name to a list of checks")
     checks = {}
     for group, rows in raw_checks.items():
@@ -317,7 +331,7 @@ def _checks(raw_checks, variants, phases, folder, watch):
                 except ValueError as e:
                     raise ScenarioError("%s: %s" % (where, e)) from None
             try:
-                lint.check(kind, args, phases, watch)
+                lint.check(kind, args, phases, watch, cat=cat)
             except lint.Wrong as e:
                 raise ScenarioError("%s (%s): %s" % (where, kind, e)) from None
             wrong = sight.wrong_args(kind, args, phases, watch)
@@ -381,7 +395,7 @@ def launch_info(sc, allow, collect=None):
     return scenario_info
 
 
-def _launch_when_free(paths, sc, variant, allow, collect=None):
+def _launch_when_free(paths, sc, variant, allow, collect=None, allow_experimental=False):
     """launcher.launch, asked again while the only thing in the way is a full-screen app in front. The check
     itself is the launcher's and isn't relaxed: the scenario just waits for him to be done."""
     started = time.monotonic()
@@ -390,7 +404,7 @@ def _launch_when_free(paths, sc, variant, allow, collect=None):
         try:
             return launcher.launch(paths, sc.profile["name"], label=variant,
                                    reason="scenario %s variant %s" % (sc.name, variant),
-                                   scenario=scenario_info)
+                                   scenario=scenario_info, allow_experimental=allow_experimental)
         except launcher.LaunchError as e:
             if launcher.BUSY_PROBLEM not in str(e) or e.stop is not None:       # a game it ended has to be read first
                 raise
@@ -400,13 +414,13 @@ def _launch_when_free(paths, sc, variant, allow, collect=None):
             time.sleep(BUSY_POLL_S)
 
 
-def run(paths, sc, variants=None, say=None, prepare=True):
+def run(paths, sc, variants=None, say=None, prepare=True, allow_experimental=False):
     """Plays the scenario's variants (all, or those named) and returns the result set, also written to
     lab/results/<setId>/results.json. A ProfileError says why the lab can't be made ready for it (ready.make, which takes
     say and prepare). rounds.play plays several sets."""
     from . import rounds
     job = rounds.Job(sc, variants)
-    rounds.play(paths, [job], say=say, prepare=prepare)
+    rounds.play(paths, [job], say=say, prepare=prepare, allow_experimental=allow_experimental)
     if job.refused:
         raise profiles.ProfileError(job.refused)
     return job.rs

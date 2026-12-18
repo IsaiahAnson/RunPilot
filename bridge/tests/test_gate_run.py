@@ -1062,6 +1062,19 @@ class IgnoreTests(GateTestCase):
         self.assertEqual((code, self.taken), (2, []), text)
 
 
+class OtherGameTests(GateTestCase):
+    def test_the_gate_refuses_a_game_it_has_no_pack_for(self):
+        # Its pack, scenarios/pack-boot.yaml, is Risk of Rain 2's: another game must not get that gate in its place.
+        for argv, env in ((["--game", "repo", "gate", "plan"], {}), (["gate", "plan"], {"RUNPILOT_GAME": "repo"})):
+            with self.subTest(argv=argv, env=env):
+                out = io.StringIO()
+                with mock.patch.dict(os.environ, {**fixtures.world_env(self.tmp), **env}):
+                    code = cli.main(argv, out=out)
+                self.assertEqual(code, 2, out.getvalue())
+                self.assertIn("plays Risk of Rain 2's pack", out.getvalue())
+        self.assertEqual(self.taken, [])
+
+
 class ScenarioTests(unittest.TestCase):
     def test_the_gate_plays_what_the_pack_scenario_plays(self):
         there = scenario.Scenario.load(Path(__file__).resolve().parents[2] / "scenarios" / "pack-boot.yaml")

@@ -30,7 +30,7 @@ logging.getLogger("mcp").setLevel(logging.WARNING)      # no "Processing request
 
 TOKEN = "k" * 43
 RUN = "20261209-101500-smoke"
-NAMES = ["status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
+NAMES = ["games", "status", "profile_create", "profile_toggle", "launch", "quit", "run_start", "setup", "act", "autopilot",
          "do", "observe", "events", "logs", "check", "scenario_run", "report"]
 
 
@@ -113,11 +113,21 @@ class MainTests(unittest.TestCase):
 
 
 class ListTests(McpTestCase):
+    def test_instructions_launch_only_for_a_task_mentalize_gave(self):
+        self.assertIn("Launch only for a task Mentalize gave that needs an in-game check.", self.app.instructions)
+
     def test_the_sixteen_tools(self):
         async def go():
             async with create_connected_server_and_client_session(self.app._mcp_server) as session:
                 return [t.name for t in (await session.list_tools()).tools]
         self.assertEqual(sorted(anyio.run(go)), sorted(NAMES))
+
+    def test_games_tool_lists_registered_games(self):
+        err, text, _ = self.call("games")
+        self.assertFalse(err, text)
+        self.assertIn("ror2:", text)
+        self.assertIn("repo:", text)
+        self.assertEqual(mcp_server.setup_deadline("level.set", {}), steps.STAGE_SET_S)
 
 
 class ResultRuleTests(McpTestCase):
@@ -390,6 +400,25 @@ class JobTests(McpTestCase):
         self.assertTrue(is_error)
         self.assertRegex(text, r"^busy: ")
         launch.assert_not_called()
+
+    def test_a_refused_launch_of_another_game_leaves_the_server_on_its_game(self):
+        self.call("status")
+        attached = self.server.handle
+        with mock.patch.object(launcher, "launch") as launch:
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "again", "game": "repo"})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^busy: ")
+        launch.assert_not_called()
+        self.assertEqual(self.server.paths.game, self.P.game)
+        self.assertIs(self.server.handle, attached)
+
+    def test_a_launch_of_another_game_refused_in_its_job_leaves_the_server_on_its_game(self):
+        self.attach_error = "no run is live"
+        with mock.patch.object(launcher, "launch", side_effect=launcher.LaunchError("game repo is experimental")):
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "try", "game": "repo", "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertEqual(text, "launch: game repo is experimental")
+        self.assertEqual(self.server.paths.game, self.P.game)
 
     def test_long_work_returns_a_job_id_and_status_polls_it(self):
         gate = threading.Event()

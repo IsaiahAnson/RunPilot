@@ -316,7 +316,7 @@ def rounds(paths):
 def _runs(events, logs):
     """A game's records cut at each run.start, as (events, logs) per run it played. The run clock begins again with
     each run, so one row over several would make no sense. What came before the first run belongs to it."""
-    cuts = [i for i, e in enumerate(events) if e.get("kind") == "run.start"][1:]
+    cuts = [i for i, e in enumerate(events) if e.get("kind") in ("run.start", "session.start")][1:]
     number = lambda rec: rec["t"] if isinstance(rec.get("t"), (int, float)) else 0
     for n, (a, b) in enumerate(zip([0] + cuts, cuts + [len(events)])):
         lo = number(events[a]) if n else float("-inf")

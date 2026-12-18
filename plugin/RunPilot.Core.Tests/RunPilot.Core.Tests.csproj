@@ -28,6 +28,10 @@
       <_Parameter2>$(Managed)</_Parameter2>
     </AssemblyAttribute>
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>RepoManaged</_Parameter1>
+      <_Parameter2>$(RepoManaged)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>BepInExCore</_Parameter1>
       <_Parameter2>$(BepInExCore)</_Parameter2>
     </AssemblyAttribute>

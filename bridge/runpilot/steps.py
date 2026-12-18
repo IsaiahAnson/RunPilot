@@ -92,7 +92,7 @@ def _vec3(value):
     return isinstance(value, list) and len(value) == 3 and all(_num(v) for v in value)
 
 
-def parse(raw, where):
+def parse(raw, where, cat=None):
     """{kind, arg, id} for one step as written. where names it in errors ("phase main step 2")."""
     if not isinstance(raw, dict):
         raise StepError("%s: a step is a mapping like {tap: special}, not %r" % (where, raw))
@@ -106,7 +106,7 @@ def parse(raw, where):
     try:
         _need(isinstance(step_id, str) and step_id, "id must be text")
         _check(kind, arg)
-        lint.step(kind, arg)
+        lint.step(kind, arg, cat=cat)
     except (StepError, lint.Wrong) as e:
         raise StepError("%s (%s): %s" % (where, kind, e)) from None
     return {"kind": kind, "arg": arg, "id": step_id}
@@ -314,7 +314,7 @@ class Runner:
     def call(self, command, args=None, timeout_s=CALL_S):
         """The command's result. A job is followed in 5 s looks, with the game's handle checked between them."""
         self.alive()
-        if command == "run.start":
+        if command in ("run.start", "session.start"):
             self.pull()
             self._prev_log = self.log_at       # a first wait for a log line isn't met by what the boot wrote
         following = False

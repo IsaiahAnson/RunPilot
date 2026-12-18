@@ -1,0 +1,66 @@
+# R.E.P.O. game-adapter schema (extends Protocol v1.1 core commands and events).
+session_command: session.start
+
+buttons:
+  - primary
+  - secondary
+  - interact
+  - jump
+  - crouch
+  - sprint
+  - grab
+  - tumble
+  - inventory1
+  - inventory2
+  - inventory3
+  - map
+  - menu
+  - f3
+  - f4
+  - f5
+  - f6
+
+sample_fields:
+  - pos
+  - hp
+  - alive
+  - stamina
+  - velocity
+
+act_steps:
+  hold: null
+  tap: null
+  release: null
+  move: "x:number y:number"
+  look: "target:string point:number[3] yaw:number pitch:number track:bool"
+  wait: "s:number frames:integer ticks:integer"
+  wait_for: "event:string! match:object timeout_s:number"
+
+commands:
+  session.start:
+    args: "mode:string! level:string seed:integer saveSlot:string"
+    choices:
+      mode: ["singleplayer"]
+    category: session
+  session.end:
+    args: ""
+    category: session
+  player.teleport:
+    args: "to:number[3] target:string yaw:number"
+    category: setup
+  player.god:
+    args: "mode:string!"
+    choices:
+      mode: ["off", "on"]
+    category: setup
+  level.set:
+    args: "level:string!"
+    category: setup
+
+events:
+  session.start: "mode level seed"
+  session.end: ""
+  level.loaded: "level"
+  extraction.state: "state progress"
+  valuable.broken: "name value"
+  shop.loaded: "items"

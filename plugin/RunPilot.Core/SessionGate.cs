@@ -10,6 +10,9 @@ namespace RunPilot.Core
     public sealed class SessionFile
     {
         public int Protocol;
+        public string Game, Connector;
+        /// <summary>The adapter file next to the Unity host that this run loads ("RunPilot.Adapter.X.dll"), or "".</summary>
+        public string Adapter;
         public string RunId, Nonce, Token, LabRoot, BepInExRoot, RunDir, CloudDir, PersistDir, TestProfileGuid;
         public int Port, LeaseTtlMs, Width, Height;
         public double OrphanExitMinutes;
@@ -41,6 +44,9 @@ namespace RunPilot.Core
             var s = new SessionFile
             {
                 Protocol = (int)Int(o, "protocol", int.MinValue, int.MaxValue),
+                Game = OptStr(o, "game", "ror2"),
+                Connector = OptStr(o, "connector", "unity-bepinex5"),
+                Adapter = OptStr(o, "adapter", ""),
                 RunId = Str(o, "runId"),
                 Created = Time(o, "created"),
                 Nonce = Str(o, "nonce"),
@@ -56,6 +62,9 @@ namespace RunPilot.Core
                 OrphanExitMinutes = Num(o, "orphanExitMinutes"),
             };
             if (!(o["window"] is JsonObject window)) throw Bad(o, "window", "an object {width, height}");
+            if (s.Adapter.Length > 0 && !IsAdapterName(s.Adapter)) throw Bad(o, "adapter", "a RunPilot.Adapter.<name>.dll file name");
+            // Another game's session states its adapter (null for none), so a missing field can't leave it without one.
+            if (s.Game != "ror2" && !o.Has("adapter")) throw Bad(o, "adapter", "stated for game " + s.Game + " (null for none)");
             s.Width = (int)Int(window, "width", 1, int.MaxValue, "window.");
             s.Height = (int)Int(window, "height", 1, int.MaxValue, "window.");
             s.ExpectPlugins = Plugins(o);
@@ -80,6 +89,13 @@ namespace RunPilot.Core
         {
             if (o[key] is JsonString s) return s.Value;
             throw Bad(o, key, "a string");
+        }
+
+        static string OptStr(JsonObject o, string key, string def)
+        {
+            if (!o.Has(key) || o[key] is JsonNull) return def;
+            if (o[key] is JsonString s && !string.IsNullOrWhiteSpace(s.Value)) return s.Value;
+            throw Bad(o, key, "a non-empty string");
         }
 
         static long Int(JsonObject o, string key, long min, long max, string prefix = "")
@@ -130,6 +146,20 @@ namespace RunPilot.Core
             for (int i = 0; i < list.Count; i++)
                 result[i] = list[i] is JsonString s ? s.Value : throw Bad(o, key, "a list of strings");
             return result;
+        }
+
+        /// <summary>True for a plain "RunPilot.Adapter.&lt;name&gt;.dll" file name: letters, digits, '.', '_' and '-',
+        /// no folder and no "..".</summary>
+        public static bool IsAdapterName(string name)
+        {
+            const string Prefix = "RunPilot.Adapter.", Suffix = ".dll";
+            if (name == null || name.Length <= Prefix.Length + Suffix.Length || name.Contains("..")
+                || !name.StartsWith(Prefix, StringComparison.Ordinal) || !name.EndsWith(Suffix, StringComparison.OrdinalIgnoreCase))
+                return false;
+            foreach (char c in name)
+                if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'))
+                    return false;
+            return true;
         }
 
         static FormatException Bad(JsonObject o, string key, string want, string prefix = "")

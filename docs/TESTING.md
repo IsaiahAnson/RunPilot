@@ -175,6 +175,7 @@ For a fix, reproduce the failure on the original build, rebuild the patch, then 
 
 `gate` plays your whole mod pack in the lab without and with the updates that are waiting. It compares the errors, and when
 something breaks it searches for the update that did it. It only reads your mod manager profiles and installs nothing.
+It plays Risk of Rain 2's pack only, and refuses another game named with `--game` or `RUNPILOT_GAME`.
 
 ### Make the updates profile
 

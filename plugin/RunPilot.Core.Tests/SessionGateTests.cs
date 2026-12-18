@@ -96,6 +96,32 @@ namespace RunPilot.Core.Tests
             T.Check("session_console_allow_type", Throws<FormatException>(() => SessionFile.Parse(SessionJson().Replace("\"consoleAllow\":[]", "\"consoleAllow\":[1]"))));
             T.Check("session_unknown_keys_ignored", SessionFile.Parse(SessionJson().Replace("\"protocol\":1,", "\"protocol\":1,\"later\":{\"x\":1},")).Port == 17630);
             T.Check("session_null_optional", SessionFile.Parse(SessionJson().Replace("\"returnFocusHwnd\":657442", "\"returnFocusHwnd\":null")).ReturnFocusHwnd == 0);
+            T.Equal("session_defaults_game_connector", "ror2|unity-bepinex5", s.Game + "|" + s.Connector);
+            var repoSess = SessionFile.Parse(SessionJson()
+                .Replace("\"protocol\":1,", "\"protocol\":1,\"game\":\"repo\",\"connector\":\"unity-bepinex5\",\"adapter\":null,")
+                .Replace("\"testProfileGuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"", "\"testProfileGuid\":\"\""));
+            // A session for another game states its adapter, null for none: a bridge that leaves it out must not
+            // give the game no lobby checks without a word.
+            T.Check("session_game_without_adapter_refused", Throws<FormatException>(() => SessionFile.Parse(SessionJson()
+                .Replace("\"protocol\":1,", "\"protocol\":1,\"game\":\"repo\",\"connector\":\"unity-bepinex5\",")
+                .Replace("\"testProfileGuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"", "\"testProfileGuid\":\"\""))));
+            T.Equal("session_multigame_fields", "repo|unity-bepinex5|", repoSess.Game + "|" + repoSess.Connector + "|" + repoSess.TestProfileGuid);
+            // As on main: a session without the test profile's GUID is refused, so RoR2 never starts on a real profile.
+            T.Check("session_null_test_profile_refused", Throws<FormatException>(() => SessionFile.Parse(SessionJson()
+                .Replace("\"testProfileGuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"", "\"testProfileGuid\":null"))));
+            // The adapter is the one file the session names, or none.
+            T.Equal("session_adapter_default", "", s.Adapter);
+            T.Equal("session_adapter_null", "", SessionFile.Parse(SessionJson().Replace("\"protocol\":1,", "\"protocol\":1,\"adapter\":null,")).Adapter);
+            T.Equal("session_adapter_named", "RunPilot.Adapter.REPO.dll",
+                SessionFile.Parse(SessionJson().Replace("\"protocol\":1,", "\"protocol\":1,\"adapter\":\"RunPilot.Adapter.REPO.dll\",")).Adapter);
+            string[] badAdapters = { "..\\\\RunPilot.Adapter.X.dll", "Other.dll", "RunPilot.Adapter.X.exe", "RunPilot.Adapter..dll", "sub/RunPilot.Adapter.X.dll", "" };
+            for (int i = 0; i < badAdapters.Length; i++)
+            {
+                string bad = badAdapters[i];
+                T.Check("session_adapter_bad_" + i, Throws<FormatException>(() => SessionFile.Parse(SessionJson()
+                    .Replace("\"protocol\":1,", "\"protocol\":1,\"adapter\":\"" + bad + "\","))));
+            }
+            T.Check("session_bad_game_type", Throws<FormatException>(() => SessionFile.Parse(SessionJson().Replace("\"protocol\":1,", "\"protocol\":1,\"game\":123,"))));
 
             // Plugin decision edge cases: the guard's AppDomain data must be complete.
             T.Equal("plugin_exit_bad_nonce", PluginMode.Exit, SessionGate.ForPlugin(true, "x", @"C:\lab\runs\r1").mode);

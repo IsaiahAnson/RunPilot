@@ -408,7 +408,7 @@ def _windows(vr, kind, args):
     if args.get("after"):
         start = _marker(vr, args["after"])["t"]
     else:
-        start = max((w["fromT"] for w in found if w.get("window") == "run.start"), default=None)
+        start = max((w["fromT"] for w in found if w.get("window") in ("run.start", "session.start")), default=None)
         if start is None:
             raise _NoData("no %s begins at the run's start" % what)
     if args.get("before"):
@@ -891,7 +891,7 @@ def boot_logs(vr):
     marked = [r for r in vr.get("logs") or [] if r.get("boot")]
     if marked:
         return marked
-    began = min((e["t"] for e in vr.get("events") or [] if e.get("kind") == "run.start"
+    began = min((e["t"] for e in vr.get("events") or [] if e.get("kind") in ("run.start", "session.start")
                  and isinstance(e.get("t"), (int, float))), default=math.inf)
     return [r for r in vr.get("logs") or [] if not isinstance(r.get("t"), (int, float)) or r["t"] < began]
 

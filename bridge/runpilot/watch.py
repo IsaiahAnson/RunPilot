@@ -17,7 +17,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from . import baseline, boots, client, config, fsutil, jsonio, lab, launcher, procs
+from . import baseline, boots, client, config, fsutil, games, jsonio, lab, launcher, procs
 
 clock = time
 TICK_S = 0.25
@@ -120,16 +120,22 @@ def _inside(path, root):
     return _norm(path).startswith(_norm(root).rstrip("\\/") + os.sep)
 
 
-def classify(cmdline, run_id, paths):
-    """ours (it carries this run's --runpilot session), his (its Doorstop target is in the mod manager's
-    profiles), lab (its target is in the lab's profiles) or foreign. his is checked first: a game booting his
-    own profile is never ours, whatever else its command line holds."""
+def classify(cmdline, run_id, paths, pid=None, launched_pid=None, claim_external=False):
+    """ours (it carries this run's --runpilot session, matches a direct-exe launchedPid, or is the sole unclaimed
+    steam-direct external-watch process), his (its Doorstop target is in the mod manager's profiles), lab (its target
+    is in the lab's profiles) or foreign. his is checked first: a game booting his own profile is never ours, whatever
+    else its command line holds."""
     args = split_cmdline(cmdline or "")
     target = _value_after(args, "--doorstop-target-assembly", "--doorstop-target")
     if target and _inside(target, paths.tmm_profiles):
         return "his"
     session = _value_after(args, "--runpilot")
     if session and _norm(session) == _norm(paths.lab_root / "runs" / run_id / "session.json"):
+        return "ours"
+    if launched_pid is not None and pid is not None and pid == launched_pid:
+        return "ours"
+    if (claim_external and not paths.spec.has_doorstop and paths.spec.connector == "external-watch"
+            and paths.spec.launch.provider == "steam-direct" and launched_pid is None):
         return "ours"
     if target and _inside(target, paths.lab_root / "profiles"):
         return "lab"
@@ -177,10 +183,14 @@ class Watcher:
       selftest's fail-dead cases) a lab-profile game gets the guard deadline first; a foreign one never does;
     - quiet (after a failed run): anything but his is ended."""
 
-    def __init__(self, paths, run_id, own_handle=None, expect="ours", clock=None):
+    def __init__(self, paths, run_id, own_handle=None, expect="ours", clock=None, launched_pid=None):
         if expect not in ("ours", "lab"):
             raise ValueError("expect is ours or lab")
         self.paths, self.run_id, self.expect_kind = paths, run_id, expect
+        self._launched_pid = launched_pid
+        self._game_exe = paths.game_exe.name.lower()
+        self._crash_exes = paths.spec.launch.crash_exes
+        self._gui_exes = paths.spec.launch.gui_exes
         self.clock = clock if clock is not None else _clock()
         self.run_dir = paths.lab_root / "runs" / run_id
         self.log_path = self.run_dir / "watch.jsonl"
@@ -206,9 +216,10 @@ class Watcher:
         self._clip = None
         self._windows = []
         if own_handle is not None:
-            kind = classify(own_handle.cmdline(), run_id, paths)
+            kind = classify(own_handle.cmdline(), run_id, paths, pid=own_handle.pid,
+                            launched_pid=self._launched_pid, claim_external=True)
             rec = Seen(own_handle.pid, own_handle, kind,
-                       own_handle.expect(run_id=run_id if kind == "ours" else None), self.clock)
+                       own_handle.expect(run_id=run_id if (kind == "ours" and paths.spec.has_doorstop) else None), self.clock)
             self.seen[rec.pid] = rec
             self.game = rec
 
@@ -221,10 +232,10 @@ class Watcher:
     def tick(self):
         looked = self.clock.monotonic()               # before the listing: what it misses started after this
         entries = procs.snapshot()
-        games = {e.pid for e in entries if e.exe.lower() == procs.GAME_EXE.lower()}
-        before, self._looked = self._looked, (looked, games)
+        games_pids = {e.pid for e in entries if e.exe.lower() == self._game_exe}
+        before, self._looked = self._looked, (looked, games_pids)
         fresh = []
-        for pid in sorted(games):
+        for pid in sorted(games_pids):
             if pid not in self.seen:
                 new = before is not None and pid not in before[1]
                 rec = self._open_game(pid, max(0.0, self.clock.monotonic() - before[0]) if new else None)
@@ -260,9 +271,12 @@ class Watcher:
         handle = procs.open_process(pid)
         if handle is None:
             return None
+        can_claim = (self.game is None and not self.quiet
+                     and not any(r.kind == "ours" for r in self.seen.values()))
         try:
-            kind = classify(handle.cmdline(), self.run_id, self.paths)
-            expect = handle.expect(run_id=self.run_id if kind == "ours" else None)
+            kind = classify(handle.cmdline(), self.run_id, self.paths, pid=pid,
+                            launched_pid=self._launched_pid, claim_external=can_claim)
+            expect = handle.expect(run_id=self.run_id if (kind == "ours" and self.paths.spec.has_doorstop) else None)
         except procs.ProcError:
             handle.close()
             return None                       # mid-exit or unreadable: the next tick looks again
@@ -336,13 +350,13 @@ class Watcher:
     def _track_children(self, entries):
         for e in entries:
             name = e.exe.lower()
-            if name not in (CRASH_EXE, GUI_EXE) or e.pid in self.children or e.pid in self.skipped:
+            if (name not in self._crash_exes and name not in self._gui_exes) or e.pid in self.children or e.pid in self.skipped:
                 continue
             handle = procs.open_process(e.pid)
             if handle is None:
                 continue
             try:
-                if name == CRASH_EXE:
+                if name in self._crash_exes:
                     ours = attached_to(handle.cmdline()) == self.game.pid
                     expect = handle.expect() if ours else None
                 else:
@@ -365,7 +379,7 @@ class Watcher:
         """Ends every tracked child still running, after re-reading that it still belongs to the game."""
         for child in self.children_running():
             try:
-                if child.name == CRASH_EXE:
+                if child.name in self._crash_exes:
                     if attached_to(child.handle.cmdline()) != self.game.pid:
                         self.log("child_left", {"pid": child.pid, "why": "no longer attached to the game"})
                         continue
@@ -485,6 +499,10 @@ def clip_is_games(clip, client, full):
 
 
 # ---- the whole flow ------------------------------------------------------------------------------------
+
+# What the Tier 0 watcher really does. Nothing redirects the game's saves, so it never claims save.isolated.
+EXTERNAL_CAPABILITIES = ("focus.shield", "capture.frame", "logs.capture")
+
 
 class WatchError(Exception):
     pass
@@ -654,7 +672,8 @@ class Run:
                 self.phase, self.done = "done", True
                 return
         procs.keep_awake(True)
-        self.watcher = Watcher(self.paths, self.run_id, expect=self.expect_kind, clock=self.clock)
+        self.watcher = Watcher(self.paths, self.run_id, expect=self.expect_kind, clock=self.clock,
+                               launched_pid=self.record.get("launchedPid"))
         self.watcher.token = self.record.get("token")
         self.log("watching", {"expect": self.expect_kind})
         self.phase = "find"
@@ -669,28 +688,66 @@ class Run:
                 raise launcher.LaunchError("the game didn't start within %d s" % launcher.FIND_DEADLINE_S)
             return
         game = w.game
-        mmhook = self._bepinex() / "plugins" / "MMHOOK"
-        self.mmhook_was_empty = not (fsutil.plain_dir(mmhook) and any(mmhook.iterdir()))
+        if self.paths.spec.mod_manager.mmhook_file:
+            mmhook = self._bepinex() / "plugins" / "MMHOOK"
+            self.mmhook_was_empty = not (fsutil.plain_dir(mmhook) and any(mmhook.iterdir()))
+        else:
+            self.mmhook_was_empty = False
         self.record.update(pid=game.pid, pidCreated=game.expect.created)
         self._write_run()
         self.log("attached", {"pid": game.pid, "pidCreated": game.expect.created})
-        argv = [str(self.paths.python_exe), "-B", "-I", str(self.paths.repo_root / "bridge" / "regwatch.py"), "watch",
-                str(game.pid), str(game.expect.created), str(self.run_dir)]
-        try:
-            rw = procs.wmi_create(argv, str(self.run_dir))
-            handle = procs.open_process(rw)
-            if handle is not None:
-                with handle:
-                    self.record["regwatch"] = {"pid": rw, "created": handle.created()}
-                self._write_run()
-        except procs.ProcError as e:
-            self.log("regwatch_failed", {"why": str(e)})
+        if self.paths.spec.safety.registry_key is None:
+            chk_path = self.run_dir / "registry-check.json"
+            config.assert_writable(self.paths, chk_path)
+            jsonio.write_atomic(chk_path, {"notApplicable": True})
+        else:
+            argv = [str(self.paths.python_exe), "-B", "-I", str(self.paths.repo_root / "bridge" / "regwatch.py"), "watch",
+                    str(game.pid), str(game.expect.created), str(self.run_dir)]
+            if self.paths.game != games.DEFAULT_GAME:
+                argv += ["--game", self.paths.game]
+            try:
+                rw = procs.wmi_create(argv, str(self.run_dir))
+                handle = procs.open_process(rw)
+                if handle is not None:
+                    with handle:
+                        self.record["regwatch"] = {"pid": rw, "created": handle.created()}
+                    self._write_run()
+            except procs.ProcError as e:
+                self.log("regwatch_failed", {"why": str(e)})
         try:
             baseline.capture(self.paths, self.run_dir, "steam-live")
         except Exception as e:
             self.log("steam_live_failed", {"why": "%s: %s" % (type(e).__name__, e)})
         if self.failure is not None:
             self._fail(self.failure)
+            return
+        if self.paths.spec.connector == "external-watch":
+            hello = {
+                "protocol": launcher.PROTOCOL,
+                "protocolMinor": 1,
+                "runId": self.run_id,
+                "pid": game.pid,
+                "port": 0,
+                "ready": True,
+                "armed": True,
+                "why": None,
+                "stage": "running",
+                "connector": {"id": "external-watch", "version": "0.2.0"},
+                "adapter": {"game": self.paths.game, "version": "0.1.0", "tier": 0},
+                "capabilities": list(EXTERNAL_CAPABILITIES),
+                "safety": {
+                    "saveMode": self.paths.spec.safety.save_mode,
+                    "registryBlocked": False,
+                    "persistRedirected": False,
+                },
+                "plugins": [],
+            }
+            hello_path = self.run_dir / "hello.json"
+            config.assert_writable(self.paths, hello_path)
+            jsonio.write_atomic(hello_path, hello)
+            w.booting = False
+            self.log("hello", {"port": 0, "protocol": launcher.PROTOCOL, "connector": "external-watch"})
+            self.phase = "running"
             return
         self.phase = "guard"
 
@@ -841,7 +898,7 @@ class Run:
         if os.path.lexists(held):
             config.assert_writable(self.paths, held)
             fsutil.unlink(held)
-        if self.failure is None:
+        if self.failure is None or not self.paths.spec.has_steam:
             self._release()
             return
         self.phase = "quiet"

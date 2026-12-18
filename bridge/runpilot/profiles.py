@@ -29,7 +29,7 @@ from pathlib import Path, PureWindowsPath
 
 import yaml
 
-from . import config, jsonio, lab
+from . import config, games, jsonio, lab
 from .fsutil import READONLY, REPARSE, plain_dir, plain_file, retrying, strictly_under, unlink
 
 MARKER = "runpilot.profile.json"
@@ -139,26 +139,26 @@ def _read_mods(profile_dir):
     return mods, entries
 
 
-def closure(mods, wanted):
+def closure(mods, wanted, excluded=None):
     """The packages in wanted and everything they depend on, in mods' order. Dependencies are followed
     breadth-first by base name (Owner-Name-1.2.3 is Owner-Name). EXCLUDED packages are left out."""
-    return _closure(mods, wanted)[0]
+    return _closure(mods, wanted, excluded)[0]
 
 
-def _closure(mods, wanted):
+def _closure(mods, wanted, excluded=None):
     by_name = {m.name: m for m in mods}
     for name in wanted:
-        if _is_excluded(name):
+        if _is_excluded(name, excluded):
             raise ProfileError("%s is left out of every lab profile" % name)
-    keep, excluded, missing, seen = set(), [], [], set()
+    keep, left_out, missing, seen = set(), [], [], set()
     todo = [(name, None) for name in wanted]
     while todo:
         name, needed_by = todo.pop(0)
         if name in seen:
             continue
         seen.add(name)
-        if _is_excluded(name):
-            excluded.append(name)
+        if _is_excluded(name, excluded):
+            left_out.append(name)
             continue
         mod = by_name.get(name)
         if mod is None:
@@ -168,8 +168,8 @@ def _closure(mods, wanted):
         todo.extend((_base_name(dep), name) for dep in mod.deps)
     if missing:
         raise ProfileError("not in the source profile: %s" % ", ".join(missing))
-    in_source = [m.name for m in mods if m.name in excluded]
-    return [m for m in mods if m.name in keep], in_source + [n for n in excluded if n not in by_name]
+    in_source = [m.name for m in mods if m.name in left_out]
+    return [m for m in mods if m.name in keep], in_source + [n for n in left_out if n not in by_name]
 
 
 def _base_name(dep):
@@ -177,8 +177,9 @@ def _base_name(dep):
     return m.group(1) if m else dep
 
 
-def _is_excluded(name):
-    return name.casefold() in {e.casefold() for e in EXCLUDED}
+def _is_excluded(name, excluded=None):
+    pool = EXCLUDED if excluded is None else excluded
+    return name.casefold() in {e.casefold() for e in pool}
 
 
 # ---- creating a profile ----------------------------------------------------------------------------------
@@ -197,6 +198,8 @@ def create(paths, name, kind, source, packages, sideloads=(), replace=False, bui
     profile has them, also ones the source doesn't have. BepInEx and every setting stay the source's.
     """
     check_name(name)
+    if paths.spec.mod_manager.provider == "none":
+        return _create_unmodded(paths, name, replace=replace, check_only=check_only)
     if kind not in ("minimal", "mirror"):
         raise ProfileError("a profile's kind is minimal or mirror, not %r" % (kind,))
     if isinstance(packages, (str, bytes)):
@@ -242,20 +245,21 @@ def _planned(paths, kind, source, requested, take):
     """(chosen, entries, copies, unlisted, left_out, take) for a profile that create would build now."""
     src = _source_dir(paths, source)
     mods, entries = _read_mods(src)
+    excluded_list = paths.spec.mod_manager.excluded_packages
     if kind == "minimal":
-        chosen, excluded = _closure(mods, requested)
+        chosen, excluded = _closure(mods, requested, excluded_list)
         disabled = [m.name for m in chosen if not m.enabled]
         if disabled:
             raise ProfileError("disabled in the source profile: %s" % ", ".join(disabled))
     else:
-        chosen = [m for m in mods if m.enabled and not _is_excluded(m.name)]
-        excluded = [m.name for m in mods if m.enabled and _is_excluded(m.name)]
+        chosen = [m for m in mods if m.enabled and not _is_excluded(m.name, excluded_list)]
+        excluded = [m.name for m in mods if m.enabled and _is_excluded(m.name, excluded_list)]
     if take is None:
-        copies, unlisted, left_out = _plan(src, mods, chosen, kind == "mirror")
+        copies, unlisted, left_out = _plan(src, mods, chosen, kind == "mirror", excluded_list)
     else:
         taken, taken_entries, taken_copies, taken_left_out = _take(paths, source, take)
         own = [m for m in chosen if m.name not in taken]
-        copies, unlisted, left_out = _plan(src, mods + [*taken.values()], own, True)
+        copies, unlisted, left_out = _plan(src, mods + [*taken.values()], own, True, excluded_list)
         copies, left_out = copies + taken_copies, left_out + taken_left_out
         place = {m.name: i for i, m in enumerate(mods)}
         chosen = sorted(own + [*taken.values()], key=lambda m: place.get(m.name, len(place)))
@@ -286,6 +290,7 @@ def _take(paths, source, take):
     """({name: Mod}, their mods.yml entries, copies, left_out) for the packages that take names, the last two as _plan
     gives them. Only what is in a package's own folders counts: BepInEx's files and the settings are the source's."""
     other, names = take["from"], [*take["packages"]]
+    excluded_list = paths.spec.mod_manager.excluded_packages
     if not names:
         raise ProfileError("take names no package")
     src = _source_dir(paths, other)
@@ -295,13 +300,13 @@ def _take(paths, source, take):
         mods, entries = _read_mods(src)
         taken = {m.name: m for m in mods if m.name in names}
         for problem, found in (
-                ("left out of every lab profile", [n for n in names if _is_excluded(n)]),
+                ("left out of every lab profile", [n for n in names if _is_excluded(n, excluded_list)]),
                 ("not in %s" % other, [n for n in names if n not in taken]),
                 ("disabled in %s" % other, [n for n, m in taken.items() if not m.enabled]),
                 ("no folder of its own in %s" % other, [n for n in names if not own_folder(src, n)])):
             if found:
                 raise ProfileError("%s: %s" % (problem, ", ".join(found)))
-        copies, _, left_out = _plan(src, mods, [*taken.values()], False)
+        copies, _, left_out = _plan(src, mods, [*taken.values()], False, excluded_list)
     except ProfileError as e:
         raise ProfileError("can't take packages from %s: %s" % (other, e)) from None
     wanted = {name.casefold() for name in taken}
@@ -321,7 +326,7 @@ def _source_dir(paths, source):
     return paths.tmm_profiles / source
 
 
-def _plan(src, mods, chosen, mirror):
+def _plan(src, mods, chosen, mirror, excluded_list=None):
     """(copies, unlisted, left_out) for a new profile. copies are (source file, rel, hashed) with rel relative to
     the profile and written with "/"; config files aren't hashed, since mods rewrite them. unlisted names the
     package folders a mirror copies without a mods.yml entry. left_out lists, in this order, the EXCLUDED
@@ -347,7 +352,7 @@ def _plan(src, mods, chosen, mirror):
         if cf in wanted:
             return True
         if mirror and cf not in listed:
-            if _is_excluded(folder_name):
+            if _is_excluded(folder_name, excluded_list):
                 excluded_folders.append(folder_name)
                 return False
             unlisted.append(folder_name)
@@ -432,16 +437,41 @@ def _plan_tree(folder, rel, out, gui):
             _plan_file(Path(entry.path), child, out)
 
 
+def _expected_build_files(paths):
+    """[(key, root, dest_name, kind, source)] for this game's RunPilot connector files.
+    kind is 'build' (under plugin/out or build_dir) or 'repo' (relative to repo root)."""
+    mm = paths.spec.mod_manager
+    plugin_dll = mm.plugin_dll or ("RunPilot.dll" if paths.game == games.DEFAULT_GAME else "RunPilot.Unity.Host.dll")
+    items = [
+        ("guard", "patchers", "RunPilot.Guard.dll", "build", "RunPilot.Guard.dll"),
+        ("dll", "plugins", plugin_dll, "build", plugin_dll),
+        ("core", "plugins", "RunPilot.Core.dll", "build", "RunPilot.Core.dll"),
+    ]
+    if mm.adapter_dll:
+        items.append(("adapter", "plugins", mm.adapter_dll, "build", mm.adapter_dll))
+    if mm.guard_manifest:
+        items.append(("manifest", "patchers", "guard-manifest.json", "repo", mm.guard_manifest))
+    return items
+
+
 @_file_errors("can't read RunPilot's build")
 def _build_files(paths, build_dir):
-    """{key: (root, file name, bytes)} for RunPilot's three DLLs; ProfileError names a missing one."""
+    """{key: (root, file name, bytes)} for this game's RunPilot connector files; ProfileError names a missing one."""
     build = Path(build_dir) if build_dir is not None else Path(paths.repo_root) / "plugin" / "out"
+    repo = Path(paths.repo_root)
+    if not (repo / "games").is_dir():
+        repo = games.REPO_ROOT
     found = {}
-    for key, root, file_name in BUILD_FILES:
-        path = build / file_name
-        if not plain_file(path):
-            raise ProfileError("the RunPilot build has no %s; run tools/build.ps1" % file_name)
-        found[key] = (root, file_name, retrying(path.read_bytes))         # a build that is finishing still holds it
+    for key, root, dest_name, kind, source in _expected_build_files(paths):
+        if kind == "build":
+            path = build / source
+            if not plain_file(path):
+                raise ProfileError("the RunPilot build has no %s; run tools/build.ps1" % source)
+        else:
+            path = repo.joinpath(*source.split("/"))
+            if not plain_file(path):
+                raise ProfileError("the game's guard manifest is missing: %s" % source)
+        found[key] = (root, dest_name, retrying(path.read_bytes))         # a build that is finishing still holds it
     return found
 
 
@@ -451,7 +481,7 @@ def build_shas(paths, build_dir=None):
 
 
 def _home(paths):
-    return paths.locallow.parents[3]          # <home>\AppData\LocalLow\Hopoo Games, LLC\Risk of Rain 2
+    return config.home_dir(paths)
 
 
 @_file_errors("can't read the sideload")
@@ -589,7 +619,8 @@ def _fill(paths, temp, kind, source, requested, chosen, entries, unlisted, exclu
         "files": files,
         "sideloads": records,
         "runpilot": {key: hashlib.sha256(data).hexdigest() for key, (_, _, data) in build.items()},
-        "contaminated": [n for n in folders if any(c.casefold() in n.casefold() for c in CONTAMINATING)],
+        "contaminated": [n for n in folders
+                         if any(c.casefold() in n.casefold() for c in paths.spec.mod_manager.contaminating_packages)],
         "outsideWriters": writers,
         "toggles": toggles,
         "created": datetime.now().isoformat(timespec="seconds"),
@@ -636,10 +667,11 @@ def _swap(paths, temp, final, name, old):
 
 
 def _keep_hooks(paths, old, new):
-    """Moves the generated MMHOOK file from the old profile into the new one; making it again takes the next boot 5 to
-    21 s. It stays out of the marker, since no package brought it. One made for another RoR2.dll does no harm:
-    HookGenPatcher sees that and replaces it. Without it a boot only takes longer, so a failure is ignored."""
-    src, dst = (folder.joinpath(*MMHOOK_FILE.split("/")) for folder in (old, new))
+    """Moves the generated MMHOOK file from the old profile into the new one when this game uses one."""
+    mmhook = paths.spec.mod_manager.mmhook_file
+    if not mmhook:
+        return
+    src, dst = (folder.joinpath(*mmhook.split("/")) for folder in (old, new))
     with contextlib.suppress(Exception):
         if plain_file(src) and not os.path.lexists(dst):
             config.assert_writable(paths, dst)
@@ -1195,16 +1227,61 @@ def read_ahead(paths, name):
 
 
 def _boot_files(paths, name):
-    """The profile's generated MMHOOK file (28 MB, so it goes first) and the game's Managed DLLs, every one of which
+    """The profile's generated MMHOOK file (when the game uses one) and the game's Managed DLLs, every one of which
     BepInEx opens before the first patcher runs."""
-    hooks = (paths.lab_root / "profiles" / name).joinpath(*MMHOOK_FILE.split("/"))
-    return [hooks] + sorted(paths.managed_dir.glob("*.dll"))
+    mmhook = paths.spec.mod_manager.mmhook_file
+    head = [(paths.lab_root / "profiles" / name).joinpath(*mmhook.split("/"))] if mmhook else []
+    return head + (sorted(paths.managed_dir.glob("*.dll")) if paths.managed_dir.is_dir() else [])
 
 
 def _read_through(path, stop):
     with open(path, "rb") as f:
         while not stop.is_set() and f.read(READ_CHUNK):
             pass
+
+
+def _create_unmodded(paths, name, replace=False, check_only=False):
+    """Lightweight marker-only lab profile for games with mod_manager.provider == 'none' (e.g. external-watch)."""
+    root = paths.lab_root / "profiles"
+    final = root / name
+    old = os.path.lexists(final)
+    if old and not replace:
+        raise ProfileError("profile %s already exists; replace it to build it again" % name)
+    if old:
+        _collect(final, [], [])
+    config.assert_writable(paths, root)
+    if check_only:
+        return None
+    root.mkdir(parents=True, exist_ok=True)
+    temp = root / (".%s.%s.new" % (name, uuid.uuid4().hex[:8]))
+    try:
+        config.assert_writable(paths, temp)
+        temp.mkdir()
+        marker = {
+            "kind": "vanilla",
+            "modManager": "none",
+            "game": paths.game,
+            "source": "none",
+            "requested": [],
+            "packages": {},
+            "closure": [],
+            "unlisted": [],
+            "excluded": [],
+            "files": {},
+            "sideloads": [],
+            "runpilot": {},
+            "contaminated": [],
+            "outsideWriters": [],
+            "toggles": {},
+            "created": datetime.now().isoformat(timespec="seconds"),
+        }
+        _write_marker(paths, temp, marker)
+        _swap(paths, temp, final, name, old)
+        return marker
+    except BaseException:
+        with contextlib.suppress(OSError, ProfileError):
+            _remove_tree(paths, temp)
+        raise
 
 
 def verify(paths, name, build_dir=None):
@@ -1215,11 +1292,18 @@ def verify(paths, name, build_dir=None):
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
+    if paths.spec.mod_manager.provider == "none" or marker.get("modManager") == "none":
+        if paths.spec.mod_manager.provider != "none":
+            return False, ["profile %s is an unmodded profile, but game %s uses %s" % (
+                name, paths.game, paths.spec.mod_manager.provider)]
+        return True, []
     toggles = _toggles(marker)
     own = [(rel, _current(prof, rel, toggles), digest) for rel, digest in marker.get("files", {}).items()]
-    for key, root, file_name in BUILD_FILES:
+    expected = set()
+    for key, root, file_name, _, _ in _expected_build_files(paths):
         rel = "BepInEx/%s/%s/%s" % (root, RUNPILOT_FOLDER, file_name)
         own.append((rel, prof / rel, marker.get("runpilot", {}).get(key)))
+        expected.add(rel.casefold())
     loads = [(record, _current(prof, "BepInEx/" + record["dest"], toggles), source_of(paths, record))
              for record in marker.get("sideloads", [])]
     source_problems, given = _source_drift(paths, marker)
@@ -1234,14 +1318,27 @@ def verify(paths, name, build_dir=None):
     except ProfileError as e:
         problems.append(str(e))
     else:
-        if any(hashlib.sha256(data).hexdigest() != marker.get("runpilot", {}).get(key)
-               for key, (_, _, data) in build.items()):
+        if set(build) != set(marker.get("runpilot", {})) or any(
+                hashlib.sha256(data).hexdigest() != marker.get("runpilot", {}).get(key)
+                for key, (_, _, data) in build.items()):
             problems.append("RunPilot build changed; run rp profile refresh %s" % name)
     for record, copy, source in loads:
         if sha[copy] != record["sha256"]:
             problems.append(("sideload missing: " if sha[copy] is None else "sideload changed: ") + record["dest"])
         if source is None or sha[source] != record["sha256"]:
             problems.append("sideload source changed: " + record["dest"])
+    # The guard loads a guard-manifest.json it finds next to it, and the host could find an adapter there, so
+    # RunPilot's folders hold its own files and nothing else.
+    for root in ("patchers", "plugins"):
+        try:
+            found = _runpilot_files(prof, root)
+        except ProfileError as e:
+            problems.append(str(e))
+            continue
+        for path in found:
+            rel = path.relative_to(prof).as_posix()
+            if rel.casefold() not in expected:
+                problems.append("unexpected file in RunPilot's folder: %s; run rp profile refresh %s" % (rel, name))
     if any(p.name.casefold() == GUI_EXE for p in _all_files(prof)):
         problems.append("bepinex_gui.exe is in the profile")
     problems.extend("lab config changed: " + key for key in _lab_config_drift(prof))
@@ -1342,6 +1439,22 @@ def source_holds(paths, record):
     return source is not None and _sha_or_none(source) == record["sha256"]
 
 
+def _runpilot_files(prof, root):
+    """The files in RunPilot's folder under BepInEx/root. A link or junction there, or the folder being one, raises
+    ProfileError: removing stray files must never follow one out of the profile."""
+    folder = prof / "BepInEx" / root / RUNPILOT_FOLDER
+    if not os.path.lexists(folder):
+        return []
+    rel = folder.relative_to(prof).as_posix()
+    problem = "RunPilot's folder %s holds a link or junction; remove it by hand" % rel
+    if not plain_dir(folder):
+        raise ProfileError(problem)
+    try:
+        return sorted(_files_under(folder))
+    except ProfileError:
+        raise ProfileError(problem) from None
+
+
 def _all_files(folder):
     for dirpath, _, filenames in os.walk(folder):
         for file_name in filenames:
@@ -1380,8 +1493,9 @@ def _source_drift(paths, marker):
         out.append("source profile changed: %s %s %s %s" % (package, old, ARROW, new))
     if marker.get("kind") == "mirror":
         known = {p.casefold() for p in marker.get("packages", {})}
+        excluded_list = paths.spec.mod_manager.excluded_packages
         for mod in mods:
-            if mod.enabled and not _is_excluded(mod.name) and mod.name.casefold() not in known:
+            if mod.enabled and not _is_excluded(mod.name, excluded_list) and mod.name.casefold() not in known:
                 out.append("source profile changed: %s (none) %s %s" % (mod.name, ARROW, mod.version))
     files = []
     for rel, digest in marker.get("files", {}).items():
@@ -1398,16 +1512,35 @@ def package_of(rel):
 
 
 def refresh_runpilot(paths, name, build_dir=None):
-    """Installs the current RunPilot build into lab profile name and returns the updated marker."""
+    """Installs the current RunPilot build into lab profile name, removes any other file from RunPilot's folders
+    there, and returns the updated marker."""
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
+    if paths.spec.mod_manager.provider == "none":
+        return marker
     build = _build_files(paths, build_dir)
+    for root in ("patchers", "plugins"):
+        _runpilot_files(prof, root)                  # refuses a link or junction before anything is written
     for root, file_name, data in build.values():
         try:
             _write(paths, prof / "BepInEx" / root / RUNPILOT_FOLDER / file_name, data)
         except OSError:
             raise ProfileError("couldn't replace %s; is the game running from this profile?" % file_name) from None
+    keep = {(root, file_name.casefold()) for root, file_name, _ in build.values()}
+    real_prof = os.path.realpath(prof)
+    for root in ("patchers", "plugins"):
+        folder = prof / "BepInEx" / root / RUNPILOT_FOLDER
+        for path in _runpilot_files(prof, root):
+            if path.parent == folder and (root, path.name.casefold()) in keep:
+                continue
+            if not strictly_under(os.path.realpath(path), real_prof):
+                raise ProfileError("%s isn't inside the profile; nothing was removed past it" % path.name)
+            config.assert_writable(paths, path)
+            try:
+                retrying(os.unlink, path)
+            except OSError:
+                raise ProfileError("couldn't remove %s; is the game running from this profile?" % path.name) from None
     marker["runpilot"] = {key: hashlib.sha256(data).hexdigest() for key, (_, _, data) in build.items()}
     _write_marker(paths, prof, marker)
     return marker

@@ -208,7 +208,8 @@ def _gap(paths, run_dir, named_from):
         if last is not None and (worst is None or t - last > worst[0]):
             worst = t - last, row
         last = t if last is None else max(last, t)
-        if str(row.get("text")).startswith(ARMED):
+        text_line = str(row.get("text"))
+        if text_line.startswith(ARMED) or (text_line.startswith("RunPilot (") and "): armed" in text_line):
             break
     if worst is None:
         return None

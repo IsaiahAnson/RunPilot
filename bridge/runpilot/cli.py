@@ -20,8 +20,9 @@ import uuid
 import warnings
 from datetime import datetime
 
-from . import (baseline, benchmark, boots, checks, client, config, do, drafts, gate, gate_report, gate_run, issuewatch, jsonio,
-               lab, launcher, profiles, quickcheck, ready, redact, report, ring, rounds, scenario, steps)
+from . import (baseline, benchmark, boots, checks, client, config, do, drafts, games, gate, gate_report, gate_run,
+               issuewatch, jsonio, lab, launcher, onboard, profiles, quickcheck, ready, redact, report, ring, rounds,
+               scenario, steps)
 
 PROG = "rp"
 PAGE = 5000                    # records to ask for at once when only the newest are wanted
@@ -134,12 +135,20 @@ def _parser(messages=None, clean=str):
     class kind(argparse.ArgumentParser):
         def _print_message(self, message, file=None):
             super()._print_message(clean(message) if message else message, file if messages is None else messages)
-    p = kind(prog=PROG, description="RunPilot: launch, drive and check modded Risk of Rain 2 "
-                                                       "on a separate test profile.",
-             epilog="Every command takes --tail N and --raw; call, job, do, events and logs take --fields A,B.C too.")
-    sub = p.add_subparsers(dest="cmd", metavar="{lab,profile,doctor,launch,stop,status,watch,call,job,do,events,logs,"
-                                               "selftest,registry,scenario,check}")
+    p = kind(prog=PROG, description="RunPilot: launch, drive and check modded games on isolated test profiles.",
+             epilog="Every command takes --game GAME, --tail N and --raw; call, job, do, events and logs take --fields A,B.C too.")
+    sub = p.add_subparsers(dest="cmd", metavar="{games,game,lab,profile,doctor,launch,stop,status,watch,call,job,do,events,"
+                                               "logs,selftest,registry,scenario,check}")
     sub.required = True
+
+    sub.add_parser("games", help="list registered games, connectors, capability tiers and safety status")
+
+    s = sub.add_parser("game", help="game scan <dir> | game init <id> --dir <dir>: detect engine and scaffold a new game")
+    s.add_argument("action", choices=["scan", "init"])
+    s.add_argument("target", help="scan: game directory; init: new lowercase game id (e.g. lethal-company)")
+    s.add_argument("--dir", dest="game_dir", help="init: path to the installed game folder")
+    s.add_argument("--name", default="", help="init: override display name")
+    s.add_argument("--force", action="store_true", help="init: overwrite existing games/<id>/ files")
 
     s = sub.add_parser("lab", help="lab init [--refresh]: make the lab folders and the cloud template")
     s.add_argument("action", choices=["init"])
@@ -165,6 +174,8 @@ def _parser(messages=None, clean=str):
     s = sub.add_parser("doctor", help="doctor [<profile>] [--members]: every pre-flight check, launching nothing")
     s.add_argument("profile", nargs="?")
     s.add_argument("--members", action="store_true")
+    s.add_argument("--allow-experimental", action="store_true",
+                   help="allow pre-flight on an experimental game not yet verified by rp selftest")
 
     s = sub.add_parser("launch", help="launch <profile> --reason <text> [--no-wait] [--start game | --without a,b]: start a lab run and attach")
     s.add_argument("profile")
@@ -173,6 +184,8 @@ def _parser(messages=None, clean=str):
     s.add_argument("--orphan-minutes", type=float, default=10)
     s.add_argument("--no-wait", action="store_true",
                    help="start Steam and the watcher and return the run id at once while the game boots")
+    s.add_argument("--allow-experimental", action="store_true",
+                   help="allow launching an experimental game not yet verified by rp selftest")
     s = s.add_mutually_exclusive_group()
     s.add_argument("--start", choices=["game"], help="the game's own start, with none of RunPilot's shortcuts")
     s.add_argument("--without", dest="start", type=_without, metavar="a,b",
@@ -230,6 +243,8 @@ def _parser(messages=None, clean=str):
     s = sub.add_parser("selftest", help="selftest <profile>: design section 14, items 1-6")
     s.add_argument("profile")
     s.add_argument("--only", help="run one item (boot, fail_dead, exit_paths, his_pc); a partial run never passes")
+    s.add_argument("--allow-experimental", action="store_true",
+                   help="run the self-test of an experimental game not yet verified by rp selftest")
 
     s = sub.add_parser("registry", help="registry restore <run> [--yes]: undo a run's registry changes")
     s.add_argument("action", choices=["restore"])
@@ -256,6 +271,8 @@ def _parser(messages=None, clean=str):
     s.add_argument("--as-is", action="store_true",
                    help="change nothing before the first launch: stop and say what differs when the lab profile isn't "
                         "what the file asks for, holds another RunPilot build, or the member check is due")
+    s.add_argument("--allow-experimental", action="store_true",
+                   help="allow running scenarios for an experimental game not yet verified by rp selftest")
 
     sub.add_parser("issues", help="issues: what the rounds on file say about the open issues that show only now and then")
     s = sub.add_parser("check", help="check <mod> [--source S] [--profile P] [--deps A ...] [--base B]: "
@@ -291,9 +308,12 @@ def _parser(messages=None, clean=str):
     s.add_argument("--note")
 
     raw = "print names, ids and home paths as they are: for your own eyes only"
+    game_help = "target registered game id (default: ror2, or RUNPILOT_GAME)"
     p.add_argument("--raw", action="store_true", help=raw)
+    p.add_argument("--game", default=None, help=game_help)
     for name, s in sub.choices.items():
         s.add_argument("--raw", action="store_true", default=argparse.SUPPRESS, help=raw)
+        s.add_argument("--game", default=argparse.SUPPRESS, help=game_help)
         s.add_argument("--tail", type=_count, metavar="N", help=(
             "print only the newest N records" if name in PAGED else
             "keep only the last N entries of each list in the answer" if name in ANSWERS else
@@ -384,16 +404,62 @@ def main(argv=None, out=None, stdin=None, messages=None, progress=None):
 
 # ---- commands ----------------------------------------------------------------------------------------------
 
+def _load_paths(ns):
+    game = getattr(ns, "game", None)
+    return config.load(game=game) if game is not None else config.load()
+
+
+def cmd_games(ns, out, stdin):
+    for spec in games.list_games():
+        out.say("%s: %s [connector=%s, tier=%d, status=%s, launch=%s, save=%s]" % (
+            spec.id, spec.name, spec.connector, spec.tier, spec.status, spec.launch.provider, spec.safety.save_mode))
+    return 0
+
+
+def cmd_game(ns, out, stdin):
+    try:
+        if ns.action == "scan":
+            res = onboard.scan_dir(ns.target)
+            out.say("detected %s (%s) -> suggested id: %s" % (res.name, res.engine, res.suggested_id))
+            out.say("recommended: connector=%s, tier=%d, launch=%s, mod_manager=%s, save=%s" % (
+                res.connector, res.tier, res.launch_provider, res.mod_manager, res.save_mode))
+            out.say("exe: %s%s" % (res.exe, ", steam_app_id=%s" % res.steam_app_id if res.steam_app_id else ""))
+            if res.locallow_rel:
+                out.say("locallow: %s, registry: %s" % (res.locallow_rel, res.registry_key))
+            if res.sdks:
+                out.say("sdks: %s" % ", ".join(res.sdks))
+            if res.steam_packs or res.network_packs:
+                out.say("guard packs: steam=%s network=%s" % (
+                    ",".join(res.steam_packs) or "none", ",".join(res.network_packs) or "none"))
+            return 0
+        if not ns.game_dir:
+            out.say("failed: game init needs --dir <game-folder>")
+            return 2
+        scan, spec, written = onboard.init_game(ns.target, ns.game_dir, name=ns.name or None, force=ns.force)
+        out.say("scaffolded %s (%s): connector=%s, tier=%d, launch=%s" % (
+            spec.id, scan.engine, spec.connector, spec.tier, spec.launch.provider))
+        out.say("files: %s" % ", ".join(written))
+        out.say("next: review games/%s/game.yaml, then run rp --game %s lab init" % (spec.id, spec.id))
+        return 0
+    except onboard.OnboardError as e:
+        out.say("failed: %s" % e)
+        return 1
+
+
 def cmd_lab(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     record = lab.init(paths, refresh=ns.refresh)
-    out.say('lab ready; test profile "%s"%s' % (lab.TEST_PROFILE_NAME,
-                                               " (cloud template built)" if record.get("built") else ""))
+    if paths.spec.safety.save_mode == "cloud-redirect":
+        out.say('lab ready; test profile "%s"%s' % (lab.TEST_PROFILE_NAME,
+                                                   " (cloud template built)" if record.get("built") else ""))
+    else:
+        out.say("lab ready for %s (%s)%s" % (paths.spec.name, paths.spec.safety.save_mode,
+                                             " (initialized)" if record.get("built") else ""))
     return 0
 
 
 def cmd_profile(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     if ns.action == "list":
         for p in profiles.list(paths):
             out.say("%s: %s" % (p["name"], p.get("error") or "%s, %d packages%s" % (
@@ -437,9 +503,10 @@ def cmd_profile(ns, out, stdin):
 
 
 def hopoo_views(paths):
-    r"""{"inside", "outside"}: the Hopoo key's values as a process inside this app package sees them and as a
-    process started through WMI sees them, or None when either can't be read. Both are regwatch snapshots;
-    nothing is written to the registry."""
+    r"""{"inside", "outside"}: the game's registry key values as a process inside this app package sees them and as a
+    process started through WMI sees them, or None when either can't be read or the game uses no registry key."""
+    if paths.spec.safety.registry_key is None:
+        return None
     tmp = paths.lab_root / "tmp" / ("doctor-" + uuid.uuid4().hex[:8])
     runs = tmp / "runs"                                 # regwatch writes only into a folder inside a runs folder
     try:
@@ -447,8 +514,9 @@ def hopoo_views(paths):
             config.assert_writable(paths, runs / side)
             (runs / side).mkdir(parents=True, exist_ok=True)
         inside_out = runs / "inside" / "registry.json"
+        game_flag = ["--game", paths.game] if paths.game != games.DEFAULT_GAME else []
         subprocess.run([str(paths.python_exe), "-B", "-I", str(paths.repo_root / "bridge" / "regwatch.py"), "snapshot",
-                        str(inside_out)], capture_output=True, timeout=60, cwd=str(tmp))
+                        str(inside_out)] + game_flag, capture_output=True, timeout=60, cwd=str(tmp))
         outside = baseline._regwatch(paths, runs / "outside", ["snapshot", str(runs / "outside" / "registry.json")],
                                      "registry.json", None)
         inside = jsonio.read(inside_out)
@@ -462,7 +530,7 @@ def hopoo_views(paths):
 
 
 def cmd_doctor(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     if ns.members:
         build = ready.check_members(paths, out.say)
         if build is None:
@@ -470,9 +538,12 @@ def cmd_doctor(ns, out, stdin):
         out.say("members ok for build %s" % build)
     views = hopoo_views(paths)
     if views is not None and views["inside"] != views["outside"]:
-        out.say("warning: this app's view of the Hopoo registry key is a stale copy; RunPilot reads the real key "
-                "from outside and leaves the copy alone")
-    problems = launcher.preflight(paths, ns.profile, end_stale=False)
+        key_label = "the Hopoo registry key" if paths.game == games.DEFAULT_GAME else (
+            "the %s registry key" % paths.spec.name)
+        out.say("warning: this app's view of %s is a stale copy; RunPilot reads the real key "
+                "from outside and leaves the copy alone" % key_label)
+    extra = {"allow_experimental": True} if getattr(ns, "allow_experimental", False) else {}
+    problems = launcher.preflight(paths, ns.profile, end_stale=False, **extra)
     for problem in problems:
         out.say(problem)
     if problems:
@@ -483,14 +554,15 @@ def cmd_doctor(ns, out, stdin):
 
 
 def cmd_launch(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     warning = launcher.settle_warning(paths)
     if warning is not None:
         out.say(warning)                     # this launch takes a fresh baseline, so say it before it is gone
     out.say("checking the PC and starting profile %s%s" % (ns.profile, ", " + boots.words(ns.start) if ns.start else ""))
+    extra = {"allow_experimental": True} if getattr(ns, "allow_experimental", False) else {}
     if ns.no_wait:
         started = launcher.start(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes,
-                                 scenario={"start": ns.start})
+                                 scenario={"start": ns.start}, **extra)
         if started.watcher is not None:
             started.watcher.close()
         marker = profiles.marker_of(paths, ns.profile)
@@ -509,7 +581,7 @@ def cmd_launch(ns, out, stdin):
         out.say("rp status, rp scenario run and rp stop %s follow it" % started.run_id)
         return 0
     handle = launcher.launch(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes,
-                             scenario={"start": ns.start})
+                             scenario={"start": ns.start}, **extra)
     try:
         out.say("run %s is ready (game pid %d)" % (handle.run_id, handle.pid))
         out.say("rp call, rp stop %s and the MCP tools attach to it" % handle.run_id)
@@ -522,7 +594,7 @@ def cmd_launch(ns, out, stdin):
 
 def cmd_boots(ns, out, stdin):
     start = None if ns.start == "lab" else ns.start
-    lines = boots.table(config.load(), ns.profile, ns.last, start)
+    lines = boots.table(_load_paths(ns), ns.profile, ns.last, start)
     if lines is None:
         out.say("no launch %s%sis on file; a run is filed when it is collected" % (
             "of profile %s " % ns.profile if ns.profile else "",
@@ -534,7 +606,7 @@ def cmd_boots(ns, out, stdin):
 
 
 def cmd_stop(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     try:
         handle = launcher.attach(paths, ns.run, lease=not ns.yes)
     except launcher.LaunchError:
@@ -583,7 +655,7 @@ def cmd_stop(ns, out, stdin):
 
 
 def cmd_status(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     info = lab.lock_info(paths)
     if info is None:
         out.say("the lab is unlocked")
@@ -671,7 +743,7 @@ def cmd_call(ns, out, stdin):
     except (ValueError, OSError) as e:
         out.say("failed: the arguments aren't a JSON object: %s" % e)
         return 2
-    paths = config.load()
+    paths = _load_paths(ns)
     handle = launcher.attach(paths, ns.run, lease=False)
     try:
         send = handle.client.start if ns.no_wait else handle.client.call
@@ -731,7 +803,7 @@ def _print_records(ns, out, read):
 
 
 def cmd_job(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     handle = launcher.attach(paths, ns.run, lease=ns.cancel)
     try:
         if ns.cancel:
@@ -770,7 +842,7 @@ def cmd_do(ns, out, stdin):
             cut, missing = pick(answer, ns.fields)
             answer = cut if len(missing) < len(ns.fields) else answer       # another call's fields, or a wrong name
         out.say(do.line(n, step, seconds, answer, out.clean, None if asked else do.ANSWER_CHARS))
-    handle = launcher.attach(config.load(), ns.run)
+    handle = launcher.attach(_load_paths(ns), ns.run)
     started = time.monotonic()
     try:
         do.play(handle, plan, told, who="do")
@@ -784,7 +856,7 @@ def cmd_do(ns, out, stdin):
 
 
 def cmd_events(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     handle = launcher.attach(paths, ns.run, lease=False)
     try:
         return _print_records(ns, out, lambda after, limit: handle.client.events(
@@ -794,7 +866,7 @@ def cmd_events(ns, out, stdin):
 
 
 def cmd_logs(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     handle = launcher.attach(paths, ns.run, lease=False)
     try:
         return _print_records(ns, out, lambda after, limit: handle.client.logs(
@@ -805,12 +877,12 @@ def cmd_logs(ns, out, stdin):
 
 def cmd_selftest(ns, out, stdin):
     from . import selftest
-    paths = config.load()
-    return selftest.run(paths, ns.profile, out.say, only=ns.only)
+    paths = _load_paths(ns)
+    return selftest.run(paths, ns.profile, out.say, only=ns.only, allow_experimental=ns.allow_experimental)
 
 
 def cmd_registry(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     run_dir = paths.lab_root / "runs" / ns.run
     if not lab.RUN_ID_RE.fullmatch(ns.run) or not os.path.isdir(run_dir):
         out.say("failed: no run %s" % ns.run)
@@ -869,7 +941,12 @@ def cmd_scenario(ns, out, stdin):
     if ns.fresh and ns.keep:
         out.say("failed: --fresh and --keep can't be used together: --fresh is for a final verdict, and a kept game never gives one")
         return 2
-    paths = config.load()
+    target_games = list(dict.fromkeys(sc.game for sc in loaded))
+    if len(target_games) > 1:
+        out.say("failed: scenario files target different games (%s); run one game at a time" % ", ".join(target_games))
+        return 2
+    chosen_game = getattr(ns, "game", None) or (target_games[0] if target_games[0] != games.DEFAULT_GAME else None)
+    paths = config.load(game=chosen_game) if chosen_game is not None else config.load()
     jobs = [rounds.Job(sc, ns.variant, ns.phase) for _ in range(ns.times) for sc in loaded]
     for job in jobs[:len(loaded)]:
         out.say("running scenario %s: %s%s" % (job.sc.name, ", ".join(job.variants),
@@ -878,8 +955,9 @@ def cmd_scenario(ns, out, stdin):
             named = [p for p in job.phases if p not in job.brought]
             out.say("playing %s, and %s, which %s on" % (", ".join(named), ", ".join(job.brought),
                                                          "it stands" if len(named) == 1 else "they stand"))
+    extra = {"allow_experimental": True} if getattr(ns, "allow_experimental", False) else {}
     sets, over = rounds.play(paths, jobs, fresh=ns.fresh, say=out.progress, prepare=not ns.as_is,
-                             keep=ns.keep, keep_on_fail=ns.keep_on_fail, prelaunch=ns.prelaunch)
+                             keep=ns.keep, keep_on_fail=ns.keep_on_fail, prelaunch=ns.prelaunch, **extra)
     for line in dict.fromkeys("%s wasn't played: %s" % (job.sc.name, job.refused) for job in jobs if job.refused):
         out.say(line)
     words = [_word(job) for job in jobs if job.rs is not None]
@@ -986,7 +1064,7 @@ def _say_set(job, out):
 
 
 def cmd_report(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     try:
         rs = report.load(paths, ns.set)
     except (FileNotFoundError, ValueError) as e:
@@ -1036,7 +1114,7 @@ def _say_issue_watch(paths, sets, out):
 
 
 def cmd_issues(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     try:
         issuewatch.backfill(paths)
         rows = issuewatch.rounds(paths)
@@ -1049,7 +1127,7 @@ def cmd_issues(ns, out, stdin):
 
 
 def cmd_check(ns, out, stdin):
-    paths = config.load()
+    paths = _load_paths(ns)
     summary, code = quickcheck.run(paths, ns.mod, source=ns.source, profile=ns.profile, extra_deps=ns.deps,
                                    base=ns.base, say=out.progress)
     for line in quickcheck.format_report(summary):
@@ -1060,7 +1138,10 @@ def cmd_check(ns, out, stdin):
 def cmd_gate(ns, out, stdin):
     """Exit code 1 means that an update breaks the pack, so whatever keeps the gate from its work has 2."""
     try:
-        paths = config.load()
+        paths = _load_paths(ns)
+        if paths.game != games.DEFAULT_GAME:
+            raise gate_run.Refused("rp gate plays Risk of Rain 2's pack (scenarios/pack-boot.yaml); %s has none yet"
+                                   % paths.spec.name)
         if ns.action == "ignore":
             out.say(_gate_ignore(paths, ns.sig, ns.why))
             return 0
@@ -1131,7 +1212,8 @@ def _gate_plan(found):
         yield "%.1f GB needed on the lab's disk, %.1f GB free" % (found["gb"], found["free_gb"])
 
 
-COMMANDS = {"boots": cmd_boots, "check": cmd_check, "gate": cmd_gate, "issues": cmd_issues, "report": cmd_report,
-            "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor, "launch": cmd_launch, "stop": cmd_stop,
-            "status": cmd_status, "watch": cmd_watch, "call": cmd_call, "job": cmd_job, "do": cmd_do,
-            "events": cmd_events, "logs": cmd_logs, "selftest": cmd_selftest, "registry": cmd_registry, "scenario": cmd_scenario, "benchmark": cmd_benchmark}
+COMMANDS = {"boots": cmd_boots, "check": cmd_check, "game": cmd_game, "games": cmd_games, "gate": cmd_gate,
+            "issues": cmd_issues, "report": cmd_report, "lab": cmd_lab, "profile": cmd_profile, "doctor": cmd_doctor,
+            "launch": cmd_launch, "stop": cmd_stop, "status": cmd_status, "watch": cmd_watch, "call": cmd_call,
+            "job": cmd_job, "do": cmd_do, "events": cmd_events, "logs": cmd_logs, "selftest": cmd_selftest,
+            "registry": cmd_registry, "scenario": cmd_scenario, "benchmark": cmd_benchmark}

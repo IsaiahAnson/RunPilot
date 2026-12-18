@@ -77,22 +77,45 @@ def md5s(variants):
 
 
 def check_members(paths, say):
-    """Runs the member check for this checkout against the installed game and puts it on record. Returns the game
-    build it passed for, or None when it failed; say hears that it starts and how a failure ended."""
+    """Runs the member check for this checkout against the installed game and puts it on record. Supports both RoR2's
+    GameMembers suite and manifest-driven games (guard-manifest.json). Returns the game build it passed for, or None
+    when it failed; say hears that it starts and how a failure ended."""
     say("running the member check against this game build")
-    build = launcher.app_state(paths)["buildid"]      # read first: an update meanwhile needs a check of its own
-    script = paths.repo_root / "tools" / "run_tests.ps1"
-    try:
-        said = procs.run_ps("& %s -Only members\nexit $LASTEXITCODE" % procs.ps_quote(str(script)), timeout=MEMBERS_S)
-    except procs.ProcError as e:
-        for line in str(e).strip().splitlines()[-5:]:
-            say(line)
-        say("the member check failed")
-        return None
-    for line in said.splitlines():
-        if line.startswith("NOTE "):
-            say("the game changed something RunPilot starts faster with: %s. Launches still work, more slowly" % line[5:])
-    launcher.record_members_checked(paths, build)
+    build = launcher.app_state(paths)["buildid"] if paths.spec.has_steam else "local"
+    spec = paths.spec
+    if spec.mod_manager.members_file:
+        script = paths.repo_root / "tools" / "run_tests.ps1"
+        try:
+            said = procs.run_ps("& %s -Only members\nexit $LASTEXITCODE" % procs.ps_quote(str(script)), timeout=MEMBERS_S)
+        except procs.ProcError as e:
+            for line in str(e).strip().splitlines()[-5:]:
+                say(line)
+            say("the member check failed")
+            return None
+        for line in said.splitlines():
+            if line.startswith("NOTE "):
+                say("the game changed something RunPilot starts faster with: %s. Launches still work, more slowly" % line[5:])
+        launcher.record_members_checked(paths, build)
+        return build
+    if spec.mod_manager.guard_manifest:
+        manifest = paths.repo_root.joinpath(*spec.mod_manager.guard_manifest.replace("\\", "/").split("/"))
+        proj = paths.repo_root / "plugin" / "RunPilot.Core.Tests" / "RunPilot.Core.Tests.csproj"
+        cmd = "dotnet run --project %s -- --verify-manifest %s %s\nexit $LASTEXITCODE" % (
+            procs.ps_quote(str(proj)), procs.ps_quote(str(manifest)), procs.ps_quote(str(paths.managed_dir)),
+        )
+        try:
+            said = procs.run_ps(cmd, timeout=MEMBERS_S)
+        except procs.ProcError as e:
+            for line in str(e).strip().splitlines()[-8:]:
+                say(line)
+            say("the manifest check failed")
+            return None
+        for line in said.splitlines():
+            if line.startswith("RESULT ") or line.startswith("PASS "):
+                say(line)
+        launcher.record_members_checked(paths, build)
+        return build
+    say("game %s has no member or guard manifest to check" % spec.id)
     return build
 
 

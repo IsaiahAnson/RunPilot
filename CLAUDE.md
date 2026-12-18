@@ -1,14 +1,13 @@
 # RunPilot
 
-RunPilot launches, plays and checks modded Risk of Rain 2 on a separate lab profile, offline and in single
-player. It is a test tool by Mentalize, and this repo is public. `README.md` has the overview, `docs/PROTOCOL.md` the game API
+RunPilot launches, plays and checks modded games on Windows (verified on Risk of Rain 2, with a multi-game connector architecture for Unity Mono and R.E.P.O.; external Windows games can be scanned but not launched yet) on a separate lab profile, offline and in single player. It is a test tool by Mentalize, and this repo is public. `README.md` has the overview, `docs/PROTOCOL.md` the game API
 and `docs/gotchas.md` the list of traps already found.
 
 ## Parts
 
-- `plugin/`: C# (BepInEx 5). The plugin, its guard, the core library and their tests.
-- `bridge/`: Python. Lab profiles, safety checks, launcher, scenarios, reports, the CLI (`rp.py`) and the MCP
-  server (`rp_mcp.py`). Tests are in `bridge/tests`.
+- `games/`: Declarative per-game manifests (`game.yaml`, `schema.yaml`, `guard-manifest.json`).
+- `plugin/`: C# (BepInEx 5). The RoR2 plugin (`RunPilot`), the manifest-driven guard (`RunPilot.Guard`), the universal Unity Mono host (`RunPilot.Unity.Host`), game adapters (`RunPilot.Adapter.REPO`), the core library (`RunPilot.Core`) and their tests.
+- `bridge/`: Python. Game registry, onboarding scanner, lab profiles, safety checks, launcher, Tier 0 `external-watch` capture, scenarios, reports, the CLI (`rp.py`) and the MCP server (`rp_mcp.py`). Tests are in `bridge/tests`.
 - `scenarios/`: YAML test scenarios.
 - `tools/`: `build.ps1`, `run_tests.ps1`, `bridge_tests.py` (some bridge test files) and `redact_check.py`.
 

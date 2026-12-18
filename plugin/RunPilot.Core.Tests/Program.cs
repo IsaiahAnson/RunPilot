@@ -17,6 +17,18 @@ namespace RunPilot.Core.Tests
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
+                else if (args[i] == "--verify-manifest" && i + 2 < args.Length)
+                {
+                    string manifestPath = args[++i];
+                    string managedDir = args[++i];
+                    string bepCore = i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[++i] : null;
+                    int errs = T.RunSuite("manifest", new[]
+                    {
+                        new KeyValuePair<string, Action>("GuardManifestVerify", () =>
+                            GuardTests.VerifyManifestAgainstInstall(manifestPath, managedDir, bepCore))
+                    });
+                    return errs > 0 ? 1 : 0;
+                }
                 else { Console.WriteLine("unknown argument: " + args[i]); return 1; }
             }
             if (only != null && !Suites.Contains(only))

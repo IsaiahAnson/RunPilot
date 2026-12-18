@@ -72,12 +72,28 @@ class _Refused(Exception):
 # ---- the template ------------------------------------------------------------------------------------
 
 def init(paths, refresh=False):
-    """Makes the lab folders and, once, the cloud template. Returns template.json's record plus `built`.
+    """Makes the lab folders and, for cloud-redirect games, the cloud template. Returns the lab record plus `built`.
 
-    With refresh, the template is built again from his current files and keeps its test GUID. Nothing is
+    With refresh, the template is built again from current files and keeps its test GUID. Nothing is
     written unless every source checks out, so a failed refresh leaves the old template as it was.
     """
     root = paths.lab_root
+    spec = paths.spec
+    if spec.safety.save_mode != "cloud-redirect":
+        for folder in (root / "profiles", root / "runs", root / "results", root / "golden"):
+            _mkdir(paths, folder)
+        meta_path = root / "lab.json"
+        current = None
+        try:
+            current = jsonio.read(meta_path)
+        except ValueError:
+            current = None
+        if isinstance(current, dict) and current.get("game") == spec.id and not refresh:
+            return dict(current, built=False)
+        record = {"game": spec.id, "saveMode": spec.safety.save_mode, "created": _now_iso()}
+        config.assert_writable(paths, meta_path)
+        jsonio.write_atomic(meta_path, record)
+        return dict(record, built=True)
     tdir = root / "cloud-template"
     ups = tdir / "UserProfiles"
     for folder in (root / "profiles", root / "runs", root / "results", root / "golden", ups):
@@ -183,9 +199,10 @@ def new_run(paths, profile, label="", *, now=None):
                        "starting with a letter or digit")
     if not isinstance(label, str) or not LABEL_RE.fullmatch(label):
         raise LabError("a run label is up to 24 lowercase letters, digits and dashes")
+    cloud_mode = paths.spec.safety.save_mode == "cloud-redirect"
     tdir = paths.lab_root / "cloud-template"
-    template = _read_template(tdir)
-    if template is None:
+    template = _read_template(tdir) if cloud_mode else None
+    if cloud_mode and template is None:
         raise LabError("the lab has no cloud template yet; run rp lab init")
     runs = paths.lab_root / "runs"
     _mkdir(paths, runs)
@@ -196,10 +213,13 @@ def new_run(paths, profile, label="", *, now=None):
         with contextlib.suppress(OSError):
             os.rmdir(run_dir)
         raise
-    ups = run_dir / "cloud" / "UserProfiles"     # SubFileSystem throws on a missing folder
-    _mkdir(paths, ups)
-    for name in (template["testGuid"] + ".xml", "config.cfg"):
-        _write_new(paths, ups / name, (tdir / "UserProfiles" / name).read_bytes())
+    if cloud_mode:
+        ups = run_dir / "cloud" / "UserProfiles"     # SubFileSystem throws on a missing folder
+        _mkdir(paths, ups)
+        for name in (template["testGuid"] + ".xml", "config.cfg"):
+            _write_new(paths, ups / name, (tdir / "UserProfiles" / name).read_bytes())
+    else:
+        _mkdir(paths, run_dir / "cloud")
     _mkdir(paths, run_dir / "persist")
     _mkdir(paths, run_dir / "frames")
     retention(paths, now=now, spare=(run_dir.name,))   # a clock set back could make it look old

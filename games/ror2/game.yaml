@@ -1,0 +1,85 @@
+id: ror2
+name: Risk of Rain 2
+status: verified
+connector: unity-bepinex5
+tier: 3
+
+launch:
+  provider: steam-doorstop
+  steam_app_id: "632360"
+  install_dir: Risk of Rain 2
+  exe: Risk of Rain 2.exe
+  data_dir: Risk of Rain 2_Data
+  managed_rel: Risk of Rain 2_Data/Managed
+  config_rel: Risk of Rain 2_Data/Config
+  history_rel: Risk of Rain 2_Data/RunReports/History
+  language_rel: Risk of Rain 2_Data/StreamingAssets/Language/en
+  crash_exes:
+    - unitycrashhandler64.exe
+  gui_exes:
+    - bepinex_gui.exe
+  window:
+    width: 1280
+    height: 720
+  extra_args:
+    - "-screen-fullscreen"
+    - "0"
+    - "-silent-crashes"
+
+mod_manager:
+  provider: thunderstore-bepinex5
+  tmm_slug: RiskOfRain2
+  excluded_packages:
+    - RiskofThunder-BepInEx_GUI
+    - Mentalize-CompatShield
+    - Local-CompatShield
+  contaminating_packages:
+    - StartInBazaar
+    - StartBonusMod
+    - LobbyVotesSave
+    - ProperSave
+    - AutoBuyShop
+    - AutoSprint
+  mmhook_file: BepInEx/plugins/MMHOOK/MMHOOK_RoR2.dll
+  members_file: plugin/RunPilot/GameMembers.cs
+  plugin_dll: RunPilot.dll
+  adapter_dll: null
+  guard_manifest: null
+
+safety:
+  lab_dir_legacy: RoR2TestLab
+  save_mode: cloud-redirect
+  locallow_rel: Hopoo Games, LLC/Risk of Rain 2
+  crash_rel: Hopoo Games, LLC/Risk of Rain 2/Crashes
+  registry_key: 'HKCU\Software\Hopoo Games, LLC\Risk of Rain 2'
+  crossplay_registry_prefix: egstoggle_h
+  steam_cloud: true
+  baseline_sources:
+    - key: steam_app
+      path: "{app_user_dir}"
+      kind: tree
+      required: true
+    - key: game_config
+      path: "{game_config_dir}"
+      kind: tree
+      required: true
+    - key: run_history
+      path: "{run_history_dir}"
+      kind: tree
+      required: true
+    - key: game_root
+      path: "{game_dir}"
+      kind: top
+      required: true
+    - key: game_data
+      path: "{game_data_dir}"
+      kind: top
+      required: true
+    - key: locallow
+      path: "{locallow}"
+      kind: tree
+      required: false
+    - key: stats_bin
+      path: "{stats_bin}"
+      kind: file
+      required: true

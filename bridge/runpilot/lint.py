@@ -5,8 +5,13 @@ nearest right word. The numbers of damage, series and calls checks are read in t
 import re
 from pathlib import PureWindowsPath
 
+from . import catalog as _catalog
 from .catalog import ACT_STEPS, AUTOPILOT_UNTIL, BUTTONS, COMMANDS, EVENTS, GOD, LEVELS, SAMPLE_FIELDS, \
     SLOTS, WATCHER_EVENTS, near
+
+
+def _cat(cat):
+    return _catalog.for_game() if cat is None else cat
 
 OPS = ("eq", "ne", "lt", "le", "gt", "ge", "contains", "in")            # checks.OPS has what each one does
 OP_WORDS = {"equal": "eq", "equals": "eq", "is": "eq", "==": "eq", "=": "eq", "not": "ne", "!=": "ne", "<": "lt", "<=": "le",
@@ -92,9 +97,13 @@ def args(table, given):
             name, KINDS[kind], value, "; put it in quotes" if kind == "string" else ""))
 
 
-def run(given):
-    args(COMMANDS["run.start"], given)
-    known(given.get("loadout") or {}, SLOTS)
+def run(given, cat=None):
+    c = _cat(cat)
+    cmd = c.commands.get(c.session_command)
+    need(cmd is not None, "game %s has no %s command" % (c.game, c.session_command))
+    args(cmd, given)
+    if c.slots:
+        known(given.get("loadout") or {}, c.slots)
     for key in ("loadout", "rules"):
         for name, value in (given.get(key) or {}).items():
             need(isinstance(value, str) and value.strip(), "%s: %s is a name, in quotes when it is a number" % (key, name))
@@ -121,13 +130,17 @@ def collect(given):
     return list(dict.fromkeys(patterns))
 
 
-def button(value):
-    need(isinstance(value, str) and value.casefold() in BUTTONS, "there is no button %s%s; the game reads %s"
-         % (value, near(value, BUTTONS), ", ".join(BUTTONS[:10])))
+def button(value, cat=None):
+    buttons = _cat(cat).buttons
+    need(bool(buttons), "this game defines no virtual buttons")
+    need(isinstance(value, str) and value.casefold() in buttons, "there is no button %s%s; the game reads %s"
+         % (value, near(value, buttons), ", ".join(buttons[:10])))
 
 
-def event(kind, fields, events=EVENTS, in_game=False):
+def event(kind, fields, events=None, in_game=False, cat=None):
     """in_game: the game compares the fields itself, and takes no short name for a state."""
+    if events is None:
+        events = _cat(cat).events
     need(isinstance(kind, str) and kind in events, "there is no event %s%s; docs/PROTOCOL.md section 5 has them"
          % (kind, near(kind, events)))
     need(isinstance(fields, dict), "match is a mapping of the event's fields")
@@ -139,11 +152,12 @@ def event(kind, fields, events=EVENTS, in_game=False):
          "the game compares this itself, so state is the type's full name, such as EntityStates.Commando.%s" % state)
 
 
-def until(given):
+def until(given, cat=None):
     """The condition of a wait_for, as state.wait takes it."""
-    args(COMMANDS["state.wait"], given)
+    c = _cat(cat)
+    args(c.commands["state.wait"], given)
     need(None not in given.values(), "%s has no value" % next((k for k, v in given.items() if v is None), ""))
-    need(set(given) - set(OTHERS), "it needs a condition: %s" % ", ".join(k for k in COMMANDS["state.wait"] if k not in OTHERS))
+    need(set(given) - set(OTHERS), "it needs a condition: %s" % ", ".join(k for k in c.commands["state.wait"] if k not in OTHERS))
     if given.get("near") is not None:
         aim = given["near"]
         known(aim, ("to", "m"))
@@ -152,118 +166,129 @@ def until(given):
         need(_number(aim.get("m")) and aim["m"] > 0, "near.m is a distance above 0")
 
 
-def autopilot(given):
+def autopilot(given, cat=None):
     """autopilot.start's until."""
-    args(AUTOPILOT_UNTIL, given)
+    c = _cat(cat)
+    args(c.autopilot_until, given)
     if given.get("event") is not None:
-        event(given["event"], given.get("match") or {}, in_game=True)
+        event(given["event"], given.get("match") or {}, in_game=True, cat=c)
 
 
-def sample_fields(fields):
+def sample_fields(fields, cat=None):
+    allowed = _cat(cat).sample_fields
     for f in fields:
-        need(isinstance(f, str) and (f in SAMPLE_FIELDS or f.startswith("buffs.") and len(f) > 6),
+        need(isinstance(f, str) and (f in allowed or f.startswith("buffs.") and len(f) > 6),
              "there is no field %s%s; a sample reads %s or buffs.<BuffDef name>"
-             % (f, near(f, SAMPLE_FIELDS), ", ".join(SAMPLE_FIELDS)))
+             % (f, near(f, allowed), ", ".join(allowed)))
 
 
-def act(given):
+def act(given, cat=None):
+    c = _cat(cat)
     for i, s in enumerate(given):
         try:
-            _act_step(s)
+            _act_step(s, c)
         except Wrong as e:
             raise Wrong("act step %d: %s" % (i + 1, e)) from None
 
 
-def _act_step(s):
+def _act_step(s, cat=None):
+    c = _cat(cat)
+    act_steps = c.act_steps
     kinds = [k for k in s if k not in ACT_EXTRAS]
     for k in kinds:
-        need(k in ACT_STEPS, "it doesn't know %s%s; an act step is one of %s"
-             % (k, near(k, list(ACT_STEPS) + list(ACT_EXTRAS)), ", ".join(ACT_STEPS)))
-    need(len(kinds) == 1, "it needs exactly one of %s" % ", ".join(ACT_STEPS))
+        need(k in act_steps, "it doesn't know %s%s; an act step is one of %s"
+             % (k, near(k, list(act_steps) + list(ACT_EXTRAS)), ", ".join(act_steps)))
+    need(len(kinds) == 1, "it needs exactly one of %s" % ", ".join(act_steps))
     kind, value = kinds[0], s[kinds[0]]
     for extra, where in ACT_EXTRAS.items():
         need(extra not in s or kind in where, "%s goes with %s, not with %s" % (extra, " and ".join(where), kind))
         need(extra not in s or _number(s[extra]) and s[extra] > 0, "%s is a number above 0" % extra)
     if kind in ("hold", "tap") or kind == "release" and str(value).casefold() != "all":
-        button(value)
-    elif ACT_STEPS[kind]:
-        need(isinstance(value, dict), "%s is a mapping of %s" % (kind, ", ".join(ACT_STEPS[kind])))
+        button(value, c)
+    elif act_steps[kind]:
+        need(isinstance(value, dict), "%s is a mapping of %s" % (kind, ", ".join(act_steps[kind])))
         if kind == "wait_for" and "event" not in value:
-            until(value)
+            until(value, c)
             return
-        args(ACT_STEPS[kind], value)
+        args(act_steps[kind], value)
         need(None not in value.values(), "%s: a value is missing" % kind)
         if kind == "wait_for":
-            event(value["event"], value.get("match") or {}, in_game=True)
+            event(value["event"], value.get("match") or {}, in_game=True, cat=c)
         elif kind in ("wait", "move_to"):
-            need(len(value) == 1, "%s takes exactly one of %s" % (kind, ", ".join(ACT_STEPS[kind])))
+            need(len(value) == 1, "%s takes exactly one of %s" % (kind, ", ".join(act_steps[kind])))
         elif kind == "look":
             need(set(value) - {"track"}, "look needs target, point, yaw or pitch")
     elif kind == "key_item_cycle":
         need(_number(value) and value in (1, -1), "key_item_cycle is 1 (next) or -1 (previous)")
 
 
-def command(name, given):
-    need(isinstance(name, str) and name in COMMANDS, "there is no command %s%s; docs/PROTOCOL.md section 4 has them"
-         % (name, near(name, COMMANDS)))
+def command(name, given, cat=None):
+    c = _cat(cat)
+    need(isinstance(name, str) and name in c.commands, "there is no command %s%s; docs/PROTOCOL.md section 4 has them"
+         % (name, near(name, c.commands)))
     try:
-        args(COMMANDS[name], given)
-        if name == "run.start":
-            run(given)
+        args(c.commands[name], given)
+        if name == c.session_command:
+            run(given, c)
         elif name == "state.wait":
-            until(given)
-        elif name == "state.sample":
-            sample_fields(given["fields"])
+            until(given, c)
+        elif name == "state.sample" and "fields" in given:
+            sample_fields(given["fields"], c)
         elif name == "autopilot.start":
-            autopilot(given.get("until") or {})
+            autopilot(given.get("until") or {}, c)
         elif name == "act":
-            act(given["steps"])
+            act(given["steps"], c)
     except Wrong as e:
         raise Wrong("%s: %s" % (name, e)) from None
 
 
-def step(kind, a):
+def step(kind, a, cat=None):
     """One step whose shape is right already."""
+    c = _cat(cat)
     if kind == "teleport":
         known(a, ("pos", "target", "yaw"))
         need(a.get("yaw") is None or _number(a["yaw"]), "yaw is a number")
     elif kind == "look":
         known(a, ("at",))
     elif kind == "tap":
-        button(a)
+        button(a, c)
     elif kind == "hold":
         known(a, ("btn", "for_s"))
-        button(a["btn"])
+        button(a["btn"], c)
     elif kind == "move":
         known(a, ("x", "y", "for_s"))
     elif kind == "god":
-        one_of("god", a, GOD)
+        one_of("god", a, c.god)
     elif kind == "act":
-        act(a)
+        act(a, c)
     elif kind == "wait_for":
         if "skill_ready" in a:
-            one_of("skill_ready", a["skill_ready"], SLOTS)
+            one_of("skill_ready", a["skill_ready"], c.slots)
         elif "event" in a:
-            event(a["event"], {k: v for k, v in a.items() if k not in ("event", "timeout_s")})
+            event(a["event"], {k: v for k, v in a.items() if k not in ("event", "timeout_s")}, cat=c)
         elif "log" in a:
             log_names(a)
         else:
-            until(a)
+            until(a, c)
     elif kind == "assert_near":
         known(a, ("of", "targets", "max_m"))
     elif kind == "sample":
         known(a, ("targets", "fields", "every_s", "for_s", "as"))
-        sample_fields(a["fields"])
+        sample_fields(a["fields"], c)
     elif kind == "give":
-        args(COMMANDS["items.give"], a)
+        need("items.give" in c.commands, "game %s has no items.give command" % c.game)
+        args(c.commands["items.give"], a)
     elif kind == "call":
         known(a, ("command", "args", "timeout_s"))
         need(a.get("timeout_s") is None or _number(a["timeout_s"]) and a["timeout_s"] > 0, "timeout_s is seconds above 0")
-        command(a["command"], a.get("args") or {})
+        command(a["command"], a.get("args") or {}, c)
     elif kind == "autopilot":
-        autopilot(a.get("until") or {})
+        need("autopilot.start" in c.commands, "game %s has no autopilot.start command" % c.game)
+        autopilot(a.get("until") or {}, c)
     elif kind in ("spawn", "respawn", "capture"):
-        args(COMMANDS[{"spawn": "spawn", "respawn": "player.respawn", "capture": "capture.save"}[kind]], a)
+        cmd_name = {"spawn": "spawn", "respawn": "player.respawn", "capture": "capture.save"}[kind]
+        need(cmd_name in c.commands, "game %s has no %s command" % (c.game, cmd_name))
+        args(c.commands[cmd_name], a)
 
 
 # ---- names that something else in the file makes ---------------------------------------------------------
@@ -273,14 +298,19 @@ def watch_lists(watch):
     args(COMMANDS["events.watch"], {k: v for k, v in watch.items() if k != "calls"})
 
 
-def names(phases, watch):
+def names(phases, watch, cat=None):
     """Every spawn group a step names is one that a step before it makes, and every event that needs a watch has it.
     Returns the place and what is wrong, or None."""
+    c = _cat(cat)
     groups, spawned, seen = set(), set(), watched(phases, watch)
+    tp_choices = (((c.commands.get("player.teleport") or {}).get("target") or (None, None, None))[2]) or ()
+    has_spawn = "spawn" in c.commands
     for phase, plist in phases.items():
         for i, s in enumerate(plist):
             try:
                 for role, target in _targets(s):
+                    if role == "teleport" and (target in tp_choices or not has_spawn):
+                        continue
                     _group(role, target, groups, spawned)
                 for kind, match in _events(s):
                     _is_watched(kind, match, seen)
@@ -382,8 +412,9 @@ def log_names(a):
         one_of("level", level.casefold() if isinstance(level, str) else level, LEVELS)
 
 
-def check(kind, a, phases, watch):
+def check(kind, a, phases, watch, cat=None):
     """One check's arguments; phases are the scenario's parsed steps."""
+    c = _cat(cat)
     if kind not in CHECK_ARGS:
         return
     known(a, CHECK_ARGS[kind])
@@ -397,7 +428,7 @@ def check(kind, a, phases, watch):
         _log(a)
     elif kind == "event":
         need("kind" in a, "it needs kind, the event's")
-        event(a["kind"], a.get("match", {}), dict(EVENTS, **WATCHER_EVENTS))
+        event(a["kind"], a.get("match", {}), dict(c.events, **c.watcher_events), cat=c)
         _is_watched(a["kind"], a.get("match", {}), watched(phases, watch))
         need("within_s" not in a or _number(a["within_s"]) and a["within_s"] > 0, "within_s is seconds above 0")
     elif kind == "state":

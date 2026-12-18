@@ -136,6 +136,32 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(config.ConfigError):
                 config.load(env2)
 
+    def test_steam_id3_discovery_autocloud_persist_redirect(self):
+        # Steam Auto-Cloud games (save_mode=persist-redirect, e.g. R.E.P.O.) store remotecache.vdf without a remote\ dir.
+        steam = self.root / "steam_repo"
+        older = steam / "userdata" / "111" / "3241660"
+        older.mkdir(parents=True)
+        (older / "remotecache.vdf").write_text('"3241660" { }')
+        newer = steam / "userdata" / "222" / "3241660"
+        newer.mkdir(parents=True)
+        (newer / "remotecache.vdf").write_text('"3241660" { }')
+        hour_ago = time.time() - 3600
+        os.utime(older / "remotecache.vdf", (hour_ago, hour_ago))
+        os.utime(older, (hour_ago, hour_ago))
+
+        env = fake_env(self.root, RUNPILOT_STEAM_DIR=str(steam))
+        del env["RUNPILOT_STEAM_ID3"]
+        self.assertEqual(config.load(env, game="repo").steam_id3, "222")
+
+        # Fallback to config\localconfig.vdf when Steam has not created the app folder yet
+        fresh = self.root / "steam_fresh"
+        cfg = fresh / "userdata" / "555" / "config"
+        cfg.mkdir(parents=True)
+        (cfg / "localconfig.vdf").write_text('"UserLocalConfigStore" { }')
+        env2 = fake_env(self.root, RUNPILOT_STEAM_DIR=str(fresh))
+        del env2["RUNPILOT_STEAM_ID3"]
+        self.assertEqual(config.load(env2, game="repo").steam_id3, "555")
+
     def test_assert_writable_refuses_his_folders(self):
         P = self.P
         for bad in [P.tmm_data / "x", P.remote_dir / "x", P.game_dir / "x", P.locallow / "x",
@@ -188,6 +214,51 @@ class ConfigTests(unittest.TestCase):
                        dict(d, lab_root="relative"), dict(d, steam_id3="x1"), dict(d, lab_root=5), []):
             with self.assertRaises(config.ConfigError, msg=repr(broken)[:80]):
                 config.from_json(broken)
+
+    def test_multi_game_repo_paths_and_round_trip(self):
+        env = fake_env(self.root)
+        P = config.load(env, game="repo")
+        home = Path(env["USERPROFILE"])
+        game = STEAM_DEFAULT / "steamapps" / "common" / "REPO"
+        self.assertEqual(P.game, "repo")
+        self.assertEqual(P.lab_root, home / "RunPilotLab" / "repo")
+        self.assertEqual(P.game_dir, game)
+        self.assertEqual(P.game_exe, game / "REPO.exe")
+        self.assertEqual(P.game_data_dir, game / "REPO_Data")
+        self.assertEqual(P.managed_dir, game / "REPO_Data" / "Managed")
+        self.assertEqual(P.appmanifest, STEAM_DEFAULT / "steamapps" / "appmanifest_3241660.acf")
+        self.assertEqual(P.tmm_profiles, Path(env["APPDATA"]) / "Thunderstore Mod Manager" / "DataFolder" / "REPO" / "profiles")
+        self.assertEqual(P.locallow, home / "AppData" / "LocalLow" / "semiwork" / "Repo")
+        self.assertEqual(P.steam_app_id, "3241660")
+
+        # Non-default games serialize their game id and round-trip cleanly.
+        d = json.loads(json.dumps(config.to_json(P)))
+        self.assertEqual(d["game"], "repo")
+        self.assertEqual(config.from_json(d), P)
+        with self.assertRaises(config.ConfigError):
+            config.from_json(dict(d, game="unknown-game"))
+
+        # RUNPILOT_GAME selects the game from env too.
+        self.assertEqual(config.load(fake_env(self.root, RUNPILOT_GAME="repo")), P)
+
+        # Steam account discovery falls back to localconfig.vdf for non-cloud games like R.E.P.O.
+        steam = self.root / "steam-repo"
+        cfg = steam / "userdata" / "555" / "config" / "localconfig.vdf"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('"UserLocalConfigStore" {}', encoding="utf-8")
+        env2 = fake_env(self.root, RUNPILOT_STEAM_DIR=str(steam))
+        del env2["RUNPILOT_STEAM_ID3"]
+        self.assertEqual(config.load(env2, game="repo").steam_id3, "555")
+
+    def test_ror2_keeps_its_lab_when_a_unified_folder_appears(self):
+        # Held runs, the lab lock and the member check live in RoR2TestLab; a folder that merely exists must not
+        # move the lab away from them.
+        env = fake_env(self.root)
+        home = Path(env["USERPROFILE"])
+        legacy = home / "RoR2TestLab"
+        self.assertEqual(config.load(env).lab_root, legacy)
+        (home / "RunPilotLab" / "ror2").mkdir(parents=True)
+        self.assertEqual(config.load(env).lab_root, legacy)
 
 
 if __name__ == "__main__":

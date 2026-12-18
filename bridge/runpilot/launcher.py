@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from . import baseline, boots, client, config, fsutil, jsonio, lab, lint, procs, profiles
+from . import baseline, boots, client, config, extcap, fsutil, games, jsonio, lab, lint, procs, profiles
 
 clock = time
 
@@ -293,9 +293,10 @@ def state_flags(paths):
 
 
 def launch_options(paths):
-    """RoR2's Steam launch options from localconfig.vdf, or ""."""
+    """The game's Steam launch options from localconfig.vdf, or ""."""
+    app_id = paths.steam_app_id or config.APP_ID
     node = _vdf_file(paths.localconfig)
-    for key in ("userlocalconfigstore", "software", "valve", "steam", "apps", config.APP_ID):
+    for key in ("userlocalconfigstore", "software", "valve", "steam", "apps", app_id):
         node = node.get(key) if isinstance(node, dict) else None
         if node is None:
             return ""
@@ -319,37 +320,53 @@ def _busy():
         return False
 
 
-def preflight(paths, profile, end_stale=True, l1=False):
+def preflight(paths, profile, end_stale=True, l1=False, allow_experimental=False):
     """Everything that stops a launch now, one sentence each; empty when ready. With end_stale, a leftover
     game of an earlier run is ended through its handle when the stale-game rule allows it. The files the boot
     opens first are read on the side meanwhile (profiles.read_ahead), which decides nothing here."""
     with profiles.read_ahead(paths, profile):
-        return _problems(paths, profile, end_stale, l1)
+        return _problems(paths, profile, end_stale, l1, allow_experimental)
 
 
-def _problems(paths, profile, end_stale, l1):
+# The save modes a connector really carries out. Any other pair would start the game on its real saves (rule 1).
+SAVE_MODES_DONE = frozenset({("unity-bepinex5", "cloud-redirect"), ("unity-bepinex5", "persist-redirect")})
+
+
+def _problems(paths, profile, end_stale, l1, allow_experimental=False):
     problems = []
-    if not procs.steam_running():
+    spec = paths.spec
+    if not spec.is_verified and not allow_experimental:
+        problems.append("game %s is experimental (not yet verified by rp selftest); pass --allow-experimental to launch"
+                        % spec.id)
+    if (spec.connector, spec.safety.save_mode) not in SAVE_MODES_DONE:
+        problems.append("%s can't keep its saves apart yet: save mode %s through %s isn't built, so RunPilot won't "
+                        "launch it" % (spec.name, spec.safety.save_mode, spec.connector))
+    if spec.has_steam and not procs.steam_running():
         problems.append("Steam isn't running")
-    try:
-        state = app_state(paths)
-    except SteamFileLocked as e:              # nothing below can be judged without the game's build
-        return problems + ["%s, so the game's update state can't be read; try again in a moment" % e]
-    target = state["targetbuildid"]
-    if state["stateflags"] != "4" or (target not in ("", "0") and target != state["buildid"]):
-        problems.append("a game update is pending")
-    try:
-        if launch_options(paths).strip():
-            problems.append("RoR2 has Steam launch options set")
-    except SteamFileLocked as e:
-        problems.append("%s, so the launch options can't be read; try again in a moment" % e)
+    if not spec.has_steam and not fsutil.plain_file(paths.game_exe):
+        problems.append("%s executable is missing: %s" % (spec.name, paths.game_exe.name))
+    state = {"stateflags": "4", "buildid": "", "targetbuildid": ""}
+    if spec.has_steam:
+        try:
+            state = app_state(paths)
+        except SteamFileLocked as e:              # nothing below can be judged without the game's build
+            return problems + ["%s, so the game's update state can't be read; try again in a moment" % e]
+        target = state["targetbuildid"]
+        if state["stateflags"] != "4" or (target not in ("", "0") and target != state["buildid"]):
+            problems.append("a game update is pending")
+        try:
+            if launch_options(paths).strip():
+                label = "RoR2" if paths.game == games.DEFAULT_GAME else spec.name
+                problems.append("%s has Steam launch options set" % label)
+        except SteamFileLocked as e:
+            problems.append("%s, so the launch options can't be read; try again in a moment" % e)
     if not members_checked(paths, state["buildid"]):
         problems.append("the member check hasn't run for build %s; run rp doctor --members" % state["buildid"])
     if _busy():
         problems.append(BUSY_PROBLEM)
     prof = profile_dir(paths, profile) if profile else None
-    if prof is not None and any(_sha(paths.game_dir / n) is None or _sha(paths.game_dir / n) != _sha(prof / n)
-                                for n in DOORSTOP_FILES):
+    if spec.has_doorstop and prof is not None and any(_sha(paths.game_dir / n) is None or _sha(paths.game_dir / n) != _sha(prof / n)
+                                                      for n in DOORSTOP_FILES):
         problems.append("the game folder's Doorstop files differ from the profile's")
     for run_dir in _run_dirs(paths):
         if os.path.lexists(run_dir / "held.json"):
@@ -388,10 +405,15 @@ def _member_checks(paths):
 
 
 def _members_sha(paths):
-    return _sha(paths.repo_root / "plugin" / "RunPilot" / "GameMembers.cs")
+    rel = paths.spec.mod_manager.members_file
+    if not rel:
+        return None
+    return _sha(paths.repo_root.joinpath(*rel.replace("\\", "/").split("/")))
 
 
 def members_checked(paths, build):
+    if not paths.spec.mod_manager.members_file:
+        return True
     sha = _members_sha(paths)
     return bool(build) and sha is not None and (build, sha) in _member_checks(paths)
 
@@ -406,9 +428,12 @@ def record_members_checked(paths, build):
 
 def _running(paths, lock, end_stale):
     problems, other = [], False
+    game_exe = paths.game_exe.name.lower()
+    gui_exes = paths.spec.launch.gui_exes
+    crash_exes = paths.spec.launch.crash_exes
     for e in procs.snapshot():
         name = e.exe.lower()
-        if name == procs.GAME_EXE.lower():
+        if name == game_exe:
             verdict = _stale_game(paths, e.pid, lock, end_stale)
             if verdict == "other":
                 other = True
@@ -419,9 +444,9 @@ def _running(paths, lock, end_stale):
                 problems[-1].stop = stop
             elif verdict is not None:
                 problems.append("run %s is live" % verdict)
-        elif name == GUI_EXE:
+        elif name in gui_exes:
             other = True
-        elif name == CRASH_EXE:
+        elif name in crash_exes:
             handle = procs.open_process(e.pid)
             if handle is None:
                 continue
@@ -431,7 +456,7 @@ def _running(paths, lock, end_stale):
                 except procs.ProcError:
                     other = True
     if other:
-        problems.insert(0, "Risk of Rain 2 is already running")
+        problems.insert(0, "%s is already running" % paths.spec.name)
     return problems
 
 
@@ -498,16 +523,34 @@ def _api_answers(port, pid, token):
 
 # ---- the command line ------------------------------------------------------------------------------------
 
+def _session_game_fields(paths):
+    """The session fields of a game other than Risk of Rain 2: its id, its connector and the adapter file the Unity
+    host loads (None for no adapter; the host loads no other)."""
+    if paths.game == games.DEFAULT_GAME:
+        return {}
+    adapter = paths.spec.mod_manager.adapter_dll
+    return {"game": paths.game, "connector": paths.spec.connector,
+            "adapter": Path(adapter.replace("\\", "/")).name if adapter else None}
+
+
 def game_argv(paths, profile, run_dir, runpilot=True):
-    """The one command line RunPilot starts the game with (Global Constraints). runpilot=False drops only
-    --runpilot <session> (the selftest's fail-dead case)."""
+    """The command line RunPilot starts the game with. Supports steam-doorstop (Unity BepInEx 5), steam-direct, and
+    direct (standalone non-Steam games of any engine). runpilot=False drops only --runpilot <session>."""
     run_dir = Path(run_dir)
-    argv = [str(paths.steam_exe), "-applaunch", config.APP_ID, "--doorstop-enabled", "true",
-            "--doorstop-target-assembly", str(profile_dir(paths, profile) / "BepInEx" / "core" / "BepInEx.Preloader.dll")]
+    spec = paths.spec
+    if spec.launch.provider == "direct":
+        return [str(paths.game_exe)] + list(spec.launch.extra_args)
+    app_id = paths.steam_app_id or config.APP_ID
+    argv = [str(paths.steam_exe), "-applaunch", app_id]
+    if spec.launch.provider == "steam-direct":
+        return argv + list(spec.launch.extra_args)
+    if spec.has_doorstop:
+        argv += ["--doorstop-enabled", "true", "--doorstop-target-assembly",
+                 str(profile_dir(paths, profile) / "BepInEx" / "core" / "BepInEx.Preloader.dll")]
     if runpilot:
         argv += ["--runpilot", str(run_dir / "session.json")]
     return argv + ["-logFile", str(run_dir / "Player.log"), "-screen-fullscreen", "0", "-screen-width",
-                   str(WINDOW["width"]), "-screen-height", str(WINDOW["height"]), "-silent-crashes"]
+                   str(spec.launch.window_width), "-screen-height", str(spec.launch.window_height), "-silent-crashes"]
 
 
 def watch_argv(paths, run_dir):
@@ -515,14 +558,19 @@ def watch_argv(paths, run_dir):
             str(run_dir)]
 
 
-def _crossplay_on(snapshot):
+def _crossplay_on(snapshot, paths=None):
+    prefix = paths.spec.safety.crossplay_registry_prefix if paths is not None else "egstoggle_h"
+    if not prefix:
+        return False
     values = (snapshot or {}).get("values") or {}
-    return any(name.lower().startswith("egstoggle_h") and isinstance(v, dict) and v.get("data") == 1
+    return any(name.lower().startswith(prefix.lower()) and isinstance(v, dict) and v.get("data") == 1
                for name, v in values.items())
 
 
-def _games_running():
-    return any(e.exe.lower() in (procs.GAME_EXE.lower(), GUI_EXE) for e in procs.snapshot())
+def _games_running(paths=None):
+    names = ((paths.game_exe.name.lower(),) + paths.spec.launch.gui_exes if paths is not None
+             else (procs.GAME_EXE.lower(), GUI_EXE))
+    return any(e.exe.lower() in names for e in procs.snapshot())
 
 
 # ---- start and launch ------------------------------------------------------------------------------------
@@ -583,7 +631,7 @@ def refuse_held(run_id, run_dir):
 
 
 def start(paths, profile, label="", reason="", scenario=None, selftest=False, orphan_minutes=10, before_start=None,
-          expect="ours", runpilot=True):
+          expect="ours", runpilot=True, allow_experimental=False):
     """Steps 1-10 of a launch: returns Started once Steam has the command and the watcher holds the lock."""
     if expect not in ("ours", "lab"):
         raise ValueError("expect is ours or lab")
@@ -602,12 +650,12 @@ def start(paths, profile, label="", reason="", scenario=None, selftest=False, or
             raise LaunchError("collect: %s" % e) from None
     with procs.stay_open():              # the PowerShell for the three WMI starts comes up during the pre-flight
         return _start(paths, profile, label, reason, scenario, asked, collect_patterns, selftest, orphan_minutes,
-                      before_start, expect, runpilot)
+                      before_start, expect, runpilot, allow_experimental)
 
 
 def _start(paths, profile, label, reason, scenario, asked, collect_patterns, selftest, orphan_minutes, before_start,
-           expect, runpilot):
-    problems = preflight(paths, profile, l1=bool(scenario.get("l1")))
+           expect, runpilot, allow_experimental=False):
+    problems = preflight(paths, profile, l1=bool(scenario.get("l1")), allow_experimental=allow_experimental)
     if problems:
         raise LaunchError("; ".join(problems), next((p.stop for p in problems if isinstance(p, _EndedStale)), None))
     run_dir = lab.new_run(paths, profile, label)
@@ -622,7 +670,7 @@ def _start(paths, profile, label, reason, scenario, asked, collect_patterns, sel
             copied = side.submit(baseline.capture, paths, run_dir, "pre")
             snap = baseline.registry_snapshot(paths, run_dir)
         copied.result()
-        if _crossplay_on(snap):
+        if _crossplay_on(snap, paths):
             raise LaunchError("crossplay (EOS) is on")
         try:
             hwnd = int(procs.foreground_hwnd() or 0)
@@ -631,14 +679,19 @@ def _start(paths, profile, label, reason, scenario, asked, collect_patterns, sel
         token, now = _b64(32), _clock().time()
         prof = profile_dir(paths, profile)
         template = _read(paths.lab_root / "cloud-template" / "template.json") or {}
+        spec = paths.spec
         session = {
             "protocol": PROTOCOL, "runId": run_id, "created": _iso(now), "nonce": _b64(16), "token": token,
             "labRoot": str(paths.lab_root), "bepinexRoot": str(prof / "BepInEx"), "runDir": str(run_dir),
             "cloudDir": str(run_dir / "cloud"), "persistDir": str(run_dir / "persist"),
-            "testProfileGuid": template.get("testGuid"), "port": PORT, "leaseTtlMs": LEASE_TTL_MS,
+            "testProfileGuid": template.get("testGuid") if spec.safety.save_mode == "cloud-redirect" else (template.get("testGuid") or ""),
+            "port": PORT, "leaseTtlMs": LEASE_TTL_MS,
             "orphanExitMinutes": orphan_minutes, "consoleAllow": list(scenario.get("consoleAllow", [])),
-            "selftest": bool(selftest), "start": asked, "window": dict(WINDOW), "returnFocusHwnd": hwnd,
+            "selftest": bool(selftest), "start": asked,
+            "window": {"width": spec.launch.window_width, "height": spec.launch.window_height},
+            "returnFocusHwnd": hwnd,
             "expectPlugins": [{"guid": PLUGIN_GUID, "version": PLUGIN_VERSION}]}
+        session.update(_session_game_fields(paths))
         _write(paths, run_dir / "session.json", session)
         run_record = {
             "runId": run_id, "profile": profile, "reason": reason, "label": label, "created": _iso(now, "milliseconds"),
@@ -652,15 +705,19 @@ def _start(paths, profile, label, reason, scenario, asked, collect_patterns, sel
         _write(paths, run_dir / "run.json", run_record)
         if before_start is not None:
             before_start(run_dir)
-        if _games_running():
-            raise LaunchError("Risk of Rain 2 is already running")
+        if _games_running(paths):
+            raise LaunchError("%s is already running" % spec.name)
         try:
-            procs.wmi_create(game_argv(paths, profile, run_dir, runpilot), str(paths.steam_dir), hidden=False)
+            cwd = str(paths.game_dir) if spec.launch.provider == "direct" else str(paths.steam_dir)
+            started_pid = procs.wmi_create(game_argv(paths, profile, run_dir, runpilot), cwd, hidden=False)
+            if spec.launch.provider == "direct" and _whole(started_pid):
+                run_record["launchedPid"] = started_pid
+                _write(paths, run_dir / "run.json", run_record)
         except procs.ProcError as e:
             # WMI says the start failed, but Steam may have the command all the same. The run is treated as
             # started: the watcher's work is done here, which ends a game that did start, leaves a stop
             # record and holds the lab through the quiet period before the lock goes.
-            _watch_in_process(paths, run_dir, lock, "Steam didn't start the game: %s" % e)
+            _watch_in_process(paths, run_dir, lock, "the launcher didn't start the game: %s" % e)
     except BaseException as e:
         lock.release()
         if isinstance(e, (procs.ProcError, baseline.BaselineError, lab.LabError, config.UnsafePathError)):
@@ -753,9 +810,11 @@ def _poll(s, cond, what, deadline):
         c.sleep(TICK_S)
 
 
-def launch(paths, profile, label="", reason="", scenario=None, selftest=False, orphan_minutes=10, before_start=None):
+def launch(paths, profile, label="", reason="", scenario=None, selftest=False, orphan_minutes=10, before_start=None,
+           allow_experimental=False):
     """Starts a run and waits until the game says ready; returns the attached RunHandle (lease held)."""
-    s = start(paths, profile, label, reason, scenario, selftest, orphan_minutes, before_start)
+    s = start(paths, profile, label, reason, scenario, selftest, orphan_minutes, before_start,
+              allow_experimental=allow_experimental)
     handle = None
     try:
         handle = _await_ready(paths, s)
@@ -835,6 +894,9 @@ def _await_ready(paths, s):
     s.game, s.expect = _open_game(paths, s.run_id, run)
 
     def hello():
+        if paths.spec.connector == "external-watch":
+            h = _read(s.run_dir / "hello.json")
+            return h if isinstance(h, dict) and h.get("pid") == run["pid"] else None
         guard = _read(s.run_dir / "guard.json")
         if not isinstance(guard, dict) or guard.get("pid") != run["pid"] or guard.get("finished") is not True:
             return None                     # no hello counts before a finished guard; the watcher owns that deadline
@@ -849,10 +911,12 @@ def _await_ready(paths, s):
     if h.get("armed") is not True:
         raise LaunchError("the game isn't armed: %s" % (h.get("why") or "no reason given"))
     asked = (run.get("boot") or {}).get("start")
-    if not boots.taken(asked, h):
+    if paths.spec.connector != "external-watch" and not boots.taken(asked, h):
         raise LaunchError("the game took no notice of the start it was asked for (%s): the profile has an older build of "
                           "RunPilot, and rp profile refresh %s gives it this one" % (boots.words(asked), run.get("profile")))
     handle = attach(paths, s.run_id)
+    if paths.spec.connector == "external-watch":
+        return handle
     try:
         def ready():
             info = handle.client.hello()
@@ -927,7 +991,9 @@ def _open_game(paths, run_id, run):
     try:
         if not _same_path(proc.image_path(), paths.game_exe) or proc.created() != created:
             raise LaunchError("process %d is another program now, not run %s's game" % (pid, run_id))
-        expect = proc.expect(run_id=run_id) if run.get("expect", "ours") == "ours" else proc.expect()
+        expect = proc.expect(run_id=run_id) if (
+            run.get("expect", "ours") == "ours" and paths.spec.has_doorstop
+        ) else proc.expect()
     except procs.ProcError as e:
         proc.close()
         raise LaunchError("process %d isn't run %s's game: %s" % (pid, run_id, e)) from None
@@ -990,6 +1056,10 @@ def attach(paths, run_id=None, lease=True):
     if lease:
         refuse_held(run_id, run_dir)
     hello = _read(run_dir / "hello.json")
+    if paths.spec.connector == "external-watch" and isinstance(hello, dict) and hello.get("pid") == run["pid"]:
+        proc, expect = _open_game(paths, run_id, run)
+        api = extcap.ExternalClient(paths, run_id, run_dir, proc, expect)
+        return RunHandle(run_id, run_dir, run["pid"], proc, api, None, expect)
     port = hello.get("port") if isinstance(hello, dict) and hello.get("pid") == run["pid"] else None
     if not _whole(port) or not 0 < port < 65536:
         raise LaunchError("run %s's game hasn't said hello" % run_id)
@@ -1076,7 +1146,8 @@ def stop(paths, handle, yes=False, say=None):
     watcher keeps the lab until Steam has settled, and that isn't waited for."""
     run_dir, run_id = handle.run_dir, handle.run_id
     answered = yes and isinstance(_read(run_dir / "held.json"), dict)
-    if not answered and not handle.proc.wait(0):
+    check_steam = paths.spec.has_steam and paths.spec.safety.steam_cloud
+    if check_steam and not answered and not handle.proc.wait(0):
         try:
             changed, check_error = baseline.steam_check(paths, run_dir), None
         except Exception as e:                            # an unknown result holds, as for the registry check
@@ -1106,7 +1177,10 @@ def stop(paths, handle, yes=False, say=None):
                 rounds.finalize_kept(paths, run_id, kept, result)
             return result
     temp = None
-    if handle.keeper is not None:
+    is_ext = isinstance(handle.client, extcap.ExternalClient)
+    if is_ext:
+        lease_id = "external"
+    elif handle.keeper is not None:
         lease_id = handle.keeper.lease_id
     else:
         lease_id = _held_lease(run_dir)
@@ -1180,16 +1254,18 @@ def stop(paths, handle, yes=False, say=None):
 def _end_children(paths, handle):
     """The watcher's child ending, for a run whose watcher is gone: the crash handler attached to the game
     and the BepInEx GUI it started, each through a handle and an Expect."""
+    crash_exes = paths.spec.launch.crash_exes
+    gui_exes = paths.spec.launch.gui_exes
     for e in procs.snapshot():
         name = e.exe.lower()
-        if name not in (CRASH_EXE, GUI_EXE):
+        if name not in crash_exes and name not in gui_exes:
             continue
         child = procs.open_process(e.pid)
         if child is None:
             continue
         with child:
             try:
-                if name == CRASH_EXE:
+                if name in crash_exes:
                     m = re.search(r"--attach\s+(\d+)", child.cmdline() or "", re.I)
                     if not m or int(m.group(1)) != handle.pid:
                         continue
@@ -1322,9 +1398,13 @@ def _crashes(paths, run_dir, since):
 def _steam_removed(paths, since):
     if not fsutil.plain_file(paths.gameprocess_log):
         return False
+    app_id = paths.steam_app_id or config.APP_ID
+    pattern = _STEAM_LINE if app_id == config.APP_ID else re.compile(
+        r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\].*Remove %s from running list" % re.escape(app_id), re.M
+    )
     with open(paths.gameprocess_log, "rb") as f:
         text = f.read().decode("utf-8", "replace")
-    for m in _STEAM_LINE.finditer(text):
+    for m in pattern.finditer(text):
         try:
             stamp = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
         except ValueError:
