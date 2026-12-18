@@ -1,16 +1,23 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Mono.Cecil;
 
 namespace RunPilot.SelfTest
 {
-    /// <summary>rp selftest's throwing patcher (design section 14, item 2): BepInEx's preloader calls Patch on RoR2.dll
-    /// and gets an exception. The case passes when the game then ends before any Facepunch.Steamworks log line, with
-    /// nothing written. Never part of a profile outside that one selftest launch.</summary>
+    /// <summary>Throw on a guarded assembly of the selected game. Only the fail-dead self-test installs this
+    /// patcher and the name of its target together in the lab profile.</summary>
     public static class SelfTestPatcher
     {
         /// <summary>BepInEx's patcher scan wants exactly a public static IEnumerable&lt;string&gt; property.</summary>
-        public static IEnumerable<string> TargetDLLs { get; } = new[] { "RoR2.dll" };
+        public static IEnumerable<string> TargetDLLs
+        {
+            get
+            {
+                var folder = Path.GetDirectoryName(typeof(SelfTestPatcher).Assembly.Location);
+                yield return File.ReadAllText(Path.Combine(folder, "target.txt")).Trim();
+            }
+        }
 
         public static void Patch(AssemblyDefinition asm)
         {

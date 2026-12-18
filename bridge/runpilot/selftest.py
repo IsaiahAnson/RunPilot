@@ -504,7 +504,7 @@ def _frames_while_covered(handle, rows):
 
 # ---- item 2: fail dead -------------------------------------------------------------------------------------
 
-def _fail_dead_verdict(run_dir, stop):
+def _fail_dead_verdict(run_dir, stop, patcher_target=None):
     """(status, detail) for "the game ends itself before Steamworks". PASS needs evidence the case ran: the
     watcher attached a game, ended nothing, and the game's Player.log exists without the Steamworks line."""
     if stop is None:
@@ -522,6 +522,10 @@ def _fail_dead_verdict(run_dir, stop):
         return FAIL, "Player.log shows %s" % STEAMWORKS_LINE
     if stop.get("failure"):
         return FAIL, stop["failure"]
+    if patcher_target:
+        expected = "guard:%s loaded without the guard's patches" % Path(patcher_target).stem
+        if _exit_reason(stop) != expected:
+            return FAIL, "no missing guard marker for %s" % patcher_target
     return PASS, ""
 
 
@@ -541,15 +545,25 @@ def _plant_member(paths, prof, undo):
 
 
 def _plant_patcher(paths, prof, patcher_src, undo):
+    target = "RoR2.dll"
+    if paths.spec.mod_manager.guard_manifest:
+        manifest = jsonio.read(prof / "patchers" / "RunPilot" / "guard-manifest.json")
+        targets = manifest.get("targetDlls") or []
+        if not targets:
+            raise ValueError("the guard names no target for the throwing patcher")
+        target = "Assembly-CSharp.dll" if "Assembly-CSharp.dll" in targets else targets[0]
     folder = prof / "patchers" / "RunPilotSelfTest"
     config.assert_writable(paths, folder / patcher_src.name)
-    folder.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(patcher_src, folder / patcher_src.name)
+    config.assert_writable(paths, folder / "target.txt")
+    folder.mkdir(parents=True)
 
     def remove():
         config.assert_writable(paths, folder / patcher_src.name)
         shutil.rmtree(folder, ignore_errors=True)
     undo.append(remove)
+    (folder / "target.txt").write_text(target, encoding="utf-8")
+    shutil.copyfile(patcher_src, folder / patcher_src.name)
+    return target
 
 
 def _undo_all(undo):
@@ -599,12 +613,14 @@ def fail_dead(paths, profile, rows):
         _plant_member(paths, prof, undo)
 
     def throwing_patcher(run_dir, undo):
-        _plant_patcher(paths, prof, patcher_src, undo)
+        nonlocal patcher_target
+        patcher_target = _plant_patcher(paths, prof, patcher_src, undo)
 
     cases = [("without --runpilot", dict(runpilot=False), None), ("with a stale session", {}, stale),
              ("with the member check failing", {}, missing_member),
              ("with a throwing patcher", {}, throwing_patcher)]
     for name, kw, hook in cases:
+        patcher_target = None
         if hook is throwing_patcher and not patcher_src.is_file():
             rows.add("2 fail dead: %s" % name, UNPROVEN, "plugin\\out\\RunPilot.SelfTest.dll isn't built")
             continue
@@ -618,7 +634,7 @@ def fail_dead(paths, profile, rows):
             started.close()
         finally:
             _undo_all(undo)
-        status, detail = _fail_dead_verdict(started.run_dir, stop)
+        status, detail = _fail_dead_verdict(started.run_dir, stop, patcher_target)
         rows.add("2 fail dead: %s, the game ends itself before Steamworks" % name, status, detail)
         rows.check("2 fail dead: %s, the saves are unchanged" % name, launcher.unchanged((stop or {}).get("diff")),
                    _diff_detail(stop))
