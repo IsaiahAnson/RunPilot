@@ -7,8 +7,8 @@ using System.Text;
 
 namespace RunPilot.Guard
 {
-    /// <summary>Protect the real game save prefix on both Unity engine and managed Mono
-    /// file paths. The two runtimes share one set of native checks and one counter.</summary>
+    /// <summary>Protect the save prefix on Unity and Mono native file imports. Managed FileSystem
+    /// calls also require ManagedFileBlock because they can resolve Windows APIs separately.</summary>
     public static class LocalLowBlock
     {
         static readonly Guid FolderIdLocalAppDataLow = new Guid("A520A1A4-1780-4FF6-BD18-167343C5AF16");

@@ -185,9 +185,10 @@ namespace RunPilot
 
         static long BlockedLocalLowWrites()
         {
-            return AppDomain.CurrentDomain.GetData("RunPilot.LocalLowCounter") is long addr && addr != 0
+            long native = AppDomain.CurrentDomain.GetData("RunPilot.LocalLowCounter") is long addr && addr != 0
                 ? Marshal.ReadInt64(new IntPtr(addr))
                 : 0;
+            return native + (AppDomain.CurrentDomain.GetData("RunPilot.ManagedFileDenials") is Func<int> count ? count() : 0);
         }
 
         static void Plugins(JsonWriter w)

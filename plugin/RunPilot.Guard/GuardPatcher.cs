@@ -125,11 +125,14 @@ namespace RunPilot.Guard
                     Kill.Log.LogWarning("RunPilot guard: boot focus keeper didn't start: " + e.GetType().Name + ": " + e.Message);
                 }
 
-                // 4. The registry block and (when declared) native LocalLow write block.
+                // 4. Refuse startup unless both engine and managed file checks for the declared save root install.
                 registrySlots = manifest.RegistryBlock ? RegistryBlock.Install() : 0;
-                localLowSlots = !string.IsNullOrEmpty(manifest.LocalLowRel)
-                    ? LocalLowBlock.Install(LocalLowBlock.ResolveLocalLowPath(manifest.LocalLowRel))
-                    : 0;
+                if (!string.IsNullOrEmpty(manifest.LocalLowRel))
+                {
+                    string saves = LocalLowBlock.ResolveLocalLowPath(manifest.LocalLowRel);
+                    localLowSlots = LocalLowBlock.Install(saves);
+                    ManagedFileBlock.Install(saves);
+                }
 
                 // 5. A target that loads without the marker (a patcher threw, or it loaded too early) ends the boot.
                 AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
