@@ -257,12 +257,14 @@ def _check_id3(value, what):
 
 
 def _find_id3(steam, spec=None):
-    """The Steam account whose cloud folder for this game changed last; for games without Steam Cloud, falls back to
+    """The Steam account whose cloud folder for this game changed last; for games without classic Steam Cloud
+    `remote/` files (Auto-Cloud via remotecache.vdf or non-cloud games), falls back to remotecache.vdf then
     the newest userdata account holding localconfig.vdf."""
     app_id = spec.launch.steam_app_id if spec is not None else APP_ID
     name = spec.name if spec is not None else GAME_NAME
-    cloud_only = spec.safety.steam_cloud if spec is not None else True
+    require_remote = spec.safety.save_mode == "cloud-redirect" if spec is not None else True
     best = None
+    autocloud = None
     fallback = None
     try:
         entries = list(os.scandir(steam / "userdata"))
@@ -277,13 +279,19 @@ def _find_id3(steam, spec=None):
                 key = (_newest_mtime(remote), entry.name)
                 if best is None or key > best:
                     best = key
-        if not cloud_only:
+            elif not require_remote:
+                cache = Path(entry.path) / app_id / "remotecache.vdf"
+                if cache.is_file():
+                    key = (os.stat(cache).st_mtime, entry.name)
+                    if autocloud is None or key > autocloud:
+                        autocloud = key
+        if not require_remote:
             localcfg = Path(entry.path) / "config" / "localconfig.vdf"
             if localcfg.is_file():
                 key = (os.stat(localcfg).st_mtime, entry.name)
                 if fallback is None or key > fallback:
                     fallback = key
-    chosen = best or fallback
+    chosen = best or autocloud or fallback
     if chosen is None:
         raise ConfigError("no Steam account here has %s cloud files; set RUNPILOT_STEAM_ID3" % name)
     return chosen[1]

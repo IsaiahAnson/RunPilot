@@ -16,6 +16,7 @@ namespace RunPilot
     {
         public static IGameAdapter Adapter { get; internal set; } = new NullGameAdapter("unknown");
         public static IInputBackend Input { get; internal set; } = new LegacyInputBackend();
+        public static long NowMs { get { return Clock.Ms; } }
     }
 
     /// <summary>Universal Unity Mono arming sequence: enforces the exact same fail-dead lab invariants as RoR2's

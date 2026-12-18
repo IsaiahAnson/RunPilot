@@ -17,6 +17,10 @@ $builds = [ordered]@{
     'RunPilot.Guard'      = @('RunPilot.Guard.dll')
     'RunPilot.SelfTest'   = @('RunPilot.SelfTest.dll')
 }
+$repoManaged = if ($env:RepoDir) { Join-Path $env:RepoDir 'REPO_Data\Managed' } else { 'C:\Program Files (x86)\Steam\steamapps\common\REPO\REPO_Data\Managed' }
+if (Test-Path -LiteralPath (Join-Path $repoManaged 'Assembly-CSharp.dll')) {
+    $builds['RunPilot.Adapter.REPO'] = @('RunPilot.Adapter.REPO.dll')
+}
 foreach ($name in $builds.Keys) {
     $project = Join-Path $root "plugin\$name\$name.csproj"
     dotnet build $project -c $Configuration -nologo -v quiet

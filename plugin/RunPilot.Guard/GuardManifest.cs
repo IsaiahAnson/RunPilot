@@ -17,14 +17,16 @@ namespace RunPilot.Guard
 
         public string Game { get; }
         public bool RegistryBlock { get; }
+        public string LocalLowRel { get; }
         public string[] TargetDlls { get; }
         public BlockRow[] Blocks { get; }
         public GameMember[] Members { get; }
 
-        public GuardManifest(string game, bool registryBlock, string[] targetDlls, BlockRow[] blocks, GameMember[] members)
+        public GuardManifest(string game, bool registryBlock, string[] targetDlls, BlockRow[] blocks, GameMember[] members, string localLowRel = null)
         {
             Game = game ?? throw new ArgumentNullException(nameof(game));
             RegistryBlock = registryBlock;
+            LocalLowRel = localLowRel;
             TargetDlls = targetDlls ?? new string[0];
             Blocks = blocks ?? new BlockRow[0];
             Members = members ?? new GameMember[0];
@@ -76,8 +78,19 @@ namespace RunPilot.Guard
             if (!(o["registryBlock"] is JsonBool rb))
                 throw new FormatException("guard manifest 'registryBlock' must be stated, true or false");
             bool registryBlock = rb.Value;
+            if (!o.Has("localLowRel"))
+                throw new FormatException("guard manifest 'localLowRel' must be stated (null if the game has no LocalLow folder)");
             if (!(o["steamPacks"] is JsonArray))
                 throw new FormatException("guard manifest 'steamPacks' must be stated, as an array of pack names ([] for none)");
+
+            string localLowRel = null;
+            if (o.Has("localLowRel") && !(o["localLowRel"] is JsonNull))
+            {
+                if (!(o["localLowRel"] is JsonString ll))
+                    throw new FormatException("guard manifest 'localLowRel' must be a relative path string");
+                LocalLowBlock.ValidateRel(ll.Value);
+                localLowRel = ll.Value.Trim();
+            }
 
             var targets = new List<string>();
             var targetSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -161,10 +174,10 @@ namespace RunPilot.Guard
                 }
             }
 
-            return new GuardManifest(game, registryBlock, targets.ToArray(), blocks.ToArray(), members.ToArray());
+            return new GuardManifest(game, registryBlock, targets.ToArray(), blocks.ToArray(), members.ToArray(), localLowRel);
         }
 
-        static readonly string[] Keys = { "version", "game", "registryBlock", "targetDlls", "steamPacks", "blocks", "members" };
+        static readonly string[] Keys = { "version", "game", "registryBlock", "localLowRel", "targetDlls", "steamPacks", "blocks", "members" };
 
         static readonly string[] BlockKeys = { "asm", "type", "method", "params", "kind" };
         static readonly string[] MemberKeys = { "kind", "assembly", "type", "name", "params" };

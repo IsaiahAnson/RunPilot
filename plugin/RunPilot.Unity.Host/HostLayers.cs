@@ -11,6 +11,7 @@ using RunPilot.Adapter;
 using RunPilot.Core;
 using RunPilot.Input;
 using UnityEngine;
+using UnityEngine.LowLevel;
 
 namespace RunPilot
 {
@@ -134,6 +135,7 @@ namespace RunPilot
             var list = new List<LayerStatus>();
             Run(list, "prefs_block", PrefsBlock);
             Run(list, "persist_redirect", PersistRedirect);
+            Run(list, "telemetry_disable", TelemetryDisable);
             Run(list, "cursor", CursorLayer);
             Run(list, "legacy_input", () => LegacyInputBackend.Install(new Harmony(Plugin.Guid + ".input")));
             if (adapter != null)
@@ -227,6 +229,79 @@ namespace RunPilot
         {
             __result = persistDir;
             return false;
+        }
+
+        // ---- telemetry_disable ------------------------------------------------------------------------------
+
+        static readonly HashSet<string> BlockedLoopTypes = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "InsightsUpdate",
+            "AnalyticsCoreStatsUpdate",
+            "PerformanceAnalyticsUpdate",
+        };
+
+        /// <summary>Disables Unity Analytics and strips Unity 6 native Insights/Analytics PlayerLoop systems so the
+        /// engine never writes ArchivedEvents/Insights telemetry files into real AppData\LocalLow.</summary>
+        static string TelemetryDisable()
+        {
+            int props = 0;
+            var analyticsType = Type.GetType("UnityEngine.Analytics.Analytics, UnityEngine.UnityAnalyticsModule");
+            if (analyticsType != null)
+            {
+                if (TrySetStaticProp(analyticsType, "initializeOnStartup", false)) props++;
+                if (TrySetStaticProp(analyticsType, "enabled", false)) props++;
+                if (TrySetStaticProp(analyticsType, "deviceStatsEnabled", false)) props++;
+                if (TrySetStaticProp(analyticsType, "limitUserTracking", true)) props++;
+            }
+
+            int removed = 0;
+            try
+            {
+                var root = PlayerLoop.GetCurrentPlayerLoop();
+                removed = StripLoopSystems(ref root);
+                if (removed > 0) PlayerLoop.SetPlayerLoop(root);
+            }
+            catch (Exception)
+            {
+                // Older/stripped runtimes without PlayerLoop remain covered by the Analytics flags.
+            }
+
+            return "analytics flags=" + props + ", loop systems removed=" + removed;
+        }
+
+        static bool TrySetStaticProp(Type type, string name, object value)
+        {
+            try
+            {
+                var prop = type.GetProperty(name, BindingFlags.Public | BindingFlags.Static);
+                if (prop == null || !prop.CanWrite) return false;
+                prop.SetValue(null, value, null);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        static int StripLoopSystems(ref PlayerLoopSystem system)
+        {
+            if (system.subSystemList == null || system.subSystemList.Length == 0) return 0;
+            int removed = 0;
+            var kept = new List<PlayerLoopSystem>(system.subSystemList.Length);
+            for (int i = 0; i < system.subSystemList.Length; i++)
+            {
+                var sub = system.subSystemList[i];
+                if (sub.type != null && BlockedLoopTypes.Contains(sub.type.Name))
+                {
+                    removed++;
+                    continue;
+                }
+                removed += StripLoopSystems(ref sub);
+                kept.Add(sub);
+            }
+            if (removed > 0) system.subSystemList = kept.ToArray();
+            return removed;
         }
 
         // ---- cursor -----------------------------------------------------------------------------------------

@@ -60,6 +60,23 @@ namespace RunPilot.Core.Tests
                 T.Check("host_adapter_from_named_file", Calls("RunPilot.Core.AdapterFile", "Resolve")
                     && !calls.Any(c => c.Caller.DeclaringType.Name == "AdapterLoader" && c.Callee.Name == "GetAssemblies"));
             }
+
+            // Inspect compiled RunPilot.Adapter.REPO.dll if built: must carry [RunPilotAdapter("repo", ...)].
+            string repoAdapterDll = new[]
+            {
+                Path.Combine(pluginRoot, "RunPilot.Adapter.REPO", "bin", "Release", "netstandard2.1", "RunPilot.Adapter.REPO.dll"),
+                Path.Combine(pluginRoot, "out", "RunPilot.Adapter.REPO.dll"),
+            }.FirstOrDefault(File.Exists);
+            if (repoAdapterDll != null)
+            {
+                using (var asm = AssemblyDefinition.ReadAssembly(repoAdapterDll))
+                {
+                    var attr = asm.CustomAttributes.FirstOrDefault(a => a.AttributeType.FullName == "RunPilot.Adapter.RunPilotAdapterAttribute");
+                    T.Check("repo_adapter_has_attr", attr != null && attr.ConstructorArguments.Count == 2
+                        && (string)attr.ConstructorArguments[0].Value == "repo");
+                    T.Check("repo_adapter_has_type", asm.MainModule.GetType("RunPilot.Adapter.REPO.RepoAdapter") != null);
+                }
+            }
         }
     }
 }
