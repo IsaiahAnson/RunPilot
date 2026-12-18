@@ -286,22 +286,28 @@ namespace RunPilot.Guard
             };
         }
 
-        /// <summary>Unity Netcode for GameObjects (Unity.Netcode.Runtime.dll): blocks remote client connections.</summary>
+        /// <summary>Only a loopback Unity Transport host with no transport peers can run.</summary>
         public static BlockRow[] UnityNgo(string asm = "Unity.Netcode.Runtime.dll")
         {
             return new[]
             {
                 new BlockRow(asm, "Unity.Netcode.NetworkManager", "StartClient", new string[0], BlockKind.KillAlways),
+                new BlockRow(asm, "Unity.Netcode.NetworkManager", "StartServer", new string[0], BlockKind.KillAlways),
+                new BlockRow(asm, "Unity.Netcode.NetworkManager", "StartHost", new string[0], BlockKind.LocalHost),
+                new BlockRow(asm, "Unity.Netcode.NetworkTransport", "InvokeOnTransportEvent",
+                    new[] { "Unity.Netcode.NetworkEvent", "System.UInt64", "System.ArraySegment`1<System.Byte>", "System.Single" },
+                    BlockKind.DenyPeer),
             };
         }
 
-        /// <summary>Mirror Networking (Mirror.dll): blocks remote client connections.</summary>
+        /// <summary>Both host and server go through Listen. Preserve the branch that never starts the transport.</summary>
         public static BlockRow[] Mirror(string asm = "Mirror.dll")
         {
             return new[]
             {
                 new BlockRow(asm, "Mirror.NetworkManager", "StartClient", new string[0], BlockKind.KillAlways),
                 new BlockRow(asm, "Mirror.NetworkManager", "StartClient", new[] { "System.Uri" }, BlockKind.KillAlways),
+                new BlockRow(asm, "Mirror.NetworkServer", "Listen", new[] { "System.Int32" }, BlockKind.DenyListener),
             };
         }
 
