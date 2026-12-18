@@ -1163,14 +1163,14 @@ def cmd_gate(ns, out, stdin):
         else:
             result, code = gate_run.run(paths, ns.source, ns.updates, ns.play, ns.fresh, not ns.no_search, ns.max_search,
                                         out.progress)
-    except ERRORS + (gate_run.Refused,) as e:
+        if result["word"] == "no updates":
+            out.say("no updates: %s" % result["why"])
+        else:
+            _gate_shown(paths, result, ns.ring, out)
+        return code
+    except ERRORS + (gate_run.Refused, OSError) as e:
         out.say("failed: %s" % e)
         return 2
-    if result["word"] == "no updates":
-        out.say("no updates: %s" % result["why"])
-    else:
-        _gate_shown(paths, result, ns.ring, out)
-    return code
 
 
 def _gate_shown(paths, result, to_ring, out):

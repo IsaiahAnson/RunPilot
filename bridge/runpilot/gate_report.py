@@ -30,6 +30,21 @@ def title(result):
 
 def headline(result):
     """(word, sentence)"""
+    word, sentence = _verdict(result)
+    if word in ("clear", "hold") and "game" not in result:
+        changes = result["changes"]
+        untested = set(result["untested"])
+        if word == "hold":
+            untested.update(changes["updates"], changes["added"])
+            untested.difference_update(name for group in result["held"] for name in group)
+            if result["left_clear"]:
+                untested.difference_update(result["left"])
+        if untested:
+            sentence += ". %d update%s not tested" % (len(untested), "" if len(untested) == 1 else "s")
+    return word, sentence
+
+
+def _verdict(result):
     word = result["word"]
     if word is None:
         return "not tested", "the gate was stopped before it had an answer"

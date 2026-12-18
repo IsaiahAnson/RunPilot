@@ -487,7 +487,12 @@ class _Gate:
         if turned:
             raise _Unlike(turned)
         wanted = gate.pack_of(marker), *self.builds, play_s, gate.plays_of(steps(play_s))
-        on_file = gate.stand_ins(self.mine if self.fresh else gate.rows(self.paths), wanted, want)
+        # Only a short search for a start-up break can take a full run in its place. Both keys must
+        # still agree on the pack, builds and the gate's steps for their respective play lengths.
+        whole = None
+        if self.budget is not None and play_s < self.play_s:
+            whole = wanted[:3] + (self.play_s, gate.plays_of(steps(self.play_s)))
+        on_file = gate.stand_ins(self.mine if self.fresh else gate.rows(self.paths), wanted, want, also=whole)
         if self.budget is None:
             self._note_unfinished(side, wanted)
         for row in on_file:
