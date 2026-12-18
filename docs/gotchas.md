@@ -225,6 +225,8 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 
 ## The Unity connector (2026-12-17)
 
+- **A loaded test patcher may never run.** R.E.P.O. loaded the throwing patcher, but nothing called it because it targeted only `RoR2.dll`. The self-test supplies a target from the lab guard manifest and checks the exit reason for that assembly's missing guard marker.
+
 - **An empty `members_file` can still mean a check is due.** Unity host games use `guard_manifest` instead. Match the installed build and the manifest's SHA-256 before a launch. Old checks with a null hash prove nothing. Run `rp --game repo doctor repo-smoke --members --allow-experimental` to check the installed R.E.P.O. build again.
 
 - **A file in RunPilot's own folder of a lab profile can switch protection off.** The guard loads any `guard-manifest.json` next to it in place of its built-in list, and the host loaded any `RunPilot.Adapter.*.dll` it found. `profiles.verify` now names every file in `BepInEx/patchers/RunPilot` and `BepInEx/plugins/RunPilot` that the game doesn't list, and `rp profile refresh` clears them. The host loads only the adapter the session names.

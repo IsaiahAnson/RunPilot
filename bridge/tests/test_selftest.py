@@ -247,6 +247,23 @@ class ProfileEditTests(unittest.TestCase):
             self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))
         self.junction = junction
 
+    def test_throwing_patcher_uses_the_game_target_of_the_installed_manifest(self):
+        from dataclasses import replace
+        p = replace(self.P, game="repo")
+        manifest = self.bx / "patchers" / "RunPilot" / "guard-manifest.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"targetDlls": ["PhotonRealtime.dll", "Assembly-CSharp.dll"]}))
+        folder = self.bx / "patchers" / "RunPilotSelfTest"
+        undo = []
+        self.assertEqual(selftest._plant_patcher(p, self.bx, self.src, undo), "Assembly-CSharp.dll")
+        self.assertEqual((folder / "target.txt").read_text(), "Assembly-CSharp.dll")
+        selftest._undo_all(undo)
+        self.assertFalse(folder.exists())
+        manifest.write_text('{"targetDlls":[]}')
+        with self.assertRaisesRegex(ValueError, "no target"):
+            selftest._plant_patcher(p, self.bx, self.src, [])
+        self.assertFalse(folder.exists())
+
     def test_edits_inside_the_profile_work_and_undo(self):
         (self.bx / "patchers" / "RunPilot").mkdir(parents=True)
         undo = []
@@ -254,6 +271,7 @@ class ProfileEditTests(unittest.TestCase):
         selftest._plant_patcher(self.P, self.bx, self.src, undo)
         self.assertTrue((self.bx / "patchers" / "RunPilot" / "extra-members.txt").is_file())
         self.assertTrue((self.bx / "patchers" / "RunPilotSelfTest" / self.src.name).is_file())
+        self.assertEqual((self.bx / "patchers" / "RunPilotSelfTest" / "target.txt").read_text(), "RoR2.dll")
         for fn in undo:
             fn()
         self.assertFalse((self.bx / "patchers" / "RunPilot" / "extra-members.txt").exists())
@@ -351,6 +369,17 @@ class FailDeadVerdictTests(unittest.TestCase):
 
     def verdict(self, stop):
         return selftest._fail_dead_verdict(self.run_dir, stop)[0]
+
+    def test_throwing_patcher_needs_evidence_for_the_selected_assembly(self):
+        self.records("watching", "attached", "game_exited")
+        self.player_log()
+
+        def verdict(name):
+            stop = {"exit": {"reason": "guard:%s loaded without the guard's patches" % name}}
+            return selftest._fail_dead_verdict(self.run_dir, stop, "Assembly-CSharp.dll")[0]
+
+        self.assertEqual(verdict("Assembly-CSharp"), selftest.PASS)
+        self.assertEqual(verdict("RoR2"), selftest.FAIL)
 
     def test_pass_needs_an_attached_game_and_a_clean_log(self):
         self.records("watching", "attached", "game_exited")
