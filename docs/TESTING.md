@@ -545,6 +545,18 @@ The core, member, guard, and bridge suites finish with `All suites passed` on su
 
 Before committing, run `python -B -I tools/redact_check.py --staged` and confirm `0 hits`.
 
+### Managed save checks on Unity Mono
+
+On Windows with the .NET SDK and R.E.P.O. installed, point `$game` to the installation and `$core` to its BepInEx core directory. Run the following from the repository root.
+
+```powershell
+python -B -I tools/test_unity_files.py "$game" "$core"
+```
+
+The test builds the guard, copies the runtime libraries into a temporary directory and runs the managed checks there in a child process. It creates its own synthetic save and lab folders. It accepts no save path and starts neither Steam nor the game.
+
+Require exit zero and `probe: verified`. Each protected operation must raise an access denial and increment the guard counter. Reads and lab operations must succeed, and the original fixture must remain intact. Recheck after runtime changes. This covers the listed managed operations for the tested runtime only. A live launch, native code, path aliases such as junctions, and other games need separate evidence.
+
 ## What GitHub Actions can change
 
 Local test reports and issue drafts stay on the PC. These workflows run separately on GitHub. The key column refers to `ANTHROPIC_API_KEY`.
