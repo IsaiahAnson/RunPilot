@@ -1,3 +1,4 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,18 +55,14 @@ class GameRegistryTests(unittest.TestCase):
     def test_a_manifest_must_state_each_safety_field(self):
         # Leaving one out would turn its check into a pass (rule 7); null says on purpose that the game has none.
         base = (games.REPO_ROOT / "games" / "repo" / "game.yaml").read_text(encoding="utf-8").replace("id: repo", "id: badgame")
-        cases = {"registry_key": "  registry_key: 'HKCU\\Software\\semiwork\\Repo'\n",
-                 "crossplay_registry_prefix": "  crossplay_registry_prefix: null\n",
-                 "members_file": "  members_file: null\n",
-                 "contaminating_packages": "  contaminating_packages: []\n",
-                 "lab_dir_legacy": "  lab_dir_legacy: null\n",
-                 "steam_cloud": "  steam_cloud: false\n"}
-        for key, line in cases.items():
-            self.assertIn(line, base, key)
+        for key in ("registry_key", "crossplay_registry_prefix", "members_file", "contaminating_packages",
+                    "lab_dir_legacy", "steam_cloud"):
+            line = re.compile(r"^  %s: .*\n" % key, re.M)       # the line, whatever value the game gives it
+            self.assertEqual(len(line.findall(base)), 1, key)
             with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
                 gdir = Path(tmp) / "games" / "badgame"
                 gdir.mkdir(parents=True)
-                (gdir / "game.yaml").write_text(base.replace(line, ""), encoding="utf-8")
+                (gdir / "game.yaml").write_text(line.sub("", base), encoding="utf-8")
                 games.clear_cache()
                 with self.assertRaisesRegex(games.GameError, key):
                     games.load("badgame", repo_root=Path(tmp))
