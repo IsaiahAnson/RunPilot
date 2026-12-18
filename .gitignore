@@ -17,3 +17,7 @@ session.json
 hello.json
 run.json
 .env
+
+# Unreal build output of the linked plugin
+plugin/unreal/**/Binaries/
+plugin/unreal/**/Intermediate/

@@ -1,0 +1,21 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "RunPilot",
+	"Description": "Lab connector for RunPilot playtests. It does nothing unless RunPilot starts the game with -RunPilotSession=.",
+	"Category": "Testing",
+	"CreatedBy": "Mentalize",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "RunPilotUnreal",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit",
+			"PlatformAllowList": [ "Win64" ],
+			"TargetAllowList": [ "Game" ]
+		}
+	]
+}

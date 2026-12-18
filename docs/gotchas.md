@@ -230,6 +230,16 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **`os.walk` follows junctions here.** A clean-up that walked RunPilot's folder with it deleted files a junction pointed at, outside the profile. Walk folders you delete from with `profiles._files_under`, which refuses a link or junction, and check each file's real path is inside the profile.
 - **A Cecil check for "no catch" must skip `finally`.** A `foreach` compiles to try/finally, so `HasExceptionHandlers` is true for a method that catches nothing; look at each handler's type.
 
+## The Unreal connector (2026-12-17)
+
+- **Unreal cuts a `-Name=value` argument at the first space.** `FParse::Value` stops there, so `-UserDir=C:\Lab Dir\...` gives the game `C:\Lab`, and its saves would go somewhere RunPilot doesn't watch. Pre-flight refuses a lab path with a space or a quote for `unreal-native`, and the plugin refuses a start whose user folder isn't the run's `persist` folder.
+- **A packaged Unreal game has two `<Name>.exe` files.** The one at the top of the package is a small launcher that starts `<Name>/Binaries/Win64/<Name>.exe` as a child, so the pid RunPilot started is not the game. The manifest's `exe` names the inner one.
+- **Unreal builds into the plugin folder it links.** A lab build with `Plugins/RunPilot` linked to this repo writes `Binaries` and `Intermediate` into `plugin/unreal/RunPilot`; `.gitignore` keeps them out. Keep the link out of the game's own repo (`.git/info/exclude`), so the game's repo never carries RunPilot.
+- **Unreal's HTTP listener binds where `Engine.ini` says.** `[HTTPServer.Listeners] DefaultBindAddress` decides it ("localhost" means loopback), and `ListenerOverrides` can move one port. The plugin refuses a start whose config binds anywhere but loopback.
+- **`FViewport::ReadPixels` gives black in a packaged game.** Called from a request handler, outside the viewport's draw, it finds no render target: it raises an ensure, which writes a crash report under `Saved/Crashes`, and hands back a black frame. The plugin asks for a frame through `FScreenshotRequest` and takes it from `UGameViewportClient::OnScreenshotCaptured`, which gets the picture right after the draw. With that delegate bound, no screenshot file is written.
+- **`rp call` holds the lease only while the call runs.** A key tap that answered at once and let go later lost its key when the lease ended a moment after, so the player moved 0.04 units on a 1.5 s W. A tap is now a job that ends with the key's release; the client waits for it, and the lease outlives the hold. The lease ending cancels the job and lets go of the key.
+- **An Unreal game's crash reports are under its user folder.** With `-UserDir` they go to `<run>\persist\Saved\Crashes`, not to the game's crash folder, so the stop looks for them there.
+
 ## R.E.P.O. (2026-12-17)
 
 - **`SemiFunc.RunIsLobby()` is not a network lobby.** It is true on `RunManager.levelLobby`, the truck between levels, which single player visits too. The multiplayer lobby is `RunIsLobbyMenu()`, and a Photon lobby (`PhotonNetwork.InLobby`) is the server list. The adapter's lobby and single-player answers fail closed: a state it can't read ends the game.

@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 GAME_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 VALID_STATUSES = ("verified", "experimental")
-VALID_CONNECTORS = ("unity-bepinex5", "unity-il2cpp", "unreal-ue4ss", "sdk", "external-watch")
+VALID_CONNECTORS = ("unity-bepinex5", "unity-il2cpp", "unreal-ue4ss", "unreal-native", "sdk", "external-watch")
 VALID_LAUNCH_PROVIDERS = ("steam-doorstop", "steam-ue4ss", "steam-direct", "direct")
 VALID_MOD_PROVIDERS = ("thunderstore-bepinex5", "thunderstore-ue4ss", "local", "none")
 VALID_SAVE_MODES = ("cloud-redirect", "persist-redirect", "ue-userdir", "write-jail", "none")
@@ -285,13 +285,17 @@ def load_manifest(path):
     tier = raw.get("tier")
     _need(isinstance(tier, int) and not isinstance(tier, bool) and 0 <= tier <= 3,
           "%s.tier must be an integer from 0 to 3" % where)
+    launch = _parse_launch(raw.get("launch"), where)
+    # the Unreal plugin reads its session and save folder from the command line RunPilot starts the game with
+    _need(connector != "unreal-native" or launch.provider == "direct",
+          "%s.launch.provider must be direct for the unreal-native connector" % where)
     return GameSpec(
         id=gid,
         name=name,
         status=status,
         connector=connector,
         tier=tier,
-        launch=_parse_launch(raw.get("launch"), where),
+        launch=launch,
         mod_manager=_parse_mod_manager(raw.get("mod_manager"), where),
         safety=_parse_safety(raw.get("safety"), where),
         manifest_path=path.resolve(),
