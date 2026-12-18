@@ -136,7 +136,7 @@ namespace RunPilot
             var nav = new Navigator();
             var mover = new FightMover();
             var skip = new SkipList();
-            var patience = new Patience(TargetPatienceS);
+            var pickupRoute = new PickupRoute();
             var tpProgress = new RouteProgress(TargetPatienceS);
             var errand = new ChestErrand();
             var survey = new ChestSurvey();
@@ -219,6 +219,7 @@ namespace RunPilot
                             sight = new Sight();
                             zoneReturn.Drop();
                             tpProgress.Reset();
+                            pickupRoute = new PickupRoute();
                             errand.Reset();
                             survey.Reset();
                             chestPatience.Reset();
@@ -410,10 +411,6 @@ namespace RunPilot
                         lastTarget = target;
                         arrivedAt = -1f;
                         nav.Stop();
-                        // Coming back to an item from further away, "closer" counts from here: the nearest point
-                        // of the last try may not be beaten in the time that is left.
-                        if (goal == Goal.Pickup && sight.Pickup != null && sight.Pickup.Object && body != null)
-                            patience.Rebase(target, Vector3.Distance(body.footPosition, sight.Pickup.Object.transform.position));
                     }
                     // Which chest it goes for, once per chest: how far it is and how that was read, and how much
                     // longer the way to the teleporter gets through it.
@@ -433,6 +430,7 @@ namespace RunPilot
                         });
                     }
                     // The same for an item, and the seconds it gets in all run while it is the goal.
+                    bool pickupEnded = false;
                     if (goal == Goal.Pickup && sight.Pickup != null)
                     {
                         string item = sight.Pickup.Info.Id, itemName = sight.Pickup.Info.Name;
@@ -451,6 +449,7 @@ namespace RunPilot
                         }
                         if (items.Spend(item, Time.deltaTime))
                         {
+                            pickupEnded = true;
                             run.Stucks++;
                             Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value("Pickup"); w.Name("target"); w.Value(itemName); w.Name("id"); w.Value(item); w.Name("why"); w.Value("out of time"); });
                             sight.NextSense = 0f;
@@ -488,7 +487,7 @@ namespace RunPilot
                                 w.Name("pos"); EventHooks.Vec(w, stoodAt); w.Name("next"); EventHooks.Vec(w, headedTo);
                             });
                             if (usingId != null && usingId != "teleporter") skip.Skip(usingId, now);
-                            if (goal == Goal.Pickup) { items.GaveUp(usingId); patience.Reset(usingId); }
+                            if (goal == Goal.Pickup) { items.GaveUp(usingId); pickupEnded = true; }
                             arrivedAt = -1f;
                             sight.NextSense = 0f;
                         }
@@ -519,27 +518,47 @@ namespace RunPilot
                         Aim(ref aimed, enemy, () => enemy ? enemy.transform.position : (Vector3?)null, "enemy");
                     }
 
-                    string after = goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Info.Id
-                        : use != null && use.Info.Id != "teleporter" ? use.Info.Id : null;
-                    GameObject afterObject = goal == Goal.Pickup && sight.Pickup != null ? sight.Pickup.Object : use != null ? use.Object : null;
-                    double afterDist = afterObject && body != null ? Vector3.Distance(body.footPosition, afterObject.transform.position) : double.NaN;
-                    // For a chest "closer" is the survey's reading, path where there is one: the straight line
-                    // grows for half a minute on a path that leads around. ChestPatience keeps the three ways of
-                    // reading apart and knows a fight on the way from a new errand.
+                    // A fight pauses this clock. The item budget above still covers every
+                    // second of pickup duty, including path changes and this one retry.
+                    var pickupGoal = sight.Pickup;
+                    string liveItem = pickupGoal != null && pickupGoal.Object ? items.Current : null;
+                    bool fetching = goal == Goal.Pickup && liveItem != null && body && !pickupEnded;
+                    Vector3 destination = fetching ? pickupGoal.Object.transform.position : default;
+                    double? pickupLeft = fetching ? nav.PathLeftTo(destination) : null;
+                    int route = !pickupLeft.HasValue ? RouteProgress.Line : nav.Bold ? RouteProgress.Bold : RouteProgress.Careful;
+                    double direct = fetching ? Vector3.Distance(body.footPosition, destination) : 0;
+                    var action = pickupRoute.Note(liveItem, fetching, fetching && nav.CurrentReading(destination),
+                        now, Time.deltaTime, route, pickupLeft ?? 0, direct);
+                    if (action != PickupAction.None)
+                    {
+                        bool retry = action == PickupAction.Refresh;
+                        if (retry) nav.Refresh();
+                        else
+                        {
+                            run.Stucks++;
+                            items.GaveUp(liveItem);
+                            skip.Skip(liveItem, now);
+                            sight.NextSense = 0f;
+                        }
+                        Events.Emit("autopilot.stuck", w =>
+                        {
+                            w.Name("goal"); w.Value("Pickup"); w.Name("target"); w.Value(pickupGoal.Info.Name);
+                            w.Name("id"); w.Value(liveItem);
+                            w.Name("why"); w.Value(retry ? "pickup route refresh" : "pickup route stalled twice");
+                            w.Name("dist"); w.Value(Math.Round(direct, 1));
+                            w.Name("pathLeft"); if (pickupLeft.HasValue) w.Value(Math.Round(pickupLeft.Value, 1)); else w.Null();
+                        });
+                    }
+
+                    string after = use != null && use.Info.Id != "teleporter" ? use.Info.Id : null;
                     bool lootChest = goal == Goal.Loot && use != null && use == sight.Chest && after != null;
                     bool onTheWay = goal == Goal.Fight || goal == Goal.Retreat || goal == Goal.Pickup;
-                    bool outOfPatience = lootChest
-                        ? chestPatience.Spend(after, false, Time.deltaTime, sight.ChestKind, sight.View.affordableChestDist)
-                        : chestPatience.Spend(null, onTheWay, Time.deltaTime, RouteProgress.Line, 0) | patience.Spend(after, Time.deltaTime, afterDist);
-                    if (outOfPatience)
+                    if (chestPatience.Spend(lootChest ? after : null, onTheWay, Time.deltaTime,
+                        sight.ChestKind, sight.View.affordableChestDist))
                     {
-                        // Half a minute after one chest or item without getting it: leave it for a while.
                         run.Stucks++;
-                        string name = goal == Goal.Pickup ? sight.Pickup.Info.Name : use.Info.Name, gaveUpOn = after;
-                        Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(name); w.Name("id"); w.Value(gaveUpOn); w.Name("why"); w.Value("out of patience"); });
+                        Events.Emit("autopilot.stuck", w => { w.Name("goal"); w.Value(goal.ToString()); w.Name("target"); w.Value(use.Info.Name); w.Name("id"); w.Value(after); w.Name("why"); w.Value("out of patience"); });
                         skip.Skip(after, now);
-                        if (goal == Goal.Pickup) items.GaveUp(after);
-                        patience.Reset(after);
                         sight.NextSense = 0f;
                     }
 

@@ -1,5 +1,34 @@
 namespace RunPilot.Core
 {
+    public enum PickupAction { None, Refresh, Leave }
+
+    /// <summary>One retry for a stalled pickup. Two ten-second windows fit inside
+    /// ItemErrand's cumulative 45 seconds, even after a short approach.</summary>
+    public sealed class PickupRoute
+    {
+        const double StallS = 10;
+        readonly RouteProgress progress = new RouteProgress(StallS);
+        string current;
+        bool refreshed;
+
+        public PickupAction Note(string item, bool walking, bool fresh, double now, double seconds,
+            int kind, double left, double line)
+        {
+            if (current != item)
+            {
+                current = item;
+                refreshed = false;
+                progress.Reset();
+            }
+            if (item == null || !walking || !fresh) return PickupAction.None;
+            if (!progress.Spend(now, seconds, kind, kind == RouteProgress.Line ? line : left))
+                return PickupAction.None;
+            if (refreshed) return PickupAction.Leave;
+            refreshed = true;
+            return PickupAction.Refresh;
+        }
+    }
+
     /// <summary>Says when a long walk hasn't come closer for a while. The distance left is read in one of three
     /// ways (the straight line when there is no path, the careful route, the bold route), and they differ in
     /// length, so each has its own nearest point and its own count: a switch between them is neither a step back
