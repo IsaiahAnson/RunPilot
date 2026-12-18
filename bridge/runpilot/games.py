@@ -121,6 +121,12 @@ def _opt_str(mapping, key, where):
     return val
 
 
+def _stated(mapping, key, where):
+    """A safety field each manifest must state, null included: leaving it out would turn its check into a pass."""
+    _need(key in mapping, "%s.%s must be stated (null if the game has none)" % (where, key))
+    return mapping
+
+
 def _req_str(mapping, key, where):
     val = mapping.get(key)
     _need(isinstance(val, str) and bool(val.strip()), "%s.%s must be a non-empty string" % (where, key))
@@ -201,7 +207,8 @@ def _parse_mod_manager(raw, where):
         excluded_packages=_str_tuple(raw, "excluded_packages", where + ".mod_manager"),
         contaminating_packages=_str_tuple(raw, "contaminating_packages", where + ".mod_manager"),
         mmhook_file=_check_rel(_opt_str(raw, "mmhook_file", where + ".mod_manager"), where + ".mod_manager.mmhook_file"),
-        members_file=_check_rel(_opt_str(raw, "members_file", where + ".mod_manager"), where + ".mod_manager.members_file"),
+        members_file=_check_rel(_opt_str(_stated(raw, "members_file", where + ".mod_manager"), "members_file",
+                                         where + ".mod_manager"), where + ".mod_manager.members_file"),
     )
 
 
@@ -233,8 +240,10 @@ def _parse_safety(raw, where):
         save_mode=save_mode,
         locallow_rel=_check_rel(_opt_str(raw, "locallow_rel", where + ".safety"), where + ".safety.locallow_rel"),
         crash_rel=_check_rel(_opt_str(raw, "crash_rel", where + ".safety"), where + ".safety.crash_rel"),
-        registry_key=_check_registry_key(raw.get("registry_key"), where + ".safety"),
-        crossplay_registry_prefix=_opt_str(raw, "crossplay_registry_prefix", where + ".safety"),
+        registry_key=_check_registry_key(_stated(raw, "registry_key", where + ".safety").get("registry_key"),
+                                         where + ".safety"),
+        crossplay_registry_prefix=_opt_str(_stated(raw, "crossplay_registry_prefix", where + ".safety"),
+                                           "crossplay_registry_prefix", where + ".safety"),
         steam_cloud=steam_cloud,
         baseline_sources=tuple(sources),
     )

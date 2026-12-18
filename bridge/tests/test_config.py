@@ -224,10 +224,15 @@ class ConfigTests(unittest.TestCase):
         del env2["RUNPILOT_STEAM_ID3"]
         self.assertEqual(config.load(env2, game="repo").steam_id3, "555")
 
-        # Unified RunPilotLab/ror2 is picked up automatically for ror2 once it exists.
-        unified = home / "RunPilotLab" / "ror2"
-        unified.mkdir(parents=True)
-        self.assertEqual(config.load(env).lab_root, unified)
+    def test_ror2_keeps_its_lab_when_a_unified_folder_appears(self):
+        # Held runs, the lab lock and the member check live in RoR2TestLab; a folder that merely exists must not
+        # move the lab away from them.
+        env = fake_env(self.root)
+        home = Path(env["USERPROFILE"])
+        legacy = home / "RoR2TestLab"
+        self.assertEqual(config.load(env).lab_root, legacy)
+        (home / "RunPilotLab" / "ror2").mkdir(parents=True)
+        self.assertEqual(config.load(env).lab_root, legacy)
 
 
 if __name__ == "__main__":
