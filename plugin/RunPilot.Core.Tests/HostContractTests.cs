@@ -43,6 +43,17 @@ namespace RunPilot.Core.Tests
                 T.Check("host_dll_has_adapter_iface", asm.MainModule.GetType("RunPilot.Adapter.IGameAdapter") != null);
                 T.Check("host_dll_has_adapter_attr", asm.MainModule.GetType("RunPilot.Adapter.RunPilotAdapterAttribute") != null);
                 T.Check("host_dll_has_legacy_input", asm.MainModule.GetType("RunPilot.Input.LegacyInputBackend") != null);
+
+                var calls = asm.MainModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions.Select(i => new { Caller = m, Callee = i.Operand as MethodReference }))
+                    .Where(c => c.Callee != null).ToArray();
+                bool Calls(string type, string name) => calls.Any(c => c.Callee.DeclaringType.FullName == type && c.Callee.Name == name);
+                // The host's lobby check uses the rule that ends a multiplayer session (before, it passed no client).
+                T.Check("host_lobby_check_uses_host_rule", Calls("RunPilot.Core.LobbyRules", "HostShouldExit")
+                    && !Calls("RunPilot.Core.LobbyRules", "ShouldExit"));
+                // The adapter comes only from the file the session names, never from whatever is loaded.
+                T.Check("host_adapter_from_named_file", Calls("RunPilot.Core.AdapterFile", "Resolve")
+                    && !calls.Any(c => c.Caller.DeclaringType.Name == "AdapterLoader" && c.Callee.Name == "GetAssemblies"));
             }
         }
     }

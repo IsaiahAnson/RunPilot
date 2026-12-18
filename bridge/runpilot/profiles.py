@@ -1146,9 +1146,11 @@ def verify(paths, name, build_dir=None):
     marker = _read_marker(prof, name)
     toggles = _toggles(marker)
     own = [(rel, _current(prof, rel, toggles), digest) for rel, digest in marker.get("files", {}).items()]
+    expected = set()
     for key, root, file_name, _, _ in _expected_build_files(paths):
         rel = "BepInEx/%s/%s/%s" % (root, RUNPILOT_FOLDER, file_name)
         own.append((rel, prof / rel, marker.get("runpilot", {}).get(key)))
+        expected.add(rel.casefold())
     loads = [(record, _current(prof, "BepInEx/" + record["dest"], toggles), source_of(paths, record))
              for record in marker.get("sideloads", [])]
     source_problems, given = _source_drift(paths, marker)
@@ -1172,6 +1174,14 @@ def verify(paths, name, build_dir=None):
             problems.append(("sideload missing: " if sha[copy] is None else "sideload changed: ") + record["dest"])
         if source is None or sha[source] != record["sha256"]:
             problems.append("sideload source changed: " + record["dest"])
+    # The guard loads a guard-manifest.json it finds next to it, and the host could find an adapter there, so
+    # RunPilot's folders hold its own files and nothing else.
+    for root in ("patchers", "plugins"):
+        folder = prof / "BepInEx" / root / RUNPILOT_FOLDER
+        for path in sorted(_all_files(folder)):
+            rel = path.relative_to(prof).as_posix()
+            if rel.casefold() not in expected:
+                problems.append("unexpected file in RunPilot's folder: %s; run rp profile refresh %s" % (rel, name))
     if any(p.name.casefold() == GUI_EXE for p in _all_files(prof)):
         problems.append("bepinex_gui.exe is in the profile")
     problems.extend("lab config changed: " + key for key in _lab_config_drift(prof))
@@ -1324,7 +1334,8 @@ def package_of(rel):
 
 
 def refresh_runpilot(paths, name, build_dir=None):
-    """Installs the current RunPilot build into lab profile name and returns the updated marker."""
+    """Installs the current RunPilot build into lab profile name, removes any other file from RunPilot's folders
+    there, and returns the updated marker."""
     check_name(name)
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
@@ -1334,6 +1345,17 @@ def refresh_runpilot(paths, name, build_dir=None):
             _write(paths, prof / "BepInEx" / root / RUNPILOT_FOLDER / file_name, data)
         except OSError:
             raise ProfileError("couldn't replace %s; is the game running from this profile?" % file_name) from None
+    keep = {(root, file_name.casefold()) for root, file_name, _ in build.values()}
+    for root in ("patchers", "plugins"):
+        folder = prof / "BepInEx" / root / RUNPILOT_FOLDER
+        for path in sorted(_all_files(folder)):
+            if path.parent == folder and (root, path.name.casefold()) in keep:
+                continue
+            config.assert_writable(paths, path)
+            try:
+                retrying(os.unlink, path)
+            except OSError:
+                raise ProfileError("couldn't remove %s; is the game running from this profile?" % path.name) from None
     marker["runpilot"] = {key: hashlib.sha256(data).hexdigest() for key, (_, _, data) in build.items()}
     _write_marker(paths, prof, marker)
     return marker

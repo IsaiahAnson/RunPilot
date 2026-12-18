@@ -514,6 +514,16 @@ def _api_answers(port, pid, token):
 
 # ---- the command line ------------------------------------------------------------------------------------
 
+def _session_game_fields(paths):
+    """The session fields of a game other than Risk of Rain 2: its id, its connector and the adapter file the Unity
+    host loads (None for no adapter; the host loads no other)."""
+    if paths.game == games.DEFAULT_GAME:
+        return {}
+    adapter = paths.spec.mod_manager.adapter_dll
+    return {"game": paths.game, "connector": paths.spec.connector,
+            "adapter": Path(adapter.replace("\\", "/")).name if adapter else None}
+
+
 def game_argv(paths, profile, run_dir, runpilot=True):
     """The one command line RunPilot starts the game with (Global Constraints). runpilot=False drops only
     --runpilot <session> (the selftest's fail-dead case)."""
@@ -668,9 +678,7 @@ def _start(paths, profile, label, reason, scenario, asked, collect_patterns, sel
             "window": {"width": spec.launch.window_width, "height": spec.launch.window_height},
             "returnFocusHwnd": hwnd,
             "expectPlugins": [{"guid": PLUGIN_GUID, "version": PLUGIN_VERSION}]}
-        if paths.game != games.DEFAULT_GAME:
-            session["game"] = paths.game
-            session["connector"] = spec.connector
+        session.update(_session_game_fields(paths))
         _write(paths, run_dir / "session.json", session)
         run_record = {
             "runId": run_id, "profile": profile, "reason": reason, "label": label, "created": _iso(now, "milliseconds"),

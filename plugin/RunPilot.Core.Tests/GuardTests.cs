@@ -370,9 +370,20 @@ namespace RunPilot.Core.Tests
             T.Check("manifest_rejects_bad_version", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":2,\"game\":\"x\"}")));
             T.Check("manifest_rejects_missing_game", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":1}")));
             T.Check("manifest_rejects_block_not_in_targets", T.Throws<FormatException>(() => GuardManifest.Parse(
-                "{\"version\":1,\"game\":\"x\",\"targetDlls\":[\"A.dll\"],\"blocks\":[{\"asm\":\"B.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[],\"kind\":\"skip\"}]}")));
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],\"blocks\":[{\"asm\":\"B.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[],\"kind\":\"skip\"}]}")));
             T.Check("manifest_rejects_traversal_dll", T.Throws<FormatException>(() => GuardManifest.Parse(
-                "{\"version\":1,\"game\":\"x\",\"targetDlls\":[\"../A.dll\"]}")));
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"../A.dll\"]}")));
+
+            // A manifest states its Steam packs and its registry block, and a key the guard doesn't know is refused:
+            // a misspelt "steampacks" would otherwise leave every Steam write of the game unblocked.
+            const string Minimal = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[]}";
+            T.Check("manifest_minimal_parses", GuardManifest.Parse(Minimal).Game == "x" && GuardManifest.Parse(Minimal).RegistryBlock);
+            T.Check("manifest_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(
+                Minimal.Replace("\"steamPacks\":[]", "\"steamPacks\":[],\"steampacks\":[\"facepunch-v2\"]"))));
+            T.Check("manifest_requires_steam_packs", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace(",\"steamPacks\":[]", ""))));
+            T.Check("manifest_rejects_null_steam_packs", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("\"steamPacks\":[]", "\"steamPacks\":null"))));
+            T.Check("manifest_requires_registry_block", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("\"registryBlock\":true,", ""))));
+            T.Check("manifest_rejects_null_registry_block", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("true", "null"))));
 
             // LoadNextTo: absent -> DefaultRor2, present -> parsed, malformed -> throws
             string dir = TempDir();

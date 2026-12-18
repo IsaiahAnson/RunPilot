@@ -93,7 +93,7 @@ namespace RunPilot
 
             // 4. Adapter discovery + safety layers.
             step = "adapter";
-            var adapter = AdapterLoader.Load(session.Game, typeof(Plugin).Assembly.Location, p.Log);
+            var adapter = AdapterLoader.Load(session.Game, session.Adapter, typeof(Plugin).Assembly.Location, p.Log);
             HostRuntime.Adapter = adapter;
             var defaultInput = new LegacyInputBackend();
             HostRuntime.Input = adapter.InputBackend ?? defaultInput;

@@ -94,6 +94,13 @@ class MultiGameLabAndLauncherTests(unittest.TestCase):
         # Verify non-cloud games do not fail C# SessionFile.Parse due to null testProfileGuid.
         self.assertEqual(self.P.spec.safety.save_mode, "persist-redirect")
 
+    def test_session_names_the_game_connector_and_adapter(self):
+        # The host loads only the adapter the session names; no name means no adapter.
+        mm = self.P.spec.mod_manager
+        self.assertEqual(launcher._session_game_fields(self.P), {
+            "game": "repo", "connector": self.P.spec.connector,
+            "adapter": Path(mm.adapter_dll).name if mm.adapter_dll else None})
+
     def test_redact_loads_for_non_ror2_game_without_language_or_userprofiles(self):
         ctx = redact.Context.load(self.P)
         self.assertEqual(ctx.profiles, ())
