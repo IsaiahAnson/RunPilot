@@ -113,6 +113,9 @@ class MainTests(unittest.TestCase):
 
 
 class ListTests(McpTestCase):
+    def test_instructions_launch_only_for_a_task_mentalize_gave(self):
+        self.assertIn("Launch only for a task Mentalize gave that needs an in-game check.", self.app.instructions)
+
     def test_the_sixteen_tools(self):
         async def go():
             async with create_connected_server_and_client_session(self.app._mcp_server) as session:

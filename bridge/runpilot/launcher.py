@@ -328,12 +328,19 @@ def preflight(paths, profile, end_stale=True, l1=False, allow_experimental=False
         return _problems(paths, profile, end_stale, l1, allow_experimental)
 
 
+# The save modes a connector really carries out. Any other pair would start the game on its real saves (rule 1).
+SAVE_MODES_DONE = frozenset({("unity-bepinex5", "cloud-redirect"), ("unity-bepinex5", "persist-redirect")})
+
+
 def _problems(paths, profile, end_stale, l1, allow_experimental=False):
     problems = []
     spec = paths.spec
     if not spec.is_verified and not allow_experimental:
         problems.append("game %s is experimental (not yet verified by rp selftest); pass --allow-experimental to launch"
                         % spec.id)
+    if (spec.connector, spec.safety.save_mode) not in SAVE_MODES_DONE:
+        problems.append("%s can't keep its saves apart yet: save mode %s through %s isn't built, so RunPilot won't "
+                        "launch it" % (spec.name, spec.safety.save_mode, spec.connector))
     if spec.has_steam and not procs.steam_running():
         problems.append("Steam isn't running")
     if not spec.has_steam and not fsutil.plain_file(paths.game_exe):

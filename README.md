@@ -15,7 +15,7 @@
 
 **RunPilot lets AI coding agents playtest game mechanics and mods autonomously.** Agents can reproduce bugs and use game events, logs, and screenshots to trace the cause. With access to the code, they can fix the issue and replay the same test to verify the change.
 
-RunPilot supports **Risk of Rain 2 on Windows** (verified, with full autonomous playtesting) and includes a **multi-game connector architecture** (experimental Tier 2 R.E.P.O. adapter, a universal Unity Mono Tier 1 host, and a zero-injection Tier 0 `external-watch` connector for any Windows game). Every run stays offline in single player, runs in an isolated lab folder, and leaves your mouse and keyboard free.
+RunPilot supports **Risk of Rain 2 on Windows** (verified, with full autonomous playtesting) and includes a **multi-game connector architecture** (experimental Tier 2 R.E.P.O. adapter, a universal Unity Mono Tier 1 host, and a zero-injection Tier 0 `external-watch` connector that can scan any Windows game but won't launch one until its saves can be redirected). Every run stays offline in single player, runs in an isolated lab folder, and leaves your mouse and keyboard free.
 
 ## Quick start
 
@@ -98,7 +98,7 @@ python -B -I bridge/rp.py game init my-game --dir "<path-to-game-install>"
   python -B -I bridge/rp.py scenario run scenarios/repo-smoke.yaml --allow-experimental
   ```
 - **Tier 1 (universal Unity Mono host)** — `RunPilot.Unity.Host` (`unity-bepinex5`) connects any BepInEx 5 Unity Mono game with zero game-specific DLLs (`scene.tree`, `ui.list`, `ui.click`, `config.get`/`set`, `input.key`/`axis`, `state.sample`, `events.watch`, `capture.save`).
-- **Tier 0 (engine-agnostic `external-watch`)** — connects Steam or standalone Windows executables (Unity IL2CPP, Unreal, Godot, native) with zero DLL injection, background `PrintWindow` capture, focus/cursor watching, and baseline/registry verification.
+- **Tier 0 (engine-agnostic `external-watch`)** — not launched yet: nothing redirects a Tier 0 game's saves, so pre-flight refuses it. Once that exists, it connects Steam or standalone Windows executables (Unity IL2CPP, Unreal, Godot, native) with zero DLL injection, background `PrintWindow` capture, focus/cursor watching, and baseline/registry verification.
 
 Non-RoR2 games store their isolated lab data under `%USERPROFILE%\RunPilotLab\<game-id>\` while Risk of Rain 2 retains `%USERPROFILE%\RoR2TestLab` for backwards compatibility.
 

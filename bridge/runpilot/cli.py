@@ -240,6 +240,8 @@ def _parser(messages=None, clean=str):
     s = sub.add_parser("selftest", help="selftest <profile>: design section 14, items 1-6")
     s.add_argument("profile")
     s.add_argument("--only", help="run one item (boot, fail_dead, exit_paths, his_pc); a partial run never passes")
+    s.add_argument("--allow-experimental", action="store_true",
+                   help="run the self-test of an experimental game not yet verified by rp selftest")
 
     s = sub.add_parser("registry", help="registry restore <run> [--yes]: undo a run's registry changes")
     s.add_argument("action", choices=["restore"])
@@ -860,7 +862,7 @@ def cmd_logs(ns, out, stdin):
 def cmd_selftest(ns, out, stdin):
     from . import selftest
     paths = _load_paths(ns)
-    return selftest.run(paths, ns.profile, out.say, only=ns.only)
+    return selftest.run(paths, ns.profile, out.say, only=ns.only, allow_experimental=ns.allow_experimental)
 
 
 def cmd_registry(ns, out, stdin):

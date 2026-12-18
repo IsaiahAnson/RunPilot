@@ -204,6 +204,8 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **R.E.P.O. `LevelGenDone()` stays true during pre-reload fade-out.** Symptom: `session.start` / `level.set` returned early while the previous scene was still fading out (`gameState: Load`). Fix: sync level transitions on `SceneManager.sceneLoaded("Main")` + `OnLevelGenDone` in the newly loaded scene + `GameDirector.currentState == Main`.
 - **Steam Auto-Cloud titles without a `remote/` directory.** Some Steam games store Auto-Cloud metadata in `userdata\<id3>\<appid>\remotecache.vdf` without creating a `remote\` subfolder. `config.py` accepts either `remote\` or `remotecache.vdf` when discovering the active Steam account.
 - **Tier 0 (`external-watch`) cannot prove in-process guard or exit paths.** `rp selftest` marks `2 fail dead` and `4 exit` as `NOT PROVEN` (never `PASS`) on `external-watch` games. Run `--only boot` or `--only his_pc` to verify launch, window readiness, clean `WM_CLOSE` exit, baselines, and focus/cursor behavior.
+- **A Tier 0 game doesn't launch yet.** `external-watch` starts the game as it is, on its real saves, so pre-flight refuses any connector and save-mode pair that `launcher.SAVE_MODES_DONE` doesn't list. Add a pair there only together with the code that redirects that game's saves and a test that a write lands in the lab.
+- **A self-test row passes only on the proof it names.** A game without a registry key gets NOT PROVEN on the registry row. The unarmed run passes only on a guard kill for want of arming, or on the watcher ending a game that never said hello; a crash or a quit proves nothing.
 
 ## The Unity connector (2026-12-17)
 

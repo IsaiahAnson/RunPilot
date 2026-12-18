@@ -675,7 +675,8 @@ def build(server):
     """The FastMCP app over server. A tool's body runs on a worker thread, so a long wait doesn't stop the loop."""
     app = FastMCP("runpilot", instructions=(
         "RunPilot drives modded and unmodded games on isolated lab profiles, offline and single-player. Call games to "
-        "see connected games, connectors and tiers. Launch only for a task that needs an in-game check. After every "
+        "see connected games, connectors and tiers. Launch only for a task Mentalize gave that needs an in-game check. "
+        "After every "
         "quit, the save line must say nothing changed; if it doesn't, or a run is held, stop and report."))
 
     def tool(fn):

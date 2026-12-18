@@ -6,9 +6,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from runpilot import launcher, selftest
+
+# The items are stand-ins here, so the self-test needs only the verified game they run on.
+VERIFIED = SimpleNamespace(spec=SimpleNamespace(id="ror2", is_verified=True))
 
 
 class FakeProc:
@@ -81,7 +85,7 @@ class OnlyTests(unittest.TestCase):
         ran = []
         items = tuple(self.item(name, ran) for name in ("boot", "fail_dead", "exit_paths", "his_pc"))
         with mock.patch.object(selftest, "ITEMS", items):
-            code = selftest.run(None, "smoke", said.append, only=only)
+            code = selftest.run(VERIFIED, "smoke", said.append, only=only)
         return code, ran, said
 
     @staticmethod
@@ -154,7 +158,7 @@ class RunTests(unittest.TestCase):
             ran.append("later")
 
         with mock.patch.object(selftest, "ITEMS", (held_item, later)):
-            code = selftest.run(None, "smoke", lines.append)
+            code = selftest.run(VERIFIED, "smoke", lines.append)
         self.assertEqual(ran, ["held"])
         self.assertEqual(code, 1)
         self.assertTrue(any(selftest.FAIL in l and "--yes" in l for l in lines), lines)

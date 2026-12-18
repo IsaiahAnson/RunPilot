@@ -54,9 +54,14 @@ class Held(Exception):
         self.run_id = run_id
 
 
-def run(paths, profile, say, only=None):
+def run(paths, profile, say, only=None, allow_experimental=False):
     """Runs every item, or with only just the one of that name (boot, fail_dead, exit_paths, his_pc) for a quick
-    live recheck. A partial run says so and never returns 0."""
+    live recheck. A partial run says so and never returns 0. An experimental game needs allow_experimental, as a
+    launch does."""
+    if not paths.spec.is_verified and not allow_experimental:
+        say("game %s is experimental (not yet verified by rp selftest); pass --allow-experimental to run its self-test"
+            % paths.spec.id)
+        return 2
     items = ITEMS
     if only is not None:
         items = tuple(item for item in ITEMS if item.__name__ == only)
@@ -119,6 +124,25 @@ def _watch_kinds(run_dir):
 def _exit_reason(stop):
     ended = (stop or {}).get("exit")
     return ended.get("reason") if isinstance(ended, dict) else ended
+
+
+def _registry_row(rows, label, registry):
+    """The registry row. A game that names no registry key has nothing to compare, which proves nothing (rule 7)."""
+    if isinstance(registry, dict) and registry.get("notApplicable") is True:
+        rows.add(label, UNPROVEN, "the game names no registry key, so nothing was compared")
+    else:
+        rows.check(label, baseline.registry_unchanged(registry), "%s" % registry)
+
+
+def _unarmed_ended(stop):
+    """(ok, detail): the unarmed game ended the fail-dead way, by a guard kill for want of arming or by the watcher
+    when no hello came. A crash, a quit or any other end proves nothing."""
+    if not isinstance(stop, dict):
+        return False, "%s" % stop
+    reason, failure = str(_exit_reason(stop) or ""), str(stop.get("failure") or "")
+    ok = (reason.startswith("guard:") and reason.endswith(": not armed")) or \
+        failure.startswith("the game didn't say hello within")
+    return ok, reason or failure or "no exit reason and no failure"
 
 
 def _diff_detail(stop):
@@ -231,8 +255,7 @@ def boot(paths, profile, rows):
         rows.check("1 boot: exit goes through LabExit", _exit_reason(stop) == "quit-requested", "%s" % _exit_reason(stop))
     rows.check("1 boot: every baseline matches", launcher.unchanged(stop.get("diff")), _diff_detail(stop))
     key_label = "the Hopoo key" if paths.game == games.DEFAULT_GAME else (spec.safety.registry_key or "the registry key")
-    rows.check("1 boot: %s matches from outside, LastWriteTime included" % key_label,
-               baseline.registry_unchanged(stop.get("registry")), "%s" % stop.get("registry"))
+    _registry_row(rows, "1 boot: %s matches from outside, LastWriteTime included" % key_label, stop.get("registry"))
     if not _is_external(paths):
         rows.check("3 isolation: no guard kill fired", not str(_exit_reason(stop)).startswith("guard:"))
     run = launcher._read(handle.run_dir / "run.json") or {}
@@ -617,9 +640,8 @@ def fail_dead(paths, profile, rows):
         rows.check("2 fail dead: without %s, exit.json reads guard:LoadUserProfiles: not armed" % plugin_dll,
                    _exit_reason(stop) == "guard:LoadUserProfiles: not armed", "%s" % _exit_reason(stop))
     else:
-        rows.check("2 fail dead: without %s, watcher ends the unarmed game" % plugin_dll,
-                   isinstance(stop, dict) and bool(stop.get("failure") or _exit_reason(stop)),
-                   "%s" % (stop.get("failure") if isinstance(stop, dict) else stop))
+        ok, detail = _unarmed_ended(stop)
+        rows.check("2 fail dead: without %s, the unarmed game is ended" % plugin_dll, ok, detail)
     rows.check("2 fail dead: without %s, the saves are unchanged" % plugin_dll,
                launcher.unchanged((stop or {}).get("diff")), _diff_detail(stop))
     # Nothing shims the game's cursor writes in this case, and a clip outlives the game: the watcher frees it.

@@ -409,11 +409,11 @@ Each registered game lives under `games/<id>/`:
 
 ### 10.2 Additive `session.json` and `/v1/hello` fields
 
-- `session.json` adds optional `game` (game ID) and `connector`.
+- `session.json` adds optional `game` (game ID), `connector` and `adapter` (the adapter DLL's file name, or null).
 - `/v1/hello` adds `protocolMinor` (`1`), `connector` (`{id, tier, version}`), `adapter` (`{id, version}` or `null`), `capabilities` (string list), `safety` (`{saveMode, persistRedirected, telemetryDisabled, ...}`), and `guard.localLowSlots` / `guard.blockedLocalLowWrites`.
 
 ### 10.3 Connector tiers
 
-- **Tier 2 (`unity-bepinex5` + game adapter)**: `RunPilot.Unity.Host` discovers a game adapter via assembly attribute `[assembly: RunPilotAdapter]` (O(1), no type scan) and registers game-specific state, events, hooks, input, and commands (for example `RunPilot.Adapter.REPO`).
+- **Tier 2 (`unity-bepinex5` + game adapter)**: `RunPilot.Unity.Host` loads only the adapter DLL that `session.json` names in `adapter`, from its own folder. That DLL must declare `[assembly: RunPilotAdapter]` for the game; a missing file, a load failure or no adapter for the game ends the run instead of going on without one. The adapter registers game-specific state, events, hooks, input, and commands (for example `RunPilot.Adapter.REPO`).
 - **Tier 1 (`unity-bepinex5` universal host)**: works on any Unity Mono game with zero game-specific DLL references, exposing `game.status`, `state.get`, `state.sample`, `events.watch`, `capture.save`, `harness.mark`, `config.get` (optional `section`/`key` for config discovery; `plugin` alias), `config.set`, `scene.tree`, `ui.list`, `ui.click`, `input.key`, `input.axis`, `input.release`, `time.scale`, `debug.hang`, and `debug.app_quit`.
-- **Tier 0 (`external-watch`)**: out-of-process Windows connector with zero DLL injection, supporting Steam (`steam-direct`) and standalone (`direct`) games across engines (Unity IL2CPP, Unreal, Godot, native). Provides process/focus/cursor watching, baseline and registry diffing, background `PrintWindow` capture (`capture.save` with `capturePath: "printwindow"`), `game.status`, `state.get`, `harness.mark`, and graceful `WM_CLOSE` exit.
+- **Tier 0 (`external-watch`)**: not launched yet. Nothing redirects a Tier 0 game's saves, so pre-flight refuses it rather than start it on its real saves; `rp game scan` and `rp game init` still work. When saves can be redirected, it is an out-of-process Windows connector with zero DLL injection, supporting Steam (`steam-direct`) and standalone (`direct`) games across engines (Unity IL2CPP, Unreal, Godot, native). Provides process/focus/cursor watching, baseline and registry diffing, background `PrintWindow` capture (`capture.save` with `capturePath: "printwindow"`), `game.status`, `state.get`, `harness.mark`, and graceful `WM_CLOSE` exit.

@@ -177,6 +177,23 @@ class DirectExeAndExternalWatchTests(unittest.TestCase):
         _, spec, _ = onboard.init_game("my-godot", gdir, repo_root=fake_repo)
         return gdir, fake_repo, spec
 
+    def test_tier0_launch_is_refused_until_its_saves_are_redirected(self):
+        # Tier 0 starts the game as it is and nothing redirects its saves yet, so pre-flight refuses it (rule 1).
+        gdir, fake_repo, spec = self._make_external_game()
+        with mock.patch.object(games, "REPO_ROOT", fake_repo), mock.patch.object(config, "REPO_ROOT", fake_repo):
+            games.clear_cache()
+            self.addCleanup(games.clear_cache)
+            env = _fake_env(self.root, RUNPILOT_GAME_DIR=str(gdir), RUNPILOT_LAB=str(self.root / "lab"))
+            P = config.load(env, game="my-godot")
+            with mock.patch.object(launcher.procs, "steam_running", return_value=True), \
+                    mock.patch.object(launcher.procs, "notification_state", return_value=5), \
+                    mock.patch.object(launcher.procs, "snapshot", return_value=[]):
+                problems = launcher.preflight(P, None, end_stale=False, allow_experimental=True)
+        self.assertIn("%s can't keep its saves apart yet: save mode %s through external-watch isn't built, so RunPilot "
+                      "won't launch it" % (spec.name, spec.safety.save_mode), problems)
+        # The Tier 0 watcher no longer claims the game's saves are isolated.
+        self.assertNotIn("save.isolated", watch.EXTERNAL_CAPABILITIES)
+
     def test_direct_exe_needs_no_steam_and_builds_vanilla_profile(self):
         gdir, fake_repo, spec = self._make_external_game()
         with mock.patch.object(games, "REPO_ROOT", fake_repo), mock.patch.object(config, "REPO_ROOT", fake_repo):
@@ -396,6 +413,43 @@ class SessionCommandGeneralizationTests(unittest.TestCase):
         env = _fake_env(tmp, RUNPILOT_STEAM_ID3="12345")
         self.assertEqual(selftest._probe_call(config.load(env, game="ror2"))[0], "console.run")
         self.assertEqual(selftest._probe_call(config.load(env, game="repo"))[0], "harness.mark")
+
+    def test_selftest_needs_the_flag_for_an_experimental_game(self):
+        tmp = Path(tempfile.mkdtemp(prefix="rp-ext-flag-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        gdir = tmp / "GodotGame"
+        gdir.mkdir()
+        (gdir / "GodotGame.exe").write_bytes(b"MZ")
+        fake_repo = tmp / "repo"
+        (fake_repo / "games").mkdir(parents=True)
+        onboard.init_game("godot-game", gdir, repo_root=fake_repo)
+        with mock.patch.object(games, "REPO_ROOT", fake_repo), mock.patch.object(config, "REPO_ROOT", fake_repo):
+            games.clear_cache()
+            self.addCleanup(games.clear_cache)
+            env = _fake_env(tmp, RUNPILOT_GAME_DIR=str(gdir), RUNPILOT_LAB=str(tmp / "lab"))
+            P = config.load(env, game="godot-game")
+            lines = []
+            with mock.patch.object(launcher, "launch") as launch:
+                self.assertEqual(selftest.run(P, "vanilla", lines.append), 2)
+            launch.assert_not_called()
+            self.assertTrue(any("--allow-experimental" in line for line in lines), lines)
+        from runpilot import cli
+        ns = cli._parser().parse_args(["selftest", "vanilla", "--allow-experimental"])
+        self.assertTrue(ns.allow_experimental)
+
+    def test_selftest_registry_row_without_a_key_proves_nothing(self):
+        rows = selftest.Rows(lambda _line: None)
+        selftest._registry_row(rows, "1 boot: the registry key matches", {"notApplicable": True})
+        self.assertEqual((rows.count(selftest.UNPROVEN), rows.count(selftest.PASS)), (1, 0))
+
+    def test_selftest_unarmed_row_takes_only_a_fail_dead_end(self):
+        ended = selftest._unarmed_ended
+        self.assertTrue(ended({"exit": {"reason": "guard:SaveSlot: not armed"}})[0])
+        self.assertTrue(ended({"failure": "the game didn't say hello within 90 s"})[0])
+        self.assertFalse(ended({"failure": "the game ended without an exit record (a crash or a kill)"})[0])
+        self.assertFalse(ended({"exit": {"reason": "quit-requested"}})[0])
+        self.assertFalse(ended({"failure": "the game ended itself: lobby"})[0])
+        self.assertFalse(ended(None)[0])
 
     def test_selftest_external_watch_never_fakes_pass_on_unprovable_items(self):
         tmp = Path(tempfile.mkdtemp(prefix="rp-ext-st-"))

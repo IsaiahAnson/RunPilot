@@ -1,6 +1,6 @@
 # RunPilot
 
-RunPilot launches, plays and checks modded games on Windows (verified on Risk of Rain 2, with a multi-game connector architecture for Unity Mono, R.E.P.O., and external Windows games) on a separate lab profile, offline and in single player. It is a test tool by Mentalize, and this repo is public. `README.md` has the overview, `docs/PROTOCOL.md` the game API
+RunPilot launches, plays and checks modded games on Windows (verified on Risk of Rain 2, with a multi-game connector architecture for Unity Mono and R.E.P.O.; external Windows games can be scanned but not launched yet) on a separate lab profile, offline and in single player. It is a test tool by Mentalize, and this repo is public. `README.md` has the overview, `docs/PROTOCOL.md` the game API
 and `docs/gotchas.md` the list of traps already found.
 
 ## Parts

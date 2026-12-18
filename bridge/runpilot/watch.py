@@ -500,6 +500,10 @@ def clip_is_games(clip, client, full):
 
 # ---- the whole flow ------------------------------------------------------------------------------------
 
+# What the Tier 0 watcher really does. Nothing redirects the game's saves, so it never claims save.isolated.
+EXTERNAL_CAPABILITIES = ("focus.shield", "capture.frame", "logs.capture")
+
+
 class WatchError(Exception):
     pass
 
@@ -730,7 +734,7 @@ class Run:
                 "stage": "running",
                 "connector": {"id": "external-watch", "version": "0.2.0"},
                 "adapter": {"game": self.paths.game, "version": "0.1.0", "tier": 0},
-                "capabilities": ["save.isolated", "focus.shield", "capture.frame", "logs.capture"],
+                "capabilities": list(EXTERNAL_CAPABILITIES),
                 "safety": {
                     "saveMode": self.paths.spec.safety.save_mode,
                     "registryBlocked": False,
