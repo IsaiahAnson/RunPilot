@@ -97,7 +97,15 @@ def _updates(result, clean, room):
                 "not tested", "not played to the end without the updates on hold")
         return "not tested", "no answer from these runs"
 
-    found = [(name, *verdict(name)) for name in [*versions, *(name for name in untested if name not in versions)]]
+    def row(name):
+        word, why = verdict(name)
+        for plugin, count in sorted(result.get("duplicates", {}).get(name, {}).items()):
+            label = _cut(" ".join(clean(plugin).split()), room)
+            why += ". Warning: %s loaded %s with the updates, once without" % (
+                label, "twice" if count == 2 else "%d times" % count)
+        return name, word, why
+
+    found = [row(name) for name in [*versions, *(name for name in untested if name not in versions)]]
     return [(word, name, versions.get(name, ""), why) for name, word, why in
             sorted(found, key=lambda row: [*CHIPS].index(row[1]) if row[1] != "hold" else -1)]
 

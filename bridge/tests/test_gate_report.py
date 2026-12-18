@@ -282,7 +282,7 @@ class PageTests(ReportTestCase):
             self.assertNotIn(gone.casefold(), page.casefold())
         self.assertIn("%USERPROFILE%", page)
         for over in ({"stopped": bad}, {"notes": [bad]}, {"word": "not tested", "why": bad}, {"untested": {C: bad}},
-                     {"after": runs(17, reached="run", why=bad)}, {"left_why": bad}):
+                     {"after": runs(17, reached="run", why=bad)}, {"left_why": bad}, {"duplicates": {B: {bad: 2}}}):
             with self.subTest([*over][0]):
                 page = self.page(result(**over))
                 self.assertIn("is in use by", page)

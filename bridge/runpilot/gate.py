@@ -24,7 +24,7 @@ NO_START = "no start"          # what shown_in calls a pack that didn't come to 
 IGNORE = "update-gate-ignore.txt"
 LOUD_TIMES, LOUD_LINES = 10, 100        # a known error counts when it comes this much oftener, and this often
 UNCHANGED = "unchanged"        # what a row says of the owner's saves after a clean check
-RECKONED = 1                   # raise it when facts() reads a game in another way: older rows then stand in no more
+RECKONED = 2                   # raise it when facts() reads a game in another way: older rows then stand in no more
 
 Changes = namedtuple("Changes", "updates added untakeable notes")
 Comparison = namedtuple("Comparison", "new louder lost no_start once gone ignored")
@@ -70,11 +70,11 @@ def facts(vr, marker, build, play_s, side, set_id, at, *, saves, plays):
     in_play = _errors(r for r in vr.get("logs") or [] if id(r) not in early)
     for sig in [s for s in in_play if s in at_start]:          # one error, however long it goes on
         at_start[sig]["n"] += in_play.pop(sig)["n"]
-    loaded, broken = _mods(vr, marker)
+    loaded, broken, plugins = _mods(vr, marker)
     return {"run": vr.get("run_id") or (vr.get("launch_stop") or {}).get("runId") or set_id, "set": set_id, "at": at,
             "side": side, "pack": pack_of(marker), "build": build, "runpilot": runpilot_of(marker), "play": play_s,
             "plays": plays, "saves": saves or UNCHANGED, "reached": reached, "why": why, "dropped": dropped,
-            "boot": at_start, "inplay": in_play, "loaded": loaded,
+            "boot": at_start, "inplay": in_play, "loaded": loaded, "plugins": plugins,
             "broken": broken, "off": sorted({path.split("/")[1] for path, state in (marker.get("toggles") or {}).items()
                                              if state == "off" and "/" in path}),
             "packages": dict(marker.get("packages") or {})}
@@ -132,14 +132,17 @@ def _errors(records):
 
 
 def _mods(vr, marker):
-    """(loaded, broken), the packages whose plugins run and those with one that couldn't start. The game lists a plugin
+    """(loaded, broken, plugins), with one package per distinct plugin ID under each display name. The game lists a plugin
     whose start failed like any other; one the loader left out over a missing dependency it doesn't list at all, and
     that one is found by its name."""
-    listed, names = set(), {}
+    listed, names, plugins = set(), {}, {}
     for p in checks._plugins(vr):
         parts = str(p.get("file") or "").replace("\\", "/").split("/")
         if len(parts) > 2:
             listed.add(parts[1])
+            guid, name = p.get("guid"), p.get("name")
+            if guid and name and guid != profiles.RUNPILOT_GUID:
+                plugins.setdefault(str(name), {})[str(guid).casefold()] = parts[1]
             for key in (p.get("guid"), "%s %s" % (p.get("name"), p.get("version"))):
                 names[str(key).casefold()] = parts[1]
     by_name = {_plain(package.split("-", 1)[-1]): package for package in marker.get("packages") or {}}
@@ -148,7 +151,24 @@ def _mods(vr, marker):
         package = names.get(mod.casefold()) or by_name.get(_plain(mod.rpartition(" ")[0]))
         if did == "couldn't start" and package:
             broken.add(package)
-    return sorted(listed - broken), sorted(broken)
+    return sorted(listed - broken), sorted(broken), {
+        name: sorted(package for package in ids.values() if package not in broken) for name, ids in plugins.items()}
+
+
+def duplicates(before, after):
+    """By package, names loaded once in every baseline run and more than once in a single updated run.
+    An author handoff can leave the old DLL beside a new dependency. Name both suppliers when reporting updates."""
+    found = {}
+    if not before:
+        return found
+    for row in after:
+        for name, packages in row.get("plugins", {}).items():
+            if len(packages) < 2 or any(len(r.get("plugins", {}).get(name, [])) != 1 for r in before):
+                continue
+            for package in set(packages).union(*(r["plugins"][name] for r in before)):
+                counts = found.setdefault(package, {})
+                counts[name] = max(len(packages), counts.get(name, 0))
+    return found
 
 
 def _plain(name):

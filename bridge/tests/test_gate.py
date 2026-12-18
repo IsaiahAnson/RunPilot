@@ -51,6 +51,19 @@ def row(run, **over):
 
 
 class FactsTests(unittest.TestCase):
+    def test_duplicate_plugins_count_distinct_ids_in_one_start_and_need_a_single_before(self):
+        moved = dict(PLUGINS[0], guid="new.moda", file="plugins/New-ModA/ModA.dll")
+
+        def start(*extra):
+            return facts(hello={"plugins": [*PLUGINS, *extra]})
+
+        once = start(dict(PLUGINS[0]))
+        twice = start(moved)
+        self.assertEqual(gate.duplicates([once, once], [once, once]), {})
+        self.assertEqual(gate.duplicates([once, twice], [twice, twice]), {})
+        self.assertEqual(gate.duplicates([], [twice]), {})
+        self.assertEqual(gate.duplicates([once], [twice, twice]), {"Owner-ModA": {"ModA": 2}, "New-ModA": {"ModA": 2}})
+
     def test_a_played_game(self):
         found = facts()
         self.assertEqual((found["reached"], found["dropped"], found["build"], found["play"]),
