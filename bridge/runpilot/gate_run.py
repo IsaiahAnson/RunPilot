@@ -265,7 +265,7 @@ class _Gate:
 
     def _judge(self, before, after, c, off):
         found = gate.judge(before, after, c, self.found, off, self.plugged, game="game" in self.result)
-        self._put(comparison=c._asdict(), **found,
+        self._put(comparison=c._asdict(), duplicates=gate.duplicates(before, after), **found,
                   before_from=min((r["at"] for r in self.result["before"] if r["on_file"]), default=None))
         return found["word"]
 

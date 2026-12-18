@@ -153,6 +153,24 @@ class GateTestCase(test_scenario.ScenarioTestCase):
 
 
 class VerdictTests(GateTestCase):
+    def test_duplicate_plugin_is_named_beside_its_update_in_the_console_and_page(self):
+        def moved(game, variant):
+            self.make_game(game, variant)
+            if SCEPTER in self.taken[-1]:
+                game.hello["plugins"].append(dict(PLUGINS[SCEPTER], guid="new.owner", version="2.0.0",
+                                                  file="plugins/NewOwner-Scepter/Scepter.dll"))
+                game.push_log({"level": "info", "source": "BepInEx", "startup": True,
+                               "text": "Loading [StandaloneAncientScepter 2.0.0]"})
+        self.setup_game = moved
+        code, text = self.gate("run")
+        self.assertEqual(code, 0, text)    # a warning alone doesn't prove a break
+        warning = "StandaloneAncientScepter loaded twice"
+        self.assertTrue(any(SCEPTER in line and "clear" in line and warning in line for line in text.splitlines()), text)
+        self.assertFalse(any(R2API in line and warning in line for line in text.splitlines()))
+        page = self.P.lab_root / "gate" / self.result()["id"] / "index.html"
+        self.assertIn(warning, page.read_text(encoding="utf-8"))
+        self.assertIn(warning, self.gate("last")[1])
+
     def test_clean_updates_are_clear(self):
         code, text = self.gate("run")
         found = self.result()
