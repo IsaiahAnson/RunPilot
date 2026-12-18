@@ -185,6 +185,13 @@ class LedgerTests(unittest.TestCase):
         for other in ({"build": "1"}, {"play": 10}, {"pack": "x"}, {"runpilot": "x"}, {"plays": "x"}):
             self.assertEqual(gate.stand_ins([a, dict(b, **other)], gate.key(a)), [a], other)
 
+    def test_a_short_search_never_looks_past_an_unfinished_start_of_either_length(self):
+        full, short = row("r1"), row("r2", play=10, plays="short")
+        for early, latest in ((full, short), (short, full)):
+            rows = [early, dict(latest, reached="timeout")]
+            self.assertEqual(gate.stand_ins(rows, gate.key(short), also=gate.key(full)), [])
+        self.assertEqual(gate.stand_ins([short], gate.key(full)), [])
+
     def test_nothing_from_before_a_run_that_did_not_finish_stands_in(self):
         """One crash in two starts would be gone with the next call otherwise."""
         a, b, c = row("r1"), row("r2"), row("r4")
@@ -478,6 +485,22 @@ class SplitTests(unittest.TestCase):
 
     def test_two_that_only_break_together(self):
         self.assertEqual(gate.split("AB", self.world("AB")), gate.Split([["A", "B"]], [], True, False))
+
+    def test_gate_search_shrinks_a_break_that_needs_both_halves(self):
+        self.assertEqual(gate.split("ABCD", self.world("AD")), gate.Split([["A", "D"]], ["B", "C"], True, False))
+        short = gate.split("ABCD", self.world("AD", spent_at=5))
+        self.assertEqual(short, gate.Split([["A", "C", "D"]], ["B"], False, True))
+
+    def test_gate_search_rechecks_a_tie_when_a_member_can_be_played_alone(self):
+        def shows(some):
+            if ("A" in some) != ("C" in some):
+                return None
+            return "B" in some
+
+        def tied(parts, *halves):
+            return [["A", "B", "C"], ["D"]]
+
+        self.assertEqual(gate.split("ABCD", shows, tied), gate.Split([["B"]], ["A", "C", "D"], True, False))
 
     def test_a_set_that_says_nothing(self):
         """None is no answer: it doesn't clear a half, and two halves without a yes aren't called a break of both."""

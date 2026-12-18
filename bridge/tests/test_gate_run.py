@@ -153,6 +153,18 @@ class GateTestCase(test_scenario.ScenarioTestCase):
 
 
 class VerdictTests(GateTestCase):
+    def test_gate_search_can_use_a_whole_start_instead_of_playing_a_short_one(self):
+        self.starts = lambda taken: [ERROR] if SCEPTER in taken else []
+        self.bump({SCEPTER: "1.1.39"})
+        self.assertEqual(self.gate("run")[0], 1)
+        self.bump({SCEPTER: "1.1.39", R2API: "5.1.6"})
+        self.taken.clear()
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["held"], r["left_clear"]), (1, [[SCEPTER]], True), text)
+        self.assertNotIn([SCEPTER], self.taken)
+        self.assertTrue(r["search"][0]["on_file"])
+
     def test_duplicate_plugin_is_named_beside_its_update_in_the_console_and_page(self):
         def moved(game, variant):
             self.make_game(game, variant)
@@ -298,6 +310,19 @@ class VerdictTests(GateTestCase):
 
 
 class MissingDataTests(GateTestCase):
+    def test_gate_search_title_limit_is_inconclusive_even_twice(self):
+        self.fails = lambda taken: self.dead("the wait for the title screen took longer than 600 s") if taken else None
+        code, text = self.gate("run")
+        r = self.result()
+        self.assertEqual((code, r["word"], r["comparison"]["no_start"], r["search"]), (4, "not tested", False, []), text)
+        self.assertIn("title screen", r["why"])
+
+    def test_gate_search_file_failure_has_its_own_exit_status(self):
+        self.patch(gate_run, "run", mock.Mock(side_effect=PermissionError("locked gate.json")))
+        code, text = self.gate("run")
+        self.assertEqual(code, 2, text)
+        self.assertIn("locked gate.json", text)
+
     def test_a_second_call_goes_on_where_the_first_stopped(self):
         def ctrl_c():
             raise KeyboardInterrupt

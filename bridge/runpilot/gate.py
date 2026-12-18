@@ -24,7 +24,7 @@ NO_START = "no start"          # what shown_in calls a pack that didn't come to 
 IGNORE = "update-gate-ignore.txt"
 LOUD_TIMES, LOUD_LINES = 10, 100        # a known error counts when it comes this much oftener, and this often
 UNCHANGED = "unchanged"        # what a row says of the owner's saves after a clean check
-RECKONED = 2                   # raise it when facts() reads a game in another way: older rows then stand in no more
+RECKONED = 3                   # raise it when facts() reads a game in another way: older rows then stand in no more
 
 Changes = namedtuple("Changes", "updates added untakeable notes")
 Comparison = namedtuple("Comparison", "new louder lost no_start once gone ignored")
@@ -82,10 +82,13 @@ def facts(vr, marker, build, play_s, side, set_id, at, *, saves, plays):
 
 def _reached(vr, play_s):
     """(how far the game got, why it got no further). refused: no game came up, or Steam let it do nothing. nothing: it
-    came up and ended before the title. run: it was at the title, and the play wasn't seen to its end. played."""
+    came up and ended before the title. timeout: the lab gave up waiting for the title. run: it was at the title,
+    and the play wasn't seen to its end. played."""
     error = vr.get("error")
     if vr.get("manifest") is None and vr.get("hello") is None:
         came_up = vr.get("launch_stop") and NO_STEAM not in str(error)
+        if came_up and "the wait for the title screen took longer than" in str(error):
+            return "timeout", error
         return ("nothing" if came_up else "refused"), error or "the launch left no record"
     phase = (vr.get("phases") or {}).get("play") or {}
     if error or phase.get("status") != "ok":
@@ -215,12 +218,20 @@ def record(paths, row):
     jsonio.append_jsonl(target, row)
 
 
-def stand_ins(found, wanted_key, want=RUNS):
-    """The newest complete rows with that key, want of them at most. The caller plays what is missing. Nothing from before
-    a run that came up and didn't finish counts: one crash in two starts would be gone with the next call otherwise."""
-    bad = unfinished(found, wanted_key)
-    since = found.index(bad[-1]) + 1 if bad else 0
-    return _whole(found[since:], wanted_key)[:want]
+def stand_ins(found, wanted_key, want=RUNS, *, also=None):
+    """The newest complete rows with that key or a matching whole-run key (also) for a short search. A start that
+    didn't finish disqualifies older evidence of either length, so a crash can't disappear on the next call."""
+    eligible = (wanted_key,) if also is None else (wanted_key, also)
+    matches = []
+    for row in reversed(found):
+        if len(matches) >= want:
+            break
+        if key(row) not in eligible or row["reached"] == "refused":
+            continue
+        if not complete(row):
+            break
+        matches.append(row)
+    return matches
 
 
 def unfinished(found, wanted_key):
@@ -503,18 +514,35 @@ def split(groups, shows, tie=lambda parts, *halves: parts):
                 half, rest = down[:len(down) // 2], down[len(down) // 2:]
                 if not breaks(half) and not breaks(rest):
                     if None not in (breaks(half), breaks(rest)):
-                        break                                  # only together
+                        # A break spans the halves. Keep only removals that still reproduce it.
+                        # Work on parts, so a dependency group is never split here.
+                        for part in down[:]:
+                            if len(down) <= 2:
+                                break
+                            smaller = [p for p in down if p != part]
+                            if breaks(smaller):
+                                down = smaller
+                        break
                     parts = tie(down, _joined(half), _joined(rest))
                     if len(parts) == len(down):
                         raise Spent()
                     down = parts
                 else:
                     down = half if breaks(half) else rest
+            # Being tied in a larger set doesn't prove that every member needs the others.
+            # Test individual groups before putting the whole tie on hold.
+            if len(down) == 1 and len(down[0]) > 1:
+                for group in down[0]:
+                    if breaks([[group]]):
+                        down = [[group]]
+                        break
             held.append(_joined(down))
             tied += [held[-1]] * (len(down) == 1 < len(held[-1]))
             left, down = [g for g in left if g not in held[-1]], []
     except Spent:
         last = _joined(down)
+        if len(down) == 1 and len(last) > 1:
+            tied.append(last)
         return Split(held + [last] * bool(last), [g for g in left if g not in last], False, len(down) > 1, tied)
     return Split(held, left, True, False, tied)
 

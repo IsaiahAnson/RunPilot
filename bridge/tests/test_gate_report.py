@@ -13,7 +13,7 @@ from tests import test_gate_run, test_redact
 A, B, C, D = "Owner-ModA", "Owner-ModB", "Owner-ModC", "Owner-ModD"
 TEXT = "NullReferenceException: the hook has no owner"
 SAID = """\
-hold: 1 of 3 updates breaks something
+hold: 1 of 3 updates breaks something. 1 update not tested
   hold        Owner-ModA 1.2.0 → 1.3.0   new at start, 2 of 2 runs: NullReferenceException: the hook has no owner
   clear       Owner-ModB 2.0.1 → 2.0.2   no new errors in 2 starts and 6 minutes of play
   not tested  Owner-ModC 1.0.0 → 1.1.0   the lab keeps it off: it may write outside the profile
@@ -80,6 +80,12 @@ class ReportTestCase(unittest.TestCase):
 
 
 class WordTests(ReportTestCase):
+    def test_gate_search_headline_reports_incomplete_coverage(self):
+        for r in (clear(), result()):
+            self.assertIn("1 update not tested", gate_report.headline(r)[1])
+        self.assertNotIn("not tested", gate_report.headline(clear(untested={}))[1])
+        self.assertIn("2 updates not tested", gate_report.headline(result(left_clear=False))[1])
+
     def test_the_three_words_each_have_their_line(self):
         self.assertEqual(self.said(result()), SAID)
         page = self.page(result())
