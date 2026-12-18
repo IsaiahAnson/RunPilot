@@ -98,8 +98,13 @@ namespace RunPilot.Core.Tests
             T.Check("session_null_optional", SessionFile.Parse(SessionJson().Replace("\"returnFocusHwnd\":657442", "\"returnFocusHwnd\":null")).ReturnFocusHwnd == 0);
             T.Equal("session_defaults_game_connector", "ror2|unity-bepinex5", s.Game + "|" + s.Connector);
             var repoSess = SessionFile.Parse(SessionJson()
-                .Replace("\"protocol\":1,", "\"protocol\":1,\"game\":\"repo\",\"connector\":\"unity-bepinex5\",")
+                .Replace("\"protocol\":1,", "\"protocol\":1,\"game\":\"repo\",\"connector\":\"unity-bepinex5\",\"adapter\":null,")
                 .Replace("\"testProfileGuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"", "\"testProfileGuid\":\"\""));
+            // A session for another game states its adapter, null for none: a bridge that leaves it out must not
+            // give the game no lobby checks without a word.
+            T.Check("session_game_without_adapter_refused", Throws<FormatException>(() => SessionFile.Parse(SessionJson()
+                .Replace("\"protocol\":1,", "\"protocol\":1,\"game\":\"repo\",\"connector\":\"unity-bepinex5\",")
+                .Replace("\"testProfileGuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"", "\"testProfileGuid\":\"\""))));
             T.Equal("session_multigame_fields", "repo|unity-bepinex5|", repoSess.Game + "|" + repoSess.Connector + "|" + repoSess.TestProfileGuid);
             // As on main: a session without the test profile's GUID is refused, so RoR2 never starts on a real profile.
             T.Check("session_null_test_profile_refused", Throws<FormatException>(() => SessionFile.Parse(SessionJson()

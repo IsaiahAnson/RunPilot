@@ -68,6 +68,21 @@ class GameRegistryTests(unittest.TestCase):
                     games.load("badgame", repo_root=Path(tmp))
         games.clear_cache()
 
+    def test_a_plugin_or_adapter_file_is_a_plain_file_name(self):
+        # refresh keeps only files directly in RunPilot's folder, so a sub-folder here would be written, then removed.
+        base = (games.REPO_ROOT / "games" / "repo" / "game.yaml").read_text(encoding="utf-8").replace("id: repo", "id: badgame")
+        for line, bad in (("  plugin_dll: RunPilot.Unity.Host.dll\n", "  plugin_dll: host/RunPilot.Unity.Host.dll\n"),
+                          ("  adapter_dll: null\n", "  adapter_dll: adapters/RunPilot.Adapter.X.dll\n")):
+            self.assertIn(line, base)
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                gdir = Path(tmp) / "games" / "badgame"
+                gdir.mkdir(parents=True)
+                (gdir / "game.yaml").write_text(base.replace(line, bad), encoding="utf-8")
+                games.clear_cache()
+                with self.assertRaisesRegex(games.GameError, "must be a plain file name"):
+                    games.load("badgame", repo_root=Path(tmp))
+        games.clear_cache()
+
     def test_manifest_validation_rejects_unsafe_registry_key_and_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

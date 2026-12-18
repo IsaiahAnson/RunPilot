@@ -63,6 +63,8 @@ namespace RunPilot.Core
             };
             if (!(o["window"] is JsonObject window)) throw Bad(o, "window", "an object {width, height}");
             if (s.Adapter.Length > 0 && !IsAdapterName(s.Adapter)) throw Bad(o, "adapter", "a RunPilot.Adapter.<name>.dll file name");
+            // Another game's session states its adapter (null for none), so a missing field can't leave it without one.
+            if (s.Game != "ror2" && !o.Has("adapter")) throw Bad(o, "adapter", "stated for game " + s.Game + " (null for none)");
             s.Width = (int)Int(window, "width", 1, int.MaxValue, "window.");
             s.Height = (int)Int(window, "height", 1, int.MaxValue, "window.");
             s.ExpectPlugins = Plugins(o);
