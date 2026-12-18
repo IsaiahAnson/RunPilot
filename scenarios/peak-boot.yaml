@@ -1,0 +1,19 @@
+name: peak-boot
+game: peak
+profile:
+  name: peak-boot
+  kind: minimal
+  source: Default
+  packages: [BepInEx-BepInExPack_PEAK]
+steps:
+  - mark: host-ready
+  - call: {command: game.status}
+  - call: {command: scene.tree, args: {depth: 1, max: 20}}
+  - capture: {name: peak-boot}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: harness.ready, match: {stage: title}, min: 1}
+    - event: {kind: harness.mark, match: {name: host-ready}, min: 1}

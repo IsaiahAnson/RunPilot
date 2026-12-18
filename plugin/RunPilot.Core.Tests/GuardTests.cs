@@ -461,6 +461,16 @@ namespace RunPilot.Core.Tests
             T.Equal("manifest_marker_present_custom", null, GuardPatcher.MarkerMissing("DemoGame", true, m.TargetDlls));
             T.Equal("manifest_marker_other_custom", null, GuardPatcher.MarkerMissing("RoR2", false, m.TargetDlls));
 
+            // Validate PEAK's configured targets and pack expansion even without an installed copy.
+            string peakPath = Path.Combine(MembersTests.Meta("PluginSource"), "..", "games", "peak", "guard-manifest.json");
+            var peak = GuardManifest.Parse(File.ReadAllText(peakPath));
+            T.Check("manifest_peak_host", peak.Game == "peak" && peak.RegistryBlock && peak.LocalLowRel == "LandCrab/PEAK"
+                && peak.TargetDlls.Contains("Assembly-CSharp.dll") && peak.Blocks.All(b => peak.TargetDlls.Contains(b.Asm)));
+            T.Check("manifest_peak_steam", peak.Blocks.Any(b => b.Type == "Steamworks.SteamRemoteStorage" && b.Method == "FileWrite")
+                && peak.Blocks.Any(b => b.Type == "Steamworks.SteamMatchmaking" && b.Method == "JoinLobby"));
+            T.Check("manifest_peak_photon", peak.Blocks.Any(b => b.Type == "Photon.Pun.PhotonNetwork" && b.Method == "JoinRoom")
+                && peak.Blocks.Any(b => b.Type == "ExitGames.Client.Photon.PhotonPeer" && b.Method == "Connect"));
+
             // Checked-in games/repo/guard-manifest.json parses cleanly
             string repoManifestPath = Path.GetFullPath(Path.Combine(MembersTests.Meta("PluginSource"), "..", "games", "repo", "guard-manifest.json"));
             var repoManifest = GuardManifest.Parse(File.ReadAllText(repoManifestPath));

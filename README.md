@@ -102,6 +102,19 @@ python -B -I bridge/rp.py game init my-game --dir "<path-to-game-install>"
 
 Non-RoR2 games store their isolated lab data under `%USERPROFILE%\RunPilotLab\<game-id>\` while Risk of Rain 2 retains `%USERPROFILE%\RoR2TestLab` for backwards compatibility.
 
+### PEAK profile preparation
+
+PEAK uses the Tier 1 Unity host. With a built RunPilot and the PEAK BepInEx pack in Thunderstore’s Default profile, you can prepare a separate lab and validate the boot scenario.
+
+```powershell
+python -B -I bridge/rp.py --game peak lab init
+python -B -I bridge/rp.py --game peak profile create peak-boot --kind minimal --source Default --packages BepInEx-BepInExPack_PEAK
+python -B -I bridge/rp.py --game peak profile verify peak-boot
+python -B -I bridge/rp.py --game peak scenario check scenarios/peak-boot.yaml
+```
+
+With PEAK installed, `python -B -I bridge/rp.py --game peak doctor peak-boot --members --allow-experimental` checks the guard against the installed libraries. **Launch stays disabled** with `save_mode: none` until PEAK’s save locations and isolation are verified. A passing profile or scenario check alone cannot establish that.
+
 ## More ways to test
 
 | Scenario | What it tests |

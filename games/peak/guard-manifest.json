@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "game": "peak",
+  "registryBlock": true,
+  "localLowRel": "LandCrab/PEAK",
+  "targetDlls": [
+    "Assembly-CSharp.dll",
+    "com.rlabrecque.steamworks.net.dll",
+    "PhotonUnityNetworking.dll",
+    "PhotonRealtime.dll",
+    "Photon3Unity3D.dll"
+  ],
+  "steamPacks": ["steamworks-net"],
+  "networkPacks": ["photon-pun"],
+  "blocks": [
+    {"asm": "com.rlabrecque.steamworks.net.dll", "type": "Steamworks.SteamMatchmaking", "method": "CreateLobby", "params": ["Steamworks.ELobbyType", "System.Int32"], "kind": "end-always"},
+    {"asm": "com.rlabrecque.steamworks.net.dll", "type": "Steamworks.SteamMatchmaking", "method": "JoinLobby", "params": ["Steamworks.CSteamID"], "kind": "end-always"},
+    {"asm": "com.rlabrecque.steamworks.net.dll", "type": "Steamworks.SteamMatchmaking", "method": "RequestLobbyList", "params": [], "kind": "end-always"},
+    {"asm": "Photon3Unity3D.dll", "type": "ExitGames.Client.Photon.PhotonPeer", "method": "Connect", "params": ["System.String", "System.String", "System.Object", "System.Object"], "kind": "end-always"},
+    {"asm": "Photon3Unity3D.dll", "type": "ExitGames.Client.Photon.PhotonPeer", "method": "Connect", "params": ["System.String", "System.String", "System.String", "System.Object", "System.Object"], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ConnectUsingSettings", "params": ["Photon.Realtime.AppSettings"], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ConnectToMasterServer", "params": [], "kind": "end-always"},
+    {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ReconnectAndRejoin", "params": [], "kind": "end-always"}
+  ],
+  "members": []
+}
