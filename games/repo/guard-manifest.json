@@ -7,12 +7,15 @@
     "Assembly-CSharp.dll",
     "Facepunch.Steamworks.Win64.dll",
     "PhotonUnityNetworking.dll",
-    "PhotonRealtime.dll"
+    "PhotonRealtime.dll",
+    "Photon3Unity3D.dll"
   ],
   "steamPacks": [
     "facepunch-v2"
   ],
   "blocks": [
+    {"asm": "Photon3Unity3D.dll", "type": "ExitGames.Client.Photon.PhotonPeer", "method": "Connect", "params": ["System.String", "System.String", "System.Object", "System.Object"], "kind": "end-always"},
+    {"asm": "Photon3Unity3D.dll", "type": "ExitGames.Client.Photon.PhotonPeer", "method": "Connect", "params": ["System.String", "System.String", "System.String", "System.Object", "System.Object"], "kind": "end-always"},
     {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "ConnectUsingSettings", "params": ["Photon.Realtime.AppSettings"], "kind": "end-always"},
     {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "Connect", "params": [], "kind": "end-always"},
     {"asm": "PhotonRealtime.dll", "type": "Photon.Realtime.LoadBalancingClient", "method": "Connect", "params": ["System.String", "System.String", "Photon.Realtime.ServerConnection"], "kind": "end-always"},
