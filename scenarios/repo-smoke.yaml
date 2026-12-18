@@ -23,5 +23,6 @@ checks:
     - saves_unchanged: {}
     - single_player: {}
     - pc_untouched: {}
-    - event: {kind: level.loaded, min: 1}
+    - event: {kind: session.start, match: {mode: singleplayer, level: Headman Manor, seed: 42}, min: 1}
+    - event: {kind: level.loaded, match: {level: Service Station}, after: start-manor, min: 1}
     - event: {kind: input.owner, match: {owner: Claude}, min: 1}

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runpilot import catalog, cli, config, games, lab, launcher, mcp_server, procs, profiles, redact, scenario, watch
+from runpilot import catalog, checks, cli, config, games, lab, launcher, mcp_server, procs, profiles, redact, scenario, watch
 from tests import fixtures
 
 
@@ -114,6 +114,25 @@ class MultiGameLabAndLauncherTests(unittest.TestCase):
 
 
 class MultiGameCatalogAndScenarioTests(unittest.TestCase):
+    def test_repo_smoke_requires_the_requested_session_and_a_later_shop_load(self):
+        sc = scenario.Scenario.load(Path(__file__).resolve().parents[2] / "scenarios" / "repo-smoke.yaml")
+        menu = {"kind": "level.loaded", "t": 1, "data": {"level": "Main Menu"}}
+        start = {"kind": "session.start", "t": 2,
+                 "data": {"mode": "singleplayer", "level": "Headman Manor", "seed": 42}}
+        shop = {"kind": "level.loaded", "t": 5, "data": {"level": "Service Station"}}
+        owner = {"kind": "input.owner", "t": 4, "data": {"owner": "Claude"}}
+
+        def passes(*events):
+            vr = {"events": [menu, owner, *events], "markers": [{"name": "start-manor", "t": 3}]}
+            return all(checks.evaluate(c, vr).status == "PASS" for c in sc.checks["all"] if c["kind"] == "event")
+
+        self.assertTrue(passes(start, shop))
+        self.assertFalse(passes())
+        self.assertFalse(passes(start))
+        self.assertFalse(passes(shop))
+        self.assertFalse(passes(start, dict(shop, t=1)))
+        self.assertFalse(passes(dict(start, data=dict(start["data"], seed=43)), shop))
+
     def _load(self, text):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "case.yaml"
