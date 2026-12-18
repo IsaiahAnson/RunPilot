@@ -55,16 +55,29 @@ namespace RunPilot.Adapter.REPO
             RepoCommands.Register();
         }
 
+        /// <summary>False in a Photon room or lobby, or in the game's multiplayer mode. A state that can't be read
+        /// counts as networked (fails closed). Before GameManager exists nothing of the game's is networked.</summary>
         public bool IsSinglePlayer()
         {
-            try { return !SemiFunc.IsMultiplayer() && !PhotonNetwork.InRoom; }
-            catch (Exception) { return true; }
+            try
+            {
+                if (PhotonNetwork.InRoom || PhotonNetwork.InLobby) return false;
+                return GameManager.instance == null || !SemiFunc.IsMultiplayer();
+            }
+            catch (Exception) { return false; }
         }
 
+        /// <summary>True on the multiplayer lobby menu or in a Photon lobby (the server list). RunIsLobby is not a
+        /// lobby: it is the truck between levels, which single player visits too. A state that can't be read counts
+        /// as a lobby (fails closed); before RunManager exists there is no level yet.</summary>
         public bool IsInLobby()
         {
-            try { return SemiFunc.RunIsLobby() || SemiFunc.RunIsLobbyMenu(); }
-            catch (Exception) { return false; }
+            try
+            {
+                if (PhotonNetwork.InLobby) return true;
+                return RunManager.instance != null && SemiFunc.RunIsLobbyMenu();
+            }
+            catch (Exception) { return true; }
         }
 
         public string LobbyManagerName()

@@ -78,6 +78,28 @@ class OnboardScanTests(unittest.TestCase):
         # Refuses overwrite without --force
         with self.assertRaises(onboard.OnboardError):
             onboard.init_game("coop-demo", gdir, repo_root=fake_repo)
+
+    def test_scaffolded_manifest_states_every_key_the_guard_requires(self):
+        # The guard refuses a manifest that leaves out registryBlock or steamPacks, so a game with no Steam
+        # library still gets an empty steamPacks list rather than none.
+        steam = self.root / "Steam"
+        gdir = steam / "steamapps" / "common" / "SoloDemo"
+        managed = gdir / "SoloDemo_Data" / "Managed"
+        managed.mkdir(parents=True)
+        (gdir / "SoloDemo.exe").write_bytes(b"MZ")
+        (gdir / "UnityPlayer.dll").write_bytes(b"MZ")
+        (managed / "Assembly-CSharp.dll").write_bytes(b"MZ")
+        (steam / "steamapps" / "appmanifest_999222.acf").write_text(
+            '"AppState"\n{\n  "appid" "999222"\n  "name" "Solo Demo"\n  "installdir" "SoloDemo"\n}\n',
+            encoding="utf-8",
+        )
+        fake_repo = self.root / "repo"
+        (fake_repo / "games").mkdir(parents=True)
+        scan, spec, _ = onboard.init_game("solo-demo", gdir, repo_root=fake_repo)
+        self.assertEqual((spec.connector, scan.steam_packs), ("unity-bepinex5", ()))
+        gm = json.loads((fake_repo / "games" / "solo-demo" / "guard-manifest.json").read_text(encoding="utf-8"))
+        self.assertIs(gm["registryBlock"], True)
+        self.assertEqual(gm["steamPacks"], [])
         onboard.init_game("coop-demo", gdir, repo_root=fake_repo, force=True)
 
     def test_scan_unity_mono_steamworks_net_and_mirror(self):

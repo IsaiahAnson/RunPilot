@@ -398,6 +398,17 @@ class JobTests(McpTestCase):
         self.assertRegex(text, r"^busy: ")
         launch.assert_not_called()
 
+    def test_a_refused_launch_of_another_game_leaves_the_server_on_its_game(self):
+        self.call("status")
+        attached = self.server.handle
+        with mock.patch.object(launcher, "launch") as launch:
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "again", "game": "repo"})
+        self.assertTrue(is_error)
+        self.assertRegex(text, r"^busy: ")
+        launch.assert_not_called()
+        self.assertEqual(self.server.paths.game, self.P.game)
+        self.assertIs(self.server.handle, attached)
+
     def test_long_work_returns_a_job_id_and_status_polls_it(self):
         gate = threading.Event()
         self.attach_error = "no run is live"

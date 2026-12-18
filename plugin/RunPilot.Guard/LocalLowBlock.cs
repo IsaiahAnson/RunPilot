@@ -80,8 +80,15 @@ namespace RunPilot.Guard
             if (string.IsNullOrWhiteSpace(fullPath))
                 throw new ArgumentException("protected path cannot be empty", nameof(fullPath));
             string norm = fullPath.Trim().Replace('/', '\\');
-            if (norm.StartsWith(@"\\?\", StringComparison.Ordinal)) norm = norm.Substring(4);
-            norm = norm.TrimEnd('\\').ToLowerInvariant();
+            if (norm.StartsWith(@"\\?\", StringComparison.Ordinal) || norm.StartsWith(@"\\.\", StringComparison.Ordinal)
+                || norm.StartsWith(@"\??\", StringComparison.Ordinal))
+                norm = norm.Substring(4);
+            // A-Z only, exactly as the stub folds: ToLowerInvariant would also fold letters such as "Ö", which the
+            // stub leaves as they are, and the prefix would then never match.
+            var chars = norm.TrimEnd('\\').ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+                if (chars[i] >= 'A' && chars[i] <= 'Z') chars[i] = (char)(chars[i] | 0x20);
+            norm = new string(chars);
             if (norm.Length < 3)
                 throw new ArgumentException("protected path is too short: " + fullPath, nameof(fullPath));
             return norm;
@@ -170,13 +177,25 @@ namespace RunPilot.Guard
             code.Emit(0x4D, 0x85, 0xD2);                     // test r10, r10
             code.Jz("no_match");
 
-            // Strip optional \\?\ extended-path prefix (checking one WCHAR at a time so we never read past NUL).
+            // Strip an optional \\?\, \\.\ or \??\ prefix: all three reach the same file. One WCHAR at a time, each
+            // read only after the one before it was not NUL, so we never read past the end of the string.
             code.Emit(0x66, 0x41, 0x83, 0x3A, 0x5C);         // cmp word [r10], '\\'
             code.Jne("start_cmp");
-            code.Emit(0x66, 0x41, 0x83, 0x7A, 0x02, 0x5C);   // cmp word [r10+2], '\\'
+            code.Emit(0x41, 0x0F, 0xB7, 0x42, 0x02);         // movzx eax, word [r10+2]
+            code.Emit(0x83, 0xF8, 0x5C);                     // cmp eax, '\\'
+            code.Je("pfx_second_backslash");
+            code.Emit(0x83, 0xF8, 0x3F);                     // cmp eax, '?'
             code.Jne("start_cmp");
-            code.Emit(0x66, 0x41, 0x83, 0x7A, 0x04, 0x3F);   // cmp word [r10+4], '?'
+            code.Emit(0x66, 0x41, 0x83, 0x7A, 0x04, 0x3F);   // cmp word [r10+4], '?'      (\??\)
             code.Jne("start_cmp");
+            code.Jmp("pfx_fourth");
+            code.Mark("pfx_second_backslash");
+            code.Emit(0x41, 0x0F, 0xB7, 0x42, 0x04);         // movzx eax, word [r10+4]
+            code.Emit(0x83, 0xF8, 0x3F);                     // cmp eax, '?'                (\\?\)
+            code.Je("pfx_fourth");
+            code.Emit(0x83, 0xF8, 0x2E);                     // cmp eax, '.'                (\\.\)
+            code.Jne("start_cmp");
+            code.Mark("pfx_fourth");
             code.Emit(0x66, 0x41, 0x83, 0x7A, 0x06, 0x5C);   // cmp word [r10+6], '\\'
             code.Jne("start_cmp");
             code.Emit(0x49, 0x83, 0xC2, 0x08);               // add r10, 8

@@ -153,7 +153,7 @@ namespace RunPilot
             bool single = adapter == null || adapter.IsSinglePlayer();
             string managerName = adapter?.LobbyManagerName();
 
-            if (LobbyRules.ShouldExit(lobby, inSession, false, single))
+            if (LobbyRules.HostShouldExit(lobby, inSession, single))
             {
                 RunPilotState.Log?.LogWarning("RunPilot: a lobby or multiplayer session started; ending the lab game");
                 LabExit.Now("lobby", 1);

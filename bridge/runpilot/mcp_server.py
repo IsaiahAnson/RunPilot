@@ -386,15 +386,20 @@ class Server:
         if not isinstance(reason, str) or not reason.strip():
             raise ToolFail("invalid_request", "launch needs a reason: one line on why this run is needed (it is logged)")
         target_paths = self._paths_for(game)
-        if game and game != self.paths.game:
-            with self._lock:
-                self._paths, self._game, self._ctx = target_paths, game, None
-        try:
-            live = self.run()
-        except launcher.LaunchError:
-            live = None
-        if live is not None:
-            raise ToolFail("busy", "run %s is live; quit it first" % live.run_id)
+        # The attached or live run of the server's own game is checked first: switching to another game while one
+        # is attached would leave quit and the save check working on the wrong game's folders.
+        for switch in (False, True):
+            if switch:
+                if not game or game == self.paths.game:
+                    break
+                with self._lock:
+                    self._paths, self._game, self._ctx = target_paths, game, None
+            try:
+                live = self.run()
+            except launcher.LaunchError:
+                live = None
+            if live is not None:
+                raise ToolFail("busy", "run %s is live; quit it first" % live.run_id)
 
         def work(job):
             warning = launcher.settle_warning(self.paths)

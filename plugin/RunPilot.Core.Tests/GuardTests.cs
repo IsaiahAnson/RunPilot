@@ -351,7 +351,7 @@ namespace RunPilot.Core.Tests
             var mir = SteamPacks.ResolveNetwork("mirror");
             T.Equal("manifest_netpack_mirror", ("Mirror.dll", 2), (mir.asm, mir.rows.Length));
             T.Check("manifest_netpack_unknown", T.Throws<FormatException>(() => SteamPacks.ResolveNetwork("bogus-net")));
-            var netManifest = GuardManifest.Parse(@"{""version"":1,""game"":""coop"",""networkPacks"":[""photon-pun""]}");
+            var netManifest = GuardManifest.Parse(@"{""version"":1,""game"":""coop"",""registryBlock"":true,""steamPacks"":[],""networkPacks"":[""photon-pun""]}");
             T.Equal("manifest_parse_netpacks", 11, netManifest.Blocks.Length);
 
             // Parse a custom game manifest with custom blocks, members, and a Steam pack
@@ -382,9 +382,20 @@ namespace RunPilot.Core.Tests
             T.Check("manifest_rejects_bad_version", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":2,\"game\":\"x\"}")));
             T.Check("manifest_rejects_missing_game", T.Throws<FormatException>(() => GuardManifest.Parse("{\"version\":1}")));
             T.Check("manifest_rejects_block_not_in_targets", T.Throws<FormatException>(() => GuardManifest.Parse(
-                "{\"version\":1,\"game\":\"x\",\"targetDlls\":[\"A.dll\"],\"blocks\":[{\"asm\":\"B.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[],\"kind\":\"skip\"}]}")));
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],\"blocks\":[{\"asm\":\"B.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[],\"kind\":\"skip\"}]}")));
             T.Check("manifest_rejects_traversal_dll", T.Throws<FormatException>(() => GuardManifest.Parse(
-                "{\"version\":1,\"game\":\"x\",\"targetDlls\":[\"../A.dll\"]}")));
+                "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"../A.dll\"]}")));
+
+            // A manifest states its Steam packs and its registry block, and a key the guard doesn't know is refused:
+            // a misspelt "steampacks" would otherwise leave every Steam write of the game unblocked.
+            const string Minimal = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[]}";
+            T.Check("manifest_minimal_parses", GuardManifest.Parse(Minimal).Game == "x" && GuardManifest.Parse(Minimal).RegistryBlock);
+            T.Check("manifest_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(
+                Minimal.Replace("\"steamPacks\":[]", "\"steamPacks\":[],\"steampacks\":[\"facepunch-v2\"]"))));
+            T.Check("manifest_requires_steam_packs", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace(",\"steamPacks\":[]", ""))));
+            T.Check("manifest_rejects_null_steam_packs", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("\"steamPacks\":[]", "\"steamPacks\":null"))));
+            T.Check("manifest_requires_registry_block", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("\"registryBlock\":true,", ""))));
+            T.Check("manifest_rejects_null_registry_block", T.Throws<FormatException>(() => GuardManifest.Parse(Minimal.Replace("true", "null"))));
 
             // LoadNextTo: absent -> DefaultRor2, present -> parsed, malformed -> throws
             string dir = TempDir();
@@ -443,6 +454,19 @@ namespace RunPilot.Core.Tests
                 && repoManifest.TargetDlls.Contains("Facepunch.Steamworks.Win64.dll")
                 && repoManifest.TargetDlls.Contains("PhotonUnityNetworking.dll")
                 && repoManifest.Blocks.Length >= 70 && repoManifest.Members.Length >= 40);
+
+            // Below PhotonNetwork and the game's lobby calls: a mod could reach Photon's client or Steam's lobby directly.
+            bool Blocks(string asm, string type, string method, params string[] parms) => repoManifest.Blocks.Any(b =>
+                b.Asm == asm && b.Type == type && b.Method == method && b.Params != null && b.Params.SequenceEqual(parms));
+            T.Check("manifest_repo_blocks_lower_network", repoManifest.TargetDlls.Contains("PhotonRealtime.dll")
+                && Blocks("PhotonRealtime.dll", "Photon.Realtime.LoadBalancingClient", "ConnectUsingSettings", "Photon.Realtime.AppSettings")
+                && Blocks("PhotonRealtime.dll", "Photon.Realtime.LoadBalancingClient", "ConnectToRegionMaster", "System.String")
+                && Blocks("PhotonRealtime.dll", "Photon.Realtime.LoadBalancingClient", "ConnectToNameServer")
+                && Blocks("Facepunch.Steamworks.Win64.dll", "Steamworks.Data.Lobby", "Join")
+                && Blocks("Facepunch.Steamworks.Win64.dll", "Steamworks.ISteamMatchmaking", "JoinLobby", "Steamworks.SteamId")
+                && Blocks("PhotonUnityNetworking.dll", "Photon.Pun.PhotonNetwork", "JoinRandomOrCreateRoom", "ExitGames.Client.Photon.Hashtable",
+                    "System.Byte", "Photon.Realtime.MatchmakingMode", "Photon.Realtime.TypedLobby", "System.String", "System.String",
+                    "Photon.Realtime.RoomOptions", "System.String[]"));
 
             // When R.E.P.O. is installed locally, verify EVERY Cecil block, member row, and UnityPlayer IAT slot
             // against the real shipped R.E.P.O. assemblies (read-only; writes patched copies only to TempDir).
@@ -610,9 +634,15 @@ namespace RunPilot.Core.Tests
         static void TestLocalLowBlock()
         {
             T.Equal("locallow_norm", @"c:\fake\locallow\studio\game", LocalLowBlock.NormalizePrefix(@"\\?\C:/Fake/LocalLow/Studio/Game/"));
+            // The stub folds A-Z only, so the prefix may fold no more than that: a lowered "Ö" would never match.
+            T.Equal("locallow_norm_ascii_only", "c:\\users\\\u00d6zg\u00dcr\\appdata\\locallow\\x",
+                LocalLowBlock.NormalizePrefix("C:\\Users\\\u00d6ZG\u00dcR\\AppData\\LocalLow\\X"));
+            T.Equal("locallow_norm_device_prefix", @"c:\fake\locallow\studio\game", LocalLowBlock.NormalizePrefix(@"\\.\C:\Fake\LocalLow\Studio\Game"));
+            T.Equal("locallow_norm_nt_prefix", @"c:\fake\locallow\studio\game", LocalLowBlock.NormalizePrefix(@"\??\C:\Fake\LocalLow\Studio\Game"));
             T.Check("locallow_rejects_traversal", T.Throws<FormatException>(() => LocalLowBlock.ValidateRel("../escape")));
             T.Check("locallow_rejects_rooted", T.Throws<FormatException>(() => LocalLowBlock.ValidateRel(@"C:\abs\path")));
-            T.Check("locallow_manifest_bad_rel", T.Throws<FormatException>(() => GuardManifest.Parse(@"{""version"":1,""game"":""x"",""localLowRel"":""../bad""}")));
+            T.Check("locallow_manifest_bad_rel", T.Throws<FormatException>(() => GuardManifest.Parse(@"{""version"":1,""game"":""x"",""registryBlock"":true,""steamPacks"":[],""localLowRel"":""../bad""}")));
+            T.Equal("locallow_manifest_rel", "Studio/Game", GuardManifest.Parse(@"{""version"":1,""game"":""x"",""registryBlock"":true,""steamPacks"":[],""localLowRel"":""Studio/Game""}").LocalLowRel);
 
             uint lastErr = 0;
             int cfCalls = 0, dirCalls = 0, delCalls = 0, mvCalls = 0, repCalls = 0;
@@ -668,6 +698,9 @@ namespace RunPilot.Core.Tests
                 @"c:/FAKE/locallow/studio/GAME/MetaSave.es3",
                 @"\\?\C:\Fake\LocalLow\Studio\Game\Unity\Analytics\config",
                 @"C:\Fake\LocalLow\Studio\Game",
+                // The device and NT forms of the same path reach the same file.
+                @"\\.\C:\Fake\LocalLow\Studio\Game\Unity\x.bin",
+                @"\??\C:\Fake\LocalLow\Studio\Game\MetaSave2.es3",
             })
             {
                 lastErr = 0;
@@ -694,8 +727,16 @@ namespace RunPilot.Core.Tests
             T.Check("locallow_rep_pass", rep(@"C:\tmp\a", @"C:\tmp\b", 0) && repCalls == 1);
             T.Check("locallow_rep_block_dst", !rep(@"C:\tmp\a", @"C:\Fake\LocalLow\Studio\Game\b", 0) && repCalls == 1);
 
-            // Total blocked writes: 4 + 1 (cf) + 1 (dir) + 1 (del) + 2 (mv) + 1 (rep) = 10.
-            T.Equal("locallow_counter", 10L, Marshal.ReadInt64(block.CounterAddress));
+            // Total blocked writes: 6 + 1 (cf) + 1 (dir) + 1 (del) + 2 (mv) + 1 (rep) = 12.
+            T.Equal("locallow_counter", 12L, Marshal.ReadInt64(block.CounterAddress));
+
+            // A protected path with a letter outside A-Z is blocked for the same path as the game spells it.
+            var block2 = LocalLowBlock.BuildStubBlock("C:\\Fake\\\u00d6rt\\LocalLow\\Game", reals, Marshal.GetFunctionPointerForDelegate(mockSetErr));
+            var cf2 = Marshal.GetDelegateForFunctionPointer<FakeCreateFileW>(block2.Entries[0]);
+            lastErr = 0;
+            h = cf2("C:\\Fake\\\u00d6rt\\LocalLow\\Game\\save.bin", 0x40000000u, 0u, IntPtr.Zero, 2u, 0x80u, IntPtr.Zero);
+            T.Equal("locallow_non_ascii_blocked", new IntPtr(-1), h);
+            T.Equal("locallow_non_ascii_err", 5u, lastErr);
 
             // Keep delegates alive until the test ends.
             GC.KeepAlive(mockSetErr); GC.KeepAlive(mockCf); GC.KeepAlive(mockDir);

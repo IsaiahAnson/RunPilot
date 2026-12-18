@@ -204,3 +204,14 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **R.E.P.O. `LevelGenDone()` stays true during pre-reload fade-out.** Symptom: `session.start` / `level.set` returned early while the previous scene was still fading out (`gameState: Load`). Fix: sync level transitions on `SceneManager.sceneLoaded("Main")` + `OnLevelGenDone` in the newly loaded scene + `GameDirector.currentState == Main`.
 - **Steam Auto-Cloud titles without a `remote/` directory.** Some Steam games store Auto-Cloud metadata in `userdata\<id3>\<appid>\remotecache.vdf` without creating a `remote\` subfolder. `config.py` accepts either `remote\` or `remotecache.vdf` when discovering the active Steam account.
 - **Tier 0 (`external-watch`) cannot prove in-process guard or exit paths.** `rp selftest` marks `2 fail dead` and `4 exit` as `NOT PROVEN` (never `PASS`) on `external-watch` games. Run `--only boot` or `--only his_pc` to verify launch, window readiness, clean `WM_CLOSE` exit, baselines, and focus/cursor behavior.
+
+## The Unity connector (2026-12-17)
+
+- **A file in RunPilot's own folder of a lab profile can switch protection off.** The guard loads any `guard-manifest.json` next to it in place of its built-in list, and the host loaded any `RunPilot.Adapter.*.dll` it found. `profiles.verify` now names every file in `BepInEx/patchers/RunPilot` and `BepInEx/plugins/RunPilot` that the game doesn't list, and `rp profile refresh` clears them. The host loads only the adapter the session names.
+- **The Unity host has no network client to ask.** Passing `false` for the client made its lobby check ignore a multiplayer session; it uses `LobbyRules.HostShouldExit` now, where a session that isn't single player is network play.
+
+## R.E.P.O. (2026-12-17)
+
+- **`SemiFunc.RunIsLobby()` is not a network lobby.** It is true on `RunManager.levelLobby`, the truck between levels, which single player visits too. The multiplayer lobby is `RunIsLobbyMenu()`, and a Photon lobby (`PhotonNetwork.InLobby`) is the server list. The adapter's lobby and single-player answers fail closed: a state it can't read ends the game.
+- **The LocalLow stub folds A-Z only.** The protected prefix must be folded the same way, or a folder name with a letter such as "Ö" never matches. Non-ASCII letters therefore match only in the case Windows gives them. The stub also strips `\\?\`, `\\.\` and `\??\`, which all reach the same file.
+- **Blocking `PhotonNetwork` and the game's lobby methods is not enough.** A mod can call Photon's `LoadBalancingClient` or Facepunch's `Lobby.Join` and `ISteamMatchmaking` directly, so the manifest blocks those too (`PhotonRealtime.dll` is a target DLL). Read signatures from the installed DLLs with Mono.Cecil before adding a row; a row the DLL lacks fails the guard test.

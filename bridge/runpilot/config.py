@@ -88,10 +88,11 @@ def _rel_path(base, rel, fallback):
 
 
 def _default_lab(home, spec):
-    unified = home / "RunPilotLab" / spec.id
+    """A game with a lab of its own from before (Risk of Rain 2: RoR2TestLab) keeps it: its held runs, lock and member
+    check live there, and a RunPilotLab folder that merely exists must not move the lab away from them."""
     if spec.safety.lab_dir_legacy:
-        return unified if unified.exists() else home / spec.safety.lab_dir_legacy
-    return unified
+        return home / spec.safety.lab_dir_legacy
+    return home / "RunPilotLab" / spec.id
 
 
 def load(env=None, game=None):

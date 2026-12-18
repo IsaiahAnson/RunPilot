@@ -325,8 +325,7 @@ def _build_guard_manifest(game_id, scan):
     if scan.locallow_rel:
         doc["localLowRel"] = scan.locallow_rel
     doc["targetDlls"] = targets
-    if scan.steam_packs:
-        doc["steamPacks"] = list(scan.steam_packs)
+    doc["steamPacks"] = list(scan.steam_packs)                # the guard requires it, empty or not
     if scan.network_packs:
         doc["networkPacks"] = list(scan.network_packs)
     doc["blocks"] = []
