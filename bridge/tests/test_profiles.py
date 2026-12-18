@@ -862,6 +862,20 @@ class VerifyTests(ProfilesTestCase):
         self.assertNotIn("RunPilot build changed; run rp profile refresh scepter", problems)
         self.assertNotIn("file changed: BepInEx/plugins/RunPilot/RunPilot.Core.dll", problems)
 
+    def test_verify_flags_a_file_runpilot_did_not_put_in_its_folders(self):
+        # A guard-manifest.json the game doesn't name would be loaded by the guard in place of its own block list.
+        self.create()
+        fixtures.put(self.bx() / "patchers" / "RunPilot" / "guard-manifest.json", b'{"version": 1}')
+        fixtures.put(self.bx() / "plugins" / "RunPilot" / "RunPilot.Adapter.Other.dll", b"MZ other")
+        ok, problems = self.verify()
+        self.assertFalse(ok)
+        self.assertEqual(sorted(problems), [
+            "unexpected file in RunPilot's folder: BepInEx/patchers/RunPilot/guard-manifest.json; run rp profile refresh scepter",
+            "unexpected file in RunPilot's folder: BepInEx/plugins/RunPilot/RunPilot.Adapter.Other.dll; run rp profile refresh scepter"])
+        profiles.refresh_runpilot(self.P, "scepter", build_dir=self.build)
+        self.assertEqual(self.verify(), (True, []))
+        self.assertTrue((self.bx() / "plugins" / "RunPilot" / "RunPilot.dll").is_file())
+
     def test_verify_follows_toggled_names(self):
         self.create()
         profiles.toggle(self.P, "scepter", "plugins/IHarbHD-DebugToolkit", False)

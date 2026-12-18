@@ -99,8 +99,23 @@ namespace RunPilot.Core.Tests
             T.Equal("session_defaults_game_connector", "ror2|unity-bepinex5", s.Game + "|" + s.Connector);
             var repoSess = SessionFile.Parse(SessionJson()
                 .Replace("\"protocol\":1,", "\"protocol\":1,\"game\":\"repo\",\"connector\":\"unity-bepinex5\",")
-                .Replace("\"testProfileGuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"", "\"testProfileGuid\":null"));
+                .Replace("\"testProfileGuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"", "\"testProfileGuid\":\"\""));
             T.Equal("session_multigame_fields", "repo|unity-bepinex5|", repoSess.Game + "|" + repoSess.Connector + "|" + repoSess.TestProfileGuid);
+            // As on main: a session without the test profile's GUID is refused, so RoR2 never starts on a real profile.
+            T.Check("session_null_test_profile_refused", Throws<FormatException>(() => SessionFile.Parse(SessionJson()
+                .Replace("\"testProfileGuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"", "\"testProfileGuid\":null"))));
+            // The adapter is the one file the session names, or none.
+            T.Equal("session_adapter_default", "", s.Adapter);
+            T.Equal("session_adapter_null", "", SessionFile.Parse(SessionJson().Replace("\"protocol\":1,", "\"protocol\":1,\"adapter\":null,")).Adapter);
+            T.Equal("session_adapter_named", "RunPilot.Adapter.REPO.dll",
+                SessionFile.Parse(SessionJson().Replace("\"protocol\":1,", "\"protocol\":1,\"adapter\":\"RunPilot.Adapter.REPO.dll\",")).Adapter);
+            string[] badAdapters = { "..\\\\RunPilot.Adapter.X.dll", "Other.dll", "RunPilot.Adapter.X.exe", "RunPilot.Adapter..dll", "sub/RunPilot.Adapter.X.dll", "" };
+            for (int i = 0; i < badAdapters.Length; i++)
+            {
+                string bad = badAdapters[i];
+                T.Check("session_adapter_bad_" + i, Throws<FormatException>(() => SessionFile.Parse(SessionJson()
+                    .Replace("\"protocol\":1,", "\"protocol\":1,\"adapter\":\"" + bad + "\","))));
+            }
             T.Check("session_bad_game_type", Throws<FormatException>(() => SessionFile.Parse(SessionJson().Replace("\"protocol\":1,", "\"protocol\":1,\"game\":123,"))));
 
             // Plugin decision edge cases: the guard's AppDomain data must be complete.

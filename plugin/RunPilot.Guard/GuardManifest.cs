@@ -55,7 +55,8 @@ namespace RunPilot.Guard
             return Parse(File.ReadAllText(path));
         }
 
-        /// <summary>Parses a guard-manifest.json payload. Strict fail-closed validation: bad version, unknown pack,
+        /// <summary>Parses a guard-manifest.json payload. Strict fail-closed validation: unknown key, missing
+        /// registryBlock or steamPacks, bad version, unknown pack,
         /// unknown block kind, invalid DLL filename, or a block targeting an assembly outside targetDlls throws
         /// FormatException (or JsonException for malformed JSON).</summary>
         public static GuardManifest Parse(string json)
@@ -69,13 +70,16 @@ namespace RunPilot.Guard
 
             string game = ReqStr(o, "game");
 
-            bool registryBlock = true;
-            if (o.Has("registryBlock") && !(o["registryBlock"] is JsonNull))
-            {
-                if (!(o["registryBlock"] is JsonBool rb))
-                    throw new FormatException("guard manifest 'registryBlock' must be true or false");
-                registryBlock = rb.Value;
-            }
+            // A key the guard doesn't know is refused, and the two keys that turn protection off are stated, never
+            // left to a default: a misspelt or missing "steamPacks" would leave every Steam write unblocked.
+            foreach (string key in o.Keys)
+                if (Array.IndexOf(Keys, key) < 0)
+                    throw new FormatException("guard manifest key '" + key + "' isn't one the guard knows");
+            if (!(o["registryBlock"] is JsonBool rb))
+                throw new FormatException("guard manifest 'registryBlock' must be stated, true or false");
+            bool registryBlock = rb.Value;
+            if (!(o["steamPacks"] is JsonArray))
+                throw new FormatException("guard manifest 'steamPacks' must be stated, as an array of pack names ([] for none)");
 
             string localLowRel = null;
             if (o.Has("localLowRel") && !(o["localLowRel"] is JsonNull))
@@ -166,6 +170,8 @@ namespace RunPilot.Guard
 
             return new GuardManifest(game, registryBlock, targets.ToArray(), blocks.ToArray(), members.ToArray(), localLowRel);
         }
+
+        static readonly string[] Keys = { "version", "game", "registryBlock", "localLowRel", "targetDlls", "steamPacks", "blocks", "members" };
 
         static long ReqInt(JsonObject o, string key)
         {

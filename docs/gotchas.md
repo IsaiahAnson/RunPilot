@@ -196,6 +196,11 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **A mod can load without its artwork.** The first Wildborn runs played on stand-in models, because the art is a separate plugin with its own files. Sideload every file of it, and add a `log` check for the line it writes when a model goes on.
 - **Wildborn's `wildborn_god` is a toggle.** A second one turns god mode off, and the player can die before the phase ends. Use it once in `setup`.
 
+## The Unity connector (2026-12-17)
+
+- **A file in RunPilot's own folder of a lab profile can switch protection off.** The guard loads any `guard-manifest.json` next to it in place of its built-in list, and the host loaded any `RunPilot.Adapter.*.dll` it found. `profiles.verify` now names every file in `BepInEx/patchers/RunPilot` and `BepInEx/plugins/RunPilot` that the game doesn't list, and `rp profile refresh` clears them. The host loads only the adapter the session names.
+- **The Unity host has no network client to ask.** Passing `false` for the client made its lobby check ignore a multiplayer session; it uses `LobbyRules.HostShouldExit` now, where a session that isn't single player is network play.
+
 ## R.E.P.O. (2026-12-17)
 
 - **`SemiFunc.RunIsLobby()` is not a network lobby.** It is true on `RunManager.levelLobby`, the truck between levels, which single player visits too. The multiplayer lobby is `RunIsLobbyMenu()`, and a Photon lobby (`PhotonNetwork.InLobby`) is the server list. The adapter's lobby and single-player answers fail closed: a state it can't read ends the game.
