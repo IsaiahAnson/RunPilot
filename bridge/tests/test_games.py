@@ -56,7 +56,10 @@ class GameRegistryTests(unittest.TestCase):
         base = (games.REPO_ROOT / "games" / "repo" / "game.yaml").read_text(encoding="utf-8").replace("id: repo", "id: badgame")
         cases = {"registry_key": "  registry_key: 'HKCU\\Software\\semiwork\\Repo'\n",
                  "crossplay_registry_prefix": "  crossplay_registry_prefix: null\n",
-                 "members_file": "  members_file: null\n"}
+                 "members_file": "  members_file: null\n",
+                 "contaminating_packages": "  contaminating_packages: []\n",
+                 "lab_dir_legacy": "  lab_dir_legacy: null\n",
+                 "steam_cloud": "  steam_cloud: false\n"}
         for key, line in cases.items():
             self.assertIn(line, base, key)
             with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:

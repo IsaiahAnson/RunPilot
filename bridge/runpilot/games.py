@@ -205,7 +205,8 @@ def _parse_mod_manager(raw, where):
         provider=provider,
         tmm_slug=tmm_slug,
         excluded_packages=_str_tuple(raw, "excluded_packages", where + ".mod_manager"),
-        contaminating_packages=_str_tuple(raw, "contaminating_packages", where + ".mod_manager"),
+        contaminating_packages=_str_tuple(_stated(raw, "contaminating_packages", where + ".mod_manager"),
+                                          "contaminating_packages", where + ".mod_manager"),
         mmhook_file=_check_rel(_opt_str(raw, "mmhook_file", where + ".mod_manager"), where + ".mod_manager.mmhook_file"),
         members_file=_check_rel(_opt_str(_stated(raw, "members_file", where + ".mod_manager"), "members_file",
                                          where + ".mod_manager"), where + ".mod_manager.members_file"),
@@ -216,7 +217,7 @@ def _parse_safety(raw, where):
     _need(isinstance(raw, dict), "%s.safety must be a mapping" % where)
     save_mode = _req_str(raw, "save_mode", where + ".safety")
     _need(save_mode in VALID_SAVE_MODES, "%s.safety.save_mode must be one of %s" % (where, ", ".join(VALID_SAVE_MODES)))
-    steam_cloud = raw.get("steam_cloud", False)
+    steam_cloud = _stated(raw, "steam_cloud", where + ".safety")["steam_cloud"]
     _need(isinstance(steam_cloud, bool), "%s.safety.steam_cloud must be true or false" % where)
     raw_sources = raw.get("baseline_sources")
     _need(isinstance(raw_sources, list) and len(raw_sources) > 0,
@@ -236,7 +237,8 @@ def _parse_safety(raw, where):
         _need(isinstance(req, bool), "%s.required must be true or false" % item_where)
         sources.append(BaselineSourceSpec(key=key, path=path, kind=kind, required=req))
     return SafetySpec(
-        lab_dir_legacy=_check_rel(_opt_str(raw, "lab_dir_legacy", where + ".safety"), where + ".safety.lab_dir_legacy"),
+        lab_dir_legacy=_check_rel(_opt_str(_stated(raw, "lab_dir_legacy", where + ".safety"), "lab_dir_legacy",
+                                           where + ".safety"), where + ".safety.lab_dir_legacy"),
         save_mode=save_mode,
         locallow_rel=_check_rel(_opt_str(raw, "locallow_rel", where + ".safety"), where + ".safety.locallow_rel"),
         crash_rel=_check_rel(_opt_str(raw, "crash_rel", where + ".safety"), where + ".safety.crash_rel"),
