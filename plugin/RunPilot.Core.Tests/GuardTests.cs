@@ -378,6 +378,16 @@ namespace RunPilot.Core.Tests
             // A manifest states its Steam packs and its registry block, and a key the guard doesn't know is refused:
             // a misspelt "steampacks" would otherwise leave every Steam write of the game unblocked.
             const string Minimal = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[]}";
+            // Block and member entries are as strict as the top level: a misspelt "params" would block another overload.
+            const string Block = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],\"targetDlls\":[\"A.dll\"],"
+                + "\"blocks\":[{\"asm\":\"A.dll\",\"type\":\"T\",\"method\":\"M\",\"params\":[\"System.Int32\"],\"kind\":\"end-always\"}]}";
+            T.Check("manifest_block_parses", GuardManifest.Parse(Block).Blocks.Length == 1);
+            T.Check("manifest_block_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(Block.Replace("\"params\"", "\"param\""))));
+            T.Check("manifest_block_requires_params", T.Throws<FormatException>(() => GuardManifest.Parse(Block.Replace("\"params\":[\"System.Int32\"],", ""))));
+            const string Member = "{\"version\":1,\"game\":\"x\",\"registryBlock\":true,\"steamPacks\":[],"
+                + "\"members\":[{\"kind\":\"method\",\"assembly\":\"A.dll\",\"type\":\"T\",\"name\":\"M\",\"params\":[]}]}";
+            T.Check("manifest_member_parses", GuardManifest.Parse(Member).Members.Length == 1);
+            T.Check("manifest_member_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(Member.Replace("\"params\"", "\"prams\""))));
             T.Check("manifest_minimal_parses", GuardManifest.Parse(Minimal).Game == "x" && GuardManifest.Parse(Minimal).RegistryBlock);
             T.Check("manifest_rejects_unknown_key", T.Throws<FormatException>(() => GuardManifest.Parse(
                 Minimal.Replace("\"steamPacks\":[]", "\"steamPacks\":[],\"steampacks\":[\"facepunch-v2\"]"))));

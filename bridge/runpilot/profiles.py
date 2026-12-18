@@ -1177,8 +1177,12 @@ def verify(paths, name, build_dir=None):
     # The guard loads a guard-manifest.json it finds next to it, and the host could find an adapter there, so
     # RunPilot's folders hold its own files and nothing else.
     for root in ("patchers", "plugins"):
-        folder = prof / "BepInEx" / root / RUNPILOT_FOLDER
-        for path in sorted(_all_files(folder)):
+        try:
+            found = _runpilot_files(prof, root)
+        except ProfileError as e:
+            problems.append(str(e))
+            continue
+        for path in found:
             rel = path.relative_to(prof).as_posix()
             if rel.casefold() not in expected:
                 problems.append("unexpected file in RunPilot's folder: %s; run rp profile refresh %s" % (rel, name))
@@ -1282,6 +1286,22 @@ def source_holds(paths, record):
     return source is not None and _sha_or_none(source) == record["sha256"]
 
 
+def _runpilot_files(prof, root):
+    """The files in RunPilot's folder under BepInEx/root. A link or junction there, or the folder being one, raises
+    ProfileError: removing stray files must never follow one out of the profile."""
+    folder = prof / "BepInEx" / root / RUNPILOT_FOLDER
+    if not os.path.lexists(folder):
+        return []
+    rel = folder.relative_to(prof).as_posix()
+    problem = "RunPilot's folder %s holds a link or junction; remove it by hand" % rel
+    if not plain_dir(folder):
+        raise ProfileError(problem)
+    try:
+        return sorted(_files_under(folder))
+    except ProfileError:
+        raise ProfileError(problem) from None
+
+
 def _all_files(folder):
     for dirpath, _, filenames in os.walk(folder):
         for file_name in filenames:
@@ -1340,17 +1360,22 @@ def refresh_runpilot(paths, name, build_dir=None):
     prof = _profile_dir(paths, name)
     marker = _read_marker(prof, name)
     build = _build_files(paths, build_dir)
+    for root in ("patchers", "plugins"):
+        _runpilot_files(prof, root)                  # refuses a link or junction before anything is written
     for root, file_name, data in build.values():
         try:
             _write(paths, prof / "BepInEx" / root / RUNPILOT_FOLDER / file_name, data)
         except OSError:
             raise ProfileError("couldn't replace %s; is the game running from this profile?" % file_name) from None
     keep = {(root, file_name.casefold()) for root, file_name, _ in build.values()}
+    real_prof = os.path.realpath(prof)
     for root in ("patchers", "plugins"):
         folder = prof / "BepInEx" / root / RUNPILOT_FOLDER
-        for path in sorted(_all_files(folder)):
+        for path in _runpilot_files(prof, root):
             if path.parent == folder and (root, path.name.casefold()) in keep:
                 continue
+            if not strictly_under(os.path.realpath(path), real_prof):
+                raise ProfileError("%s isn't inside the profile; nothing was removed past it" % path.name)
             config.assert_writable(paths, path)
             try:
                 retrying(os.unlink, path)

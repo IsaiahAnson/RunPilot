@@ -402,6 +402,14 @@ class JobTests(McpTestCase):
         self.assertEqual(self.server.paths.game, self.P.game)
         self.assertIs(self.server.handle, attached)
 
+    def test_a_launch_of_another_game_refused_in_its_job_leaves_the_server_on_its_game(self):
+        self.attach_error = "no run is live"
+        with mock.patch.object(launcher, "launch", side_effect=launcher.LaunchError("game repo is experimental")):
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "try", "game": "repo", "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertEqual(text, "launch: game repo is experimental")
+        self.assertEqual(self.server.paths.game, self.P.game)
+
     def test_long_work_returns_a_job_id_and_status_polls_it(self):
         gate = threading.Event()
         self.attach_error = "no run is live"

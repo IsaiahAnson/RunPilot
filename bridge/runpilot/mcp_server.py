@@ -376,24 +376,37 @@ class Server:
             raise ToolFail("invalid_request", "launch needs a reason: one line on why this run is needed (it is logged)")
         target_paths = self._paths_for(game)
         # The attached or live run of the server's own game is checked first: switching to another game while one
-        # is attached would leave quit and the save check working on the wrong game's folders.
+        # is attached would leave quit and the save check working on the wrong game's folders. A launch of another
+        # game that is refused, here or in its job, puts the server back on its own game.
+        before = None
+
+        def back():
+            if before is not None:
+                with self._lock:
+                    self._paths, self._game, self._ctx = before
         for switch in (False, True):
             if switch:
                 if not game or game == self.paths.game:
                     break
                 with self._lock:
+                    before = (self._paths, self._game, self._ctx)
                     self._paths, self._game, self._ctx = target_paths, game, None
             try:
                 live = self.run()
             except launcher.LaunchError:
                 live = None
             if live is not None:
+                back()
                 raise ToolFail("busy", "run %s is live; quit it first" % live.run_id)
 
         def work(job):
-            warning = launcher.settle_warning(self.paths)
-            extra = {"allow_experimental": True} if allow_experimental else {}
-            handle = launcher.launch(self.paths, profile, label=label, reason=reason.strip(), **extra)
+            try:
+                warning = launcher.settle_warning(self.paths)
+                extra = {"allow_experimental": True} if allow_experimental else {}
+                handle = launcher.launch(self.paths, profile, label=label, reason=reason.strip(), **extra)
+            except BaseException:
+                back()
+                raise
             self.keep(handle)
             return self.reply([warning] * bool(warning) + ["run %s is ready (game pid %d)" % (handle.run_id, handle.pid)])
         return self.start("launch", work, wait_s)
