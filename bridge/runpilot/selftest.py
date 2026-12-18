@@ -45,6 +45,10 @@ class Rows:
         return sum(1 for r in self.rows if r[1] == status)
 
 
+class IsolationFailed(Exception):
+    """No other test may launch once a baseline comparison fails or is missing."""
+
+
 class Held(Exception):
     """A run is held for his decision (Steam's cloud copy changed). The selftest stops at once and leaves that
     game paused: only rp stop <run> --yes, on his word, ends it (design section 8, stop step 1)."""
@@ -72,11 +76,12 @@ def run(paths, profile, say, only=None, allow_experimental=False):
     for item in items:
         try:
             item(paths, profile, rows)
-        except Held as e:                             # no further launches: preflight refuses while it's held
+        except (Held, IsolationFailed) as e:
             rows.add(item.__name__, FAIL, str(e))
             break
-        except Exception as e:                        # one broken item must not hide the others' rows
+        except Exception as e:                        # a broken item may never have reached its save check
             rows.add(item.__name__, FAIL, "%s: %s" % (type(e).__name__, e))
+            break
     passed, failed, unproven = rows.count(PASS), rows.count(FAIL), rows.count(UNPROVEN)
     if only is not None:
         say("RESULT selftest PARTIAL (%s only) pass=%d fail=%d unproven=%d" % (only, passed, failed, unproven))
@@ -135,13 +140,11 @@ def _registry_row(rows, label, registry):
 
 
 def _unarmed_ended(stop):
-    """(ok, detail): the unarmed game ended the fail-dead way, by a guard kill for want of arming or by the watcher
-    when no hello came. A crash, a quit or any other end proves nothing."""
+    """Only the guard can prove the game stopped before an unarmed host reached its saves."""
     if not isinstance(stop, dict):
         return False, "%s" % stop
     reason, failure = str(_exit_reason(stop) or ""), str(stop.get("failure") or "")
-    ok = (reason.startswith("guard:") and reason.endswith(": not armed")) or \
-        failure.startswith("the game didn't say hello within")
+    ok = reason.startswith("guard:") and reason.endswith(": not armed")
     return ok, reason or failure or "no exit reason and no failure"
 
 
@@ -154,6 +157,15 @@ def _diff_detail(stop):
     if "error" in diff:
         return diff["error"]
     return baseline.describe(diff).splitlines()[-1] if not launcher.unchanged(diff) else ""
+
+
+def _check_isolation(rows, label, stop):
+    diff = stop.get("diff") if isinstance(stop, dict) else None
+    if not isinstance(diff, dict) or not all(isinstance(diff.get(k), list) for k in ("added", "changed", "removed")):
+        raise IsolationFailed("%s failed, stopping the self-test. No complete save comparison." % label)
+    if not launcher.unchanged(diff):
+        raise IsolationFailed("%s failed, stopping the self-test. %s" % (label, _diff_detail(stop)))
+    rows.add(label, PASS)
 
 
 def _ensure_stopped(paths, handle, stop=None):
@@ -248,12 +260,9 @@ def boot(paths, profile, rows):
             _ensure_stopped(paths, handle, stop)
         finally:
             handle.close(release=False)
-    if stop is None:
-        rows.add("1 boot: exit and save check", FAIL, "rp stop returned nothing")
-        return
+    _check_isolation(rows, "1 boot: every baseline matches", stop)
     if not _is_external(paths):
         rows.check("1 boot: exit goes through LabExit", _exit_reason(stop) == "quit-requested", "%s" % _exit_reason(stop))
-    rows.check("1 boot: every baseline matches", launcher.unchanged(stop.get("diff")), _diff_detail(stop))
     key_label = "the Hopoo key" if paths.game == games.DEFAULT_GAME else (spec.safety.registry_key or "the registry key")
     _registry_row(rows, "1 boot: %s matches from outside, LastWriteTime included" % key_label, stop.get("registry"))
     if not _is_external(paths):
@@ -620,8 +629,7 @@ def fail_dead(paths, profile, rows):
             _undo_all(undo)
         status, detail = _fail_dead_verdict(started.run_dir, stop)
         rows.add("2 fail dead: %s, the game ends itself before Steamworks" % name, status, detail)
-        rows.check("2 fail dead: %s, the saves are unchanged" % name, launcher.unchanged((stop or {}).get("diff")),
-                   _diff_detail(stop))
+        _check_isolation(rows, "2 fail dead: %s, the saves are unchanged" % name, stop)
     plugin_dll = paths.spec.mod_manager.plugin_dll or "RunPilot.dll"
     dll = prof / "plugins" / "RunPilot" / plugin_dll
     _wait_unlocked(paths)
@@ -642,8 +650,7 @@ def fail_dead(paths, profile, rows):
     else:
         ok, detail = _unarmed_ended(stop)
         rows.check("2 fail dead: without %s, the unarmed game is ended" % plugin_dll, ok, detail)
-    rows.check("2 fail dead: without %s, the saves are unchanged" % plugin_dll,
-               launcher.unchanged((stop or {}).get("diff")), _diff_detail(stop))
+    _check_isolation(rows, "2 fail dead: without %s, the saves are unchanged" % plugin_dll, stop)
     # Nothing shims the game's cursor writes in this case, and a clip outlives the game: the watcher frees it.
     free, clip = _cursor_free()
     rows.check("2 fail dead: without %s, the cursor is free afterwards" % plugin_dll, free, clip)
@@ -683,8 +690,7 @@ def exit_paths(paths, profile, rows):
         handle.close(release=False)
     stop = _wait_stop(handle.run_dir, 120)
     rows.check("4 exit: /v1/quit during a hang exits in under 1 s", exited and took < 1.0, "%.2f s" % took)
-    rows.check("4 exit: quit during a hang leaves the saves unchanged", launcher.unchanged((stop or {}).get("diff")),
-               _diff_detail(stop))
+    _check_isolation(rows, "4 exit: quit during a hang leaves the saves unchanged", stop)
 
     handle = _launch(paths, profile, "selftest-orphan", "selftest: orphan exit during a hang", orphan_minutes=0.25)
     try:
@@ -700,6 +706,7 @@ def exit_paths(paths, profile, rows):
     stop = _wait_stop(handle.run_dir, 120)
     rows.check("4 exit: orphanExitMinutes 0.25 during a hang ends with orphan within 30 s", reason == "orphan",
                "%s" % reason)
+    _check_isolation(rows, "4 exit: orphan exit leaves the saves unchanged", stop)
 
     handle = _launch(paths, profile, "selftest-appquit", "selftest: Application.Quit")
     try:
@@ -714,8 +721,7 @@ def exit_paths(paths, profile, rows):
     stop = _wait_stop(handle.run_dir, 120)
     rows.check("4 exit: debug.app_quit leaves exit.json quit-intercepted", _exit_reason(stop) == "quit-intercepted",
                "%s" % _exit_reason(stop))
-    rows.check("4 exit: debug.app_quit leaves the config unchanged", launcher.unchanged((stop or {}).get("diff")),
-               _diff_detail(stop))
+    _check_isolation(rows, "4 exit: debug.app_quit leaves the config unchanged", stop)
 
 
 # ---- item 5: his PC ----------------------------------------------------------------------------------------
@@ -812,7 +818,7 @@ def his_pc(paths, profile, rows):
     rows.check("5 his PC: the cursor clip stayed the virtual screen", not clipped, clip_detail)
     free, after = _cursor_free()
     rows.check("5 his PC: the cursor is free after the exit", free, after)
-    rows.check("5 his PC: the saves are unchanged", launcher.unchanged((stop or {}).get("diff")), _diff_detail(stop))
+    _check_isolation(rows, "5 his PC: the saves are unchanged", stop)
 
 
 ITEMS = (boot, fail_dead, exit_paths, his_pc)

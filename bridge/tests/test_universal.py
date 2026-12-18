@@ -448,7 +448,8 @@ class SessionCommandGeneralizationTests(unittest.TestCase):
     def test_selftest_unarmed_row_takes_only_a_fail_dead_end(self):
         ended = selftest._unarmed_ended
         self.assertTrue(ended({"exit": {"reason": "guard:SaveSlot: not armed"}})[0])
-        self.assertTrue(ended({"failure": "the game didn't say hello within 90 s"})[0])
+        # A missed hello can leave an unarmed game running long enough to rotate the player's backups.
+        self.assertFalse(ended({"failure": "the game didn't say hello within 90 s"})[0])
         self.assertFalse(ended({"failure": "the game ended without an exit record (a crash or a kill)"})[0])
         self.assertFalse(ended({"exit": {"reason": "quit-requested"}})[0])
         self.assertFalse(ended({"failure": "the game ended itself: lobby"})[0])

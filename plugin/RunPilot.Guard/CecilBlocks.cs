@@ -6,7 +6,7 @@ using Mono.Cecil.Cil;
 
 namespace RunPilot.Guard
 {
-    public enum BlockKind { Skip, SkipFalse, KillAlways, KillIfWrite, KillUnlessArmedLoad, KillUnlessArmedSave, LocalHost, DenyPeer, DenyListener }
+    public enum BlockKind { Skip, SkipFalse, KillAlways, KillIfWrite, KillUnlessArmedLoad, KillUnlessArmedSave, LocalHost, DenyPeer, DenyListener, KillUnlessArmed }
 
     /// <summary>One method the guard rewrites. Params are the overload's parameter types as Cecil full names.</summary>
     public sealed class BlockRow
@@ -58,6 +58,7 @@ namespace RunPilot.Guard
                 case BlockKind.Skip: return "skip";
                 case BlockKind.SkipFalse: return "skip-false";
                 case BlockKind.KillAlways: return "end-always";
+                case BlockKind.KillUnlessArmed: return "end-unless-armed";
                 case BlockKind.KillIfWrite: return "end-if-write";
                 case BlockKind.KillUnlessArmedLoad: return "end-unless-armed-load";
                 case BlockKind.KillUnlessArmedSave: return "end-unless-armed-save";
@@ -76,6 +77,7 @@ namespace RunPilot.Guard
                 case "skip": return BlockKind.Skip;
                 case "skip-false": return BlockKind.SkipFalse;
                 case "end-always": return BlockKind.KillAlways;
+                case "end-unless-armed": return BlockKind.KillUnlessArmed;
                 case "end-if-write": return BlockKind.KillIfWrite;
                 case "end-unless-armed-load": return BlockKind.KillUnlessArmedLoad;
                 case "end-unless-armed-save": return BlockKind.KillUnlessArmedSave;
@@ -127,6 +129,11 @@ namespace RunPilot.Guard
                 case BlockKind.SkipFalse:
                     if (returns != "System.Boolean") throw new InvalidOperationException(row.Name + " returns " + returns + "; skip-false needs bool");
                     Replace(method, Instruction.Create(OpCodes.Ldc_I4_0), Instruction.Create(OpCodes.Ret));
+                    break;
+
+                case BlockKind.KillUnlessArmed:
+                    Prepend(method, Instruction.Create(OpCodes.Ldstr, row.Name),
+                        Instruction.Create(OpCodes.Call, HookRef(module, "CheckUnityHost", module.TypeSystem.String)));
                     break;
 
                 case BlockKind.KillAlways:
