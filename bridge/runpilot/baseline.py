@@ -36,6 +36,7 @@ def _resolve_source_path(paths, template):
         "game_data_dir": str(paths.game_data_dir),
         "locallow": str(paths.locallow),
         "stats_bin": str(paths.stats_bin),
+        "local_app_data": str(config.home_dir(paths) / "AppData" / "Local"),
     }
     try:
         return Path(template.format(**mapping))

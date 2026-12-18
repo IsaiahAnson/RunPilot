@@ -329,7 +329,12 @@ def preflight(paths, profile, end_stale=True, l1=False, allow_experimental=False
 
 
 # The save modes a connector really carries out. Any other pair would start the game on its real saves (rule 1).
-SAVE_MODES_DONE = frozenset({("unity-bepinex5", "cloud-redirect"), ("unity-bepinex5", "persist-redirect")})
+# unreal-native: the game starts with -UserDir=<run>\persist, and its plugin ends any start whose user folder is
+# anywhere else before game code runs.
+SAVE_MODES_DONE = frozenset({("unity-bepinex5", "cloud-redirect"), ("unity-bepinex5", "persist-redirect"),
+                             ("unreal-native", "ue-userdir")})
+# Unreal reads a -Name=value argument up to the first space, and a quote changes how it reads it.
+_UE_CUTS = re.compile(r'[\s"]')
 
 
 def _problems(paths, profile, end_stale, l1, allow_experimental=False):
@@ -341,6 +346,9 @@ def _problems(paths, profile, end_stale, l1, allow_experimental=False):
     if (spec.connector, spec.safety.save_mode) not in SAVE_MODES_DONE:
         problems.append("%s can't keep its saves apart yet: save mode %s through %s isn't built, so RunPilot won't "
                         "launch it" % (spec.name, spec.safety.save_mode, spec.connector))
+    if spec.connector == "unreal-native" and _UE_CUTS.search(str(paths.lab_root)):
+        problems.append("the lab folder's path has a space or a quote, where Unreal cuts its command line, so the game "
+                        "would miss its session and save folder; set RUNPILOT_LAB to a folder without one")
     if spec.has_steam and not procs.steam_running():
         problems.append("Steam isn't running")
     if not spec.has_steam and not fsutil.plain_file(paths.game_exe):
@@ -535,9 +543,16 @@ def _session_game_fields(paths):
 
 def game_argv(paths, profile, run_dir, runpilot=True):
     """The command line RunPilot starts the game with. Supports steam-doorstop (Unity BepInEx 5), steam-direct, and
-    direct (standalone non-Steam games of any engine). runpilot=False drops only --runpilot <session>."""
+    direct (standalone non-Steam games of any engine). runpilot=False drops only --runpilot <session> (for Unreal,
+    -RunPilotSession=): an Unreal game keeps -UserDir, so its saves stay in the run folder either way."""
     run_dir = Path(run_dir)
     spec = paths.spec
+    if spec.connector == "unreal-native":
+        argv = [str(paths.game_exe)]
+        if runpilot:
+            argv.append("-RunPilotSession=%s" % (run_dir / "session.json"))
+        return argv + ["-UserDir=%s" % (run_dir / "persist"), "-windowed", "-ResX=%d" % spec.launch.window_width,
+                       "-ResY=%d" % spec.launch.window_height] + list(spec.launch.extra_args)
     if spec.launch.provider == "direct":
         return [str(paths.game_exe)] + list(spec.launch.extra_args)
     app_id = paths.steam_app_id or config.APP_ID
@@ -1378,7 +1393,8 @@ def _wait_regwatch(paths, run):
 
 
 def _crashes(paths, run_dir, since):
-    folder = paths.crash_dir
+    # An Unreal game writes its crash reports, an ensure's included, under the user folder RunPilot gave this run.
+    folder = run_dir / "persist" / "Saved" / "Crashes" if paths.spec.connector == "unreal-native" else paths.crash_dir
     if since is None or not fsutil.plain_dir(folder):
         return []
     found = []

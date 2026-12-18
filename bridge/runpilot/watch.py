@@ -26,7 +26,8 @@ GUI_EXE = "bepinex_gui.exe"
 USER_INPUT_MS = 1000          # a focus switch this soon after his own input is his
 # exit.json reasons that are an ordinary end of a run. Any other reason after hello (signin-not-lab, lobby, a
 # guard reason) is a safety exit: it is a failure and gets the settle hold, whichever tick sees it first.
-CLEAN_EXITS = ("quit-requested", "orphan", "quit-intercepted")
+# game-exit: an Unreal game ended itself (its window closed, or its own code quit), as quit-intercepted is for Unity.
+CLEAN_EXITS = ("quit-requested", "orphan", "quit-intercepted", "game-exit")
 STOP_MARKERS = ("stopping.json", "terminated.json")
 WINDOW_RECTS = 4              # how many of the game window's places the cursor check remembers
 HEALTH_EVERY_S = 1.0
@@ -757,6 +758,9 @@ class Run:
         if self._exited():
             return
         game = w.game
+        if self.paths.spec.connector == "unreal-native":
+            self._guard_unreal(game)
+            return
         log = self._bepinex() / "LogOutput.log"
         started = _mtime(log) >= game.start - 1.0
         text = _read_text(log) if started else ""
@@ -794,6 +798,23 @@ class Run:
             what = "the guard didn't finish" if names_game else "the guard didn't run"
             raise launcher.LaunchError("%s; %s" % (what, "BepInEx started from the lab profile" if started
                                                    else "BepInEx didn't start"))
+
+    def _guard_unreal(self, game):
+        """The Unreal plugin claims the run when its module starts, before any game code, and there is no loader log to
+        read: a finished guard.json naming the game within GUARD_DEADLINE_S of its start, or the launch fails."""
+        w = self.watcher
+        w.kill_after_s = launcher.GUARD_DEADLINE_S
+        if self.expect_kind == "lab":
+            return                                  # the game should end itself; the watcher ends it at the limit
+        guard = self._read("guard.json")
+        names_game = isinstance(guard, dict) and guard.get("pid") == game.pid
+        if names_game and guard.get("finished") is True:
+            self.log("guard_ok", {"seconds": round(self.clock.monotonic() - game.start_mono, 1)})
+            self.phase = "hello"
+            return
+        if self.clock.monotonic() - game.start_mono >= launcher.GUARD_DEADLINE_S:
+            raise launcher.LaunchError("%s; the build may not carry the RunPilot plugin"
+                                       % ("the guard didn't finish" if names_game else "the guard didn't run"))
 
     def _hello(self):
         w = self.watcher
