@@ -253,6 +253,16 @@ namespace RunPilot.Core.Tests
 
         static void DecisionRows()
         {
+            string root = Path.Combine("lab", "BepInEx");
+            string host = Path.Combine(root, "plugins", "RunPilot", "RunPilot.Unity.Host.dll");
+            string core = Path.Combine(root, "plugins", "RunPilot", "RunPilot.Core.dll");
+            T.Check("guard_missing_host", !GuardPatcher.HostPresent("repo", root, f => f == core));
+            T.Check("guard_missing_core", !GuardPatcher.HostPresent("repo", root, f => f == host));
+            T.Check("guard_host_present", GuardPatcher.HostPresent("repo", root, f => f == host || f == core));
+            T.Check("guard_original_connector", GuardPatcher.HostPresent("ror2", root, _ => false));
+            T.Check("guard_unarmed_unity", !Hooks.UnityArmed(null, null) && !Hooks.UnityArmed("", "")
+                && !Hooks.UnityArmed(null, "current") && !Hooks.UnityArmed("previous", "current"));
+            T.Check("guard_current_unity_session", Hooks.UnityArmed("current", "current"));
             var run = TempDir();
             T.Check("guard_session_used", GuardPatcher.Claim(run, 1234, DateTime.Now) == null && GuardPatcher.Claim(run, 1234, DateTime.Now) == "the session was already used");
             string text = File.ReadAllText(Path.Combine(run, "guard.json"));
@@ -474,6 +484,10 @@ namespace RunPilot.Core.Tests
             // Checked-in games/repo/guard-manifest.json parses cleanly
             string repoManifestPath = Path.GetFullPath(Path.Combine(MembersTests.Meta("PluginSource"), "..", "games", "repo", "guard-manifest.json"));
             var repoManifest = GuardManifest.Parse(File.ReadAllText(repoManifestPath));
+            foreach (var operation in new[] { "MetaManager.Awake", "MetaManager.CreateBackup", "MetaManager.Load",
+                                             "MetaManager.Save", "StatsManager.SaveGame", "StatsManager.SaveFileDelete" })
+                T.Check("manifest_requires_arm_" + operation, repoManifest.Blocks.Any(row =>
+                    row.Name == operation && CecilBlocks.WireName(row.Kind) == "end-unless-armed"));
             T.Check("manifest_repo_checked_in", repoManifest.Game == "repo" && repoManifest.RegistryBlock
                 && repoManifest.TargetDlls.Contains("Assembly-CSharp.dll")
                 && repoManifest.TargetDlls.Contains("Facepunch.Steamworks.Win64.dll")
@@ -534,6 +548,15 @@ namespace RunPilot.Core.Tests
                     using (var asm = AssemblyDefinition.ReadAssembly(Path.Combine(repoManaged, target), repoReader))
                     {
                         repoApplied += CecilBlocks.Apply(asm, repoManifest.Blocks).Count;
+                        foreach (var row in repoManifest.Blocks.Where(b => b.Asm == target && b.Kind == BlockKind.KillUnlessArmed))
+                        {
+                            var method = asm.MainModule.GetType(row.Type).Methods.Single(m => m.Name == row.Method
+                                && m.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(row.Params));
+                            var il = method.Body.Instructions;
+                            T.Check("repo_before_" + row.Name, il[0].OpCode == OpCodes.Ldstr && (string)il[0].Operand == row.Name
+                                && il[1].OpCode == OpCodes.Call && ((MethodReference)il[1].Operand).FullName ==
+                                   "System.Void RunPilot.Guard.Hooks::CheckUnityHost(System.String)");
+                        }
                         GuardPatcher.AddMarker(asm);
                         asm.Write(Path.Combine(outTemp, target));
                     }

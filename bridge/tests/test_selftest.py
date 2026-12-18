@@ -101,6 +101,23 @@ class OnlyTests(unittest.TestCase):
         self.assertEqual((code, ran), (0, ["boot", "fail_dead", "exit_paths", "his_pc"]))
         self.assertIn("RESULT selftest pass=4 fail=0 unproven=0", said[-1])
 
+    def test_a_failed_or_missing_save_comparison_stops_all_later_launches(self):
+        for stop in (None, {}, {"diff": {"registry": {}}},
+                     {"diff": {"added": ["save"], "changed": [], "removed": [], "registry": {}}}):
+            later = mock.Mock()
+
+            def changed(paths, profile, rows):
+                selftest._check_isolation(rows, "save comparison", stop)
+
+            with mock.patch.object(selftest, "ITEMS", (changed, later)):
+                self.assertEqual(selftest.run(VERIFIED, "profile", lambda line: None), 1)
+            later.assert_not_called()
+
+    def test_unarmed_game_must_stop_before_the_watchdog_timeout(self):
+        timed_out = {"exit": "terminated", "failure": "the game didn't say hello within 240 s"}
+        self.assertFalse(selftest._unarmed_ended(timed_out)[0])
+        self.assertTrue(selftest._unarmed_ended({"exit": "guard:Unity host: not armed"})[0])
+
     def test_only_runs_the_named_item_and_never_exits_0(self):
         code, ran, said = self.run_with("his_pc")
         self.assertEqual(ran, ["his_pc"])
@@ -177,7 +194,7 @@ class HisPcTests(unittest.TestCase):
 
         def stop(paths, h):
             live[0] = False                                  # the watcher collects, frees the lock and exits
-            return {"diff": {}}
+            return {"diff": {"added": [], "changed": [], "removed": [], "registry": {"deviceId": "unchanged"}}}
 
         def lock_info(paths):
             return {"runId": handle.run_id, "pid": 777, "alive": True} if live[0] else None

@@ -23,6 +23,19 @@ namespace RunPilot.Guard
             global::RunPilot.Guard.Kill.Now(what);
         }
 
+        public static bool UnityArmed(object armed, object nonce)
+        {
+            return nonce is string expected && expected.Length != 0 && expected.Equals(armed);
+        }
+
+        // The host arms only after installing the save redirect. Merely finding its DLL is insufficient.
+        public static void CheckUnityHost(string operation)
+        {
+            var domain = AppDomain.CurrentDomain;
+            if (!UnityArmed(domain.GetData("RunPilot.Armed"), domain.GetData("RunPilot.Nonce")))
+                Kill(operation + ": not armed");
+        }
+
         /// <summary>The pure decision behind CheckLoad and CheckSave: null allows (armed with this session's nonce, on
         /// the lab file system), otherwise the first reason that applies.</summary>
         public static string Reason(object armed, object nonce, object fs, object labFs)

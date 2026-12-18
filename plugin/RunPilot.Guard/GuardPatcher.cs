@@ -71,6 +71,16 @@ namespace RunPilot.Guard
             }
         }
 
+        // A missing Unity host also means a missing persistentDataPath redirect. Reject it before the
+        // game loads. The original RoR2 connector has its own guarded LoadUserProfiles entry point.
+        public static bool HostPresent(string game, string bepinexRoot, Func<string, bool> exists)
+        {
+            if (game == "ror2") return true;
+            string plugins = Path.Combine(bepinexRoot, "plugins", "RunPilot");
+            return exists(Path.Combine(plugins, "RunPilot.Unity.Host.dll"))
+                && exists(Path.Combine(plugins, "RunPilot.Core.dll"));
+        }
+
         public static void Initialize()
         {
             try
@@ -97,6 +107,8 @@ namespace RunPilot.Guard
                     Kill.Now("guard-manifest.json: " + (manifestError?.Message ?? "failed to load"));
                 if (!string.Equals(manifest.Game, gate.Session.Game, StringComparison.OrdinalIgnoreCase))
                     Kill.Now("guard manifest game '" + manifest.Game + "' doesn't match session game '" + gate.Session.Game + "'");
+                if (!HostPresent(manifest.Game, gate.BepInExRoot, File.Exists))
+                    Kill.Now("Unity host: not armed");
 
                 // 3. What the plugin and the hooks read.
                 AppDomain.CurrentDomain.SetData("RunPilot.Nonce", gate.Session.Nonce);
