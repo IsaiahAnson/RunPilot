@@ -4,6 +4,7 @@ still judges every launch; nothing here stands in for it."""
 
 import contextlib
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -98,7 +99,14 @@ def check_members(paths, say):
         launcher.record_members_checked(paths, build)
         return build
     if spec.mod_manager.guard_manifest:
+        if not build:
+            say("Steam has no build ID for %s. Check the game installation before running the manifest check." % spec.name)
+            return None
         manifest = paths.repo_root.joinpath(*spec.mod_manager.guard_manifest.replace("\\", "/").split("/"))
+        checked = launcher._sha(manifest)
+        if checked is None:
+            say("the guard manifest for %s is missing" % spec.name)
+            return None
         proj = paths.repo_root / "plugin" / "RunPilot.Core.Tests" / "RunPilot.Core.Tests.csproj"
         cmd = "dotnet run --project %s -- --verify-manifest %s %s\nexit $LASTEXITCODE" % (
             procs.ps_quote(str(proj)), procs.ps_quote(str(manifest)), procs.ps_quote(str(paths.managed_dir)),
@@ -113,7 +121,14 @@ def check_members(paths, say):
         for line in said.splitlines():
             if line.startswith("RESULT ") or line.startswith("PASS "):
                 say(line)
-        launcher.record_members_checked(paths, build)
+        results = [line for line in said.splitlines() if line.startswith("RESULT manifest ")]
+        if len(results) != 1 or not re.fullmatch(r"RESULT manifest pass=[1-9][0-9]* fail=0", results[0]):
+            say("no passing manifest result was reported")
+            return None
+        if launcher._sha(manifest) != checked:
+            say("the guard manifest changed during the check")
+            return None
+        launcher.record_members_checked(paths, build, checked_sha=checked)
         return build
     say("game %s has no member or guard manifest to check" % spec.id)
     return build
@@ -199,7 +214,7 @@ def _toggles_job(paths, sc):
 
 
 def _members_job(paths, say):
-    build = launcher.app_state(paths)["buildid"]
+    build = launcher.app_state(paths)["buildid"] if paths.spec.has_steam else "local"
     if launcher.members_checked(paths, build):
         return None
 

@@ -353,7 +353,7 @@ def _problems(paths, profile, end_stale, l1, allow_experimental=False):
         problems.append("Steam isn't running")
     if not spec.has_steam and not fsutil.plain_file(paths.game_exe):
         problems.append("%s executable is missing: %s" % (spec.name, paths.game_exe.name))
-    state = {"stateflags": "4", "buildid": "", "targetbuildid": ""}
+    state = {"stateflags": "4", "buildid": "local", "targetbuildid": ""}
     if spec.has_steam:
         try:
             state = app_state(paths)
@@ -413,22 +413,24 @@ def _member_checks(paths):
 
 
 def _members_sha(paths):
-    rel = paths.spec.mod_manager.members_file
+    mm = paths.spec.mod_manager
+    rel = mm.members_file or mm.guard_manifest
     if not rel:
         return None
     return _sha(paths.repo_root.joinpath(*rel.replace("\\", "/").split("/")))
 
 
 def members_checked(paths, build):
-    if not paths.spec.mod_manager.members_file:
+    mm = paths.spec.mod_manager
+    if not (mm.members_file or mm.guard_manifest):
         return True
     sha = _members_sha(paths)
     return bool(build) and sha is not None and (build, sha) in _member_checks(paths)
 
 
-def record_members_checked(paths, build):
+def record_members_checked(paths, build, *, checked_sha=None):
     """Puts this checkout's member rows on record as checked against the game build."""
-    this = (build, _members_sha(paths))
+    this = (build, checked_sha if checked_sha is not None else _members_sha(paths))
     checks = [this] + [c for c in _member_checks(paths) if c != this and all(isinstance(x, str) for x in c)]
     rows = [{"buildId": b, "gameMembersSha": s} for b, s in checks[:MEMBER_CHECKS_KEPT]]
     _write(paths, paths.lab_root / "members-ok.json", dict(rows[0], earlier=rows[1:]))
