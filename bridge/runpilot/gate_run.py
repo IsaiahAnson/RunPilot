@@ -453,8 +453,7 @@ class _Gate:
         take = {"from": self.updates, "packages": [*names]} if names else None
         sc = build_scenario(self.source, take, play_s or self.play_s)
         ready.make(self.paths, sc, self.say)
-        if any(p.startswith("source profile changed:") for p in profiles.verify(self.paths, PROFILE)[1]) \
-                or profiles.not_copied(self.paths, PROFILE):
+        if any(p.startswith("source profile changed:") for p in profiles.verify(self.paths, PROFILE)[1]):
             with ready._lab_held(self.paths, PROFILE):
                 profiles.create(self.paths, PROFILE, "mirror", self.source, [], replace=True, take=take)
             self.say("the mod-manager profile changed since profile %s was built; rebuilt it" % PROFILE)
