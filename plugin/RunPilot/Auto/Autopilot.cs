@@ -545,6 +545,10 @@ namespace RunPilot
                             w.Name("goal"); w.Value("Pickup"); w.Name("target"); w.Value(pickupGoal.Info.Name);
                             w.Name("id"); w.Value(liveItem);
                             w.Name("why"); w.Value(retry ? "pickup route refresh" : "pickup route stalled twice");
+                            w.Name("how"); w.Value(route == RouteProgress.Careful ? "careful" : route == RouteProgress.Bold ? "bold" : "line");
+                            w.Name("progressM"); w.Value(Patience.CloserM);
+                            w.Name("lastProgressAgoS");
+                            if (pickupRoute.LastProgressAt is double at) w.Value(Math.Round(now - at, 2)); else w.Null();
                             w.Name("dist"); w.Value(Math.Round(direct, 1));
                             w.Name("pathLeft"); if (pickupLeft.HasValue) w.Value(Math.Round(pickupLeft.Value, 1)); else w.Null();
                         });

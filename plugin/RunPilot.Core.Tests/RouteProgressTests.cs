@@ -50,6 +50,37 @@ namespace RunPilot.Core.Tests
             p = new PickupRoute();
             for (int i = 0; i < 10; i++) Walk(p, i, Line);
             T.Check("pickup_line_fallback", Walk(p, 10, Line) == PickupAction.Refresh);
+
+            // #132 recorded 28, 29, 28, 31 m on the same path. Hold each sample for ten
+            // seconds to exercise the clock, without treating the small oscillation as progress.
+            p = new PickupRoute();
+            int retries = 0, leftAt = -1;
+            var metres = new[] { 28, 29, 28, 31 };
+            for (int t = 0; t < 40; t++)
+            {
+                var step = Walk(p, t, left: metres[t / 10]);
+                if (step == PickupAction.Refresh) retries++;
+                if (step == PickupAction.Leave) { leftAt = t; break; }
+            }
+            T.Check("pickup_aqueduct_jitter_retries_once", retries == 1 && leftAt > 10 && leftAt < 40);
+
+            p = new PickupRoute();
+            Walk(p, 0);
+            Walk(p, 1, left: 29.5);
+            T.Check("pickup_half_metre_is_not_progress", p.LastProgressAt == null);
+            Walk(p, 2, left: 29);
+            Walk(p, 3, left: 1, fresh: false);
+            T.Check("pickup_keeps_last_real_metre", p.LastProgressAt == 2);
+            Walk(p, 4, Bold, left: 12);
+            T.Check("pickup_bold_has_own_progress", p.LastProgressAt == null);
+            Walk(p, 5, left: 28, id: "new");
+            T.Check("pickup_new_target_has_no_progress", p.LastProgressAt == null);
+            Walk(p, 6, left: 27, id: "new");
+            for (int i = 7; i < 16; i++) Walk(p, i, left: 27, id: "new");
+            T.Check("pickup_stall_keeps_evidence", Walk(p, 16, left: 27, id: "new") == PickupAction.Refresh &&
+                p.LastProgressAt == 6);
+            Walk(p, 17, left: 27, id: "new");
+            T.Check("pickup_retry_starts_new_measurement", p.LastProgressAt == null);
         }
 
         public static void Run()

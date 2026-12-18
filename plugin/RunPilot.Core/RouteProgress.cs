@@ -10,6 +10,7 @@ namespace RunPilot.Core
         readonly RouteProgress progress = new RouteProgress(StallS);
         string current;
         bool refreshed;
+        public double? LastProgressAt { get; private set; }
 
         public PickupAction Note(string item, bool walking, bool fresh, double now, double seconds,
             int kind, double left, double line)
@@ -18,11 +19,13 @@ namespace RunPilot.Core
             {
                 current = item;
                 refreshed = false;
+                LastProgressAt = null;
                 progress.Reset();
             }
             if (item == null || !walking || !fresh) return PickupAction.None;
-            if (!progress.Spend(now, seconds, kind, kind == RouteProgress.Line ? line : left))
-                return PickupAction.None;
+            bool stalled = progress.Spend(now, seconds, kind, kind == RouteProgress.Line ? line : left, out var at);
+            LastProgressAt = at;
+            if (!stalled) return PickupAction.None;
             if (refreshed) return PickupAction.Leave;
             refreshed = true;
             return PickupAction.Refresh;
@@ -43,6 +46,7 @@ namespace RunPilot.Core
 
         static readonly string[] Keys = { "line", "careful", "bold" };
         readonly Patience patience;
+        readonly double?[] advancedAt = new double?[Keys.Length];
         double lastAt = double.NegativeInfinity;
 
         public RouteProgress(double maxS) { patience = new Patience(maxS); }
@@ -50,22 +54,35 @@ namespace RunPilot.Core
         /// <summary>One reading: seconds since the last one, which way the distance was read, metres left. True
         /// once a way of reading has gone the limit without getting a metre closer; the counts then start over.</summary>
         public bool Spend(double now, double seconds, int kind, double left)
+            => Spend(now, seconds, kind, left, out _);
+
+        // Capture the last real gain on this measure before a stall resets the clocks.
+        internal bool Spend(double now, double seconds, int kind, double left, out double? at)
         {
             if (kind < 0 || kind >= Keys.Length) kind = Line;
             if (now - lastAt > GapS)
             {
                 patience.Rebase(Keys[kind], left);
-                for (int i = 0; i < Keys.Length; i++) if (i != kind) patience.Reset(Keys[i]);
+                for (int i = 0; i < Keys.Length; i++) if (i != kind) Forget(i);
             }
             lastAt = now;
-            if (!patience.Spend(Keys[kind], seconds, left)) return false;
+            bool stalled = patience.Spend(Keys[kind], seconds, left, out bool advanced);
+            if (advanced) advancedAt[kind] = now;
+            at = advancedAt[kind];
+            if (!stalled) return false;
             Reset();
             return true;
         }
 
+        void Forget(int kind)
+        {
+            patience.Reset(Keys[kind]);
+            advancedAt[kind] = null;
+        }
+
         public void Reset()
         {
-            for (int i = 0; i < Keys.Length; i++) patience.Reset(Keys[i]);
+            for (int i = 0; i < Keys.Length; i++) Forget(i);
             lastAt = double.NegativeInfinity;
         }
     }

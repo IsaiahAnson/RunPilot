@@ -341,14 +341,20 @@ namespace RunPilot.Core
         /// <summary>The same, knowing how far the target is: getting at least a metre closer than ever before
         /// starts the count over, so a long walk to a far chest isn't waiting.</summary>
         public bool Spend(string id, double seconds, double dist)
+            => Spend(id, seconds, dist, out _);
+
+        internal bool Spend(string id, double seconds, double dist, out bool advanced)
         {
+            advanced = false;
             if (id == null) return false;
             double total, best;
             spent.TryGetValue(id, out total);
             if (!double.IsNaN(dist))
             {
-                if (!nearest.TryGetValue(id, out best) || dist <= best - CloserM)
+                bool known = nearest.TryGetValue(id, out best);
+                if (!known || dist <= best - CloserM)
                 {
+                    advanced = known;
                     nearest[id] = dist;
                     total = 0;
                 }
