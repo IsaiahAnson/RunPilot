@@ -1,0 +1,43 @@
+id: peak
+name: PEAK
+status: experimental
+connector: unity-bepinex5
+tier: 1
+
+launch:
+  provider: steam-doorstop
+  steam_app_id: "3527290"
+  install_dir: PEAK
+  exe: PEAK.exe
+  data_dir: PEAK_Data
+  managed_rel: PEAK_Data/Managed
+  crash_exes: [unitycrashhandler64.exe]
+  gui_exes: [bepinex_gui.exe]
+  window: {width: 1280, height: 720}
+  extra_args: ["-screen-fullscreen", "0", "-silent-crashes"]
+
+mod_manager:
+  provider: thunderstore-bepinex5
+  tmm_slug: PEAK
+  excluded_packages: [BepInEx-BepInEx_GUI]
+  contaminating_packages: []
+  members_file: null
+  plugin_dll: RunPilot.Unity.Host.dll
+  adapter_dll: null
+  guard_manifest: games/peak/guard-manifest.json
+
+safety:
+  lab_dir_legacy: null
+  crossplay_registry_prefix: null
+  # Profile preparation and read-only checks only. Verify PEAK's save paths before enabling launches.
+  save_mode: none
+  locallow_rel: LandCrab/PEAK
+  crash_rel: LandCrab/PEAK/Crashes
+  registry_key: 'HKCU\Software\LandCrab\PEAK'
+  steam_cloud: true
+  baseline_sources:
+    - {key: steam_app, path: "{app_user_dir}", kind: tree, required: false}
+    - {key: game_root, path: "{game_dir}", kind: top, required: true}
+    - {key: game_data, path: "{game_data_dir}", kind: top, required: true}
+    - {key: locallow, path: "{locallow}", kind: tree, required: false}
+    - {key: stats_bin, path: "{stats_bin}", kind: file, required: false}

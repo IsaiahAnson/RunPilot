@@ -1,0 +1,7 @@
+# Only the common Unity host commands and events are available.
+game: peak
+commands: {}
+events: {}
+act_steps:
+  wait: "s:number frames:integer ticks:integer"
+  wait_for: "event:string! match:object timeout_s:number"
