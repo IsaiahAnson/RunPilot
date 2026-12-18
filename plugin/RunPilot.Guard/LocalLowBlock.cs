@@ -7,12 +7,8 @@ using System.Text;
 
 namespace RunPilot.Guard
 {
-    /// <summary>Keeps native UnityPlayer.dll C++ subsystems (e.g. Unity 6 Insights, Analytics, ShaderVariantAnalytics)
-    /// from writing into the user's real AppData\LocalLow\&lt;company&gt;\&lt;product&gt; folder during a lab run.
-    /// Patches UnityPlayer.dll's KERNEL32.dll IAT slots (CreateFileW, CreateDirectoryW, DeleteFileW, MoveFileExW, and
-    /// ReplaceFileW when imported) to pure native x64 stubs — zero managed callbacks, zero GC allocations, safe on
-    /// every native engine thread. Pure OPEN_EXISTING reads pass through in 4 instructions; writes to any other path
-    /// (including runs\&lt;id&gt;\persist) pass straight through to the real Win32 API.</summary>
+    /// <summary>Protect the real game save prefix on both Unity engine and managed Mono
+    /// file paths. The two runtimes share one set of native checks and one counter.</summary>
     public static class LocalLowBlock
     {
         static readonly Guid FolderIdLocalAppDataLow = new Guid("A520A1A4-1780-4FF6-BD18-167343C5AF16");
@@ -25,13 +21,21 @@ namespace RunPilot.Guard
         const uint OpenExisting = 3u;
         const uint ErrorAccessDenied = 5u;
 
-        static readonly (string name, bool required, int kind)[] HookedApis =
+        [Flags]
+        enum Paths { Open = 0, First = 1, Second = 2, Third = 4 }
+
+        static readonly (string name, bool required, Paths paths)[] HookedApis =
         {
-            ("CreateFileW", true, 0),
-            ("CreateDirectoryW", true, 1),
-            ("DeleteFileW", true, 1),
-            ("MoveFileExW", true, 2),
-            ("ReplaceFileW", false, 2),
+            ("CreateFileW", true, Paths.Open),
+            ("CreateDirectoryW", true, Paths.First),
+            ("DeleteFileW", true, Paths.First),
+            ("MoveFileExW", true, Paths.First | Paths.Second),
+            ("ReplaceFileW", false, Paths.First | Paths.Second | Paths.Third),
+            ("CopyFileW", false, Paths.Second),
+            ("RemoveDirectoryW", false, Paths.First),
+            ("SetFileAttributesW", false, Paths.First),
+            ("MoveFileW", false, Paths.First | Paths.Second),
+            ("CopyFileExW", false, Paths.Second),
         };
 
         /// <summary>Address of the 64-bit blocked-write counter once Install ran; 0 when inactive.</summary>
@@ -94,51 +98,72 @@ namespace RunPilot.Guard
             return norm;
         }
 
-        /// <summary>Patches UnityPlayer.dll's KERNEL32 file-write IAT slots to guard localLowPath, and returns the
-        /// number of slots patched. Throws InvalidOperationException if any required slot is missing or invalid.</summary>
+        // Only the lab preloader calls Install. Resolve both modules before changing
+        // either, and reject a runtime whose file API imports cannot be verified.
+        public static Dictionary<string, uint> FileImports(List<ImportSlot> slots)
+        {
+            var result = new Dictionary<string, uint>();
+            foreach (var api in HookedApis)
+            {
+                var found = slots.Where(s => s.Name == api.name).ToList();
+                if (found.Count == 0 && !api.required) continue;
+                if (found.Count != 1 || found[0].Delay ||
+                    !string.Equals(found[0].Dll, "kernel32.dll", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("expected one direct kernel32.dll import for " + api.name);
+                result.Add(api.name, found[0].SlotRva);
+            }
+            return result;
+        }
+
         public static int Install(string localLowPath)
         {
-            IntPtr module = Native.GetModuleHandleW("UnityPlayer.dll");
-            if (module == IntPtr.Zero) throw new InvalidOperationException("UnityPlayer.dll isn't loaded");
-            var slots = RegistryBlock.FindImports(File.ReadAllBytes(Native.ModuleFileName(module)), false);
-
             IntPtr k32 = Native.GetModuleHandleW("kernel32.dll");
             IntPtr setLastError = Native.GetProcAddress(k32, "SetLastError");
             if (setLastError == IntPtr.Zero) throw new InvalidOperationException("kernel32!SetLastError not found");
 
-            var targets = new IntPtr[HookedApis.Length];
+            var targets = new List<(IntPtr slot, int index)>();
             var reals = new IntPtr[HookedApis.Length];
-            int patchedCount = 0;
-
-            for (int i = 0; i < HookedApis.Length; i++)
+            void Collect(IntPtr module)
             {
-                string name = HookedApis[i].name;
-                var found = slots.Where(s => s.Name == name && string.Equals(s.Dll, "kernel32.dll", StringComparison.OrdinalIgnoreCase)).ToList();
-                if (found.Count == 0 && !HookedApis[i].required) continue;
-                if (found.Count != 1) throw new InvalidOperationException("UnityPlayer.dll imports kernel32.dll!" + name + " " + found.Count + " times");
-                if (found[0].Delay) throw new InvalidOperationException("kernel32.dll!" + name + " is a delay-load import");
-                IntPtr slot = module + checked((int)found[0].SlotRva);
-                IntPtr real = Native.GetProcAddress(k32, name);
-                if (real == IntPtr.Zero || Marshal.ReadIntPtr(slot) != real)
-                    throw new InvalidOperationException("kernel32.dll!" + name + "'s import slot doesn't hold the real function");
-                targets[i] = slot;
-                reals[i] = real;
-                patchedCount++;
+                var image = File.ReadAllBytes(Native.ModuleFileName(module));
+                var slots = FileImports(RegistryBlock.FindImports(image, false));
+                for (int i = 0; i < HookedApis.Length; i++)
+                {
+                    string name = HookedApis[i].name;
+                    if (!slots.TryGetValue(name, out uint rva)) continue;
+                    IntPtr slot = module + checked((int)rva);
+                    IntPtr real = Native.GetProcAddress(k32, name);
+                    if (real == IntPtr.Zero || Marshal.ReadIntPtr(slot) != real)
+                        throw new InvalidOperationException("unverified kernel32.dll import for " + name);
+                    targets.Add((slot, i));
+                    reals[i] = real;
+                }
             }
+
+            IntPtr unity = Native.GetModuleHandleW("UnityPlayer.dll");
+            if (unity == IntPtr.Zero) throw new InvalidOperationException("UnityPlayer.dll is not loaded");
+            Collect(unity);
+            int engines = 0;
+            foreach (var name in new[] { "mono-2.0-bdwgc.dll", "mono-2.0-sgen.dll", "mono.dll" })
+            {
+                IntPtr mono = Native.GetModuleHandleW(name);
+                if (mono == IntPtr.Zero) continue;
+                Collect(mono);
+                engines++;
+            }
+            if (engines == 0) throw new InvalidOperationException("cannot guard managed writes without the Unity Mono runtime");
 
             var block = BuildStubBlock(localLowPath, reals, setLastError);
-
-            for (int i = 0; i < HookedApis.Length; i++)
+            foreach (var target in targets)
             {
-                if (targets[i] == IntPtr.Zero) continue;
-                if (!Native.VirtualProtect(targets[i], (UIntPtr)8, Native.PageReadWrite, out uint old))
+                if (!Native.VirtualProtect(target.slot, (UIntPtr)8, Native.PageReadWrite, out uint old))
                     throw new InvalidOperationException("VirtualProtect failed (" + Marshal.GetLastWin32Error() + ")");
-                Marshal.WriteIntPtr(targets[i], block.Entries[i]);
-                Native.VirtualProtect(targets[i], (UIntPtr)8, old, out _);
+                Marshal.WriteIntPtr(target.slot, block.Entries[target.index]);
+                if (!Native.VirtualProtect(target.slot, (UIntPtr)8, old, out _))
+                    throw new InvalidOperationException("cannot restore import protection");
             }
-
             CounterAddress = (long)block.CounterAddress;
-            return patchedCount;
+            return targets.Count;
         }
 
         /// <summary>Compiled x64 stub page (also exposed for direct unit testing via Marshal.GetDelegateForFunctionPointer).</summary>
@@ -149,7 +174,7 @@ namespace RunPilot.Guard
             public IntPtr[] Entries;
         }
 
-        /// <summary>Allocates an 8 KB RWX page containing the prefix data and the 5 x64 stubs.</summary>
+        /// <summary>Allocates an 8 KB RWX page containing the prefix data and the x64 file guards.</summary>
         public static StubBlock BuildStubBlock(string protectedPath, IntPtr[] realFunctions, IntPtr realSetLastError)
         {
             if (realFunctions == null || realFunctions.Length != HookedApis.Length)
@@ -167,7 +192,7 @@ namespace RunPilot.Guard
             const int OffSetLastError = DataOffset + 0x00;
             const int OffCounter = DataOffset + 0x08;
             const int OffReals = DataOffset + 0x10;
-            const int OffPrefix = DataOffset + 0x40;
+            int OffPrefix = OffReals + HookedApis.Length * 8;
 
             var code = new CodeBuf();
 
@@ -266,15 +291,18 @@ namespace RunPilot.Guard
                 code.Align16();
                 entryOffsets[i] = code.Position;
                 int realSlot = OffReals + i * 8;
-                int kind = HookedApis[i].kind;
+                Paths paths = HookedApis[i].paths;
                 string pass = "pass_" + i;
 
-                if (kind == 0)
+                if (paths == Paths.Open)
                 {
                     // CreateFileW(rcx=path, rdx=access, r8=share, r9=sec, [rsp+0x28]=disposition, ...)
                     string chk = "cf_chk_" + i;
                     code.Emit(0xF7, 0xC2);                   // test edx, WriteAccessMask
                     code.EmitU32(WriteAccessMask);
+                    code.Jnz(chk);
+                    // FILE_FLAG_DELETE_ON_CLOSE also mutates an existing file.
+                    code.Emit(0xF6, 0x44, 0x24, 0x33, 0x04); // test byte [rsp+0x33], 4
                     code.Jnz(chk);
                     code.Emit(0x83, 0x7C, 0x24, 0x28, (byte)OpenExisting); // cmp dword [rsp+0x28], OPEN_EXISTING
                     code.Je(pass);
@@ -288,26 +316,21 @@ namespace RunPilot.Guard
                     code.Mark(pass);
                     code.JmpIndirectData(realSlot);
                 }
-                else if (kind == 1)
-                {
-                    // CreateDirectoryW(rcx=path) / DeleteFileW(rcx=path)
-                    code.Emit(0x49, 0x89, 0xCA);             // mov r10, rcx
-                    code.Call("match_prefix");
-                    code.Emit(0x85, 0xC0);                   // test eax, eax
-                    code.Jnz("block_false");
-                    code.JmpIndirectData(realSlot);
-                }
                 else
                 {
-                    // MoveFileExW(rcx=existing, rdx=new) / ReplaceFileW(rcx=replaced, rdx=replacement)
-                    code.Emit(0x49, 0x89, 0xCA);             // mov r10, rcx
-                    code.Call("match_prefix");
-                    code.Emit(0x85, 0xC0);                   // test eax, eax
-                    code.Jnz("block_false");
-                    code.Emit(0x49, 0x89, 0xD2);             // mov r10, rdx
-                    code.Call("match_prefix");
-                    code.Emit(0x85, 0xC0);                   // test eax, eax
-                    code.Jnz("block_false");
+                    // Copies only mutate their destination. Replacements also mutate
+                    // the optional backup. A null path never matches the prefix.
+                    void Check(Paths argument, byte source)
+                    {
+                        if ((paths & argument) == 0) return;
+                        code.Emit(argument == Paths.Third ? (byte)0x4D : (byte)0x49, 0x89, source);
+                        code.Call("match_prefix");
+                        code.Emit(0x85, 0xC0);
+                        code.Jnz("block_false");
+                    }
+                    Check(Paths.First, 0xCA);  // rcx
+                    Check(Paths.Second, 0xD2); // rdx
+                    Check(Paths.Third, 0xC2);  // r8
                     code.JmpIndirectData(realSlot);
                 }
             }
