@@ -646,6 +646,10 @@ namespace RunPilot.Core.Tests
         [return: MarshalAs(UnmanagedType.Bool)]
         delegate bool FakeDualPathW(string a, string b, uint flags);
 
+        [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        delegate bool FakeReplaceW(string target, string source, string backup, uint flags, IntPtr exclude, IntPtr reserved);
+
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         delegate void FakeSetLastError(uint code);
 
@@ -676,7 +680,7 @@ namespace RunPilot.Core.Tests
             FakeSinglePathW mockDir = (p, sec) => { dirCalls++; return true; };
             FakeSinglePathW mockDel = (p, _) => { delCalls++; return true; };
             FakeDualPathW mockMv = (a, b, f) => { mvCalls++; return true; };
-            FakeDualPathW mockRep = (a, b, f) => { repCalls++; return true; };
+            FakeReplaceW mockRep = (a, b, c, f, x, y) => { repCalls++; return true; };
 
             var reals = new[]
             {
@@ -685,6 +689,11 @@ namespace RunPilot.Core.Tests
                 Marshal.GetFunctionPointerForDelegate(mockDel),
                 Marshal.GetFunctionPointerForDelegate(mockMv),
                 Marshal.GetFunctionPointerForDelegate(mockRep),
+                Marshal.GetFunctionPointerForDelegate(mockMv),  // copy
+                Marshal.GetFunctionPointerForDelegate(mockDir), // remove directory
+                Marshal.GetFunctionPointerForDelegate(mockDir), // attributes
+                Marshal.GetFunctionPointerForDelegate(mockMv),  // move
+                Marshal.GetFunctionPointerForDelegate(mockMv),  // copy with progress
             };
             var block = LocalLowBlock.BuildStubBlock(@"C:\Fake\LocalLow\Studio\Game", reals, Marshal.GetFunctionPointerForDelegate(mockSetErr));
 
@@ -692,7 +701,7 @@ namespace RunPilot.Core.Tests
             var dir = Marshal.GetDelegateForFunctionPointer<FakeSinglePathW>(block.Entries[1]);
             var del = Marshal.GetDelegateForFunctionPointer<FakeSinglePathW>(block.Entries[2]);
             var mv = Marshal.GetDelegateForFunctionPointer<FakeDualPathW>(block.Entries[3]);
-            var rep = Marshal.GetDelegateForFunctionPointer<FakeDualPathW>(block.Entries[4]);
+            var rep = Marshal.GetDelegateForFunctionPointer<FakeReplaceW>(block.Entries[4]);
 
             // 1. Pure read inside LocalLow passes through with all 7 arguments intact.
             IntPtr h = cf(@"C:\Fake\LocalLow\Studio\Game\Unity\cfg", 0x80000000u, 1u, IntPtr.Zero, 3u, 0x80u, IntPtr.Zero);
@@ -742,11 +751,52 @@ namespace RunPilot.Core.Tests
             T.Check("locallow_mv_pass", mv(@"C:\tmp\a", @"C:\tmp\b", 0) && mvCalls == 1);
             T.Check("locallow_mv_block_src", !mv(@"C:\Fake\LocalLow\Studio\Game\a", @"C:\tmp\b", 0) && mvCalls == 1);
             T.Check("locallow_mv_block_dst", !mv(@"C:\tmp\a", @"C:\Fake\LocalLow\Studio\Game\b", 0) && mvCalls == 1);
-            T.Check("locallow_rep_pass", rep(@"C:\tmp\a", @"C:\tmp\b", 0) && repCalls == 1);
-            T.Check("locallow_rep_block_dst", !rep(@"C:\tmp\a", @"C:\Fake\LocalLow\Studio\Game\b", 0) && repCalls == 1);
+            T.Check("locallow_rep_pass", rep(@"C:\tmp\a", @"C:\tmp\b", null, 0, IntPtr.Zero, IntPtr.Zero) && repCalls == 1);
+            T.Check("locallow_rep_block_dst", !rep(@"C:\tmp\a", @"C:\Fake\LocalLow\Studio\Game\b", null, 0, IntPtr.Zero, IntPtr.Zero) && repCalls == 1);
 
             // Total blocked writes: 6 + 1 (cf) + 1 (dir) + 1 (del) + 2 (mv) + 1 (rep) = 12.
             T.Equal("locallow_counter", 12L, Marshal.ReadInt64(block.CounterAddress));
+
+            const string save = @"C:\Fake\LocalLow\Studio\Game\data.bin";
+            const string scratch = @"C:\Lab\persist\data.bin";
+            T.Check("locallow_replace_backup_denied", !rep(scratch, scratch, save, 0, IntPtr.Zero, IntPtr.Zero) && repCalls == 1);
+            T.Check("locallow_replace_source_denied", !rep(scratch, save, null, 0, IntPtr.Zero, IntPtr.Zero) && repCalls == 1);
+            T.Check("locallow_delete_on_close", cf(save, 0x80000000u, 1, IntPtr.Zero, 3, 0x04000000u, IntPtr.Zero) == new IntPtr(-1));
+
+            foreach (int i in new[] { 5, 9 })
+            {
+                var copy = Marshal.GetDelegateForFunctionPointer<FakeDualPathW>(block.Entries[i]);
+                T.Check("locallow_copy_in_" + i, !copy(scratch, save, 0));
+                T.Check("locallow_copy_out_" + i, copy(save, scratch, 0));
+            }
+            foreach (int i in new[] { 6, 7 })
+            {
+                var change = Marshal.GetDelegateForFunctionPointer<FakeSinglePathW>(block.Entries[i]);
+                T.Check("locallow_mutation_inside_" + i, !change(save, IntPtr.Zero));
+                T.Check("locallow_mutation_outside_" + i, change(scratch, IntPtr.Zero));
+            }
+            var move = Marshal.GetDelegateForFunctionPointer<FakeDualPathW>(block.Entries[8]);
+            T.Check("locallow_move_source", !move(save, scratch, 0));
+            T.Check("locallow_move_destination", !move(scratch, save, 0));
+            T.Check("locallow_move_outside", move(scratch, scratch, 0));
+            T.Equal("locallow_shared_counter", 21L, Marshal.ReadInt64(block.CounterAddress));
+
+            // Read the installed runtime's import table without loading or modifying it.
+            string mono = Path.Combine(GameDir, "MonoBleedingEdge", "EmbedRuntime", "mono-2.0-bdwgc.dll");
+            var imports = RegistryBlock.FindImports(File.ReadAllBytes(mono), false);
+            var guarded = LocalLowBlock.FileImports(imports);
+            foreach (var name in new[] { "CreateFileW", "DeleteFileW", "CopyFileW", "RemoveDirectoryW",
+                "SetFileAttributesW", "ReplaceFileW", "MoveFileExW" })
+                T.Check("locallow_managed_" + name, guarded.TryGetValue(name, out uint rva) && rva != 0);
+            var file = imports.Single(i => i.Name == "CreateFileW");
+            T.Check("locallow_duplicate_managed_write_refused",
+                T.Throws<InvalidOperationException>(() => LocalLowBlock.FileImports(imports.Concat(new[] { file }).ToList())));
+            file.Delay = true;
+            T.Check("locallow_delayed_managed_write_refused",
+                T.Throws<InvalidOperationException>(() => LocalLowBlock.FileImports(imports)));
+            imports.RemoveAll(i => i.Name == "CreateFileW");
+            T.Check("locallow_missing_managed_write_refused",
+                T.Throws<InvalidOperationException>(() => LocalLowBlock.FileImports(imports)));
 
             // A protected path with a letter outside A-Z is blocked for the same path as the game spells it.
             var block2 = LocalLowBlock.BuildStubBlock("C:\\Fake\\\u00d6rt\\LocalLow\\Game", reals, Marshal.GetFunctionPointerForDelegate(mockSetErr));
