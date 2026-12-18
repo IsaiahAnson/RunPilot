@@ -25,7 +25,7 @@ BUSY_POLL_S = 5
 DEFAULT_VARIANT = "default"
 KEYS = {"name", "game", "issue", "regression", "profile", "variants", "run", "session", "watch", "console_allow",
         "collect", "fresh", "start", "phases", "steps", "checks", "contrasts", "expect_startup_errors"}
-PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload"}
+PROFILE_KEYS = {"name", "kind", "source", "packages", "sideload", "take"}
 
 
 class ScenarioError(Exception):
@@ -105,11 +105,17 @@ class Scenario:
     def load(path):
         try:
             text = Path(path).read_bytes().decode("utf-8")
-            raw = yaml.safe_load(text)
         except OSError as e:
             raise ScenarioError("can't read the scenario: %s" % e.strerror) from None
         except UnicodeDecodeError:
             raise ScenarioError("the scenario isn't UTF-8 text") from None
+        return Scenario.parse(text, path)
+
+    @staticmethod
+    def parse(text, path):
+        """The scenario in a YAML text. path is where it came from; pictures it names are looked for next to it."""
+        try:
+            raw = yaml.safe_load(text)
         except yaml.YAMLError as e:
             raise ScenarioError("the scenario isn't valid YAML: %s" % str(e).replace("\n", " ")) from None
         _need(isinstance(raw, dict), "a scenario is a mapping")
@@ -241,8 +247,16 @@ def _profile(profile):
             _need(item["log"] is False or item["log"] and isinstance(item["log"], str),
                   "profile.sideload %d: log is the name it logs under, or false when it writes nothing" % (i + 1))
             sideload[-1]["log"] = item["log"]
-    return {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
-            "packages": list(packages), "sideload": sideload}
+    found = {"name": profile["name"], "kind": profile["kind"], "source": profile["source"],
+             "packages": list(packages), "sideload": sideload}
+    if "take" in profile:                      # only then, so every other file keeps the run kind it had
+        take = profile["take"]
+        _need(isinstance(take, dict) and set(take) == {"from", "packages"} and isinstance(take["from"], str)
+              and isinstance(take["packages"], list) and take["packages"]
+              and all(isinstance(p, str) for p in take["packages"]),
+              "profile.take is {from: another mod-manager profile, packages: [at least one name]}")
+        found["take"] = {"from": take["from"], "packages": list(take["packages"])}
+    return found
 
 
 def _broken(raw, variants):

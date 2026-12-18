@@ -5,6 +5,7 @@ import csv
 import ctypes
 import hashlib
 import os
+import shutil
 import re
 import struct
 import subprocess
@@ -463,6 +464,30 @@ def make_fake_default(paths):
     put(bx / "LogOutput.log", b"a log")
     put(bx / "cache" / "chainloader_typeloader.dat", b"a cache")
     write_mods(prof, [mods_entry(n, v, d, e) for n, v, d, e in FAKE_MODS])
+    return prof
+
+
+def set_version(profile, name, version):
+    """Has the mod manager put another version of a listed package into profile's mods.yml."""
+    entries = yaml.safe_load((Path(profile) / "mods.yml").read_text("utf-8"))
+    next(e for e in entries if e["name"] == name)["versionNumber"] = mods_entry(name, version)["versionNumber"]
+    write_mods(profile, entries)
+
+
+def make_updates_profile(paths, bumps, name="Updates"):
+    """A second mod-manager profile: Default with the packages in bumps, {name: version}, at that version, and nothing
+    the mod manager doesn't list. Each DLL of those is one byte longer, so it is told from the old one."""
+    old, prof = paths.tmm_profiles / "Default", paths.tmm_profiles / name
+    shutil.copytree(old, prof)
+    listed = {e["name"] for e in yaml.safe_load((prof / "mods.yml").read_text("utf-8"))}
+    for root in ("plugins", "patchers"):
+        for folder in (prof / "BepInEx" / root).iterdir():
+            if folder.is_dir() and folder.name not in listed:
+                shutil.rmtree(folder)
+    for package, version in bumps.items():
+        set_version(prof, package, version)
+        for dll in (prof / "BepInEx").glob("*/%s/**/*.dll" % package):
+            dll.write_bytes(dll.read_bytes() + b"\0")
     return prof
 
 

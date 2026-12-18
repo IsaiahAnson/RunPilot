@@ -18,8 +18,9 @@ namespace RunPilot.Core
 
         static readonly string[] Levels = { "fatal", "error", "warning", "message", "info", "debug" };
 
-        // "[Warning:  HarmonyX] text": BepInEx pads the level to 7 and the source to 10 characters.
-        static readonly Regex Header = new Regex("^\\[(Fatal|Error|Warning|Message|Info|Debug) *: *(.*?)\\] ?(.*)$",
+        // "[Warning:  HarmonyX] text": BepInEx pads the level to 7 and the source to 10 characters. A logging mod can put
+        // the time in front: "[06:39:31.5312345] [Warning:  HarmonyX] text".
+        static readonly Regex Header = new Regex("^(?:\\[\\d[\\d:., TZ+/-]*\\] *)?\\[(Fatal|Error|Warning|Message|Info|Debug) *: *(.*?)\\] ?(.*)$",
             RegexOptions.CultureInvariant);
 
         /// <summary>A Unity log message. unityLogType is UnityEngine.LogType's value: Error 0, Assert 1, Warning 2,

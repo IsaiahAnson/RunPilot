@@ -9,6 +9,7 @@ Start with the [quick start](../README.md#quick-start) to build the plugin and c
 | Does a mod load? | `check <package>` builds a minimal profile with dependencies, plays a short stage, and lists load errors and startup time against the baseline. |
 | Can I reproduce a specific bug? | Copy [smoke.yaml](../scenarios/smoke.yaml). Pin the starting conditions and write a check for the symptom. |
 | Did the patch fix it? | Follow the [Ancient Scepter example](../scenarios/ancientscepter-flower.yaml) to run the same steps with the patch off and on. |
+| Will a mod update break my pack? | [Test the updates](#test-updates-before-you-install-them) on a copy of the pack. `gate run` says which to install and which to hold. |
 | Does the issue recur during normal play? | Use [stage one](../scenarios/autopilot-stage1.yaml) or [stage two](../scenarios/autopilot-stage2.yaml). The autopilot fights, loots, and charges the teleporter. |
 
 A successful load tells you the mod started. To test a feature, assert the effect a player should see.
@@ -169,6 +170,65 @@ Pass these options to `scenario run`.
 Compatible runs can share a game. Startup logs then apply to every run in that process. Set `fresh: true` in the scenario when a mod does something only once per process.
 
 For a fix, reproduce the failure on the original build, rebuild the patch, then rerun the complete scenario with `--fresh`. Compare the recorded build hashes, settings, and failed check across runs.
+
+## Test updates before you install them
+
+`gate` plays your whole mod pack in the lab without and with the updates that are waiting. It compares the errors, and when
+something breaks it searches for the update that did it. It only reads your mod manager profiles and installs nothing.
+It plays Risk of Rain 2's pack only, and refuses another game named with `--game` or `RUNPILOT_GAME`.
+
+### Make the updates profile
+
+Do this once in Thunderstore Mod Manager.
+
+1. Select `Default`, then **Settings > Profile > Export as a file**.
+2. In the profile list, choose **Import / Update > From file > Import new profile** and name it `Updates`.
+3. Select `Updates` and press **Update all**. Leave `Default` as it is.
+
+For the next round of updates, press **Update all** in `Updates` again. An export leaves out mods you added by hand. That's fine:
+the gate takes only the updated packages from `Updates` and everything else from `Default`.
+
+### Run the gate
+
+```powershell
+python -B -I bridge/rp.py gate plan
+python -B -I bridge/rp.py gate run
+```
+
+`plan` lists the updates, the most launches the test can take and the disk space it needs. It starts no game. Other profile names
+go in `--source` and `--updates`.
+
+| Command | What it does |
+| --- | --- |
+| `gate run` | Plays the pack twice without the updates and twice with them, a third time with them if an error came only once, and searches for the cause of a break. |
+| `gate game` | After a game update, plays the pack as it is and compares it with runs from the build before. It needs two of those on file. |
+| `gate last` | Shows the last result again. |
+| `gate ignore <signature> --why "<reason>"` | Stops counting an error you know is harmless. The report lists the signatures. |
+
+Expect up to five launches, and up to eight more for a search. With about 170 mods, five launches took 37 minutes, and a test that
+found a bad update took seven launches and 46 minutes. The game used 11 to 12 GB of memory. Leave both profiles alone while the
+gate runs. Complete runs go on file, and a later gate with the same pack and builds reuses them. `--fresh` plays them again.
+
+### Read the verdict
+
+| Word | Meaning | Exit code |
+| --- | --- | --- |
+| `clear` | No new errors with this update in the runs listed next to it. | `0` |
+| `hold` | The pack breaks with this update. The line names the error. | `1` |
+| `not tested` | The gate can't say. The reason is next to it. | `4` |
+
+The exit code is for the whole gate. A `0` can still list single updates as `not tested`, so read the list. A run held for your
+decision returns `3`.
+
+**`clear` means no new errors. It doesn't mean the pack plays the same.** The gate can't see:
+
+- multiplayer, or how a mod looks
+- a change in balance or behavior that logs nothing
+- anything the autopilot doesn't reach as Commando in three minutes, such as late stages and most bosses
+- packages the lab keeps off, such as ProperSave and mods that write outside the profile
+- an old and a new package of the same mod that now [load side by side](gotchas.md)
+
+The report opens from `gate\<gate-id>\index.html` in the lab folder. Every run adds a row to `update-gate.jsonl`.
 
 ## Benchmark the autopilot
 
@@ -468,10 +528,12 @@ Find these files under `%USERPROFILE%\RoR2TestLab\`.
 | `results\<set-id>\results.json` | Scenario text and SHA-256, build hashes, settings, and check results |
 | `results\<set-id>\report.html` and `report.md` | Verdicts and supporting evidence after `report <set-id>` |
 | `results\<set-id>\drafts\` | Local test round and linked issue drafts |
+| `gate\<gate-id>\index.html` | Verdict for each mod update, with the errors behind it |
+| `update-gate.jsonl` | One row for each run of a gate, reused by later ones |
 | `runs\<run-id>\calls.jsonl` | Caller, command, argument names, duration, and outcome |
 | `runs\<run-id>\frames\` | Screenshots requested during the run |
 
-For intermittent regressions, `issues` shows occurrences and clean streaks across rounds. Use `boots` to compare startup timings across launches. The CLI returns `0` for success, `1` for failure or a result other than pass, `2` for invalid input, and `3` for a held run.
+For intermittent regressions, `issues` shows occurrences and clean streaks across rounds. Use `boots` to compare startup timings across launches. The CLI returns `0` for success, `1` for failure or a result other than pass, `2` for invalid input, and `3` for a held run. `gate` adds `4` for a result that is `not tested`.
 
 ## Run the offline tests
 

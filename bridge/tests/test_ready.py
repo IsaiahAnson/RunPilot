@@ -190,10 +190,7 @@ class ReadyTestCase(ScenarioTestCase):
 
     def update(self, name, version):
         """Has the mod manager put another version of a mod into the source profile."""
-        def change(mods):
-            entry = next(m for m in mods if m["name"] == name)
-            entry["versionNumber"] = fixtures.mods_entry(name, version)["versionNumber"]
-        edit_mods(self.src, change)
+        fixtures.set_version(self.src, name, version)
 
     def held(self):
         """The patch the profile holds, on or off."""
@@ -202,6 +199,49 @@ class ReadyTestCase(ScenarioTestCase):
             if path.is_file():
                 return path.read_bytes()
         return None
+
+
+class TakeTests(ReadyTestCase):
+    """A mirror that takes some of its packages from a second mod-manager profile."""
+
+    def setUp(self):
+        super().setUp()
+        self.next = fixtures.make_updates_profile(self.P, {SCEPTER: "1.1.39", TOOLKIT: "3.16.0"})
+
+    def text(self, *packages, take=None):
+        take = take or "{from: Updates, packages: [%s]}" % ", ".join(packages)
+        return (PLAIN.replace("kind: minimal", "kind: mirror").replace("  packages: [%s]\n" % TOOLKIT, "")
+                .replace("  source: Default\n", "  source: Default\n  take: %s\n" % take))
+
+    def test_a_profile_with_other_taken_packages_is_rebuilt(self):
+        self.make(self.text(SCEPTER))
+        self.assertEqual(self.marker()["take"]["packages"], {SCEPTER: "1.1.39"})
+        self.assertEqual(self.make(self.text(SCEPTER, TOOLKIT)), [
+            "the profile held no %s from Updates; rebuilt it with %s from Updates as the scenario asks"
+            % (TOOLKIT, TOOLKIT)])
+        self.assertEqual(self.did, ["create"])
+        self.assertEqual(self.marker()["take"]["packages"], {SCEPTER: "1.1.39", TOOLKIT: "3.16.0"})
+
+    def test_a_profile_that_should_take_nothing_is_rebuilt(self):
+        self.make(self.text(SCEPTER))
+        plain = self.text(SCEPTER).replace("  take: {from: Updates, packages: [%s]}\n" % SCEPTER, "")
+        self.assertEqual(self.make(plain), ["the profile held %s from Updates; rebuilt it with no %s from Updates as "
+                                            "the scenario asks" % (SCEPTER, SCEPTER)])
+        self.assertEqual((self.marker().get("take"), self.marker()["packages"][SCEPTER]), (None, "1.1.38"))
+
+    def test_the_same_take_is_left_alone(self):
+        self.make(self.text(SCEPTER, TOOLKIT))
+        self.assertEqual(self.make(self.text(TOOLKIT, SCEPTER)), [])
+        self.assertEqual(self.did, [])
+
+    def test_take_needs_from_and_packages(self):
+        for take in ("{from: Updates}", "{packages: [%s]}" % SCEPTER, "{from: Updates, packages: []}",
+                     "{from: Updates, packages: %s}" % SCEPTER, "{from: Updates, packages: [1]}", "Updates",
+                     "{from: Updates, packages: [%s], to: x}" % SCEPTER):
+            with self.subTest(take), self.assertRaisesRegex(scenario.ScenarioError, r"profile\.take"):
+                self.load(self.text(take=take))
+        self.assertEqual(self.load(self.text(SCEPTER)).profile["take"], {"from": "Updates", "packages": [SCEPTER]})
+        self.assertNotIn("take", self.load(PLAIN).profile)
 
 
 class MakeTests(ReadyTestCase):

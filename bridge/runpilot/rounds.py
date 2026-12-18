@@ -138,6 +138,17 @@ def play(paths, jobs, fresh=False, say=None, prepare=True, keep=False, keep_on_f
                    allow_experimental=allow_experimental).play()
 
 
+def settle(paths, run_id, say=None):
+    """Waits until a run whose launch failed lets go of the lab, as play does before its next game. Returns why nothing
+    more may be played, or None: its last save check counts."""
+    info = lab.lock_info(paths)
+    if not (isinstance(info, dict) and info.get("alive") and info.get("runId") == run_id):
+        return None
+    player = _Player(paths, [], True, say or (lambda text: None), True)
+    player._settle(run_id, True)
+    return player.over
+
+
 class _Player:
     def __init__(self, paths, jobs, fresh, say, prepare, keep=False, keep_on_fail=False, prelaunch=False,
                  allow_experimental=False):
@@ -950,8 +961,18 @@ class _Player:
             self.todo.remove(r)
             self._begin(r).update(error=text if r is run else "not tried, because %d launches in a row failed: %s"
                                   % (tried, e))
+            if r is run and self._came_up(stop):
+                r.v["launch_stop"] = stop
             del r.v["pending"]
             self._write(r.job)
+
+    def _came_up(self, stop):
+        """Whether the failed launch with this stop record had a game. Steam can take the start and never answer, which
+        leaves a stop record too, and no process in run.json."""
+        if not isinstance(stop, dict) or not lab.RUN_ID_RE.fullmatch(str(stop.get("runId"))):
+            return False
+        started = launcher._read(self.paths.lab_root / "runs" / stop["runId"] / "run.json")
+        return isinstance(started, dict) and started.get("pid") is not None
 
     def _skip_refused(self, run):
         """A request the game refused for what it asks will fail every repeat the same way, so the rest aren't tried."""
