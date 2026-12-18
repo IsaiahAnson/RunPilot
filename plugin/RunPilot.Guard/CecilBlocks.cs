@@ -6,7 +6,7 @@ using Mono.Cecil.Cil;
 
 namespace RunPilot.Guard
 {
-    public enum BlockKind { Skip, SkipFalse, KillAlways, KillIfWrite, KillUnlessArmedLoad, KillUnlessArmedSave }
+    public enum BlockKind { Skip, SkipFalse, KillAlways, KillIfWrite, KillUnlessArmedLoad, KillUnlessArmedSave, LocalHost, DenyPeer, DenyListener }
 
     /// <summary>One method the guard rewrites. Params are the overload's parameter types as Cecil full names.</summary>
     public sealed class BlockRow
@@ -61,6 +61,9 @@ namespace RunPilot.Guard
                 case BlockKind.KillIfWrite: return "end-if-write";
                 case BlockKind.KillUnlessArmedLoad: return "end-unless-armed-load";
                 case BlockKind.KillUnlessArmedSave: return "end-unless-armed-save";
+                case BlockKind.LocalHost: return "local-host";
+                case BlockKind.DenyPeer: return "deny-peer";
+                case BlockKind.DenyListener: return "deny-listener";
                 default: throw new ArgumentOutOfRangeException(nameof(kind));
             }
         }
@@ -76,6 +79,9 @@ namespace RunPilot.Guard
                 case "end-if-write": return BlockKind.KillIfWrite;
                 case "end-unless-armed-load": return BlockKind.KillUnlessArmedLoad;
                 case "end-unless-armed-save": return BlockKind.KillUnlessArmedSave;
+                case "local-host": return BlockKind.LocalHost;
+                case "deny-peer": return BlockKind.DenyPeer;
+                case "deny-listener": return BlockKind.DenyListener;
                 default: throw new FormatException("unknown block kind '" + wire + "'");
             }
         }
@@ -125,6 +131,12 @@ namespace RunPilot.Guard
 
                 case BlockKind.KillAlways:
                     Prepend(method, Instruction.Create(OpCodes.Ldstr, row.Name), Instruction.Create(OpCodes.Call, HookRef(module, "Kill", module.TypeSystem.String)));
+                    break;
+
+                case BlockKind.LocalHost:
+                case BlockKind.DenyPeer:
+                case BlockKind.DenyListener:
+                    NetworkBlocks.Apply(method, row);
                     break;
 
                 case BlockKind.KillIfWrite:

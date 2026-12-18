@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Reflection;
 
 namespace RunPilot.Guard
 {
@@ -45,6 +46,28 @@ namespace RunPilot.Guard
         {
             string reason = Decide(fs);
             if (reason != null) Kill("Save: " + reason);
+        }
+
+        /// <summary>Called immediately before the Netcode host starts its server.
+        /// An empty listen address is Unity Transport's loopback default. A missing
+        /// field, a custom transport or relay configuration is not proof of isolation.</summary>
+        public static bool LocalTransport(object transport)
+        {
+            if (transport == null) return false;
+            try
+            {
+                var type = transport.GetType();
+                if (type.FullName != "Unity.Netcode.Transports.UTP.UnityTransport") return false;
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                var protocol = type.GetField("m_ProtocolType", flags)?.GetValue(transport);
+                if (!(protocol is Enum) || protocol.ToString() != "UnityTransport") return false;
+                object data = type.GetField("ConnectionData", flags)?.GetValue(transport);
+                var field = data?.GetType().GetField("ServerListenAddress", flags);
+                if (field == null || field.FieldType != typeof(string)) return false;
+                string address = (string)field.GetValue(data);
+                return string.IsNullOrEmpty(address) || address == "127.0.0.1" || address == "::1";
+            }
+            catch (Exception) { return false; }
         }
 
         public static int Pong()

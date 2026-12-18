@@ -347,9 +347,9 @@ namespace RunPilot.Core.Tests
             var pun = SteamPacks.ResolveNetwork("photon-pun");
             T.Equal("manifest_netpack_pun", ("PhotonUnityNetworking.dll", 11), (pun.asm, pun.rows.Length));
             var ngo = SteamPacks.ResolveNetwork("unity-ngo:CustomNetcode.dll");
-            T.Equal("manifest_netpack_ngo", ("CustomNetcode.dll", 1), (ngo.asm, ngo.rows.Length));
+            T.Equal("manifest_netpack_ngo", ("CustomNetcode.dll", 4), (ngo.asm, ngo.rows.Length));
             var mir = SteamPacks.ResolveNetwork("mirror");
-            T.Equal("manifest_netpack_mirror", ("Mirror.dll", 2), (mir.asm, mir.rows.Length));
+            T.Equal("manifest_netpack_mirror", ("Mirror.dll", 3), (mir.asm, mir.rows.Length));
             T.Check("manifest_netpack_unknown", T.Throws<FormatException>(() => SteamPacks.ResolveNetwork("bogus-net")));
             var netManifest = GuardManifest.Parse(@"{""version"":1,""game"":""coop"",""registryBlock"":true,""localLowRel"":null,""steamPacks"":[],""networkPacks"":[""photon-pun""]}");
             T.Equal("manifest_parse_netpacks", 11, netManifest.Blocks.Length);
