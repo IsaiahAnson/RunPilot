@@ -11,8 +11,8 @@ import warnings
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, cli, client, config, jsonio, launcher, ready
-from tests import fake_game, test_redact, test_scenario
+from runpilot import baseline, cli, client, config, jsonio, launcher, profiles, ready
+from tests import fake_game, fixtures, test_redact, test_scenario
 from tests.fake_game import GameError
 from tests.fake_host import HostTestCase, world_env
 
@@ -30,6 +30,21 @@ def piped(stream):
 
 
 class DoctorTests(HostTestCase):
+    def setUp(self):
+        self.verify_profile = profiles.verify     # HostTestCase normally stubs out verification.
+        super().setUp()
+
+    def test_doctor_names_a_patch_added_after_a_mirror_was_built(self):
+        src = fixtures.make_fake_default(self.P)
+        build = fixtures.make_build_dir(self.root)
+        profiles.create(self.P, "copy", "mirror", "Default", [], build_dir=build)
+        patch = "BepInEx/plugins/Manual-Patch/Patch.dll"
+        fixtures.put(src / patch, b"MZ patch")
+        with mock.patch.object(profiles, "verify", lambda p, n: self.verify_profile(p, n, build_dir=build)):
+            code, lines = self.run_cli("doctor", "copy")
+        self.assertEqual(code, 1)
+        self.assertTrue(any(line.endswith("source profile changed: %s (added)" % patch) for line in lines), lines)
+
     def run_cli(self, *argv, stdin=None):
         out = io.StringIO()
         with mock.patch.dict(os.environ, world_env(self.root)), mock.patch.object(cli, "hopoo_views", lambda paths: None):

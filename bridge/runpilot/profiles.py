@@ -269,12 +269,18 @@ def _planned(paths, kind, source, requested, take):
     return chosen, entries, copies, unlisted, excluded + left_out, take
 
 
-def not_copied(paths, name):
-    """The files, as a marker names them, that the mod manager's profiles have for lab profile name and that it didn't
-    get when it was built. verify only looks at the files that it did get."""
-    marker = _read_marker(_profile_dir(paths, name), name)
-    copies = _planned(paths, marker["kind"], marker["source"], marker["requested"], marker.get("take"))[2]
-    got = {rel.casefold() for rel in marker["files"]} | {("BepInEx/" + s["dest"]).casefold() for s in marker["sideloads"]}
+def _mirror_additions(marker, src, mods, other, other_mods, taken, excluded):
+    """Reapply the copy rules to the package lists verify already read. Only the main source supplies
+    unlisted folders and the loader. A package taken from another profile comes entirely from there."""
+    known = set(marker.get("packages", {}))
+    own = [m for m in mods if m.name in known and m.name.casefold() not in taken]
+    selected = [m for m in other_mods if m.name.casefold() in taken]
+    copies = _plan(src, mods + selected, own, True, excluded)[0]
+    if selected:
+        others = _plan(other, other_mods, selected, False, excluded)[0]
+        copies.extend(c for c in others if (package_of(c[1]) or "").casefold() in taken)
+    got = {rel.casefold() for rel in marker.get("files", {})}
+    got.update(("BepInEx/" + s["dest"]).casefold() for s in marker.get("sideloads", []))
     return [rel for _, rel, hashed in copies if hashed and rel.casefold() not in got]
 
 
@@ -1497,6 +1503,13 @@ def _source_drift(paths, marker):
         for mod in mods:
             if mod.enabled and not _is_excluded(mod.name, excluded_list) and mod.name.casefold() not in known:
                 out.append("source profile changed: %s (none) %s %s" % (mod.name, ARROW, mod.version))
+        try:
+            with _file_errors("can't check the mirror source"):
+                added = _mirror_additions(marker, src, mods, other, other_mods, taken, excluded_list)
+            out.extend("source profile changed: %s (added)" % rel for rel in added
+                       if (package_of(rel) or "").casefold() not in changed)
+        except ProfileError as e:
+            out.append("source profile unreadable: %s" % e)
     files = []
     for rel, digest in marker.get("files", {}).items():
         package = (package_of(rel) or "").casefold()

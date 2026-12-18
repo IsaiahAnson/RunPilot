@@ -814,6 +814,26 @@ class HelpExampleTests(ProfilesTestCase):
 
 
 class VerifyTests(ProfilesTestCase):
+    def test_mirror_names_new_files_in_both_listed_and_hand_installed_folders(self):
+        self.mirror()
+        self.create()
+        extra = ["BepInEx/plugins/Local-Patch/Plugin.dll",
+                 "BepInEx/plugins/Some-Mod/extra/Helper.dll"]
+        for rel in extra:
+            fixtures.put(self.src / rel, b"MZ extra")
+        self.assertEqual(self.verify("everything"),
+                         (False, ["source profile changed: %s (added)" % rel for rel in extra]))
+        self.assertEqual(self.verify(), (True, []))
+        self.mirror(replace=True)
+        self.assertEqual(self.verify("everything"), (True, []))
+
+    def test_a_mirror_ignores_new_files_that_it_would_not_copy_or_track(self):
+        self.mirror()
+        for rel in ("config/generated.cfg", "plugins/loose.dll", "plugins/RunPilot/tool.dll",
+                    "plugins/RiskofThunder-BepInEx_GUI/helper.dll", "plugins/Some-Mod/bepinex_gui.exe"):
+            fixtures.put(self.src / "BepInEx" / rel, b"ignored")
+        self.assertEqual(self.verify("everything"), (True, []))
+
     def test_verify_detects_changed_dll_and_source_drift(self):
         self.create()
         self.assertEqual(self.verify(), (True, []))
@@ -1197,6 +1217,14 @@ class TakeTests(ProfilesTestCase):
         fixtures.set_version(self.next, SCEPTER_MOD, "1.1.41")
         self.assertEqual(self.verify("gate")[1],
                          ["source profile changed: %s 1.1.39 %s 1.1.41" % (SCEPTER_MOD, ARROW)])
+
+    def test_new_files_follow_the_profile_that_supplies_the_package(self):
+        self.taken(SCEPTER_MOD)
+        extra = "BepInEx/plugins/%s/New.dll" % SCEPTER_MOD
+        fixtures.put(self.src / extra, b"not taken")
+        self.assertEqual(self.verify("gate"), (True, []))
+        fixtures.put(self.next / extra, b"taken")
+        self.assertEqual(self.verify("gate"), (False, ["source profile changed: %s (added)" % extra]))
 
     def test_without_the_profile_it_took_from_it_is_not_sound(self):
         self.taken(SCEPTER_MOD)
