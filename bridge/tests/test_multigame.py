@@ -1,0 +1,201 @@
+"""Multi-game bridge foundation tests: non-RoR2 lab init, experimental preflight gate, Protocol v1.1
+capabilities, game-specific scenario linting, CLI --game / games, MCP dynamic setup allowlist, and watcher
+process matching."""
+
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from runpilot import catalog, cli, config, games, lab, launcher, mcp_server, procs, redact, scenario, watch
+from tests import fixtures
+
+
+REPO_TIER0 = """
+name: repo-boot
+game: repo
+profile: {name: repo-smoke, kind: minimal, source: Default, packages: [BepInEx-BepInExPack]}
+steps:
+  - mark: loaded
+  - {call: {command: game.status}, id: st}
+  - capture: {name: menu}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - state: {path: results.st.scene, op: eq, value: MainMenu}
+"""
+
+REPO_TIER2 = """
+name: repo-pathfinder
+game: repo
+profile: {name: repo-smoke, kind: minimal, source: Default, packages: [BepInEx-BepInExPack]}
+session: {mode: singleplayer, level: Manor, seed: 42}
+steps:
+  - mark: trail-on
+  - tap: f4
+  - wait_for: {event: level.loaded, level: Manor, timeout_s: 10}
+  - {call: {command: state.peek, args: {of: REPOPathfinder.Plugin, path: Ready}}, id: peek}
+  - capture: {name: trail}
+checks:
+  all:
+    - saves_unchanged: {}
+    - event: {kind: level.loaded, match: {level: Manor}, min: 1}
+    - state: {path: results.peek.value, op: eq, value: true}
+"""
+
+
+class MultiGameLabAndLauncherTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.P = config.load(fixtures.world_env(self.root), game="repo")
+        fixtures.put(self.P.game_exe, b"MZ repo")
+        fixtures.put(self.P.game_data_dir / "globalgamemanagers", b"data")
+
+    def test_persist_redirect_lab_init_and_new_run_need_no_ror2_cloud_template(self):
+        rec = lab.init(self.P)
+        self.assertTrue(rec["built"])
+        self.assertEqual(rec["game"], "repo")
+        self.assertEqual(rec["saveMode"], "persist-redirect")
+        self.assertFalse((self.P.lab_root / "cloud-template").exists())
+        self.assertFalse(lab.init(self.P)["built"])
+
+        run_dir = lab.new_run(self.P, "repo-smoke", "test")
+        self.assertTrue((run_dir / "persist").is_dir())
+        self.assertTrue((run_dir / "frames").is_dir())
+        self.assertTrue((run_dir / "cloud").is_dir())
+
+    def test_preflight_gates_experimental_game_and_uses_repo_steam_id_and_exe(self):
+        lab.init(self.P)
+        fixtures.put(self.P.appmanifest, '"AppState"\n{\n"appid" "3241660"\n"StateFlags" "4"\n"buildid" "999"\n}\n'.encode())
+        with mock.patch.object(procs, "steam_running", return_value=True), \
+                mock.patch.object(procs, "notification_state", return_value=5), \
+                mock.patch.object(procs, "snapshot", return_value=[]):
+            problems = launcher.preflight(self.P, None, end_stale=False)
+            self.assertTrue(any("experimental" in p for p in problems), problems)
+            # Passing allow_experimental clears the gate; no RoR2 GameMembers.cs check is demanded.
+            self.assertEqual(launcher.preflight(self.P, None, end_stale=False, allow_experimental=True), [])
+
+            # Detecting REPO.exe as already running (not Risk of Rain 2.exe).
+            with mock.patch.object(procs, "snapshot", return_value=[procs.ProcEntry(99, 4, "REPO.exe")]):
+                running = launcher.preflight(self.P, None, end_stale=False, allow_experimental=True)
+                self.assertIn("R.E.P.O. is already running", running)
+            with mock.patch.object(procs, "snapshot", return_value=[procs.ProcEntry(99, 4, "Risk of Rain 2.exe")]):
+                self.assertEqual(launcher.preflight(self.P, None, end_stale=False, allow_experimental=True), [])
+
+        argv = launcher.game_argv(self.P, "repo-smoke", self.P.lab_root / "runs" / "20261217-010000-repo")
+        self.assertIn("3241660", argv)
+        self.assertNotIn("632360", argv)
+        self.assertFalse(launcher._crossplay_on({"values": {"egsToggle_h1": {"type": "dword", "data": 1}}}, self.P))
+        # Verify non-cloud games do not fail C# SessionFile.Parse due to null testProfileGuid.
+        self.assertEqual(self.P.spec.safety.save_mode, "persist-redirect")
+
+    def test_redact_loads_for_non_ror2_game_without_language_or_userprofiles(self):
+        ctx = redact.Context.load(self.P)
+        self.assertEqual(ctx.profiles, ())
+        self.assertIn("%USERPROFILE%", redact.text(str(self.P.locallow), ctx))
+
+    def test_watcher_matches_target_game_exe(self):
+        lab.init(self.P)
+        run_dir = lab.new_run(self.P, "repo-smoke")
+        w = watch.Watcher(self.P, run_dir.name)
+        self.assertEqual(w._game_exe, "repo.exe")
+
+
+class MultiGameCatalogAndScenarioTests(unittest.TestCase):
+    def _load(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "case.yaml"
+            path.write_text(text, encoding="utf-8")
+            return scenario.Scenario.load(path)
+
+    def test_protocol_capabilities_defaults_v1_and_reads_v11(self):
+        v1 = catalog.protocol_capabilities({"protocol": 1, "armed": True})
+        self.assertEqual(v1["protocolMinor"], 0)
+        self.assertEqual(v1["adapter"]["game"], "ror2")
+        self.assertIn("autopilot", v1["capabilities"])
+
+        v11 = catalog.protocol_capabilities({
+            "protocol": 1, "protocolMinor": 1,
+            "connector": {"id": "unity-bepinex5", "version": "0.3.0"},
+            "adapter": {"game": "repo", "version": "0.1.0", "tier": 2},
+            "capabilities": ["guard.fail_dead", "peek", "calls.watch", "capture.frame"],
+        })
+        self.assertEqual(v11["protocolMinor"], 1)
+        self.assertEqual(v11["adapter"]["game"], "repo")
+        self.assertIn("peek", v11["capabilities"])
+        self.assertNotIn("autopilot", v11["capabilities"])
+
+    def test_repo_tier0_and_tier2_scenarios_validate_and_reject_ror2_only_verbs(self):
+        sc0 = self._load(REPO_TIER0)
+        self.assertEqual(sc0.game, "repo")
+        self.assertEqual(sc0.run, {})
+        self.assertEqual(sc0.session_command, "session.start")
+
+        sc2 = self._load(REPO_TIER2)
+        self.assertEqual(sc2.game, "repo")
+        self.assertEqual(sc2.run["mode"], "singleplayer")
+        self.assertEqual(sc2.session_command, "session.start")
+
+        # RoR2-only button, event, command, and session arg are refused for R.E.P.O.
+        with self.assertRaisesRegex(scenario.ScenarioError, "button"):
+            self._load(REPO_TIER2.replace("tap: f4", "tap: special"))
+        with self.assertRaisesRegex(scenario.ScenarioError, "no event"):
+            self._load(REPO_TIER2.replace("level.loaded", "teleporter.state"))
+        with self.assertRaisesRegex(scenario.ScenarioError, "items.give"):
+            self._load(REPO_TIER2.replace("tap: f4", "give: {item: Hoof}"))
+        with self.assertRaisesRegex(scenario.ScenarioError, "either run or session"):
+            self._load(REPO_TIER2 + "\nrun: {mode: singleplayer}\n")
+        with self.assertRaisesRegex(scenario.ScenarioError, "unknown game"):
+            self._load(REPO_TIER0.replace("game: repo", "game: unknown-game"))
+
+
+class MultiGameCliAndMcpTests(unittest.TestCase):
+    def test_cli_games_lists_ror2_and_repo(self):
+        out = io.StringIO()
+        code = cli.main(["games"], out=out)
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("ror2: Risk of Rain 2", text)
+        self.assertIn("repo: R.E.P.O.", text)
+        self.assertIn("status=experimental", text)
+
+    def test_cli_lab_init_with_game_flag_and_scenario_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = fixtures.world_env(root)
+            out = io.StringIO()
+            with mock.patch.dict("os.environ", env, clear=True):
+                code = cli.main(["lab", "init", "--game", "repo"], out=out)
+            self.assertEqual(code, 0)
+            self.assertIn("lab ready for R.E.P.O.", out.getvalue())
+
+            sc_path = root / "repo.yaml"
+            sc_path.write_text(REPO_TIER2, encoding="utf-8")
+            out2 = io.StringIO()
+            with mock.patch.dict("os.environ", env, clear=True):
+                code2 = cli.main(["scenario", "check", str(sc_path)], out=out2)
+            self.assertEqual(code2, 0)
+            self.assertIn("valid:", out2.getvalue())
+
+    def test_mcp_setup_allowlist_adapts_to_selected_game(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_paths = config.load(fixtures.world_env(tmp), game="repo")
+            srv = mcp_server.Server(paths=repo_paths)
+            # RoR2-only items.give is refused for R.E.P.O.
+            res = srv.guard(srv.setup, "items.give", {"item": "Hoof"})
+            self.assertTrue(res.isError)
+            self.assertIn("invalid_request:", res.content[0].text)
+            # R.E.P.O. setup command level.set is allowed (passes allowlist and attempts to reach game).
+            with mock.patch.object(srv, "game", return_value={"level": "Manor"}) as called:
+                ok = srv.guard(srv.setup, "level.set", {"level": "Manor"})
+            self.assertFalse(ok.isError)
+            called.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

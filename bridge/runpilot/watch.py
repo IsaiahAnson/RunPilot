@@ -17,7 +17,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from . import baseline, boots, client, config, fsutil, jsonio, lab, launcher, procs
+from . import baseline, boots, client, config, fsutil, games, jsonio, lab, launcher, procs
 
 clock = time
 TICK_S = 0.25
@@ -181,6 +181,9 @@ class Watcher:
         if expect not in ("ours", "lab"):
             raise ValueError("expect is ours or lab")
         self.paths, self.run_id, self.expect_kind = paths, run_id, expect
+        self._game_exe = paths.game_exe.name.lower()
+        self._crash_exes = paths.spec.launch.crash_exes
+        self._gui_exes = paths.spec.launch.gui_exes
         self.clock = clock if clock is not None else _clock()
         self.run_dir = paths.lab_root / "runs" / run_id
         self.log_path = self.run_dir / "watch.jsonl"
@@ -221,10 +224,10 @@ class Watcher:
     def tick(self):
         looked = self.clock.monotonic()               # before the listing: what it misses started after this
         entries = procs.snapshot()
-        games = {e.pid for e in entries if e.exe.lower() == procs.GAME_EXE.lower()}
-        before, self._looked = self._looked, (looked, games)
+        games_pids = {e.pid for e in entries if e.exe.lower() == self._game_exe}
+        before, self._looked = self._looked, (looked, games_pids)
         fresh = []
-        for pid in sorted(games):
+        for pid in sorted(games_pids):
             if pid not in self.seen:
                 new = before is not None and pid not in before[1]
                 rec = self._open_game(pid, max(0.0, self.clock.monotonic() - before[0]) if new else None)
@@ -336,13 +339,13 @@ class Watcher:
     def _track_children(self, entries):
         for e in entries:
             name = e.exe.lower()
-            if name not in (CRASH_EXE, GUI_EXE) or e.pid in self.children or e.pid in self.skipped:
+            if (name not in self._crash_exes and name not in self._gui_exes) or e.pid in self.children or e.pid in self.skipped:
                 continue
             handle = procs.open_process(e.pid)
             if handle is None:
                 continue
             try:
-                if name == CRASH_EXE:
+                if name in self._crash_exes:
                     ours = attached_to(handle.cmdline()) == self.game.pid
                     expect = handle.expect() if ours else None
                 else:
@@ -365,7 +368,7 @@ class Watcher:
         """Ends every tracked child still running, after re-reading that it still belongs to the game."""
         for child in self.children_running():
             try:
-                if child.name == CRASH_EXE:
+                if child.name in self._crash_exes:
                     if attached_to(child.handle.cmdline()) != self.game.pid:
                         self.log("child_left", {"pid": child.pid, "why": "no longer attached to the game"})
                         continue
@@ -669,22 +672,32 @@ class Run:
                 raise launcher.LaunchError("the game didn't start within %d s" % launcher.FIND_DEADLINE_S)
             return
         game = w.game
-        mmhook = self._bepinex() / "plugins" / "MMHOOK"
-        self.mmhook_was_empty = not (fsutil.plain_dir(mmhook) and any(mmhook.iterdir()))
+        if self.paths.spec.mod_manager.mmhook_file:
+            mmhook = self._bepinex() / "plugins" / "MMHOOK"
+            self.mmhook_was_empty = not (fsutil.plain_dir(mmhook) and any(mmhook.iterdir()))
+        else:
+            self.mmhook_was_empty = False
         self.record.update(pid=game.pid, pidCreated=game.expect.created)
         self._write_run()
         self.log("attached", {"pid": game.pid, "pidCreated": game.expect.created})
-        argv = [str(self.paths.python_exe), "-B", "-I", str(self.paths.repo_root / "bridge" / "regwatch.py"), "watch",
-                str(game.pid), str(game.expect.created), str(self.run_dir)]
-        try:
-            rw = procs.wmi_create(argv, str(self.run_dir))
-            handle = procs.open_process(rw)
-            if handle is not None:
-                with handle:
-                    self.record["regwatch"] = {"pid": rw, "created": handle.created()}
-                self._write_run()
-        except procs.ProcError as e:
-            self.log("regwatch_failed", {"why": str(e)})
+        if self.paths.spec.safety.registry_key is None:
+            chk_path = self.run_dir / "registry-check.json"
+            config.assert_writable(self.paths, chk_path)
+            jsonio.write_atomic(chk_path, {"notApplicable": True})
+        else:
+            argv = [str(self.paths.python_exe), "-B", "-I", str(self.paths.repo_root / "bridge" / "regwatch.py"), "watch",
+                    str(game.pid), str(game.expect.created), str(self.run_dir)]
+            if self.paths.game != games.DEFAULT_GAME:
+                argv += ["--game", self.paths.game]
+            try:
+                rw = procs.wmi_create(argv, str(self.run_dir))
+                handle = procs.open_process(rw)
+                if handle is not None:
+                    with handle:
+                        self.record["regwatch"] = {"pid": rw, "created": handle.created()}
+                    self._write_run()
+            except procs.ProcError as e:
+                self.log("regwatch_failed", {"why": str(e)})
         try:
             baseline.capture(self.paths, self.run_dir, "steam-live")
         except Exception as e:

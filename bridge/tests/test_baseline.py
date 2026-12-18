@@ -243,6 +243,26 @@ class DescribeTests(unittest.TestCase):
         failed = baseline.describe(dict(fixtures.EMPTY_DIFF, registry={"error": "no pre-launch snapshot"}))
         self.assertIn("no pre-launch snapshot", failed)
 
+    def test_repo_baseline_sources_and_not_applicable_registry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = config.load(fixtures.world_env(root), game="repo")
+            fixtures.put(paths.game_exe, b"MZ repo")
+            fixtures.put(paths.game_data_dir / "globalgamemanagers", b"data")
+            fixtures.put(paths.locallow / "saves" / "slot1.es3", b"save-bytes")
+            run = paths.lab_root / "runs" / "20261217-010000-repo"
+            run.mkdir(parents=True)
+            manifest = baseline.capture(paths, run, "pre")
+            self.assertEqual(sorted(manifest), ["game_data", "game_root", "locallow", "stats_bin", "steam_app"])
+            self.assertIn("saves/slot1.es3", manifest["locallow"])
+            # Mutating LocalLow save shows up in verify.
+            fixtures.put(paths.locallow / "saves" / "slot1.es3", b"corrupted")
+            diff = baseline.verify(paths, run)
+            self.assertEqual(diff["changed"], ["locallow/saves/slot1.es3"])
+        self.assertTrue(baseline.registry_unchanged({"notApplicable": True}))
+        self.assertEqual(baseline.describe(dict(fixtures.EMPTY_DIFF, registry={"notApplicable": True})),
+                         baseline.UNCHANGED)
+
 
 if __name__ == "__main__":
     unittest.main()

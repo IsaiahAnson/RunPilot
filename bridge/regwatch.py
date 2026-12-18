@@ -23,18 +23,24 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import sys
 import uuid
 import winreg
 from ctypes import wintypes
 from pathlib import Path
 
+import yaml
+
 HOPOO_KEY = "HKCU\\Software\\Hopoo Games, LLC\\Risk of Rain 2"
 UNITY_KEY = "HKCU\\Software\\Unity Technologies"
 TEST_PREFIX = "HKCU\\Software\\RunPilotTest\\"
 HKCU_PREFIX = "HKCU\\"
+HKCU_SOFTWARE = "HKCU\\Software\\"
 DEVICE_ID = "DeviceId"
 NO_PRE = "no pre-launch snapshot"
+_GAME_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+_GAMES_DIR = Path(__file__).resolve().parents[1] / "games"
 
 TYPE_NAMES = {winreg.REG_NONE: "none", winreg.REG_SZ: "sz", winreg.REG_EXPAND_SZ: "expand_sz",
               winreg.REG_BINARY: "binary", winreg.REG_DWORD: "dword", winreg.REG_DWORD_BIG_ENDIAN: "dword_be",
@@ -75,14 +81,35 @@ class Usage(Exception):
 
 # --- keys and values ------------------------------------------------------------------------------------------
 
+def _plain_subpath(key, prefix):
+    if not isinstance(key, str) or not key.startswith(prefix):
+        return False
+    parts = key[len(prefix):].split("\\")
+    return bool(parts) and all(p and p not in (".", "..") and "/" not in p and "\0" not in p for p in parts)
+
+
+def game_key(game_id, games_dir=None):
+    """The allowlisted HKCU registry key declared in `<repo>/games/<game_id>/game.yaml`, or raises Usage."""
+    if not isinstance(game_id, str) or not _GAME_ID_RE.fullmatch(game_id):
+        raise Usage("--game must name a registered game id")
+    manifest = Path(_GAMES_DIR if games_dir is None else games_dir) / game_id / "game.yaml"
+    if not manifest.is_file():
+        raise Usage("unknown game %r" % game_id)
+    try:
+        raw = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        raise Usage("can't read game manifest for %s: %s" % (game_id, e)) from None
+    key = ((raw or {}).get("safety") or {}).get("registry_key") if isinstance(raw, dict) else None
+    if not _plain_subpath(key, HKCU_SOFTWARE):
+        raise Usage("game %s has no allowlisted registry key" % game_id)
+    return key
+
+
 def valid_key(key):
     """True for the Hopoo key and for keys under the test prefix with plain parts."""
     if key == HOPOO_KEY:
         return True
-    if not isinstance(key, str) or not key.startswith(TEST_PREFIX):
-        return False
-    parts = key[len(TEST_PREFIX):].split("\\")
-    return all(p and p not in (".", "..") and "/" not in p and "\0" not in p for p in parts)
+    return _plain_subpath(key, TEST_PREFIX)
 
 
 def _subkey(key):
@@ -362,7 +389,7 @@ def _apply(key, ops):
 
 
 def _parse(argv):
-    args, key, yes = list(argv), None, False
+    args, key, game, yes = list(argv), None, None, False
     if "--key" in args:
         i = args.index("--key")
         if i + 1 >= len(args) or args.count("--key") != 1:
@@ -371,6 +398,15 @@ def _parse(argv):
         del args[i:i + 2]
         if not valid_key(key) or key == HOPOO_KEY:
             raise Usage("--key may only name a key under %s" % TEST_PREFIX)
+    if "--game" in args:
+        i = args.index("--game")
+        if i + 1 >= len(args) or args.count("--game") != 1:
+            raise Usage("--game needs one game id")
+        game = args[i + 1]
+        del args[i:i + 2]
+        if key is not None:
+            raise Usage("--key and --game can't be combined")
+        key = game_key(game)
     if "--yes" in args:
         if args.count("--yes") != 1 or not args or args[0] != "restore":
             raise Usage("--yes belongs to restore")

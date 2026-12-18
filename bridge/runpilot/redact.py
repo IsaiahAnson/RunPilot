@@ -150,7 +150,8 @@ class Lazy:
 
 def _own(paths, env):
     """(home folder, user name, both forms of the Steam id)"""
-    home = str(paths.locallow.parents[3])              # <home>\AppData\LocalLow\Hopoo Games, LLC\Risk of Rain 2
+    from . import config
+    home = str(config.home_dir(paths))
     id3 = str(paths.steam_id3)
     return home, env.get("USERNAME") or os.path.basename(home), (id3, str(int(id3) + STEAM64_BASE))
 
@@ -163,6 +164,8 @@ def _personas(paths, id64):
 
 
 def _profile_names(paths):
+    if paths.spec.safety.save_mode != "cloud-redirect":
+        return ()
     names = []
     folder = paths.remote_dir / "UserProfiles"
     for xml in sorted(folder.glob("*.xml")) if folder.is_dir() else []:
@@ -186,7 +189,10 @@ def _tokens(paths):
 
 
 def _game_text(paths):
-    folder = paths.game_dir / "Risk of Rain 2_Data" / "StreamingAssets" / "Language" / "en"
+    rel = paths.spec.launch.language_rel
+    if not rel:
+        return ""
+    folder = paths.game_dir.joinpath(*rel.replace("\\", "/").split("/"))
     return "\n".join(_read(p) for p in sorted(folder.rglob("*.json"))) if folder.is_dir() else ""
 
 
