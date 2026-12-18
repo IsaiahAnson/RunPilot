@@ -511,6 +511,11 @@ namespace RunPilot.Core.Tests
         static void TestLocalLowBlock()
         {
             T.Equal("locallow_norm", @"c:\fake\locallow\studio\game", LocalLowBlock.NormalizePrefix(@"\\?\C:/Fake/LocalLow/Studio/Game/"));
+            // The stub folds A-Z only, so the prefix may fold no more than that: a lowered "Ö" would never match.
+            T.Equal("locallow_norm_ascii_only", "c:\\users\\\u00d6zg\u00dcr\\appdata\\locallow\\x",
+                LocalLowBlock.NormalizePrefix("C:\\Users\\\u00d6ZG\u00dcR\\AppData\\LocalLow\\X"));
+            T.Equal("locallow_norm_device_prefix", @"c:\fake\locallow\studio\game", LocalLowBlock.NormalizePrefix(@"\\.\C:\Fake\LocalLow\Studio\Game"));
+            T.Equal("locallow_norm_nt_prefix", @"c:\fake\locallow\studio\game", LocalLowBlock.NormalizePrefix(@"\??\C:\Fake\LocalLow\Studio\Game"));
             T.Check("locallow_rejects_traversal", T.Throws<FormatException>(() => LocalLowBlock.ValidateRel("../escape")));
             T.Check("locallow_rejects_rooted", T.Throws<FormatException>(() => LocalLowBlock.ValidateRel(@"C:\abs\path")));
             T.Check("locallow_manifest_bad_rel", T.Throws<FormatException>(() => GuardManifest.Parse(@"{""version"":1,""game"":""x"",""localLowRel"":""../bad""}")));
@@ -569,6 +574,9 @@ namespace RunPilot.Core.Tests
                 @"c:/FAKE/locallow/studio/GAME/MetaSave.es3",
                 @"\\?\C:\Fake\LocalLow\Studio\Game\Unity\Analytics\config",
                 @"C:\Fake\LocalLow\Studio\Game",
+                // The device and NT forms of the same path reach the same file.
+                @"\\.\C:\Fake\LocalLow\Studio\Game\Unity\x.bin",
+                @"\??\C:\Fake\LocalLow\Studio\Game\MetaSave2.es3",
             })
             {
                 lastErr = 0;
@@ -595,8 +603,16 @@ namespace RunPilot.Core.Tests
             T.Check("locallow_rep_pass", rep(@"C:\tmp\a", @"C:\tmp\b", 0) && repCalls == 1);
             T.Check("locallow_rep_block_dst", !rep(@"C:\tmp\a", @"C:\Fake\LocalLow\Studio\Game\b", 0) && repCalls == 1);
 
-            // Total blocked writes: 4 + 1 (cf) + 1 (dir) + 1 (del) + 2 (mv) + 1 (rep) = 10.
-            T.Equal("locallow_counter", 10L, Marshal.ReadInt64(block.CounterAddress));
+            // Total blocked writes: 6 + 1 (cf) + 1 (dir) + 1 (del) + 2 (mv) + 1 (rep) = 12.
+            T.Equal("locallow_counter", 12L, Marshal.ReadInt64(block.CounterAddress));
+
+            // A protected path with a letter outside A-Z is blocked for the same path as the game spells it.
+            var block2 = LocalLowBlock.BuildStubBlock("C:\\Fake\\\u00d6rt\\LocalLow\\Game", reals, Marshal.GetFunctionPointerForDelegate(mockSetErr));
+            var cf2 = Marshal.GetDelegateForFunctionPointer<FakeCreateFileW>(block2.Entries[0]);
+            lastErr = 0;
+            h = cf2("C:\\Fake\\\u00d6rt\\LocalLow\\Game\\save.bin", 0x40000000u, 0u, IntPtr.Zero, 2u, 0x80u, IntPtr.Zero);
+            T.Equal("locallow_non_ascii_blocked", new IntPtr(-1), h);
+            T.Equal("locallow_non_ascii_err", 5u, lastErr);
 
             // Keep delegates alive until the test ends.
             GC.KeepAlive(mockSetErr); GC.KeepAlive(mockCf); GC.KeepAlive(mockDir);

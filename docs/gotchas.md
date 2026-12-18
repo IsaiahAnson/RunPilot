@@ -195,3 +195,8 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **Tracking an enemy that stands against the player swings the aim round.** Symptom: Wildborn's watcher failed "the saddle never aims back through the beast" with samples up to 171 degrees off, in 3 of 3 riding runs. Cause: `look` with `track: true` kept the camera on an enemy less than 2 m from the rider, and the game's aim direction (from the body to the point under the crosshair) flipped from tick to tick. Aimed once, without `track`, 2 of 2 runs had no flip. From the saddle, use `look` without `track`.
 - **A mod can load without its artwork.** The first Wildborn runs played on stand-in models, because the art is a separate plugin with its own files. Sideload every file of it, and add a `log` check for the line it writes when a model goes on.
 - **Wildborn's `wildborn_god` is a toggle.** A second one turns god mode off, and the player can die before the phase ends. Use it once in `setup`.
+
+## R.E.P.O. (2026-12-17)
+
+- **`SemiFunc.RunIsLobby()` is not a network lobby.** It is true on `RunManager.levelLobby`, the truck between levels, which single player visits too. The multiplayer lobby is `RunIsLobbyMenu()`, and a Photon lobby (`PhotonNetwork.InLobby`) is the server list. The adapter's lobby and single-player answers fail closed: a state it can't read ends the game.
+- **The LocalLow stub folds A-Z only.** The protected prefix must be folded the same way, or a folder name with a letter such as "Ö" never matches. Non-ASCII letters therefore match only in the case Windows gives them. The stub also strips `\\?\`, `\\.\` and `\??\`, which all reach the same file.
