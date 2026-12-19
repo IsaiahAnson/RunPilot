@@ -48,6 +48,7 @@ namespace RunPilot
         Vector3 fallGoal;
         bool lastGrounded = true;
         readonly GroundProbe guard = new GroundProbe();
+        WaypointHeight height;
         float nextGuard;
         Vector3 checkedDir, checkedVelocity;
         public Vector3 LastMove => lastDir;
@@ -201,6 +202,27 @@ namespace RunPilot
             agent.maxJumpHeight = Mathf.Max(body.maxJumpHeight, BoldJumpM);
         }
 
+        void ReplanFloor(CharacterBody body, Vector3 foot, Vector3 goal, Vector3 rejected)
+        {
+            float limit = agent.maxJumpHeight, slope = agent.maxSlopeAngle;
+            Events.Emit("autopilot.waypointRejected", w =>
+            {
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("waypoint"); EventHooks.Vec(w, rejected);
+                w.Name("rise"); w.Value(Math.Round(rejected.y - foot.y, 2));
+                w.Name("jumpLimit"); w.Value(Math.Round(limit, 2));
+                w.Name("slope"); w.Value(Math.Round(slope, 2));
+            });
+            Replan(body);
+            if (hasAgent)
+            {
+                agent.currentPosition = foot;
+                agent.goalPosition = goal;
+            }
+            localPlanned = nextGuard = 0f;
+            MeasureSoon();
+        }
+
         void SetBold(CharacterBody body, bool on)
         {
             if (bold == on) return;
@@ -260,6 +282,7 @@ namespace RunPilot
             if ((goal - lastGoal).sqrMagnitude > 25f)
             {
                 // Somewhere new: plan it the careful way first.
+                height = default;
                 nextGuard = 0;
                 lastGoal = goal;
                 SetBold(body, false);
@@ -283,8 +306,11 @@ namespace RunPilot
             lastStep = now;
             lastFoot = foot;
             Vector3 next = goal;
+            var motor = body.characterMotor;
+            bool grounded = motor == null || motor.isGrounded;
             bool reachable = true;
             bool routed = false;
+            bool wrongFloor = false;
             float jump = 0f;
             if (hasAgent)
             {
@@ -295,6 +321,22 @@ namespace RunPilot
                 reachable = o.targetReachable;
                 routed = reachable && o.nextPosition.HasValue;
                 jump = o.desiredJumpVelocity;
+                if (autopilot && fixedGoal)
+                {
+                    Vector3 offset = next - foot;
+                    wrongFloor = height.Reject(routed, grounded, offset.x, offset.y, offset.z,
+                        agent.maxJumpHeight, agent.maxSlopeAngle);
+                    if (wrongFloor)
+                    {
+                        // Do not flatten an upper-floor waypoint into a sprint across
+                        // the rim. Use the same guarded walk as a missing route.
+                        if (grounded && routed && height.Replan(now)) ReplanFloor(body, foot, goal, next);
+                        reachable = routed = false;
+                        next = goal;
+                        jump = 0;
+                        boostAt = -1f;
+                    }
+                }
             }
             LastReachable = reachable;
             LastNext = next;
@@ -307,7 +349,7 @@ namespace RunPilot
                 return NavResult.Arrived;
             }
             // Only a goal that stays put is measured: nobody reads the path left to an enemy.
-            if (fixedGoal) MeasurePath(body, foot, goal, now); else pathLeft = null;
+            if (fixedGoal && !wrongFloor) MeasurePath(body, foot, goal, now); else pathLeft = null;
             if (hasAgent && !reachable)
             {
                 if (unreachableSince < 0f) unreachableSince = now;
@@ -332,8 +374,6 @@ namespace RunPilot
             dropping |= crossing;
             if (crossing) dir = verifiedHeading;
             else if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
-            var motor = body.characterMotor;
-            bool grounded = motor == null || motor.isGrounded;
             Requested = dir;
             bool check = autopilot && LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping);
             if (check)
@@ -404,8 +444,8 @@ namespace RunPilot
             {
                 // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
                 if (hasAgent && reachable) Replan(body);
-                else if (hasAgent) agent.InvalidatePath();
-                if (grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
+                else if (hasAgent && !wrongFloor) agent.InvalidatePath();
+                if (!wrongFloor && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
                 {
                     if (guard.CanUnstick(body, check, Correction, dir))
                     {
@@ -588,6 +628,7 @@ namespace RunPilot
         /// <summary>Stops and gives the agent back: the body is gone or the stage is changing.</summary>
         public void Release(bool letGo = true)
         {
+            height = default;
             WalkJumpAt = -1;
             LinkJump = false;
             LinkEnd = Waypoint = DropLanding = null;

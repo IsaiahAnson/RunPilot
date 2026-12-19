@@ -17,6 +17,27 @@ namespace RunPilot.Core.Tests
             T.Check("keep_jump_link", !LedgeGuard.CheckWalk(true, false, true, 7, false));
             T.Check("keep_deliberate_drop", !LedgeGuard.CheckWalk(true, false, true, 0, true));
             T.Check("no_midair_walk_check", !LedgeGuard.CheckWalk(true, false, false, 0, false));
+            // Wetland, seed 927907. The route was reported reachable after the player
+            // landed below the graph. The next position was one floor too high.
+            var floor = new WaypointHeight();
+            T.Check("wetland_reject_upper_floor", !WaypointHeight.Accept(185.84 - 175.60, -164.49 + 249.49,
+                -301.48 + 305.37, 8, 60));
+            T.Check("wetland_request_new_agent", floor.Replan(12));
+            T.Check("wetland_throttle_bad_replies", !floor.Replan(12.1));
+            T.Check("wetland_ignore_repeat_bad_node", !WaypointHeight.Accept(-18, 103, 17, 8, 60));
+            T.Check("wetland_recover_on_new_waypoint", WaypointHeight.Accept(3, 2, 5, 3.75, 45));
+            T.Check("wetland_retry_if_still_below", floor.Replan(14));
+            T.Check("waypoint_keep_diagonal_ramp", WaypointHeight.Accept(6, 12, -8, 3.75, 45));
+            T.Check("waypoint_reject_wall", !WaypointHeight.Accept(0, 14, .1, 3.75, 45));
+            T.Check("waypoint_use_actual_slope", !WaypointHeight.Accept(10, 12, 0, 3.75, 30));
+            T.Check("waypoint_keep_bold_link", WaypointHeight.Accept(0, 8, 0, 8, 45));
+            T.Check("waypoint_keep_downhill", WaypointHeight.Accept(1, -28, 0, 3.75, 45));
+            T.Check("waypoint_ramp_boundary", WaypointHeight.Accept(10, 13.75, 0, 3.75, 45));
+            T.Check("waypoint_live_wetland", floor.Reject(true, true, 5.14, 85.68, 12.38, 3.75, 70));
+            T.Check("waypoint_pending_agent_still_unusable", floor.Reject(false, true, 0, 0, 0, 8, 70));
+            T.Check("waypoint_flight_does_not_validate", floor.Reject(true, false, 2, 0, 2, 8, 70));
+            T.Check("waypoint_accept_new_floor", !floor.Reject(true, true, 2, 0, 2, 8, 70));
+            T.Check("waypoint_leave_active_jump_alone", !floor.Reject(true, false, 0, 30, 0, 8, 70));
             var east = new V3(1, 0, 0);
             var north = new V3(0, 0, 1);
             // Wetland arrival, seed 927907. One stuck window before the body starts moving.

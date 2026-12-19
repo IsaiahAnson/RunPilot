@@ -160,6 +160,7 @@ class Reviewed(LintTestCase):
     """What the review of the first version found."""
 
     def test_route_evidence_can_be_checked_by_scenario(self):
+        self.load(check="event: {kind: autopilot.waypointRejected, match: {rise: 85, jumpLimit: 8}}")
         self.load(check="event: {kind: autopilot.fall, match: {jumpSource: link, expectedY: -140, fallId: 1}}")
         self.load(check="event: {kind: autopilot.landed, match: {displaced: false, fallId: 1}}")
         self.load(check="event: {kind: autopilot.where, match: {lastLanding: 1}}")
