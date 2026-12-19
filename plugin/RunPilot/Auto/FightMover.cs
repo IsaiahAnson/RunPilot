@@ -55,7 +55,7 @@ namespace RunPilot
                     {
                         checkedDrift = v;
                         var held = new Vector3((float)lastMove.X, 0, (float)lastMove.Z);
-                        var action = guard.Check(body, checkedTarget - body.footPosition, v, true, ref held);
+                        var action = guard.Check(body, checkedTarget - body.footPosition, v, true, ref held, Correction);
                         if (action != EdgeAction.Clear)
                         {
                             Correction = action;
