@@ -49,6 +49,7 @@ namespace RunPilot
         bool lastGrounded = true;
         readonly GroundProbe guard = new GroundProbe();
         WaypointHeight height;
+        readonly ShelfProbe contour = new ShelfProbe();
         float nextGuard;
         Vector3 checkedDir, checkedVelocity;
         public Vector3 LastMove => lastDir;
@@ -283,6 +284,7 @@ namespace RunPilot
             {
                 // Somewhere new: plan it the careful way first.
                 height = default;
+                contour.Reset();
                 nextGuard = 0;
                 lastGoal = goal;
                 SetBold(body, false);
@@ -324,8 +326,13 @@ namespace RunPilot
                 if (autopilot && fixedGoal)
                 {
                     Vector3 offset = next - foot;
+                    // Walking sideways makes even the upper floor pass the
+                    // slope calculation eventually. Look for the missing ramp.
+                    bool ramp = !idleTeleporter || !routed || !grounded ||
+                        !height.NeedsRamp(offset.y, agent.maxJumpHeight) ||
+                        ShelfProbe.Ramp(foot, next, agent.maxJumpHeight, agent.maxSlopeAngle);
                     wrongFloor = height.Reject(routed, grounded, offset.x, offset.y, offset.z,
-                        agent.maxJumpHeight, agent.maxSlopeAngle);
+                        agent.maxJumpHeight, agent.maxSlopeAngle, ramp);
                     if (wrongFloor)
                     {
                         // Do not flatten an upper-floor waypoint into a sprint across
@@ -372,7 +379,12 @@ namespace RunPilot
                 && falls.Allowed(goal.x, goal.y, goal.z) && !pathLeft.HasValue && CurrentReading(goal);
             bool crossing = LowerRoad(body, foot, goal, flat, now, shelf, idleTeleporter);
             dropping |= crossing;
+            bool traverse = hasAgent && wrongFloor && height.Repeated && idleTeleporter && !dropping &&
+                LastHeightGap > agent.maxJumpHeight;
+            if (!traverse) contour.Reset();
             if (crossing) dir = verifiedHeading;
+            else if (traverse && grounded && contour.TryStep(foot, flat, agent.maxSlopeAngle, now, out var side))
+                dir = side;
             else if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
             Requested = dir;
             bool check = autopilot && LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping);
@@ -566,6 +578,7 @@ namespace RunPilot
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
         {
+            contour.Reset();
             verifiedUntil = 0f;
             nextGuard = 0;
             Requested = lastDir = Vector3.zero;

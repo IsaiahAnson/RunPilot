@@ -8,6 +8,9 @@ namespace RunPilot.Core
     {
         double nextRetry;
         bool rejected;
+        int retries;
+        public bool Repeated => retries >= 2;
+        public bool NeedsRamp(double rise, double jumpLimit) => Repeated && rise > 2 * jumpLimit;
 
         public static bool Accept(double dx, double rise, double dz, double jumpLimit, double slopeDegrees)
         {
@@ -20,9 +23,13 @@ namespace RunPilot.Core
         // A fresh agent may briefly report no node. Keep the guarded fallback
         // until a grounded sample confirms a plausible replacement.
         public bool Reject(bool routed, bool grounded, double dx, double rise, double dz,
-            double jumpLimit, double slopeDegrees)
+            double jumpLimit, double slopeDegrees, bool ramp = true)
         {
-            if (routed && grounded) rejected = !Accept(dx, rise, dz, jumpLimit, slopeDegrees);
+            if (routed && grounded)
+            {
+                rejected = !ramp || !Accept(dx, rise, dz, jumpLimit, slopeDegrees);
+                if (!rejected) retries = 0;
+            }
             return rejected;
         }
 
@@ -32,6 +39,7 @@ namespace RunPilot.Core
         {
             if (now < nextRetry) return false;
             nextRetry = now + 1.5;
+            ++retries;
             return true;
         }
     }
