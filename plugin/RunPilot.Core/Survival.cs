@@ -50,16 +50,18 @@ namespace RunPilot.Core
     {
         // Allow two planning intervals and a body-length margin for momentum.
         public static double Probe(double speed) => System.Math.Clamp(2 + .30 * speed, 4, FightMove.EdgeLookM);
-        public static bool Brake(double speed, bool driftingOff, bool grounded) => grounded && speed > 4 && driftingOff;
+        public static bool Brake(double speed, bool driftingOff, bool grounded) => grounded && speed > 1 && driftingOff;
         public static bool CounterDash(CombatStyle style, double metres, Danger danger, bool clear) =>
             clear && danger == Danger.None && style.Melee && metres > 0 && metres <= style.Far;
         public static bool SeekCover(bool retreat, Danger danger) =>
             retreat && (danger == Danger.Nova || danger == Danger.Laser);
 
         // A flat or gently sloping alternative is better than continuing over a known drop.
-        public static int Turn(bool aheadClear, bool leftClear, bool rightClear, bool backClear)
+        public static int Turn(bool aheadClear, bool leftClear, bool rightClear, bool backClear, double leftBias = 0)
         {
-            return aheadClear ? 0 : leftClear ? 90 : rightClear ? -90 : backClear ? 180 : -1;
+            if (aheadClear) return 0;
+            if (rightClear && (!leftClear || leftBias < 0)) return -90;
+            return leftClear ? 90 : backClear ? 180 : -1;
         }
     }
 }

@@ -144,12 +144,13 @@ namespace RunPilot
             var items = new ItemErrand();
             var zoneReturn = new ZoneReturn();
             var ledge = new LedgeFall();
-            string leftAs = null, leftStep = null;
-            Vector3 leftVel = Vector3.zero, leftIntent = Vector3.zero;
-            bool leftRedirected = false, wasCovering = false;
+            var ground = new GroundTrace();
+            float nextGuardSample = 0;
+            Vector3 leftVel = Vector3.zero;
+            bool wasCovering = false;
             bool? shootingBoss = null;
             float retreatAt = -1;
-            bool leftJump = false, leftDodge = false, leftEdge = false, wasGrounded = true;
+            bool leftJump = false, leftDodge = false, wasGrounded = true;
             CharacterBody ledgeBody = null;
             string lootSaid = null, fetchSaid = null;
             var leftSaid = new HashSet<string>(StringComparer.Ordinal);
@@ -464,7 +465,7 @@ namespace RunPilot
                         // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
                         if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
                         bool approach = goal == Goal.GoToTeleporter && sight.View.tpState == TpState.Idle;
-                        var res = nav.Step(body, walkTo.Value, within, !chasing, approach);
+                        var res = nav.Step(body, walkTo.Value, within, !chasing, approach, autopilot: true);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
@@ -633,45 +634,51 @@ namespace RunPilot
                         ledgeBody = body;
                         ledge.Reset();
                         wasGrounded = true;
-                        leftAs = leftStep = null;
-                        leftJump = leftDodge = leftEdge = false;
+                        ground = default;
+                        nextGuardSample = 0;
+                        leftJump = leftDodge = false;
                     }
                     if (body != null)
                     {
                         var m = body.characterMotor;
                         bool onGround = m == null || m.isGrounded;
                         Vector3 foot = body.footPosition;
-                        if (wasGrounded && !onGround)
+                        if (onGround)
                         {
-                            leftAs = goal.ToString();
+                            ground.Capture(goal, fightAt.HasValue, walkTo.HasValue, mover, nav);
+                            if (ground.Redirected && now >= nextGuardSample)
+                            {
+                                nextGuardSample = now + .5f;
+                                var velocity = m ? m.velocity : Vector3.zero;
+                                Events.Emit("autopilot.ledge", w =>
+                                {
+                                    ground.Write(w);
+                                    w.Name("pos"); EventHooks.Vec(w, foot);
+                                    w.Name("vel"); EventHooks.Vec(w, velocity);
+                                });
+                            }
+                        }
+                        else if (wasGrounded)
+                        {
                             leftVel = m.velocity;
-                            leftIntent = new Vector3((float)mover.LastMove.X, 0, (float)mover.LastMove.Z);
-                            leftRedirected = fightAt.HasValue && mover.Redirected;
-                            leftJump = mover.JumpAt >= 0f && now - mover.JumpAt < 0.5f;
+                            leftJump = (mover.JumpAt >= 0f && now - mover.JumpAt < 0.5f)
+                                || (nav.WalkJumpAt >= 0f && now - nav.WalkJumpAt < 0.5f);
                             leftDodge = mover.DodgeAt >= 0f && now - mover.DodgeAt < 1.5f;
-                            leftEdge = fightAt != null && mover.LastEdge;
-                            var st = mover.LastStep;
-                            leftStep = fightAt == null ? "walk" : st.toZone ? "toZone" : (st.radial > 0 ? "in" : st.radial < 0 ? "out" : "hold") + (st.strafe != 0 ? "+strafe" : "");
                         }
                         wasGrounded = onGround;
                         if (ledge.Note(onGround, foot.x, foot.y, foot.z, now))
                         {
                             var from = new Vector3((float)ledge.FromX, (float)ledge.FromY, (float)ledge.FromZ);
-                            string fellAs = leftAs ?? goal.ToString(), how = leftStep ?? "walk";
                             Vector3 vel = leftVel;
-                            bool sawEdge = leftEdge, jumped = leftJump, dodged = leftDodge, dodgedInAir = mover.DodgeAt >= ledge.LeftAt;
+                            bool jumped = leftJump, dodged = leftDodge, dodgedInAir = mover.DodgeAt >= ledge.LeftAt;
                             double airS = Math.Round(now - ledge.LeftAt, 1);
                             double zoneAt = sight.View.tpState == TpState.Charging ? Math.Round(sight.View.zoneFrac, 2) : 0;
                             Events.Emit("autopilot.fall", w =>
                             {
-                                w.Name("goal"); w.Value(fellAs); w.Name("from"); EventHooks.Vec(w, from); w.Name("pos"); EventHooks.Vec(w, foot);
-                                w.Name("move"); w.Value(how); w.Name("vel"); EventHooks.Vec(w, vel);
-                                if (how != "walk")
-                                {
-                                    w.Name("intent"); EventHooks.Vec(w, leftIntent);
-                                    w.Name("redirected"); w.Value(leftRedirected);
-                                }
-                                w.Name("jumped"); w.Value(jumped); w.Name("dodged"); w.Value(dodged); w.Name("dodgedInAir"); w.Value(dodgedInAir); w.Name("sawEdge"); w.Value(sawEdge); w.Name("airS"); w.Value(airS);
+                                ground.Write(w);
+                                w.Name("from"); EventHooks.Vec(w, from); w.Name("pos"); EventHooks.Vec(w, foot);
+                                w.Name("vel"); EventHooks.Vec(w, vel);
+                                w.Name("jumped"); w.Value(jumped); w.Name("dodged"); w.Value(dodged); w.Name("dodgedInAir"); w.Value(dodgedInAir); w.Name("airS"); w.Value(airS);
                                 if (zoneAt > 0) { w.Name("zone"); w.Value(zoneAt); }
                             });
                         }
