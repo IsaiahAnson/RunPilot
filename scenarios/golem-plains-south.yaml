@@ -1,0 +1,20 @@
+# #175. Keep this start separate from the pack boot check, which starts on the other side of the stage.
+# Run with --times 3. Confirm each player's first qualifying interact is a chest or teleporter.
+name: south-pack
+issue: IsaiahAnson/RunPilot#175
+profile: {name: southpack175, kind: mirror, source: Default}
+run: {survivor: CommandoBody, seed: 7, stage: bazaar, pod: false, difficulty: Easy, level: L0, god: master}
+phases:
+  play:
+    - call: {command: stage.set, args: {scene: golemplains}}
+    - wait: {seconds: 2}
+    - teleport: {pos: [176.2, -127.7, -249.3], yaw: 0}
+    - mark: start
+    - autopilot: {until: {seconds: 180}, loot: near, speed: 1, timeout_s: 600}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: input.owner, match: {owner: Autopilot}, min: 1}
+    - event: {kind: interact, match: {player: true}, after: start, within_s: 180, min: 1}

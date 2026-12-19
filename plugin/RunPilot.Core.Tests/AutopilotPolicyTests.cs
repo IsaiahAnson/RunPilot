@@ -302,6 +302,20 @@ namespace RunPilot.Core.Tests
             // bold plan starts the count once more. Four stuck windows are shorter than that, so a walker that
             // gave up at the ledge and started over never dropped: while a drop is still to come it doesn't give up.
             T.Check("drop_is_awaited_at_a_ledge_over_the_goal", DropDown.Awaited(true, -6, 30));
+            // #175. From the upper shelf the teleporter is slightly higher, but the route runs below it.
+            T.Check("plains_probe_after_no_route", DropDown.CheckLanding(true, true, 1, 234, 5, 10));
+            T.Check("plains_no_pursuit", !DropDown.CheckLanding(false, true, 1, 234, 6, 10));
+            T.Check("plains_no_airborne", !DropDown.CheckLanding(true, false, 1, 234, 6, 10));
+            T.Check("plains_no_low_health", !DropDown.CheckLanding(true, true, .6, 234, 6, 10));
+            T.Check("plains_wait_for_path", !DropDown.CheckLanding(true, true, 1, 234, 3, 10));
+            T.Check("plains_leave_near_goal_alone", !DropDown.CheckLanding(true, true, 1, 30, 6, 10));
+            T.Check("plains_no_overshoot", !DropDown.CheckLanding(true, true, 1, 234, 6, 18));
+            T.Check("plains_landing_on_route", DropDown.Landing(32, .99, .8, 270));
+            T.Check("plains_no_route_below", !DropDown.Landing(32, .99, .8, null));
+            T.Check("plains_no_void", !DropDown.Landing(double.PositiveInfinity, .99, .8, 270));
+            T.Check("plains_no_cliff_face", !DropDown.Landing(32, .35, .8, 270));
+            T.Check("plains_no_narrow_ledge", !DropDown.Landing(32, .99, 6, 270));
+            T.Check("plains_no_deep_fall", !DropDown.Landing(42, .99, .8, 270));
             T.Check("drop_is_not_awaited_for_a_goal_that_moves", !DropDown.Awaited(false, -6, 30));
             T.Check("drop_is_not_awaited_on_the_level", !DropDown.Awaited(true, -3, 30));
             T.Check("drop_is_not_awaited_far_from_the_goal", !DropDown.Awaited(true, -6, 81));

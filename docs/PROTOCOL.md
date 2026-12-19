@@ -331,6 +331,8 @@ v0.1 kinds:
 
 For a pickup, `autopilot.stuck` with `why: "pickup route refresh"` marks the first retry. A second stall emits `"pickup route stalled twice"` and the pilot leaves that item. Follow the same object by matching `id` to `autopilot.fetch.target`. The two events include the distance in metres (`dist`), remaining path length (`pathLeft`, null for a straight line), route type (`how`), progress threshold (`progressM`) and seconds since the last qualifying gain on that measure (`lastProgressAgoS`, null when none was observed). A fight pauses the stall clock. The elapsed time since a gain still includes that fight.
 
+On Golem Plains, `autopilot.landing {from, landing, pathLeft}` records a proposed descent on the way to the idle teleporter. The positions are the current foot position and the centre of the lower ground checked ahead. `pathLeft` is the route length in metres from that point to the teleporter. Combat may interrupt the approach. Check later `autopilot.where` and player `interact` events for the actual outcome. The pilot still reports `autopilot.fall` during a long descent.
+
 ### 5.1 The line each launch leaves
 
 When a run is collected, the bridge adds one line to the lab's `boots.jsonl`, which outlives the run folders. `rp boots` reads it.

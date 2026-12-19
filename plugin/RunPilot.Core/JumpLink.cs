@@ -9,6 +9,17 @@ namespace RunPilot.Core
     /// on a ledge just above it: in round 23 it paced 33 m over the charged teleporter for 16 minutes.</summary>
     public static class DropDown
     {
+        // The Golem Plains shelf is 26 to 33 m above the lower road. Only consider a long
+        // teleporter walk, after normal routing failed. The usual nearby drop rule is separate.
+        public const double MaxLandingDropM = 36;
+        public static bool CheckLanding(bool idleTeleporter, bool grounded, double health, double levelDist,
+            double secondsWithoutPath, double speed) => idleTeleporter && grounded && health >= .9 && levelDist > WithinM
+                && secondsWithoutPath >= AfterS && speed > 0 && speed <= 12;
+
+        public static bool Landing(double dropM, double normalY, double heightSpreadM, double? pathM)
+            => dropM >= MinM && dropM <= MaxLandingDropM && normalY >= .8 && heightSpreadM <= 3
+                && pathM > 0 && pathM < double.PositiveInfinity;
+
         /// <summary>The goal stays where it is (falls are counted per place, so a moving one would get a new
         /// count each time), it is at least MinM lower, no further than WithinM on the level, and the path
         /// finder has had AfterS seconds to find a way.</summary>
