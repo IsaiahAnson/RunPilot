@@ -402,6 +402,26 @@ filterTrials();
 </script>"""
 
 
+def shelter_table(rows):
+    counts = []
+    for name, row in rows:
+        for stage in row["stages"]:
+            for impact in stage.get("nova_impacts", []):
+                c = impact.get("coverage")
+                if c:
+                    counts.append([name, stage["scene"], impact["at_s"], c["probes"], c["probeCells"],
+                                   c["passing"], c["shelterCells"], c["shortCells"], c["tenCells"],
+                                   c["withinWalk"], c["beforeImpact"], c["unknownSpeed"], impact["hit"]])
+    if not counts:
+        return ""
+    return ("<h3>Nova shelter options</h3>" +
+            table(["Run", "Scene", "Stage s", "Probes", "Cells checked", "Passed", "Shelter cells",
+                   "4 or 7 m", "10 m", "Within 1.2 s", "Also before blast", "Speed unknown", "Blast hit"], counts) +
+            "<small>One-metre cells per detonation. The short and long rings can share cells. "
+            "Timing estimates use horizontal distance and current speed. They cannot establish arrival or protection. "
+            "Only impacts with recorded surveys appear here.</small>")
+
+
 def impact_table(rows):
     impacts = [[name, s["scene"], i["at_s"], i["lead_s"], i["searches"], i["routes"], i["distance"],
                 i["radius"], i["planned_blocked"], i["core_blocked"], i["surface_blocked"], i["hit"],
@@ -419,7 +439,7 @@ def impact_table(rows):
 
 
 def warning_table(rows):
-    impacts = impact_table(rows)
+    impacts = impact_table(rows) + shelter_table(rows)
     samples = [[name, s["scene"], w["kind"], w["at_s"], w["hp"], w["boss_hp"], w["cover_requested"],
                 w["samples"], w["boss_damage"], w["taken"], w["survived_5s"]]
                for name, row in rows for s in row["stages"] for w in s.get("warnings", [])]

@@ -1020,9 +1020,12 @@ namespace RunPilot
                 var other = hurt.healthComponent ? hurt.healthComponent.body : null;
                 if (!other) continue;
                 if (!s.Boss && squad && other.master && squad.ContainsMember(other.master)) s.Boss = hurt;
-                if (!other.isBoss && hurt != s.Boss) continue;
+                // A visible Vagrant can charge outside a boss squad. Keep
+                // boss targeting and all other warning eligibility unchanged.
+                bool boss = other.isBoss || hurt == s.Boss;
+                if (!boss && BodyCatalog.GetBodyName(other.bodyIndex) != "VagrantBody") continue;
                 var warning = Telegraph(other, out var nova);
-                if (warning == Danger.None) continue;
+                if (warning == Danger.None || (!boss && warning != Danger.Nova)) continue;
                 threat = hurt;
                 s.Danger = warning;
                 s.Nova = nova;

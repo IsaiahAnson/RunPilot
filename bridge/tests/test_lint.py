@@ -165,6 +165,7 @@ class Reviewed(LintTestCase):
         self.load(check="event: {kind: autopilot.link, match: {phase: landed, interrupted: true, extra: true}}")
         self.load(check="event: {kind: autopilot.slide, match: {phase: landed, jumped: true}}")
         self.load(check="event: {kind: autopilot.shelfRoute, match: {rise: 1, distance: 60, finished: true}}")
+        self.load(check="event: {kind: autopilot.novaImpact, match: {shelterCells: 2, beforeImpact: 1}}")
         self.load(check="event: {kind: autopilot.novaFooting, match: {action: Hold, distance: 25}}")
         self.load(check="event: {kind: autopilot.assault, match: {phase: dash}}")
         self.load(check="event: {kind: autopilot.fall, match: {jumpSource: link, expectedY: -140, fallId: 1}}")

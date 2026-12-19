@@ -451,6 +451,30 @@ class ImpactTests(unittest.TestCase):
         self.assertEqual(s["warnings"], [])
         self.assertIn("Nova impacts", report.warning_table([("One", {"stages": [s]})]))
 
+    def test_nova_shelter_counts_do_not_imply_a_miss(self):
+        data = dict(tracked=True, searches=2, probes=96, probeCells=57, passing=7,
+                    shelterCells=5, shortCells=3, tenCells=3, withinWalk=3, beforeImpact=1,
+                    unknownSpeed=0, blasts=1, hit=True)
+        s = self.sample(event("autopilot.novaImpact", 24, **data))
+        i, = s["nova_impacts"]
+        self.assertTrue(i["hit"])
+        self.assertEqual(i["coverage"]["beforeImpact"], 1)
+        self.assertEqual(i["coverage"]["shelterCells"], 5)
+        self.assertIn("Nova shelter options", report.warning_table([("One", {"stages": [s]})]))
+        for change in ({"tracked": False}, {"passing": True}, {"probes": -1}, {"probeCells": 99},
+                       {"shortCells": 6}, {"withinWalk": 6}, {"beforeImpact": 4}, {"unknownSpeed": 8}):
+            s = self.sample(event("autopilot.novaImpact", 24, **{**data, **change}))
+            self.assertIsNone(s["nova_impacts"][0]["coverage"])
+
+    def test_old_nova_reports_and_zero_options_are_different(self):
+        s = self.sample(event("autopilot.novaImpact", 25, tracked=True, searches=2),
+                        event("autopilot.novaImpact", 29, tracked=True, searches=2, probes=96,
+                              probeCells=50, passing=0, shelterCells=0, shortCells=0, tenCells=0,
+                              withinWalk=0, beforeImpact=0, unknownSpeed=0))
+        a, b = s["nova_impacts"]
+        self.assertIsNone(a["coverage"])
+        self.assertEqual(b["coverage"]["beforeImpact"], 0)
+
     def test_separate_impacts_retreat_and_damage_reports(self):
         s = self.sample(event("autopilot.goal", 21, goal="Retreat"),
                         event("autopilot.novaImpact", 24, blasts=1, hit=False, reports=0, tracked=True,
