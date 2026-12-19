@@ -75,8 +75,13 @@ namespace RunPilot
         /// Frame does it, and he may click the window to play, so the thread is told to stop.</summary>
         static void TakeOverFromGuard()
         {
-            var report = AppDomain.CurrentDomain.GetData("RunPilot.BootFocus") as string;
             AppDomain.CurrentDomain.SetData("RunPilot.BootFocusStop", "1");
+            var report = AppDomain.CurrentDomain.GetData("RunPilot.BootFocus") as string;
+            if (AppDomain.CurrentDomain.GetData("RunPilot.BootFocusTiming") is Func<string> timing)
+            {
+                AppDomain.CurrentDomain.SetData("RunPilot.BootFocusTiming", null);
+                RunPilotState.Log?.LogInfo("RunPilot: boot focus timing " + timing());
+            }
             if (report != null && report != "0,0")
                 RunPilotState.Log?.LogInfo("RunPilot: boot focus given back,refused = " + report);
         }

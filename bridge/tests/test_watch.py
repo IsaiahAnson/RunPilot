@@ -174,6 +174,19 @@ class WatcherTests(HostTestCase):
         self.fake.fg_hwnd, self.fake.hwnd_pid[hwnd] = hwnd, 10
         return w
 
+    def test_first_visible_game_window_is_timed_once_even_behind_another_window(self):
+        w = self.game_in_front(booted=False)
+        self.fake.fg_hwnd = 0
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.clock.advance(0.25)
+        expected = round(1000 * (self.clock.monotonic() - w.game.start_mono))
+        w.tick()
+        self.clock.advance(0.25)
+        w.tick()
+        seen = [r["data"] for r in self.watch_log(self.run_dir) if r["kind"] == "window_seen"]
+        self.assertEqual(seen, [{"elapsedMs": expected}])
+        self.assertNotIn("harness.focus_stolen", self.kinds(self.run_dir))
+
     def test_focus_stolen_demoted_and_logged(self):
         w = self.game_in_front()
         w.tick()

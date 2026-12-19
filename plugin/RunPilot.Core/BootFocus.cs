@@ -13,6 +13,8 @@ namespace RunPilot.Core
     {
         readonly long back;
         readonly Func<long> front;
+        readonly Func<long> elapsedMs;
+        long firstFront = -1, firstAttempt = -1, lastAttempt = -1, firstAway = -1;
         readonly Func<long, bool> ours, usable, give;
         readonly Func<long, IEnumerable<long>> below;
 
@@ -21,10 +23,11 @@ namespace RunPilot.Core
         /// foreground (it exists, shows, and is a normal top-level window). below: the windows under a window in
         /// z-order, nearest first. give: makes a window the foreground window; false when Windows refuses.</summary>
         public BootFocus(long back, Func<long> front, Func<long, bool> ours, Func<long, bool> usable,
-                         Func<long, IEnumerable<long>> below, Func<long, bool> give)
+                         Func<long, IEnumerable<long>> below, Func<long, bool> give, Func<long> elapsedMs = null)
         {
             this.back = back;
             this.front = front;
+            this.elapsedMs = elapsedMs ?? (() => 0L);
             this.ours = ours;
             this.usable = usable;
             this.below = below;
@@ -41,16 +44,35 @@ namespace RunPilot.Core
         public bool Step()
         {
             long now = front();
-            if (now == 0 || !ours(now)) return false;
+            if (now == 0 || !ours(now))
+            {
+                if (firstFront >= 0 && firstAway < 0 && now != 0) firstAway = elapsedMs();
+                return false;
+            }
+            if (firstFront < 0) firstFront = elapsedMs();
             long target = Target(now);
+            // Finding an eligible target can take several desktop calls. Don't undo a newer focus switch.
+            if (front() != now) return false;
+            if (target != 0)
+            {
+                lastAttempt = elapsedMs();
+                if (firstAttempt < 0) firstAttempt = lastAttempt;
+            }
             if (target == 0 || !give(target))
             {
                 Refused++;
                 return false;
             }
             GivenBack++;
+            // An accepted request alone does not prove which window is in front.
+            long after = front();
+            if (firstAway < 0 && after != 0 && !ours(after)) firstAway = elapsedMs();
             return true;
         }
+
+        // First foreground episode and attempt range, in process-relative ms. -1 means unobserved.
+        public string Timing() => "frontMs=" + firstFront + " firstAttemptMs=" + firstAttempt
+            + " lastAttemptMs=" + lastAttempt + " awayMs=" + firstAway;
 
         long Target(long now)
         {
