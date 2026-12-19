@@ -284,6 +284,33 @@ namespace RunPilot.Core.Tests
             ledge.Reset();
             T.Check("ledge_reset_forgets_where_it_stood", !ledge.Note(false, 0, 20, 0, 5.1));
 
+            var air = new HuntressFlight();
+            var airborne = new LedgeFall();
+            var facing = new V3(1, 0, 0);
+            airborne.Note(false, 1, 20, 0, 1);
+            T.Check("air_no_footing_yet", !airborne.InAir);
+            airborne.Note(true, 1, 20, 0, 2);
+            airborne.Note(false, 1, 21, 0, 3);
+            air.Sample(airborne, new V3(1, 21, 0), 3, false, false, facing);
+            T.Check("air_no_skill_no_report", airborne.InAir && !air.Tracked);
+            air.Sample(airborne, new V3(2, 24, 0), 3.5, true, false, facing);
+            air.Sample(airborne, new V3(-8, 32, 0), 4, true, false, new V3(0, 0, 1));
+            air.Sample(airborne, new V3(-9, 30, 0), 8, true, false, null);
+            air.Sample(airborne, new V3(-10, 19, 0), 9, false, true, null);
+            T.Check("air_late_ballista_keeps_first_sample", air.Tracked && air.BallistaAt == .5
+                && air.BallistaFrom.X == 2 && air.Aim.Value.X == 1 && air.BallistaLast.X == -9);
+            T.Check("air_peak_and_later_blink", air.Peak.Y == 32 && air.BlinkAt == 6);
+            T.Check("air_pairs_with_fall", airborne.Note(false, -11, 10, 0, 9.5));
+            airborne.Note(true, -12, 9, 0, 10);
+            T.Check("air_first_contact_preserves_origin", !airborne.InAir && airborne.ActiveFall == 1 && air.From.Y == 20);
+            air = default;
+            T.Check("air_clear_previous_flight", !air.Tracked && !air.Aim.HasValue);
+            airborne.Note(false, -12, 8, 0, 11);
+            air.Sample(airborne, new V3(-12, 8, 0), 11, false, true, null);
+            air.Sample(airborne, new V3(-12, 7, 0), 11.5, false, true, null);
+            airborne.Note(true, -12, 7, 0, 12);
+            T.Check("air_blink_without_fall", air.Tracked && air.BlinkAt == 0 && !air.BallistaAt.HasValue
+                && air.Peak.Y == 8 && airborne.ActiveFall == 0 && !airborne.InAir);
             var trip = new LedgeFall();
             var reloc = new RelocationTrace();
             T.Check("relocation_baseline", !reloc.Note(true, new V3(94, -285, -328), 30, 4));

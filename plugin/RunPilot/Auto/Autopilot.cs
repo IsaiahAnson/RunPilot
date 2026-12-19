@@ -144,6 +144,8 @@ namespace RunPilot
             var items = new ItemErrand();
             var zoneReturn = new ZoneReturn();
             var ledge = new LedgeFall();
+            var flight = new HuntressFlight();
+            EntityStateMachine[] huntress = null;
             var reloc = new RelocationTrace();
             var ground = new GroundTrace();
             float nextGuardSample = 0;
@@ -640,6 +642,9 @@ namespace RunPilot
                     {
                         ledgeBody = body;
                         ledge.Reset();
+                        flight = default;
+                        huntress = body && body.characterMotor && BodyCatalog.GetBodyName(body.bodyIndex) == "HuntressBody"
+                            ? body.GetComponents<EntityStateMachine>() : null;
                         reloc.Reset();
                         wasGrounded = true;
                         ground = default;
@@ -676,7 +681,17 @@ namespace RunPilot
                             leftDodge = mover.DodgeAt >= 0f && now - mover.DodgeAt < 1.5f;
                         }
                         wasGrounded = onGround;
-                        if (ledge.Note(onGround, foot.x, foot.y, foot.z, now))
+                        bool fell = ledge.Note(onGround, foot.x, foot.y, foot.z, now);
+                        if (huntress != null)
+                        {
+                            if (ledge.InAir) flight.Observe(ledge, body, huntress, foot, now);
+                            else
+                            {
+                                if (flight.Tracked) flight.ReportContact(ledge, foot, now);
+                                flight = default;
+                            }
+                        }
+                        if (fell)
                         {
                             var from = new Vector3((float)ledge.FromX, (float)ledge.FromY, (float)ledge.FromZ);
                             Vector3 vel = leftVel;
@@ -687,6 +702,7 @@ namespace RunPilot
                             {
                                 ground.Write(w);
                                 ground.WriteDeparture(w, jumpSource, linkEnd);
+                                flight.WriteTimes(w);
                                 w.Name("fallId"); w.Value(ledge.Number);
                                 w.Name("from"); EventHooks.Vec(w, from); w.Name("pos"); EventHooks.Vec(w, foot);
                                 w.Name("vel"); EventHooks.Vec(w, vel);

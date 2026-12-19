@@ -1,0 +1,35 @@
+# #106. Observe Huntress from outside a charging zone on Distant Roost.
+# A flight with a reported fall still counts as evidence of a landing.
+name: huntress-flight
+issue: IsaiahAnson/RunPilot#106
+profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
+run: {survivor: HuntressBody, seed: 639125, stage: blackbeach, pod: false, difficulty: Easy, level: L0, god: master}
+watch:
+  states:
+    - EntityStates.Huntress.BeginArrowSnipe
+    - EntityStates.Huntress.AimArrowSnipe
+    - EntityStates.Huntress.Weapon.FireArrowSnipe
+    - EntityStates.Huntress.BlinkState
+    - EntityStates.Huntress.MiniBlinkState
+    - EntityStates.VagrantMonster.ChargeMegaNova
+    - EntityStates.VagrantMonster.FireMegaNova
+phases:
+  play:
+    - wait: {seconds: 2}
+    - teleport: {pos: [13.88, -212.75, -178.99]}
+    - autopilot: {until: {event: teleporter.state, match: {state: charging}}, loot: none, speed: 1, timeout_s: 320}
+    - teleport: {pos: [75.7, -203.1, -217.98]}
+    - mark: outside
+    - autopilot: {until: {seconds: 120}, loot: none, speed: 1, timeout_s: 300}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: teleporter.state, match: {state: charging}, min: 1}
+    - event: {kind: input.owner, match: {owner: Autopilot}, after: outside, min: 1}
+    - event: {kind: autopilot.where, after: outside, min: 2}
+    - event: {kind: autopilot.where, match: {goal: HoldZone}, after: outside, within_s: 12, min: 1}
+    - event: {kind: state.entered, match: {entity: HuntressBody, state: EntityStates.Huntress.BeginArrowSnipe}, after: outside, min: 1}
+    - event: {kind: autopilot.flight, match: {ballistaAtS: 0, displaced: false}, after: outside, min: 1}
+    - event: {kind: run.gameover, max: 0}
