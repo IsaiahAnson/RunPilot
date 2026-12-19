@@ -103,6 +103,31 @@ namespace RunPilot.Core.Tests
             T.Check("laser_warning_through_fire", adapter.Contains("is EntityStates.TitanMonster.ChargeMegaLaser") &&
                 adapter.Contains("is EntityStates.TitanMonster.FireMegaLaser"));
             T.Check("seek_nova_cover", Escape.SeekCover(true, Danger.Nova));
+            // A shove on Roost travelled 11.17 m. All three post-hit inputs
+            // dropped 9.90 m, while starting 1.31 m further in stayed on top.
+            int probes = 0;
+            bool Shelf(NovaMove move) { ++probes; return move == NovaMove.Inward; }
+            T.Check("nova_only_grounded", NovaFooting.Pick(Danger.Nova, true, false, false, 25, Shelf) == NovaMove.Normal);
+            T.Check("nova_keep_shelter", NovaFooting.Pick(Danger.Nova, true, true, true, 25, Shelf) == NovaMove.Normal);
+            T.Check("nova_no_laser_change", NovaFooting.Pick(Danger.Laser, true, true, false, 25, Shelf) == NovaMove.Normal);
+            T.Check("nova_no_ordinary_change", NovaFooting.Pick(Danger.None, false, true, false, 25, Shelf) == NovaMove.Normal);
+            T.Check("nova_no_stale_warning", NovaFooting.Pick(Danger.Nova, false, true, false, 25, Shelf) == NovaMove.Normal);
+            T.Check("nova_no_bearing", NovaFooting.Pick(Danger.Nova, true, true, false, 0, Shelf) == NovaMove.Normal);
+            T.Equal("nova_skip_unused_probes", 0, probes);
+            T.Check("nova_roost_supported_step", NovaFooting.Pick(Danger.Nova, true, true, false, 25, Shelf) == NovaMove.Inward);
+            T.Check("nova_do_not_close_on_near_enemy", NovaFooting.Pick(Danger.Nova, true, true, false, 10, Shelf) == NovaMove.Hold);
+            T.Check("nova_clear_escape", NovaFooting.Pick(Danger.Nova, true, true, false, 25, m => true) == NovaMove.Normal);
+            T.Check("nova_keep_buffer", NovaFooting.Pick(Danger.Nova, true, true, false, 25,
+                m => m != NovaMove.Normal) == NovaMove.Hold);
+            T.Check("nova_prefer_side", NovaFooting.Pick(Danger.Nova, true, true, false, 25,
+                m => m == NovaMove.Right || m == NovaMove.Inward) == NovaMove.Right);
+            T.Check("nova_cannot_cross_opposite_rim", NovaFooting.Pick(Danger.Nova, true, true, false, 25, m => false) == NovaMove.Hold);
+            T.Check("nova_roost_same_contour", NovaFooting.StepSupported(.42, .44, -.09));
+            T.Check("nova_steeper_slope", !NovaFooting.StepSupported(.44, .42, -.09));
+            T.Check("nova_steep_from_flat", !NovaFooting.StepSupported(1, .44, 0));
+            T.Check("nova_wall_is_not_floor", !NovaFooting.StepSupported(.1, .2, 0));
+            T.Check("nova_separate_shelf", !NovaFooting.StepSupported(.42, .44, -1.2));
+            T.Check("nova_gentle_ramp", NovaFooting.StepSupported(.8, .7, .6));
             T.Check("no_cover_detour_while_kiting", !Escape.SeekCover(true, Danger.None));
             T.Check("walk_probe_floor", Escape.Probe(0) == 4);
             T.Check("fast_probe_brakes_early", Escape.Probe(25) > 8);

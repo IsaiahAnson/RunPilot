@@ -24,6 +24,10 @@ namespace RunPilot
         float coverUntil;
         public bool SeekingCover => refuge.HasValue;
         readonly GroundProbe guard = new GroundProbe();
+        readonly NovaProbe novaProbe = new NovaProbe();
+        bool novaWarning;
+        NovaMove lastFooting;
+        float nextFootingSample;
         Vector3 checkedDrift, checkedTarget;
         public EdgeAction Correction { get; private set; }
         public Vector3 Requested { get; private set; }
@@ -43,7 +47,8 @@ namespace RunPilot
                 refuge = null;
             }
             if (!active) { active = true; nextPlan = 0f; lastPlan = now - PlanEveryS; }
-            if (now < nextPlan)
+            bool warning = retreat && danger == Danger.Nova;
+            if (now < nextPlan && warning == novaWarning)
             {
                 // A push between plans can turn a safe strafe into a slide. Refresh only
                 // the ground decision, never repeat a jump, roll or attack.
@@ -71,6 +76,7 @@ namespace RunPilot
                 return Held();
             }
             float dt = Mathf.Clamp(now - lastPlan, 0.02f, 0.5f);
+            novaWarning = warning;
             nextPlan = now + PlanEveryS;
             lastPlan = now;
 
@@ -132,22 +138,38 @@ namespace RunPilot
                     step.jump = step.dodge = false;
                 }
             }
+            var motor = body.characterMotor;
+            bool grounded = motor == null || motor.isGrounded;
+            Vector3 origin = nova?.Origin ?? enemyAt;
+            Vector3 adjustment = default;
+            var footing = warning ? novaProbe.Check(body.footPosition, origin, view,
+                motor && grounded, refuge.HasValue, out adjustment) : NovaMove.Normal;
+            bool positioning = footing != NovaMove.Normal;
+            if (positioning)
+            {
+                target = at + adjustment * (float)NovaFooting.StepM;
+                step.sprint = step.jump = step.dodge = false;
+            }
             local.targetPosition = target;
             local.allowWalkOffCliff = false;
             local.Update(dt);
-            Vector3 mv = local.moveVector;
+            // Only the tested direction has verified ground for the push.
+            Vector3 mv = positioning ? adjustment : local.moveVector;
             mv.y = 0f;
             // NaN comes back when the target is the body's own position.
             if (float.IsNaN(mv.x) || float.IsNaN(mv.z)) mv = Vector3.zero;
             // Test the navigator's actual output before sending it. Suppressing only jumps
             // and rolls left ordinary strafes free to walk over the rim (#106).
-            var motor = body.characterMotor;
-            bool grounded = motor == null || motor.isGrounded;
             var drift = motor ? motor.velocity : Vector3.zero;
             Requested = mv;
             checkedTarget = target;
             checkedDrift = drift;
             Correction = guard.Check(body, target - body.footPosition, drift, grounded, ref mv);
+            if (positioning && Correction == EdgeAction.Turn)
+            {
+                mv = Vector3.zero;
+                Correction = EdgeAction.Stop;
+            }
             if (Redirected) step.sprint = step.jump = step.dodge = false;
             lastMove = new V3(mv.x, 0, mv.z);
             VirtualInput.SetMoveWorld(lastMove);
@@ -155,7 +177,13 @@ namespace RunPilot
             // enemy when it stands (a dodge with no move goes the way it looks).
             bool edgeNow = EdgeAhead(body, mv.sqrMagnitude > 0.0001f ? mv : to);
             if (edgeNow) step.jump = step.dodge = false;
-            LastEdge = Redirected || view.edgeAhead || edgeNow;
+            LastEdge = positioning || Redirected || view.edgeAhead || edgeNow;
+            if (positioning && (lastFooting == NovaMove.Normal || now >= nextFootingSample))
+            {
+                nextFootingSample = now + .5f;
+                ReportFooting(footing, body.footPosition, origin, mv);
+            }
+            lastFooting = footing;
 
             var buttons = VirtualInput.Buttons;
             if (step.sprint != sprinting)
@@ -185,6 +213,20 @@ namespace RunPilot
         public V3 LastMove { get { return lastMove; } }
         /// <summary>Whether the last plan saw a ledge ahead.</summary>
         public bool LastEdge { get; private set; }
+
+        void ReportFooting(NovaMove action, Vector3 foot, Vector3 origin, Vector3 intent)
+        {
+            Events.Emit("autopilot.novaFooting", w =>
+            {
+                w.Name("action"); w.Value(action.ToString());
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("origin"); EventHooks.Vec(w, origin);
+                w.Name("distance"); w.Value(Math.Round(Vector3.ProjectOnPlane(foot - origin, Vector3.up).magnitude, 2));
+                w.Name("requested"); EventHooks.Vec(w, Requested);
+                w.Name("intent"); EventHooks.Vec(w, intent);
+                w.Name("correction"); w.Value(Correction.ToString());
+            });
+        }
 
         // A movement special can follow the previous aim while the look controller turns.
         // Probe both rays and reject a dash from midair or a known edge.
@@ -265,6 +307,8 @@ namespace RunPilot
             if (!active) return;
             active = false;
             refuge = null;
+            novaWarning = false;
+            lastFooting = NovaMove.Normal;
             Correction = EdgeAction.Clear;
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
             sprinting = false;
