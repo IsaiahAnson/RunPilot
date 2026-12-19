@@ -17,6 +17,31 @@ namespace RunPilot.Core.Tests
             T.Check("keep_jump_link", !LedgeGuard.CheckWalk(true, false, true, 7, false));
             T.Check("keep_deliberate_drop", !LedgeGuard.CheckWalk(true, false, true, 0, true));
             T.Check("no_midair_walk_check", !LedgeGuard.CheckWalk(true, false, false, 0, false));
+            // Wetland 927907. The lip and the next waypoint are on the upper
+            // floor. The line between them cuts across a steep bank.
+            T.Check("screen_idle_approach", RouteGuard.Check(true, true, true, true, 0, false));
+            T.Check("keep_pursuit", !RouteGuard.Check(false, true, true, true, 0, false));
+            T.Check("keep_zone_return", !RouteGuard.Check(true, false, true, true, 0, false));
+            T.Check("keep_fallback_guard", !RouteGuard.Check(true, true, false, true, 0, false));
+            T.Check("keep_flight", !RouteGuard.Check(true, true, true, false, 0, false));
+            T.Check("keep_merc_link", !RouteGuard.Check(true, true, true, true, 14.5, false));
+            T.Check("keep_planned_drop", !RouteGuard.Check(true, true, true, true, 0, true));
+            T.Check("bank_below_uphill_waypoint", RouteGuard.Depth(2.34, 3.75) < 6.4);
+            T.Check("allow_one_jump_dip", RouteGuard.Depth(2.34, 3.75) >= 3.75);
+            T.Check("allow_verified_grade", RouteGuard.Depth(-4.5, 3.75) >= 4.5);
+            T.Check("dip_below_downhill_waypoint", RouteGuard.Depth(-4.5, 3.75) < 9);
+            T.Check("bold_route_uses_body_jump", RouteGuard.Depth(0, 8) <= FightMove.EdgeDropM);
+            T.Check("cap_at_landing_limit", RouteGuard.Depth(-100, 3.75) == DropDown.MaxLandingDropM);
+
+            // The next node was 1.87 m higher. Already 2 m ahead, the bank
+            // was 6.1 m below the pilot. The way out was to the west.
+            var bank = new V3(.55, 0, -.83);
+            bool bankEdge(V3 d, double m) => d.X > 0 && m >= 2 && 6.1 > RouteGuard.Depth(1.87, 3.75);
+            var alongBank = LedgeGuard.Steer(bank, new V3(21, 0, 237), new V3(-.12, 0, -1.33), true, bankEdge);
+            T.Check("bank_leave_bad_line_before_departure", alongBank.Action == EdgeAction.Turn && alongBank.Move.X < 0);
+            var bankDrift = LedgeGuard.Steer(bank, default, new V3(2.45, 0, -5.39), true, bankEdge);
+            T.Check("bank_brake_before_turning", bankDrift.Action == EdgeAction.Brake && bankDrift.Move.X < 0);
+
             // Wetland, seed 927907. The route was reported reachable after the player
             // landed below the graph. The next position was one floor too high.
             var floor = new WaypointHeight();

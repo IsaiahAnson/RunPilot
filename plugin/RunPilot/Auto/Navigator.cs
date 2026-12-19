@@ -52,6 +52,7 @@ namespace RunPilot
         readonly ShelfProbe contour = new ShelfProbe();
         float nextGuard;
         Vector3 checkedDir, checkedVelocity;
+        Vector3? checkedWaypoint;
         public Vector3 LastMove => lastDir;
         public Vector3 Requested { get; private set; }
         public EdgeAction Correction { get; private set; }
@@ -394,16 +395,20 @@ namespace RunPilot
             else if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
             Requested = dir;
             bool check = autopilot && LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping);
-            if (check)
+            bool approach = autopilot && RouteGuard.Check(fixedGoal, idleTeleporter, routed, grounded, jump, dropping);
+            if (check || approach)
             {
                 var velocity = motor ? motor.velocity : Vector3.zero;
-                // Bound the cost on fallback walks. Recheck a turn or shove immediately.
-                if (now >= nextGuard || (dir - checkedDir).sqrMagnitude > .01f
+                Vector3? node = approach ? next : (Vector3?)null;
+                // A different waypoint can change the safe landing height even
+                // if the heading hasn't changed. Recheck a turn or shove too.
+                if (now >= nextGuard || checkedWaypoint != node || (dir - checkedDir).sqrMagnitude > .01f
                     || LedgeGuard.Recheck(checkedVelocity.x, checkedVelocity.z, velocity.x, velocity.z))
                 {
                     checkedDir = dir;
                     checkedVelocity = velocity;
-                    Correction = guard.Check(body, flat, velocity, grounded, ref dir);
+                    checkedWaypoint = node;
+                    Correction = guard.Check(body, flat, velocity, grounded, ref dir, waypoint: node);
                     nextGuard = now + .10f;
                 }
                 else if (Correction != EdgeAction.Clear) dir = lastDir;
@@ -426,7 +431,7 @@ namespace RunPilot
             aheadBody = body;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
-            bool far = flat.magnitude > SprintBeyondM && !check;
+            bool far = flat.magnitude > SprintBeyondM && !check && Correction == EdgeAction.Clear;
             if (far != sprinting)
             {
                 if (far) VirtualInput.Buttons.Hold(Btn.Sprint); else VirtualInput.Buttons.Release(Btn.Sprint);

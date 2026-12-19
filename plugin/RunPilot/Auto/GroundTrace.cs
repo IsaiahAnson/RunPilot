@@ -34,7 +34,6 @@ namespace RunPilot
         public void WriteDeparture(JsonWriter w, string source, Vector3? linkEnd)
         {
             w.Name("jumpSource"); w.Value(source);
-            if (waypoint.HasValue) { w.Name("waypoint"); EventHooks.Vec(w, waypoint.Value); }
             if (linkEnd.HasValue) { w.Name("linkEnd"); EventHooks.Vec(w, linkEnd.Value); }
             // The agent may have advanced by takeoff. A jump uses the target at
             // the tap. A verified descent uses the ground found by the probe.
@@ -53,6 +52,7 @@ namespace RunPilot
             w.Name("redirected"); w.Value(Redirected);
             w.Name("correction"); w.Value(correction.ToString());
             w.Name("sawEdge"); w.Value(sawEdge);
+            if (waypoint.HasValue) { w.Name("waypoint"); EventHooks.Vec(w, waypoint.Value); }
             if (!fighting)
             {
                 w.Name("fallback"); w.Value(fallback);
