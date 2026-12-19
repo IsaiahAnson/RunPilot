@@ -27,6 +27,19 @@ namespace RunPilot.Core.Tests
             T.Check("clip_clamped_to_screen_is_games", CursorRules.ClipIsGames(new[] { -3840, 100, -3000, 820 }, new[] { -3900, 100, -3000, 820 }, full));
             T.Check("clip_no_window_isnt", !CursorRules.ClipIsGames(new[] { -1272, 539, -1272, 539 }, null, full));
             T.Check("clip_bad_rect_isnt", !CursorRules.ClipIsGames(new[] { 1, 2 }, client, full));
+            int[] point = { -1272, 539, -1272, 539 };
+            var history = new CursorRules.ClipHistory();
+            T.Check("existing_clip_on_arm", !history.Observe(point, full, true, true));
+            history.Observe(full, full, false, false);
+            history.Observe(point, full, false, false);
+            T.Check("window_moved_over_existing_lock", !history.Observe((int[])point.Clone(), full, true, true));
+            history.Observe(full, full, false, false);
+            T.Check("new_background_clip_deferred", !history.Observe(point, full, true, false));
+            T.Check("foreground_change_not_ownership", !history.Observe(point, full, true, true));
+            T.Check("replacement_foreground_confine", history.Observe(client, full, true, true));
+            T.Check("no_release_after_switch", !history.Observe(client, full, true, false));
+            history.Observe(full, full, false, true);
+            T.Check("relock_after_free", history.Observe(point, full, true, true));
         }
     }
 }

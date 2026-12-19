@@ -4,6 +4,26 @@ namespace RunPilot.Core
     /// and he put the game's window in front himself (FocusTracker.ByUser), so a lab run never traps his mouse.</summary>
     public static class CursorRules
     {
+        public sealed class ClipHistory
+        {
+            int[] previous;
+            bool eligible;
+
+            // Only the watcher can trace background clips back through startup. The
+            // plugin can help with a new clip observed while the game is in front.
+            public bool Observe(int[] clip, int[] full, bool matches, bool inFront)
+            {
+                if (!IsRect(clip) || !IsRect(full)) { previous = null; eligible = false; return false; }
+                if (previous == null || !Same(previous, clip))
+                {
+                    eligible = previous != null;
+                    previous = (int[])clip.Clone();
+                }
+                eligible &= matches && inFront && !Same(clip, full);
+                return eligible;
+            }
+        }
+
         /// <summary>The lock mode to apply (0 None, 1 Locked, 2 Confined): wanted when ownerHuman and focused, else 0.
         /// focused: the game is in front by the person's own doing.</summary>
         public static int Mode(int wanted, bool ownerHuman, bool focused)

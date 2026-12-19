@@ -12,6 +12,7 @@ namespace RunPilot
     /// leftover would leave his mouse stuck on one point (LIVE A).</summary>
     public static class CursorShim
     {
+        static readonly CursorRules.ClipHistory history = new CursorRules.ClipHistory();
         public static void SetLockState(CursorLockMode wanted)
         {
             Cursor.lockState = (CursorLockMode)CursorRules.Mode((int)wanted, RunPilotState.Owner == InputOwner.Human, WindowKeeper.ByUser);
@@ -29,8 +30,7 @@ namespace RunPilot
         /// that is its own is freed, and Unity is told to stop asking for one.</summary>
         public static void Tick()
         {
-            if (HePlays()) return;
-            int[] freed = ReleaseStray();
+            int[] freed = ReleaseStray(allowRelease: !HePlays());
             if (freed == null) return;
             Cursor.lockState = CursorLockMode.None;
             RunPilotState.Log?.LogWarning("RunPilot: freed the cursor from the game's own clip");
@@ -44,20 +44,29 @@ namespace RunPilot
         }
 
         /// <summary>Frees the cursor when its clip is this game's: the window's client area, or a point in it, at
-        /// any of the places the window has been. Returns the clip it freed, or null. Win32 only, so any thread
+        /// any of the places the window has been, newly seen in front. Background cleanup belongs to
+        /// the watcher. Returns the clip it freed, or null. Win32 only, so any thread
         /// may call it; LabExit does from whichever thread ends the game. Never throws.</summary>
-        public static int[] ReleaseStray()
+        public static int[] ReleaseStray(bool allowRelease = true)
         {
+            lock (history)
             try
             {
-                if (!Native.GetClipCursor(out var c)) return null;
+                if (!Native.GetClipCursor(out var c))
+                {
+                    history.Observe(null, null, false, false);
+                    return null;
+                }
                 var clip = new[] { c.Left, c.Top, c.Right, c.Bottom };
                 int x = Native.GetSystemMetrics(Native.SM_XVIRTUALSCREEN), y = Native.GetSystemMetrics(Native.SM_YVIRTUALSCREEN);
                 var full = new[] { x, y, x + Native.GetSystemMetrics(Native.SM_CXVIRTUALSCREEN), y + Native.GetSystemMetrics(Native.SM_CYVIRTUALSCREEN) };
-                foreach (var client in WindowKeeper.ClientRects())
-                    if (CursorRules.ClipIsGames(clip, client, full))
-                        return Native.ClipCursor(IntPtr.Zero) ? clip : null;
-                return null;
+                bool matches = Array.Exists(WindowKeeper.ClientRects(), client => CursorRules.ClipIsGames(clip, client, full));
+                if (!history.Observe(clip, full, matches, WindowKeeper.OwnsForeground()) || !allowRelease)
+                    return null;
+                if (!WindowKeeper.OwnsForeground() || !Native.GetClipCursor(out var current) ||
+                    c.Left != current.Left || c.Top != current.Top || c.Right != current.Right || c.Bottom != current.Bottom)
+                    return null;
+                return Native.ClipCursor(IntPtr.Zero) ? clip : null;
             }
             catch (Exception)
             {
