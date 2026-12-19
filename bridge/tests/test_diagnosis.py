@@ -74,6 +74,43 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("boss", s["follow_up"])
         self.assertIn(49, report.stage(events, True, stage_number=2)["issues"])
 
+    def test_full_zone_searches_and_sightings_have_separate_clocks(self):
+        events = [event("stage.start", 350, scene="foggyswamp"),
+                  event("teleporter.state", 424.34, state="charging"),
+                  event("autopilot.where", 521.02, charge=1),
+                  event("autopilot.search", 573.99, point="Center"),
+                  event("autopilot.search", 574.99, point="None"),
+                  event("autopilot.combat", 580, bossVisible=False),
+                  event("autopilot.combat", 583.87, bossVisible=True),
+                  event("autopilot.combat", 585.9, bossVisible=True),
+                  event("autopilot.search", 604.6, point="LastSight"),
+                  event("autopilot.search", 613.96, point="Center"),
+                  event("autopilot.combat", 624.59, bossVisible=True),
+                  event("boss.defeated", 773.21), event("teleporter.state", 773.26, state="charged")]
+        s = report.stage(events, True, stage_number=2)
+        self.assertEqual((3, 2), (s["boss_searches"], s["boss_reacquisitions"]))
+        self.assertEqual(9.88, s["first_search_to_sight_s"])
+        self.assertEqual(252.19, s["full_to_boss_s"])
+
+    def test_search_cutoffs_and_missing_sight(self):
+        events = [event("stage.start", 0, scene="golemplains"),
+                  event("autopilot.search", 1, point="Center"),
+                  event("teleporter.state", 5, state="charging"),
+                  event("autopilot.where", 10, charge=.99),
+                  event("autopilot.combat", 11, bossVisible=True),
+                  event("autopilot.search", 12, point="None")]
+        self.assertIsNone(report.stage(events, False)["boss_searches"])
+        for stop in (event("boss.defeated", 15), event("character.death", 15, player=True),
+                     event("teleporter.state", 15, state="charged")):
+            s = report.stage(events + [event("autopilot.search", 13, point="Center"),
+                                       event("autopilot.combat", 14), stop,
+                                       event("autopilot.combat", 16, bossVisible=True),
+                                       event("autopilot.search", 17, point="Center")], False)
+            self.assertEqual(1, s["boss_searches"])
+            self.assertIsNone(s["boss_reacquisitions"])
+            self.assertIsNone(s["first_search_to_sight_s"])
+            self.assertIsNone(s["full_to_boss_s"])
+
     def test_paid_chest_needs_matching_player_pickup(self):
         pay = event("purchase", 25, player=True, object="Chest1", reward="A")
         reward = event("autopilot.reward", 27, why="pickup", seconds=2, expected="A")
@@ -94,6 +131,7 @@ class DiagnosisTests(unittest.TestCase):
             self.assertIn("#106", html)
             self.assertNotIn("<script>bad", html)
             self.assertIn("boss_damage", (p / "stages.csv").read_text(encoding="utf-8"))
+            self.assertIn("first_search_to_sight_s", (p / "stages.csv").read_text(encoding="utf-8"))
             r["status"] = "incomplete"
             report.write(p, [self.case], [r], "incomplete", lambda x: x)
             self.assertNotIn("Review the fall", (p / "index.html").read_text(encoding="utf-8"))

@@ -105,6 +105,45 @@ def nova_impacts(events, goals, end):
     return impacts
 
 
+def boss_search(events, charge, charged):
+    """Count requests separately from later visibility. A search can stop
+    before sight returns, and several requests can precede one sighting."""
+    full = defeated = first = sight = None
+    attempts = returns = 0
+    pending = observed = False
+    for e in events:
+        t, d = e["gt"], e["data"]
+        if charge is None or (charged is not None and t > charged):
+            break
+        if t < charge:
+            continue
+        kind = e["kind"]
+        if kind == "boss.defeated":
+            defeated = t
+            break
+        if t == charged:
+            continue
+        if kind == "autopilot.where" and full is None and number(d.get("charge")) and d["charge"] == 1:
+            full = t
+        # Search requests require a full meter in the game. The ten-second
+        # position samples can miss the entire search.
+        if kind == "autopilot.search" and d.get("point") in ("Center", "LastSight"):
+            attempts += 1
+            pending = True
+            if first is None:
+                first = t
+        if kind == "autopilot.combat" and pending and type(d.get("bossVisible")) is bool:
+            observed = True
+            if d["bossVisible"]:
+                pending = False
+                returns += 1
+                if sight is None:
+                    sight = t
+    return dict(boss_searches=attempts or None, boss_reacquisitions=returns if observed else None,
+                first_search_to_sight_s=round(sight - first, 2) if sight is not None else None,
+                full_to_boss_s=round(defeated - full, 2) if full is not None and defeated is not None else None)
+
+
 def engagement(events, start, end):
     if start is None or end is None or end < start:
         return None, None, None
@@ -213,4 +252,4 @@ def explain(events, stage_number, charge, charged, end, death, flags):
                 boss_fire_s=fire, boss_damage=damage, last_boss_hp=hp, paid_chests=paid,
                 matched_rewards=matched, issues=list(suggestions), follow_up=advice,
                 warnings=warning_windows(before, charge, charged, end, death),
-                nova_impacts=nova_impacts(before, goals, end))
+                nova_impacts=nova_impacts(before, goals, end), **boss_search(before, charge, charged))

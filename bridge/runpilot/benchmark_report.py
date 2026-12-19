@@ -360,7 +360,8 @@ def export_stages(dest, data):
               "boss_target", "boss_visible", "zone_samples", "outside_samples", "longest_charge_stall_s",
               "pickups", "reward_windows", "rewards_picked_up", "reward_median_s", "falls", "killer",
               "last_goal", "final_retreat_s", "cover_attempts", "fall_near_death", "boss_fire_s",
-              "boss_damage", "last_boss_hp", "paid_chests", "matched_rewards", "issues", "follow_up"]
+              "boss_damage", "last_boss_hp", "paid_chests", "matched_rewards", "issues", "follow_up",
+              "boss_searches", "boss_reacquisitions", "first_search_to_sight_s", "full_to_boss_s"]
     labels = ["trial", "survivor", "seed", "start", "goal", "speed", "status", "stage", *fields,
               "preferred_range", "range_source", "flags", "result"]
     write_csv(dest / "stages.csv", labels,
@@ -510,6 +511,11 @@ def dashboard(rows, total, stopped, plans, cases):
                              if s["reward_windows"] else None, s["reward_median_s"]] for s in r["stages"]]))
         if r["status"] != "incomplete":
             parts.append(warning_table([(i, r)]))
+            if any(s["boss_searches"] or s["full_to_boss_s"] is not None for s in r["stages"]):
+                parts.append(table(["Scene", "Search requests", "Sight regained", "First search to sight (s)",
+                                    "Full meter to boss defeat (s)"],
+                                   [[s["scene"], s["boss_searches"], s["boss_reacquisitions"],
+                                     s["first_search_to_sight_s"], s["full_to_boss_s"]] for s in r["stages"]]))
             parts.append(table(["Scene", "Last goal", "Final retreat (s)", "Cover attempts", "Boss fire (s)",
                                 "Boss damage", "Last visible boss HP", "Matched / paid"],
                                [[s["scene"], s["last_goal"], s["final_retreat_s"], s["cover_attempts"],
