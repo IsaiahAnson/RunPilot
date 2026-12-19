@@ -150,7 +150,9 @@ namespace RunPilot
             bool wasCovering = false;
             bool? shootingBoss = null;
             float retreatAt = -1;
-            bool leftJump = false, leftDodge = false, wasGrounded = true;
+            bool leftDodge = false, wasGrounded = true;
+            string jumpSource = "none";
+            Vector3? linkEnd = null;
             CharacterBody ledgeBody = null;
             string lootSaid = null, fetchSaid = null;
             var leftSaid = new HashSet<string>(StringComparer.Ordinal);
@@ -213,6 +215,7 @@ namespace RunPilot
                             run.OnStage(stage, Time.time);
                             stageBegan = Time.time;
                             nav.BeginStage(stageBegan);
+                            ledgeBody = null;
                             mover.Release();
                             retreatAt = -1;
                             wasCovering = false;
@@ -629,19 +632,21 @@ namespace RunPilot
                     // up under the teleporter's plateau in the middle of a charge, and nothing said how.
                     // Another body, or none: where the last one stood, on this stage or the one before, is not
                     // where this one fell from.
-                    if (body != ledgeBody)
+                    if (body != ledgeBody || (body && !body.characterMotor))
                     {
                         ledgeBody = body;
                         ledge.Reset();
                         wasGrounded = true;
                         ground = default;
                         nextGuardSample = 0;
-                        leftJump = leftDodge = false;
+                        leftDodge = false;
+                        jumpSource = "none";
+                        linkEnd = null;
                     }
-                    if (body != null)
+                    if (body && body.characterMotor)
                     {
                         var m = body.characterMotor;
-                        bool onGround = m == null || m.isGrounded;
+                        bool onGround = m.isGrounded;
                         Vector3 foot = body.footPosition;
                         if (onGround)
                         {
@@ -661,8 +666,8 @@ namespace RunPilot
                         else if (wasGrounded)
                         {
                             leftVel = m.velocity;
-                            leftJump = (mover.JumpAt >= 0f && now - mover.JumpAt < 0.5f)
-                                || (nav.WalkJumpAt >= 0f && now - nav.WalkJumpAt < 0.5f);
+                            jumpSource = LedgeFall.JumpSource(now, mover.JumpAt, nav.WalkJumpAt, nav.LinkJump);
+                            linkEnd = jumpSource == "link" ? nav.LinkEnd : null;
                             leftDodge = mover.DodgeAt >= 0f && now - mover.DodgeAt < 1.5f;
                         }
                         wasGrounded = onGround;
@@ -670,16 +675,33 @@ namespace RunPilot
                         {
                             var from = new Vector3((float)ledge.FromX, (float)ledge.FromY, (float)ledge.FromZ);
                             Vector3 vel = leftVel;
-                            bool jumped = leftJump, dodged = leftDodge, dodgedInAir = mover.DodgeAt >= ledge.LeftAt;
+                            bool jumped = jumpSource != "none", dodged = leftDodge, dodgedInAir = mover.DodgeAt >= ledge.LeftAt;
                             double airS = Math.Round(now - ledge.LeftAt, 1);
                             double zoneAt = sight.View.tpState == TpState.Charging ? Math.Round(sight.View.zoneFrac, 2) : 0;
                             Events.Emit("autopilot.fall", w =>
                             {
                                 ground.Write(w);
+                                ground.WriteDeparture(w, jumpSource, linkEnd);
+                                w.Name("fallId"); w.Value(ledge.Number);
                                 w.Name("from"); EventHooks.Vec(w, from); w.Name("pos"); EventHooks.Vec(w, foot);
                                 w.Name("vel"); EventHooks.Vec(w, vel);
                                 w.Name("jumped"); w.Value(jumped); w.Name("dodged"); w.Value(dodged); w.Name("dodgedInAir"); w.Value(dodgedInAir); w.Name("airS"); w.Value(airS);
                                 if (zoneAt > 0) { w.Name("zone"); w.Value(zoneAt); }
+                            });
+                        }
+                        else if (ledge.Landed)
+                        {
+                            Events.Emit("autopilot.landed", w =>
+                            {
+                                w.Name("fallId"); w.Value(ledge.Number);
+                                w.Name("pos"); EventHooks.Vec(w, foot);
+                                w.Name("airS"); w.Value(Math.Round(now - ledge.LeftAt, 2));
+                                w.Name("displaced"); w.Value(ledge.Displaced);
+                                w.Name("goal"); w.Value(goal.ToString());
+                                if (walkTo.HasValue && !fightAt.HasValue && nav.Waypoint.HasValue)
+                                {
+                                    w.Name("waypoint"); EventHooks.Vec(w, nav.Waypoint.Value);
+                                }
                             });
                         }
                     }
@@ -697,6 +719,7 @@ namespace RunPilot
                         Events.Emit("autopilot.where", w =>
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
+                            if (ledge.LastLanding > 0) { w.Name("lastLanding"); w.Value(ledge.LastLanding); }
                             if (zoneFrac > 0) { w.Name("zone"); w.Value(zoneFrac); }
                             if (charging) { w.Name("charge"); w.Value(charge); }
                             if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); if (pathLeft != null) { w.Name("pathLeft"); w.Value(Math.Round(pathLeft.Value)); } }

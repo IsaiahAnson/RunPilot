@@ -56,6 +56,10 @@ namespace RunPilot
         public bool Fallback { get; private set; }
         public bool PlannedDrop { get; private set; }
         public float WalkJumpAt { get; private set; } = -1;
+        public bool LinkJump { get; private set; }
+        public Vector3? LinkEnd { get; private set; }
+        public Vector3? Waypoint { get; private set; }
+        public Vector3? DropLanding { get; private set; }
 
         // How much walking is left to the goal, along the path. The straight-line distance says nothing on a
         // winding map: the way to Aphelian Sanctuary's teleporter leads away from it for a minute.
@@ -353,6 +357,8 @@ namespace RunPilot
             }
             PlannedDrop = dropping;
             Fallback = !routed;
+            Waypoint = routed ? next : (Vector3?)null;
+            DropLanding = crossing ? verifiedLanding : (Vector3?)null;
             lastDir = dir;
             aheadBody = body;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
@@ -381,6 +387,8 @@ namespace RunPilot
                 waitSince = -1f;
                 VirtualInput.Buttons.Tap(Btn.Jump);
                 WalkJumpAt = now;
+                LinkJump = true;
+                LinkEnd = Waypoint;
                 if (boost) boostAt = now + BoostAfterS;
             }
             else if (jump <= 0f) waitSince = -1f;
@@ -403,6 +411,8 @@ namespace RunPilot
                     {
                         VirtualInput.Buttons.Tap(Btn.Jump);
                         WalkJumpAt = now;
+                        LinkJump = false;
+                        LinkEnd = null;
                     }
                     else if (check && Correction == EdgeAction.Clear)
                     {
@@ -430,7 +440,7 @@ namespace RunPilot
         }
 
         float nextProbe, verifiedUntil;
-        Vector3 verifiedFoot, verifiedGoal, verifiedHeading;
+        Vector3 verifiedFoot, verifiedGoal, verifiedHeading, verifiedLanding;
         bool leftShelf;
 
         static bool OnPlains() => UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "golemplains";
@@ -476,6 +486,7 @@ namespace RunPilot
             var onward = PathLength(body, landing, goal, body.maxJumpHeight);
             if (!DropDown.Landing(foot.y - lo, normal, hi - lo, onward)) return false;
             verifiedFoot = foot;
+            verifiedLanding = landing;
             verifiedGoal = goal;
             verifiedHeading = forward;
             verifiedUntil = now + 2f;
@@ -519,6 +530,7 @@ namespace RunPilot
             nextGuard = 0;
             Requested = lastDir = Vector3.zero;
             Fallback = PlannedDrop = false;
+            Waypoint = DropLanding = null;
             Correction = EdgeAction.Clear;
             stuck.Reset();
             VirtualInput.SetMoveWorld(new V3(0, 0, 0));
@@ -577,6 +589,8 @@ namespace RunPilot
         public void Release(bool letGo = true)
         {
             WalkJumpAt = -1;
+            LinkJump = false;
+            LinkEnd = Waypoint = DropLanding = null;
             if (letGo) Stop();
             Return();
             localBody = null;

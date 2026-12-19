@@ -91,12 +91,41 @@ namespace RunPilot.Core
         /// <summary>Where it last stood, and when it left the ground.</summary>
         public double FromX, FromY, FromZ, LeftAt;
         bool stood, inAir, told;
+        double lastX, lastY, lastZ;
+        public int Number { get; private set; }
+        public bool Landed { get; private set; }
+        public bool Displaced { get; private set; }
+        public int LastLanding { get; private set; }
+
+        // Attribute the most recent tap in the same half-second window as "jumped".
+        public static string JumpSource(double now, double fight, double walk, bool link)
+        {
+            double at = System.Math.Max(fight, walk);
+            if (at < 0 || now - at >= .5) return "none";
+            if (fight == walk) return "both";
+            return fight > walk ? "fight" : link ? "link" : "recovery";
+        }
 
         /// <summary>A new stage or a new body: where the old one stood says nothing about this one.</summary>
-        public void Reset() { stood = inAir = told = false; }
+        public void Reset()
+        {
+            stood = inAir = told = Landed = Displaced = false;
+            LastLanding = 0;
+        }
 
         public bool Note(bool grounded, double x, double y, double z, double now)
         {
+            Landed = grounded && told;
+            if (Landed) LastLanding = Number;
+            if (!inAir) Displaced = false;
+            if (stood && (inAir || !grounded))
+            {
+                // Same one-step displacement as Navigator's relocation check. A large
+                // discontinuity makes this contact unsafe to count as a normal landing.
+                double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
+                if (dx * dx + dy * dy + dz * dz > 15 * 15) Displaced = true;
+            }
+            lastX = x; lastY = y; lastZ = z;
             if (grounded)
             {
                 FromX = x; FromY = y; FromZ = z;
@@ -107,6 +136,7 @@ namespace RunPilot.Core
             if (!inAir) { inAir = true; LeftAt = now; }
             if (told || y > FromY - DropM) return false;
             told = true;
+            Number++;
             return true;
         }
     }
