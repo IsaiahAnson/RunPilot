@@ -332,6 +332,74 @@ class WatcherTests(HostTestCase):
         w.tick()
         self.assertIn("harness.cursor_clipped", self.kinds(self.run_dir))
 
+    def test_lock_before_window_stays_ambiguous_through_move_and_exit(self):
+        w = self.game_in_front(hwnd=0)
+        point = (740, 460, 740, 460)
+        self.fake.clip = point
+        w.tick()
+        self.clock.advance(4.4)
+        self.fake.client[10] = [(2000, 0, 3200, 720)]
+        w.tick()
+        self.clock.advance(19.1)
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        w.tick()
+        w.tick()
+        w.cursor_after_exit()
+        self.assertEqual(self.fake.clip, point)
+        self.assertEqual(self.fake.released, [])
+        self.assertEqual(self.released_log(), [])
+        records = [r for r in self.watch_log(self.run_dir) if r["kind"] == "harness.cursor_clipped"]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["data"]["ownership"], "ambiguous")
+        self.fake.clip = self.fake.vs
+        w.tick()
+        self.fake.clip = point
+        w.tick()
+        self.assertEqual(self.fake.released, [point])
+        self.assertEqual(self.kinds(self.run_dir).count("harness.cursor_clipped"), 2)
+
+    def test_clip_already_set_on_attach_is_left_alone_even_if_first_tick_matches(self):
+        self.fake.clip = (100, 100, 1380, 820)
+        self.fake.client[10] = [self.fake.clip]
+        self.game_in_front(hwnd=0)
+        self.assertEqual(self.fake.released, [])
+        self.assertEqual(self.kinds(self.run_dir).count("harness.cursor_clipped"), 1)
+
+    def test_foreground_app_also_covers_point(self):
+        w = self.game_in_front(hwnd=0)
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.fake.fg_hwnd, self.fake.hwnd_pid[99] = 99, 22
+        self.fake.client[22] = [(0, 0, 1920, 1080)]
+        self.fake.clip = (740, 460, 740, 460)
+        w.tick()
+        self.fake.fg_hwnd = 0
+        w.tick()
+        self.assertEqual(self.fake.released, [])
+        self.assertEqual(self.kinds(self.run_dir).count("harness.cursor_clipped"), 1)
+        self.fake.clip = (100, 100, 1380, 820)
+        w.tick()
+        self.assertEqual(self.fake.released, [(100, 100, 1380, 820)])
+
+    def test_never_release_a_replacement_clip(self):
+        w = self.game_in_front(hwnd=0)
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        point = (740, 460, 740, 460)
+        self.fake.clip = (2000, 0, 3200, 720)
+        with mock.patch.object(watch.procs, "clip_rect", side_effect=[point, self.fake.clip]):
+            w.tick()
+        self.assertEqual(self.fake.released, [])
+        self.assertIn("harness.cursor_clipped", self.kinds(self.run_dir))
+
+    def test_unreadable_initial_clip_does_not_prove_a_new_lock(self):
+        self.fake.clip = (740, 460, 740, 460)
+        self.fake.client[10] = [(100, 100, 1380, 820)]
+        self.add_game(10, self.ours_args(self.run_dir))
+        with mock.patch.object(watch.procs, "clip_rect", side_effect=real_procs.ProcError("unavailable")):
+            w = self.watcher()
+        w.tick()
+        self.assertEqual(self.fake.released, [])
+        self.assertIn("harness.cursor_clipped", self.kinds(self.run_dir))
+
     def test_cursor_freed_after_exit_at_the_windows_old_place(self):
         w = self.game_in_front(hwnd=0)
         self.fake.client[10] = [(1, 31, 1281, 751)]           # where the window opened

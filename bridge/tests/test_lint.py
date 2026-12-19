@@ -162,6 +162,7 @@ class Reviewed(LintTestCase):
     def test_the_watcher_s_own_events_are_for_checks_only(self):
         self.assertEqual(set(catalog.WATCHER_EVENTS), set(scenario.WATCH_KINDS))
         self.load(check="event: {kind: harness.focus_stolen, max: 0}")
+        self.load(check="event: {kind: harness.cursor_clipped, match: {ownership: ambiguous}, max: 0}")
         for kind in ("harness.focus_stolen", "harness.focus_returned"):
             self.load(check="event: {kind: %s, match: {elapsedMs: 4200}}" % kind)
         self.load(check="event: {kind: harness.cursor_released, match: {afterExit: true}, max: 0}")

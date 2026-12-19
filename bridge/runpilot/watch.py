@@ -214,7 +214,14 @@ class Watcher:
         self._stolen = None           # (hwnd, monotonic) of a foreground the game took and hasn't given back yet
         self._looked = None           # (monotonic, the game pids listed) at the previous tick
         self.booting = True           # until hello: Unity's new window takes the foreground, and never by his choice
-        self._clip = None
+        # A clip that predates attachment may belong to the user's foreground app.
+        # Never acquire it just because a game window later covers the same point.
+        try:
+            self._clip = tuple(procs.clip_rect())
+        except procs.ProcError:
+            self._clip = None
+        self._clip_ambiguous = True
+        self._clip_reported = None
         self._windows = []
         if own_handle is not None:
             kind = classify(own_handle.cmdline(), run_id, paths, pid=own_handle.pid,
@@ -459,25 +466,50 @@ class Watcher:
                     if client not in self._windows:
                         self._windows = (self._windows + [client])[-WINDOW_RECTS:]
         except procs.ProcError:
-            return
-        if rect == full:
             self._clip = None
             return
+        if rect == full:
+            self._clip = full
+            return
         front = procs.foreground_hwnd()
+        pid = procs.window_pid(front) if front else 0
         he_plays = (not after_exit and bool(front) and front == self._fg_user
-                    and procs.window_pid(front) in tree and self._human())
+                    and pid in tree and self._human())
         ours = any(clip_is_games(rect, client, full) for client in self._windows)
-        seen = (rect, ours)
-        if seen != self._clip and not he_plays:
-            # Another app's clip (his own full-screen game, say) is his PC's business, not the harness's. A
-            # clip first seen before the game's window was known is logged again once it matches.
-            self.log("harness.cursor_clipped" if ours else "cursor_clip_other", {"rect": list(rect)})
-        self._clip = seen
-        if he_plays or not ours:
+        if rect != self._clip:
+            self._clip_ambiguous = self._clip is None
+            self._clip = rect
+            self._clip_reported = None
+        if not ours:
+            self._clip_ambiguous = True
+            if not he_plays and self._clip_reported is None:
+                self.log("cursor_clip_other", {"rect": list(rect)})
+                self._clip_reported = "other"
+            return
+        if he_plays:
+            return
+        if front and pid not in tree and not self._clip_ambiguous:
+            try:
+                self._clip_ambiguous = not pid or any(
+                    clip_is_games(rect, client, full) for client in procs.client_rects({pid}))
+            except procs.ProcError:
+                self._clip_ambiguous = True
+        # Keep a single failing observation even when attribution is insufficient
+        # to change the desktop. Only a changed clip or a free sample starts over.
+        if self._clip_reported != "match":
+            self.log("harness.cursor_clipped", {"rect": list(rect),
+                                               "ownership": "ambiguous" if self._clip_ambiguous else "matching"})
+            self._clip_reported = "match"
+        if self._clip_ambiguous:
+            return
+        try:
+            if front != procs.foreground_hwnd() or rect != tuple(procs.clip_rect()):
+                return
+        except procs.ProcError:
             return
         if procs.release_clip():
             self.log("harness.cursor_released", {"rect": list(rect), "afterExit": after_exit})
-            self._clip = None
+            self._clip = full
 
     def cursor_after_exit(self):
         """Once the game has ended: frees a clip it left behind, whoever owned input."""
