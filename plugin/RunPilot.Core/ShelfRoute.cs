@@ -33,8 +33,10 @@ namespace RunPilot.Core
 
         // Hand off before a four-metre plan starts down the next bank.
         // The fallback can still replan across the slope or climb it.
-        public static bool Downturn(double metres, double rise) =>
-            metres >= FightMove.EdgeLookM && rise < -1;
+        // On a retry the walker already made the minimum traverse, even
+        // when the path now curves back close to the starting position.
+        public static bool Downturn(double metres, double rise, int retries = 0) =>
+            (metres >= FightMove.EdgeLookM || retries > 0) && rise < -1;
 
         public static bool LosingGround(EdgeAction action, double rise) =>
             action != EdgeAction.Brake && rise < -.8;

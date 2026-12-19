@@ -60,6 +60,8 @@ namespace RunPilot.Core.Tests
             T.Check("uphill_still_bounded", !ShelfRoute.Resume(2, 2));
             T.Check("uphill_exit_before_downturn", ShelfRoute.Downturn(17, -2.13));
             T.Check("uphill_keep_small_dip", !ShelfRoute.Downturn(28, -.23));
+            T.Check("uphill_retry_near_origin", ShelfRoute.Downturn(6.18, -2.13, 1));
+            T.Check("uphill_retry_small_dip", !ShelfRoute.Downturn(6.18, -.2, 1));
             T.Check("uphill_keep_short_traverse", !ShelfRoute.Downturn(5, -1.8));
             T.Check("uphill_reject_descent_after_handoff", ShelfRoute.LosingGround(EdgeAction.Turn, -1.5));
             T.Check("uphill_preserve_brake", !ShelfRoute.LosingGround(EdgeAction.Brake, -3));

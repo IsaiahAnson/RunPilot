@@ -109,7 +109,7 @@ namespace RunPilot
                     finished = false;
                 }
                 if (!origin.HasValue && move != Vector3.zero) origin = foot;
-                if (ShelfRoute.Downturn(distance, rise) ||
+                if (ShelfRoute.Downturn(distance, rise, retries) ||
                     ShelfRoute.Finished(distance, move == Vector3.zero ? -1 : Vector3.Dot(move, heading)))
                 {
                     Finish(foot, distance);
