@@ -1,0 +1,25 @@
+# Wetland #206. Isolate the navigation graph after a fall below the route.
+# Require rejection and safe footing. Escaping this basin is a separate outcome.
+name: shelf206
+issue: IsaiahAnson/RunPilot#206
+profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
+run: {survivor: HuntressBody, seed: 927907, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: master}
+phases:
+  play:
+    - call: {command: stage.set, args: {scene: foggyswamp}}
+    - wait: {seconds: 2}
+    - call: {command: director.set, args: {combat: "off"}}
+    - teleport: {pos: [175.60, -249.49, -305.37], yaw: 0}
+    - mark: lower
+    - autopilot: {until: {seconds: 25}, loot: none, speed: 1, timeout_s: 145}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: stage.start, match: {scene: foggyswamp}, min: 1}
+    - event: {kind: input.owner, match: {owner: Autopilot}, after: lower, min: 1}
+    - event: {kind: autopilot.where, after: lower, min: 2}
+    - event: {kind: autopilot.waypointRejected, after: lower, min: 1}
+    - event: {kind: autopilot.fall, after: lower, max: 0}
+    - event: {kind: run.gameover, max: 0}
