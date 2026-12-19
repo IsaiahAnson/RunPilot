@@ -171,6 +171,7 @@ class Reviewed(LintTestCase):
         self.load(check="event: {kind: autopilot.flight, match: {ballistaAtS: 0, blinkAtS: 1, fallId: 1, displaced: false}}")
         self.load(check="event: {kind: autopilot.fall, match: {ballistaAtS: 0, blinkAtS: 1}}")
         self.load(check="event: {kind: autopilot.ballista, match: {decision: Drop}}")
+        self.load(check="event: {kind: autopilot.shelfRoute, match: {climbing: true, gain: 2}}")
         self.load(check="event: {kind: autopilot.where, match: {lastRelocation: 1}}")
 
     def test_the_watcher_s_own_events_are_for_checks_only(self):

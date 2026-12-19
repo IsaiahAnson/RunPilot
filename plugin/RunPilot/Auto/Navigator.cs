@@ -380,11 +380,16 @@ namespace RunPilot
                 && falls.Allowed(goal.x, goal.y, goal.z) && !pathLeft.HasValue && CurrentReading(goal);
             bool crossing = LowerRoad(body, foot, goal, flat, now, shelf, idleTeleporter);
             dropping |= crossing;
-            bool traverse = hasAgent && wrongFloor && height.Repeated && idleTeleporter && !dropping &&
-                LastHeightGap > agent.maxJumpHeight;
+            bool rejected = wrongFloor && height.Repeated;
+            bool traverse = autopilot && fixedGoal && hasAgent && idleTeleporter && !dropping &&
+                LastHeightGap > agent.maxJumpHeight && (rejected ||
+                    (wrongFloor && contour.Ascending) ||
+                    (!wrongFloor && jump <= 0 && unreachableSince >= 0 &&
+                        ShelfRoute.SeekClimb(LastHeightGap, agent.maxJumpHeight, now - unreachableSince,
+                            reachable || pathLeft.HasValue)));
             if (!traverse) contour.Reset();
             if (crossing) dir = verifiedHeading;
-            else if (traverse && grounded && contour.TryStep(foot, flat, agent.maxSlopeAngle, now, out var side))
+            else if (traverse && grounded && contour.TryStep(foot, flat, agent.maxSlopeAngle, now, !rejected, out var side))
                 dir = side;
             else if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
             Requested = dir;

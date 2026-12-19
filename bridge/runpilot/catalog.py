@@ -88,7 +88,7 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.landed": "fallId pos airS displaced goal waypoint",
     "autopilot.relocation": "relocationId from pos metres dt wasGrounded grounded mapZone goal fallId",
     "autopilot.waypointRejected": "pos waypoint rise jumpLimit slope",
-    "autopilot.shelfRoute": "pos heading rise distance finished",
+    "autopilot.shelfRoute": "pos heading rise distance finished climbing gain",
     "autopilot.ledge": "goal pos move vel sawEdge intent redirected requested correction fallback plannedDrop",
     "autopilot.assault": "phase pos aim move",
     "autopilot.ballista": "decision pos aim target probe",

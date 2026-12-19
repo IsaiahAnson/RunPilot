@@ -17,6 +17,30 @@ namespace RunPilot.Core
         public static double Score(double forward, double toward, double rise, double underNode = 0) =>
             4 * forward + toward - Math.Abs(rise) + .1 * rise - 2 * underNode;
 
+        // No graph node can also mean there is no waypoint to reject.
+        // Give the agent time to answer and leave ordinary links alone.
+        public static bool SeekClimb(double gap, double jump, double waiting, bool mapped) =>
+            !mapped && waiting >= 1.5 && gap > 2 * jump;
+
+        public static bool Climbing(double rise) => rise >= .75;
+        public static bool Resume(double rise, int retries) => retries < 2 && Climbing(rise);
+
+        // Only compare four-metre runs that passed every one-metre ground,
+        // slope and obstruction check. Give a real gain precedence over a
+        // level contour while preserving the direction around a wall.
+        public static double ClimbScore(double forward, double toward, double rise, double underNode) =>
+            Score(forward, toward, rise, underNode) + (Climbing(rise) ? 3 + 2 * rise : 0);
+
+        // Hand off before a four-metre plan starts down the next bank.
+        // The fallback can still replan across the slope or climb it.
+        // On a retry the walker already made the minimum traverse, even
+        // when the path now curves back close to the starting position.
+        public static bool Downturn(double metres, double rise, int retries = 0) =>
+            (metres >= FightMove.EdgeLookM || retries > 0) && rise < -1;
+
+        public static bool LosingGround(EdgeAction action, double rise) =>
+            action != EdgeAction.Brake && rise < -.8;
+
         // Let the guarded walker try again from new ground instead of
         // walking back down the same contour at a dead end.
         public static bool Finished(double metres, double forward) =>
