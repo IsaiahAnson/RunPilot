@@ -16,6 +16,7 @@ namespace RunPilot
         {
             public readonly NovaSample Sample = new NovaSample();
             public Vector3? PlannedFrom;
+            public Vector3 Origin;
 
             public void Search(Vector3 origin, bool found)
             {
@@ -65,6 +66,7 @@ namespace RunPilot
         public static Charge See(EntityStateMachine machine)
         {
             if (!charges.TryGetValue(machine, out var charge)) return null;
+            charge.Origin = machine.transform.position;
             charge.Sample.See(Time.time);
             return charge;
         }
