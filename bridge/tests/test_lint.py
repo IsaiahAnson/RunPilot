@@ -167,6 +167,8 @@ class Reviewed(LintTestCase):
         self.load(check="event: {kind: autopilot.fall, match: {jumpSource: link, expectedY: -140, fallId: 1}}")
         self.load(check="event: {kind: autopilot.landed, match: {displaced: false, fallId: 1}}")
         self.load(check="event: {kind: autopilot.where, match: {lastLanding: 1}}")
+        self.load(check="event: {kind: autopilot.relocation, match: {mapZone: true, relocationId: 1}}")
+        self.load(check="event: {kind: autopilot.where, match: {lastRelocation: 1}}")
 
     def test_the_watcher_s_own_events_are_for_checks_only(self):
         self.assertEqual(set(catalog.WATCHER_EVENTS), set(scenario.WATCH_KINDS))

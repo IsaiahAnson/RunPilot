@@ -16,6 +16,7 @@ namespace RunPilot
     internal static class EventHooks
     {
         const double BigHitFraction = 0.2;
+        internal static int PlayerZoneTeleports { get; private set; }
 
         static readonly object warnGate = new object();
         static readonly HashSet<string> warned = new HashSet<string>(StringComparer.Ordinal);
@@ -65,6 +66,7 @@ namespace RunPilot
             Sub(failed, PluginRows.BossGroupDefeated, (Action<BossGroup>)OnBossDefeated);
             Sub(failed, PluginRows.CharacterLevelUp, (Action<CharacterBody>)OnLevelUp);
             Sub(failed, PluginRows.BodyStartGlobal, (Action<CharacterBody>)OnBodyStart);
+            Sub(failed, PluginRows.MapZoneTeleport, (Action<CharacterBody>)OnMapTeleport);
             Sub(failed, PluginRows.ChatChanged, (Action)OnChat);
             try
             {
@@ -79,6 +81,19 @@ namespace RunPilot
             string detail = failed.Count == 0 ? "every event source bound" : "not bound: " + string.Join("; ", failed.ToArray());
             lock (RunPilotState.SelfTests)
                 RunPilotState.SelfTests.Add(new SelfTest("event_hooks", failed.Count == 0, detail));
+        }
+
+        static void OnMapTeleport(CharacterBody body)
+        {
+            try { NoteMapTeleport(body); }
+            catch (Exception e) { Warn("autopilot.relocation", e); }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void NoteMapTeleport(CharacterBody body)
+        {
+            if (VirtualInput.Owner == InputOwner.Autopilot && body && body == GameReads.PlayerBody())
+                ++PlayerZoneTeleports;
         }
 
         static void Sub(List<string> failed, GameMember row, Delegate handler)

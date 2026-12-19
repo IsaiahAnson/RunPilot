@@ -96,6 +96,7 @@ namespace RunPilot.Core
         public bool Landed { get; private set; }
         public bool Displaced { get; private set; }
         public int LastLanding { get; private set; }
+        public int ActiveFall => told || Landed ? Number : 0;
 
         // Attribute the most recent tap in the same half-second window as "jumped".
         public static string JumpSource(double now, double fight, double walk, bool link)
@@ -123,7 +124,7 @@ namespace RunPilot.Core
                 // Same one-step displacement as Navigator's relocation check. A large
                 // discontinuity makes this contact unsafe to count as a normal landing.
                 double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
-                if (dx * dx + dy * dy + dz * dz > 15 * 15) Displaced = true;
+                if (dx * dx + dy * dy + dz * dz > RelocationTrace.StepM * RelocationTrace.StepM) Displaced = true;
             }
             lastX = x; lastY = y; lastZ = z;
             if (grounded)

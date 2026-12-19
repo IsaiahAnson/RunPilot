@@ -144,6 +144,7 @@ namespace RunPilot
             var items = new ItemErrand();
             var zoneReturn = new ZoneReturn();
             var ledge = new LedgeFall();
+            var reloc = new RelocationTrace();
             var ground = new GroundTrace();
             float nextGuardSample = 0;
             Vector3 leftVel = Vector3.zero;
@@ -216,6 +217,7 @@ namespace RunPilot
                             stageBegan = Time.time;
                             nav.BeginStage(stageBegan);
                             ledgeBody = null;
+                            reloc.Reset();
                             mover.Release();
                             retreatAt = -1;
                             wasCovering = false;
@@ -252,6 +254,7 @@ namespace RunPilot
                     var pod = Conditions.Pod(body);
                     if (pod)
                     {
+                        reloc.Reset();
                         if (pod.exitAllowed && now >= nextTap && !VirtualInput.Buttons.Pending(Btn.Interact))
                         {
                             VirtualInput.Buttons.Tap(Btn.Interact);
@@ -637,6 +640,7 @@ namespace RunPilot
                     {
                         ledgeBody = body;
                         ledge.Reset();
+                        reloc.Reset();
                         wasGrounded = true;
                         ground = default;
                         nextGuardSample = 0;
@@ -705,6 +709,23 @@ namespace RunPilot
                                 }
                             });
                         }
+                        if (reloc.Note(onGround, new V3(foot.x, foot.y, foot.z), now, EventHooks.PlayerZoneTeleports))
+                        {
+                            var from = new Vector3((float)reloc.From.X, (float)reloc.From.Y, (float)reloc.From.Z);
+                            Events.Emit("autopilot.relocation", w =>
+                            {
+                                w.Name("relocationId"); w.Value(reloc.Last);
+                                w.Name("from"); EventHooks.Vec(w, from);
+                                w.Name("pos"); EventHooks.Vec(w, foot);
+                                w.Name("metres"); w.Value(Math.Round(reloc.Metres, 2));
+                                w.Name("dt"); w.Value(Math.Round(reloc.Seconds, 4));
+                                w.Name("wasGrounded"); w.Value(reloc.WasGrounded);
+                                w.Name("grounded"); w.Value(onGround);
+                                w.Name("mapZone"); w.Value(reloc.MapZone);
+                                w.Name("goal"); w.Value(goal.ToString());
+                                if (ledge.ActiveFall > 0) { w.Name("fallId"); w.Value(ledge.ActiveFall); }
+                            });
+                        }
                     }
 
                     // A breadcrumb every ten seconds: where it is, what it is after and whether a path leads there.
@@ -721,6 +742,7 @@ namespace RunPilot
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
                             if (ledge.LastLanding > 0) { w.Name("lastLanding"); w.Value(ledge.LastLanding); }
+                            if (reloc.Last > 0) { w.Name("lastRelocation"); w.Value(reloc.Last); }
                             if (zoneFrac > 0) { w.Name("zone"); w.Value(zoneFrac); }
                             if (charging) { w.Name("charge"); w.Value(charge); }
                             if (walking) { w.Name("reachable"); w.Value(reach); w.Name("bold"); w.Value(boldPlan); if (pathLeft != null) { w.Name("pathLeft"); w.Value(Math.Round(pathLeft.Value)); } }

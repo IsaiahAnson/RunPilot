@@ -285,6 +285,22 @@ namespace RunPilot.Core.Tests
             T.Check("ledge_reset_forgets_where_it_stood", !ledge.Note(false, 0, 20, 0, 5.1));
 
             var trip = new LedgeFall();
+            var reloc = new RelocationTrace();
+            T.Check("relocation_baseline", !reloc.Note(true, new V3(94, -285, -328), 30, 4));
+            T.Check("relocation_without_fall", reloc.Note(true, new V3(102, -151, -277), 30.02, 5)
+                && reloc.Last == 1 && reloc.MapZone && reloc.WasGrounded && reloc.From.Y == -285 && reloc.Metres > 140);
+            T.Check("relocation_once", !reloc.Note(true, new V3(103, -151, -277), 30.04, 5) && reloc.Last == 1);
+            T.Check("relocation_at_threshold", !reloc.Note(false, new V3(118, -151, -277), 30.06, 5));
+            T.Check("relocation_unconfirmed_step", reloc.Note(false, new V3(134, -151, -277), 30.08, 5)
+                && !reloc.MapZone && !reloc.WasGrounded && reloc.Last == 2);
+            T.Check("relocation_small_confirmed", reloc.Note(true, new V3(135, -151, -277), 30.10, 6)
+                && reloc.MapZone && reloc.Metres == 1 && reloc.Last == 3);
+            T.Check("relocation_gap_not_a_step", !reloc.Note(true, new V3(175, -151, -277), 31, 6));
+            T.Check("relocation_confirmed_across_gap", reloc.Note(true, default, 32, 7) && reloc.MapZone && reloc.Last == 4);
+            reloc.Reset();
+            T.Check("relocation_new_body", !reloc.Note(false, new V3(2, -200, 1), 1, 10) && reloc.Last == 0);
+            T.Check("relocation_before_standing", reloc.Note(true, new V3(2, -150, 1), 1.1, 10) && reloc.Last == 5);
+            T.Check("relocation_clock_reset", !reloc.Note(true, default, 0, 11));
             trip.Note(true, 1, 25, 1, 1);
             trip.Note(false, 2, 23, 1, 2);
             trip.Note(true, 2, 22, 1, 3);
@@ -299,8 +315,10 @@ namespace RunPilot.Core.Tests
             trip.Note(false, 60, 80, 1, 9);
             trip.Note(true, 60, 79, 1, 10);
             T.Check("relocation_before_contact", trip.Landed && trip.Number == 2 && trip.Displaced);
+            T.Check("relocation_contact_fall_id", trip.ActiveFall == 2);
             trip.Note(false, 60, 70, 1, 11);
             trip.Reset();
+            T.Check("relocation_no_stale_fall_id", trip.ActiveFall == 0);
             trip.Note(true, 1, 10, 1, 12);
             T.Check("body_change_cancels_contact_preserves_number", !trip.Landed && trip.Number == 3 &&
                 trip.LastLanding == 0 && !trip.Displaced);
