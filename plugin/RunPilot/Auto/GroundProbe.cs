@@ -23,10 +23,11 @@ namespace RunPilot
             return allowed;
         }
 
-        public EdgeAction Check(CharacterBody current, Vector3 target, Vector3 velocity, bool grounded, ref Vector3 move)
+        public EdgeAction Check(CharacterBody current, Vector3 target, Vector3 velocity, bool grounded, ref Vector3 move,
+            EdgeAction held = EdgeAction.Clear)
         {
             body = current;
-            var plan = LedgeGuard.Steer(Flat(move), Flat(target), Flat(velocity), grounded, edge);
+            var plan = LedgeGuard.Steer(Flat(move), Flat(target), Flat(velocity), grounded, edge, held);
             body = null;
             move = Flat(plan.Move);
             return plan.Action;

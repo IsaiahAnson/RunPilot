@@ -61,6 +61,28 @@ namespace RunPilot.Core.Tests
             T.Check("no_reverse_in_air", air.Action == EdgeAction.Clear && air.Move.X == 1);
             var momentum = LedgeGuard.Steer(default, east, new V3(10, 0, 0), true, (d, m) => d.X > 0 && m >= 5);
             T.Check("brake_even_when_stopped", momentum.Action == EdgeAction.Brake && momentum.Move.X == -1);
+            // Distant Roost, Huntress 639125. Probes from the observed shove and
+            // last footing. The first reading has a rim in both directions.
+            var kick = new V3(30.85, -1.04, -6.43);
+            var stopAtHit = LedgeGuard.Steer(new V3(.9, 0, -.43), east, kick, true,
+                (d, m) => m > (d.X > 0 ? 11 : 9));
+            T.Check("roost_avoid_opposite_rim", stopAtHit.Action == EdgeAction.Stop && stopAtHit.Move.X == 0);
+            var rimBrake = LedgeGuard.Steer(new V3(-.11, 0, -.22), east, new V3(8.67, 0, -2.02), true,
+                (d, m) => d.X > 0 && m > 2);
+            T.Check("roost_brake_on_supported_return", rimBrake.Action == EdgeAction.Brake &&
+                rimBrake.Move.X < -.97 && rimBrake.Move.Z > .22);
+            // Synthetic follow-through between plans. The brake must end when the
+            // slide ends, even on a small change through the speed threshold.
+            T.Check("recheck_end_of_slide", LedgeGuard.Recheck(1.2, 0, .8, 0));
+            var released = LedgeGuard.Steer(rimBrake.Move, east, default, true, (d, m) => false, rimBrake.Action);
+            T.Check("held_brake_cannot_become_reverse_walk", released.Action == EdgeAction.Stop &&
+                released.Move.X == 0 && released.Move.Z == 0);
+            var changed = LedgeGuard.Steer(rimBrake.Move, east, new V3(-3, 0, 0), true,
+                (d, m) => d.X < 0, rimBrake.Action);
+            T.Check("new_shove_takes_priority", changed.Action == EdgeAction.Brake && changed.Move.X == 1);
+            var returnMove = LedgeGuard.Steer(rimBrake.Move, east, default, true, (d, m) => false);
+            T.Check("fresh_return_input_is_not_a_brake", returnMove.Action == EdgeAction.Clear &&
+                returnMove.Move.X == rimBrake.Move.X);
             var walk = LedgeGuard.Steer(new V3(.5, 0, 0), north, default, true, (d, m) => false);
             T.Check("safe_input_unchanged", walk.Action == EdgeAction.Clear && walk.Move.X == .5);
             // Arrival velocity on Wetland pointed out, even though the command already pointed in.

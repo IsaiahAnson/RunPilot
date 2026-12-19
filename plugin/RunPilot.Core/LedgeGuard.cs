@@ -28,16 +28,17 @@ namespace RunPilot.Core
                 (move.X * move.X + move.Z * move.Z >= .0001 && !edge(move, FightMove.EdgeLookM)));
 
         // A held combat input can span several physics steps. Ignore vertical motion, but
-        // check a shove or a transition out of the stationary band before replaying it.
+        // check a shove or a crossing of the stationary band in either direction.
         public static bool Recheck(double oldX, double oldZ, double x, double z)
         {
             double dx = x - oldX, dz = z - oldZ;
             return dx * dx + dz * dz > 1 ||
-                (oldX * oldX + oldZ * oldZ <= 1 && x * x + z * z > 1);
+                (oldX * oldX + oldZ * oldZ <= 1) != (x * x + z * z <= 1);
         }
 
         // Probe receives a direction (not necessarily a unit vector) and metres to check.
-        public static LedgeGuard Steer(V3 move, V3 target, V3 drift, bool grounded, Func<V3, double, bool> edge)
+        public static LedgeGuard Steer(V3 move, V3 target, V3 drift, bool grounded, Func<V3, double, bool> edge,
+            EdgeAction held = EdgeAction.Clear)
         {
             drift.Y = 0;
             double speed = Math.Sqrt(drift.X * drift.X + drift.Z * drift.Z);
@@ -48,6 +49,10 @@ namespace RunPilot.Core
                 var brake = new V3(-drift.X / speed, 0, -drift.Z / speed);
                 return edge(brake, probe) ? stop : new LedgeGuard(brake, EdgeAction.Brake);
             }
+            // A held brake is a unit vector against the previous slide. Once that
+            // slide ends, wait for a fresh plan instead of walking toward the far rim.
+            if (held == EdgeAction.Brake && move.X * drift.X + move.Z * drift.Z >= -1)
+                return stop;
             if (move.X * move.X + move.Z * move.Z < .0001 || !edge(move, probe))
                 return new LedgeGuard(move, EdgeAction.Clear);
 
