@@ -45,6 +45,12 @@ namespace RunPilot.Core.Tests
             T.Check("shelf_prefer_climb", ShelfRoute.Score(1, 0, 1) > ShelfRoute.Score(1, 0, -1));
             T.Check("shelf_keep_level_over_wall", ShelfRoute.Score(1, 0, 0) > ShelfRoute.Score(1, 0, 2.6));
             T.Check("shelf_prefer_goal", ShelfRoute.Score(0, 1, 0) > ShelfRoute.Score(0, -1, 0));
+            // At the bend in the basin the level route toward the goal led
+            // straight back underneath the node on the other floor.
+            T.Check("shelf_avoid_return_under_node", ShelfRoute.Score(0, -.18, 0, -.64) >
+                ShelfRoute.Score(0, .18, 0, .64));
+            T.Check("shelf_no_flip_when_node_changes", ShelfRoute.Score(1, -.18, 0, .64) >
+                ShelfRoute.Score(-1, .18, 0, -.64));
             T.Check("shelf_end_before_retracing", ShelfRoute.Finished(69, -.97));
             T.Check("shelf_allow_first_turn", !ShelfRoute.Finished(2, -.97));
             T.Check("shelf_bend_around_corner", !ShelfRoute.Finished(45, .2));

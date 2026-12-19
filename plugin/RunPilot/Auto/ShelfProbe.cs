@@ -11,6 +11,7 @@ namespace RunPilot
         bool finished;
         float atHandoff;
         int retries;
+        public Vector3 Rejected { private get; set; }
         float next, report;
 
         public static bool Ramp(Vector3 foot, Vector3 next, float jump, float slope)
@@ -80,6 +81,9 @@ namespace RunPilot
             var tangent = Vector3.Cross(Vector3.up, start.normal);
             if (tangent.sqrMagnitude < .01f) tangent = toward;
             tangent.Normalize();
+            var blocked = Rejected - foot;
+            blocked.y = 0;
+            blocked.Normalize();
             double best = double.NegativeInfinity;
             Vector3 chosen = default;
             for (int side = -1; side <= 1; side += 2)
@@ -97,7 +101,8 @@ namespace RunPilot
                     last = hit.point;
                     if (i != 4) continue;
                     float delta = last.y - start.point.y;
-                    double score = ShelfRoute.Score(Vector3.Dot(dir, heading), Vector3.Dot(dir, toward), delta);
+                    double score = ShelfRoute.Score(Vector3.Dot(dir, heading), Vector3.Dot(dir, toward),
+                        delta, Vector3.Dot(dir, blocked));
                     if (score <= best) continue;
                     best = score;
                     chosen = dir;

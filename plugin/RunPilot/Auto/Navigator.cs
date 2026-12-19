@@ -205,6 +205,7 @@ namespace RunPilot
 
         void ReplanFloor(CharacterBody body, Vector3 foot, Vector3 goal, Vector3 rejected)
         {
+            contour.Rejected = rejected;
             float limit = agent.maxJumpHeight, slope = agent.maxSlopeAngle;
             Events.Emit("autopilot.waypointRejected", w =>
             {

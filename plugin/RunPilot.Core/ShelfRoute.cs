@@ -13,8 +13,9 @@ namespace RunPilot.Core
         // Keep traversing the same way around a wall as the contour bends.
         // Aiming directly uphill on the Wetland shelf runs into the wall.
         // Follow the contour and break equal grades in favor of a climb.
-        public static double Score(double forward, double toward, double rise) =>
-            4 * forward + toward - Math.Abs(rise) + .1 * rise;
+        // At a fork, move out from under the inaccessible waypoint.
+        public static double Score(double forward, double toward, double rise, double underNode = 0) =>
+            4 * forward + toward - Math.Abs(rise) + .1 * rise - 2 * underNode;
 
         // Let the guarded walker try again from new ground instead of
         // walking back down the same contour at a dead end.
