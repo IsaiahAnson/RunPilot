@@ -402,6 +402,11 @@ namespace RunPilot
                     nextGuard = now + .10f;
                 }
                 else if (Correction != EdgeAction.Clear) dir = lastDir;
+                if (traverse && contour.AfterGuard(foot, dir, Correction))
+                {
+                    dir = Vector3.zero;
+                    Correction = EdgeAction.Stop;
+                }
             }
             else
             {

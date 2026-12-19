@@ -59,6 +59,12 @@ namespace RunPilot.Core.Tests
             T.Check("shelf_no_retry_on_small_correction", !ShelfRoute.Retry(74, 67, 0));
             T.Check("shelf_no_retry_when_closer_to_exit", !ShelfRoute.Retry(74, 84, 0));
             T.Check("shelf_limit_retries", !ShelfRoute.Retry(74, 50, 2));
+            T.Check("shelf_brake_takes_over", ShelfRoute.BrakeHandoff(65, EdgeAction.Brake));
+            T.Check("shelf_keep_short_brake", !ShelfRoute.BrakeHandoff(3, EdgeAction.Brake));
+            T.Check("shelf_keep_clear_traverse", !ShelfRoute.BrakeHandoff(40, EdgeAction.Clear));
+            T.Check("shelf_stop_retracing", ShelfRoute.Retracing(72, 54, 2, -.8, EdgeAction.Turn));
+            T.Check("shelf_keep_forward_escape", !ShelfRoute.Retracing(72, 54, 2, .6, EdgeAction.Clear));
+            T.Check("shelf_keep_emergency_brake", !ShelfRoute.Retracing(72, 54, 2, -1, EdgeAction.Brake));
             T.Check("waypoint_keep_diagonal_ramp", WaypointHeight.Accept(6, 12, -8, 3.75, 45));
             T.Check("waypoint_reject_wall", !WaypointHeight.Accept(0, 14, .1, 3.75, 45));
             T.Check("waypoint_use_actual_slope", !WaypointHeight.Accept(10, 12, 0, 3.75, 30));

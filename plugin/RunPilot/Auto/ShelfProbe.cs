@@ -14,6 +14,43 @@ namespace RunPilot
         public Vector3 Rejected { private get; set; }
         float next, report;
 
+        Vector3 Travel(Vector3 foot)
+        {
+            Vector3 offset = foot - (origin ?? foot);
+            offset.y = 0;
+            return offset;
+        }
+
+        public bool AfterGuard(Vector3 foot, Vector3 move, EdgeAction action)
+        {
+            if (!origin.HasValue) return false;
+            Vector3 offset = Travel(foot);
+            float distance = offset.magnitude;
+            if (!finished && ShelfRoute.BrakeHandoff(distance, action)) Finish(foot, distance);
+            return finished && ShelfRoute.Retracing(atHandoff, distance, retries,
+                Vector3.Dot(offset.normalized, move.normalized), action);
+        }
+
+        void Finish(Vector3 foot, float distance)
+        {
+            finished = true;
+            atHandoff = distance;
+            heading = default;
+            Report(foot, distance, 0);
+        }
+
+        void Report(Vector3 foot, float distance, float rise)
+        {
+            Events.Emit("autopilot.shelfRoute", w =>
+            {
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("heading"); EventHooks.Vec(w, heading);
+                w.Name("rise"); w.Value(System.Math.Round(rise, 2));
+                w.Name("distance"); w.Value(System.Math.Round(distance, 2));
+                w.Name("finished"); w.Value(finished);
+            });
+        }
+
         public static bool Ramp(Vector3 foot, Vector3 next, float jump, float slope)
         {
             Vector3 middle = (foot + next) * .5f;
@@ -37,8 +74,7 @@ namespace RunPilot
             if (now >= next)
             {
                 next = now + .2f;
-                Vector3 travelled = foot - (origin ?? foot);
-                travelled.y = 0;
+                Vector3 travelled = Travel(foot);
                 float distance = travelled.magnitude;
                 if (finished)
                 {
@@ -51,22 +87,13 @@ namespace RunPilot
                 if (!origin.HasValue && move != Vector3.zero) origin = foot;
                 if (ShelfRoute.Finished(distance, move == Vector3.zero ? -1 : Vector3.Dot(move, heading)))
                 {
-                    finished = true;
-                    atHandoff = distance;
-                    move = default;
-                    rise = 0;
+                    Finish(foot, distance);
+                    return false;
                 }
                 heading = move;
-                if (!finished && (move == Vector3.zero || now < report)) return move != Vector3.zero;
+                if (move == Vector3.zero || now < report) return move != Vector3.zero;
                 report = now + 2;
-                Events.Emit("autopilot.shelfRoute", w =>
-                {
-                    w.Name("pos"); EventHooks.Vec(w, foot);
-                    w.Name("heading"); EventHooks.Vec(w, heading);
-                    w.Name("rise"); w.Value(System.Math.Round(rise, 2));
-                    w.Name("distance"); w.Value(System.Math.Round(distance, 2));
-                    w.Name("finished"); w.Value(finished);
-                });
+                Report(foot, distance, rise);
             }
             move = heading;
             return move != Vector3.zero;

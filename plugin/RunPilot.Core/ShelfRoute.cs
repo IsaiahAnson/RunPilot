@@ -26,5 +26,11 @@ namespace RunPilot.Core
         // Ignore small corrections and bound the cost of a failed escape.
         public static bool Retry(double atHandoff, double now, int retries) =>
             retries < 2 && atHandoff - now >= FightMove.EdgeLookM;
+
+        public static bool BrakeHandoff(double metres, EdgeAction action) =>
+            metres >= FightMove.EdgeLookM && (action == EdgeAction.Brake || action == EdgeAction.Stop);
+
+        public static bool Retracing(double atHandoff, double distance, int retries, double forward, EdgeAction action) =>
+            retries >= 2 && atHandoff - distance >= FightMove.EdgeLookM && forward < -.5 && action != EdgeAction.Brake;
     }
 }
