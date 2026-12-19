@@ -41,6 +41,29 @@ namespace RunPilot.Core.Tests
             T.Check("shelf_reject_steeper_face", !ShelfRoute.Supports(.29, .2, 70));
             T.Check("shelf_reject_drop", !ShelfRoute.Supports(.8, -2.5, 70));
             T.Check("shelf_reject_high_step", !ShelfRoute.Supports(.8, 2.5, 70));
+            // A lower slope may have no route at all, so waiting for a
+            // rejected upper waypoint can miss the whole climb.
+            T.Check("uphill_no_node", ShelfRoute.SeekClimb(90, 8, 1.51, false));
+            T.Check("uphill_wait_for_agent", !ShelfRoute.SeekClimb(90, 8, 1, false));
+            T.Check("uphill_keep_mapped", !ShelfRoute.SeekClimb(90, 8, 5, true));
+            T.Check("uphill_ignore_nearby_goal", !ShelfRoute.SeekClimb(8, 8, 10, false));
+            T.Check("uphill_ignore_downhill", !ShelfRoute.SeekClimb(-30, 8, 10, false));
+            T.Check("uphill_choose_verified_gain", ShelfRoute.ClimbScore(.96, .1, 2.4, 0)
+                > ShelfRoute.ClimbScore(1, .1, 0, 0));
+            T.Check("uphill_keep_heading_on_equal_gain", ShelfRoute.ClimbScore(1, -.1, 2, .5)
+                > ShelfRoute.ClimbScore(-1, .1, 2, -.5));
+            T.Check("uphill_ignore_noise", !ShelfRoute.Climbing(.1));
+            T.Check("uphill_level_over_drop", ShelfRoute.ClimbScore(1, .1, 0, 0)
+                > ShelfRoute.ClimbScore(1, .1, -1.5, 0));
+            T.Check("uphill_resume_gain_after_handoff", ShelfRoute.Resume(2.1, 0));
+            T.Check("uphill_never_retry_flat", !ShelfRoute.Resume(.1, 0));
+            T.Check("uphill_still_bounded", !ShelfRoute.Resume(2, 2));
+            T.Check("uphill_exit_before_downturn", ShelfRoute.Downturn(17, -2.13));
+            T.Check("uphill_keep_small_dip", !ShelfRoute.Downturn(28, -.23));
+            T.Check("uphill_keep_short_traverse", !ShelfRoute.Downturn(5, -1.8));
+            T.Check("uphill_reject_descent_after_handoff", ShelfRoute.LosingGround(EdgeAction.Turn, -1.5));
+            T.Check("uphill_preserve_brake", !ShelfRoute.LosingGround(EdgeAction.Brake, -3));
+            T.Check("uphill_allow_level_handoff", !ShelfRoute.LosingGround(EdgeAction.Clear, -.3));
             T.Check("shelf_keep_heading", ShelfRoute.Score(1, -1, 0) > ShelfRoute.Score(-1, 1, 0));
             T.Check("shelf_prefer_climb", ShelfRoute.Score(1, 0, 1) > ShelfRoute.Score(1, 0, -1));
             T.Check("shelf_keep_level_over_wall", ShelfRoute.Score(1, 0, 0) > ShelfRoute.Score(1, 0, 2.6));

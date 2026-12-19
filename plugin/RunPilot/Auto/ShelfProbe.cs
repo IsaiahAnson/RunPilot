@@ -8,7 +8,8 @@ namespace RunPilot
     {
         Vector3 heading;
         Vector3? origin;
-        bool finished;
+        bool finished, onlyClimb;
+        public bool Ascending => onlyClimb && heading != Vector3.zero;
         float atHandoff;
         int retries;
         public Vector3 Rejected { private get; set; }
@@ -27,6 +28,12 @@ namespace RunPilot
             Vector3 offset = Travel(foot);
             float distance = offset.magnitude;
             if (!finished && ShelfRoute.BrakeHandoff(distance, action)) Finish(foot, distance);
+            // The ordinary fallback can turn straight back down the same
+            // slope. Check its actual output until a usable path takes over.
+            if (finished && move.sqrMagnitude > .0001f && action != EdgeAction.Brake &&
+                Physics.Raycast(foot + move.normalized * 2 + Vector3.up * 3, Vector3.down, out var hit,
+                    3 + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore) &&
+                ShelfRoute.LosingGround(action, hit.point.y - foot.y)) return true;
             return finished && ShelfRoute.Retracing(atHandoff, distance, retries,
                 Vector3.Dot(offset.normalized, move.normalized), action);
         }
@@ -47,6 +54,8 @@ namespace RunPilot
                 w.Name("heading"); EventHooks.Vec(w, heading);
                 w.Name("rise"); w.Value(System.Math.Round(rise, 2));
                 w.Name("distance"); w.Value(System.Math.Round(distance, 2));
+                w.Name("climbing"); w.Value(ShelfRoute.Climbing(rise));
+                w.Name("gain"); w.Value(System.Math.Round(foot.y - (origin ?? foot).y, 2));
                 w.Name("finished"); w.Value(finished);
             });
         }
@@ -68,24 +77,40 @@ namespace RunPilot
             next = report = 0;
         }
 
-        public bool TryStep(Vector3 foot, Vector3 toward, float slope, float now, out Vector3 move)
+        public bool TryStep(Vector3 foot, Vector3 toward, float slope, float now, bool uphillOnly, out Vector3 move)
         {
             move = default;
+            // Keep the direction of an existing ascent when the first
+            // unreachable node appears, then allow level travel as well.
+            if (onlyClimb != uphillOnly)
+            {
+                if (!Ascending) Reset();
+                onlyClimb = uphillOnly;
+                next = 0;
+            }
             if (now >= next)
             {
                 next = now + .2f;
                 Vector3 travelled = Travel(foot);
                 float distance = travelled.magnitude;
+                bool retry = finished && ShelfRoute.Retry(atHandoff, distance, retries);
+                if (retry) heading = travelled.normalized;
+                if (finished && retries >= 2) return false;
+                move = Choose(foot, toward.normalized, slope, out float rise);
                 if (finished)
                 {
-                    if (!ShelfRoute.Retry(atHandoff, distance, retries)) return false;
+                    if (!retry && !ShelfRoute.Resume(rise, retries))
+                    {
+                        next = now + 1;
+                        move = default;
+                        return false;
+                    }
                     ++retries;
                     finished = false;
-                    heading = travelled.normalized;
                 }
-                move = Choose(foot, toward.normalized, slope, out float rise);
                 if (!origin.HasValue && move != Vector3.zero) origin = foot;
-                if (ShelfRoute.Finished(distance, move == Vector3.zero ? -1 : Vector3.Dot(move, heading)))
+                if (ShelfRoute.Downturn(distance, rise) ||
+                    ShelfRoute.Finished(distance, move == Vector3.zero ? -1 : Vector3.Dot(move, heading)))
                 {
                     Finish(foot, distance);
                     return false;
@@ -108,13 +133,13 @@ namespace RunPilot
             var tangent = Vector3.Cross(Vector3.up, start.normal);
             if (tangent.sqrMagnitude < .01f) tangent = toward;
             tangent.Normalize();
-            var blocked = Rejected - foot;
+            var blocked = onlyClimb ? Vector3.zero : Rejected - foot;
             blocked.y = 0;
             blocked.Normalize();
             double best = double.NegativeInfinity;
             Vector3 chosen = default;
             for (int side = -1; side <= 1; side += 2)
-            for (int angle = -14; angle <= 14; angle += 7)
+            for (int angle = -42; angle <= 42; angle += 7)
             {
                 var dir = Quaternion.Euler(0, angle, 0) * (tangent * side);
                 Vector3 last = start.point;
@@ -128,7 +153,8 @@ namespace RunPilot
                     last = hit.point;
                     if (i != 4) continue;
                     float delta = last.y - start.point.y;
-                    double score = ShelfRoute.Score(Vector3.Dot(dir, heading), Vector3.Dot(dir, toward),
+                    if (onlyClimb && !ShelfRoute.Climbing(delta)) continue;
+                    double score = ShelfRoute.ClimbScore(Vector3.Dot(dir, heading), Vector3.Dot(dir, toward),
                         delta, Vector3.Dot(dir, blocked));
                     if (score <= best) continue;
                     best = score;

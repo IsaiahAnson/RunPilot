@@ -1,0 +1,33 @@
+# #206. Climb from the steep bank and keep the gain without a map return.
+# Snapshots use player core height. Shelf probes report foot height.
+name: wetland-uphill
+issue: IsaiahAnson/RunPilot#206
+profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
+run: {survivor: HuntressBody, seed: 927907, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: master}
+phases:
+  play:
+    - call: {command: stage.set, args: {scene: foggyswamp}}
+    - wait: {seconds: 2}
+    - call: {command: director.set, args: {combat: "off"}}
+    - teleport: {pos: [124, -271, -317], yaw: 0}
+    - mark: lower
+    - id: start
+      call: {command: state.get, args: {sections: [player]}}
+    - autopilot: {until: {seconds: 45}, loot: none, speed: 1, timeout_s: 145}
+    - wait_for: {grounded: true, timeout_s: 3}
+    - id: end
+      call: {command: state.get, args: {sections: [player]}}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: stage.start, match: {scene: foggyswamp}, min: 1}
+    - event: {kind: input.owner, match: {owner: Autopilot}, after: lower, min: 1}
+    - event: {kind: autopilot.shelfRoute, match: {climbing: true}, after: lower, min: 1}
+    - event: {kind: autopilot.where, after: lower, min: 4}
+    - state: {path: results.start.player.position.1, op: le, value: -266}
+    - state: {path: results.end.player.position.1, op: ge, value: -253}
+    - event: {kind: autopilot.relocation, after: lower, max: 0}
+    - event: {kind: autopilot.fall, after: lower, max: 0}
+    - event: {kind: run.gameover, max: 0}
