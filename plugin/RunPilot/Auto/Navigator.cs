@@ -58,11 +58,13 @@ namespace RunPilot
         /// <summary>True in the half second between a change (goal, jump limit, a fall) and the next measuring:
         /// no path left is known then, which is not the same as there being no path.</summary>
         public bool PathLeftPending { get { return pathLeftPending; } }
+        public bool CurrentReading(Vector3 goal) => !pathLeftPending &&
+            (goal - lastGoal).sqrMagnitude <= 25f && Time.time - pathLeftAt <= PathLeftFreshS;
 
         /// <summary>Metres of path left to goal, when the walker is on its way there and has a path; else null.</summary>
         public double? PathLeftTo(Vector3 goal)
         {
-            if ((goal - lastGoal).sqrMagnitude > 25f || Time.time - pathLeftAt > PathLeftFreshS) return null;
+            if (!CurrentReading(goal)) return null;
             return pathLeft;
         }
 
