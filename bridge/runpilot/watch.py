@@ -424,7 +424,7 @@ class Watcher:
             if self._stolen is not None:
                 taken, since = self._stolen
                 self._stolen = None
-                self.log("harness.focus_returned", {"hwnd": taken,
+                self.log("harness.focus_returned", {"hwnd": taken, "elapsedMs": self._game_ms(),
                                                     "heldMs": int((self.clock.monotonic() - since) * 1000)})
             return
         if newly:
@@ -436,10 +436,13 @@ class Watcher:
             self._fg_user = None
             if self._stolen is None:
                 self._stolen = (hwnd, self.clock.monotonic())
-            self.log("harness.focus_stolen", {"pid": owner_pid, "hwnd": hwnd})
+            self.log("harness.focus_stolen", {"pid": owner_pid, "hwnd": hwnd, "elapsedMs": self._game_ms()})
         if hwnd == self._fg_user:
             return
         procs.demote_window(hwnd)
+
+    def _game_ms(self):
+        return round(1000 * (self.clock.monotonic() - self.game.start_mono))
 
     def _cursor(self, after_exit=False):
         """Logs a cursor clip, and frees one that is the lab game's own. Unity locks the cursor for a window
@@ -451,6 +454,8 @@ class Watcher:
             rect, full = tuple(procs.clip_rect()), tuple(procs.virtual_screen())
             if not after_exit:
                 for client in procs.client_rects(tree):
+                    if not self._windows:
+                        self.log("window_seen", {"elapsedMs": self._game_ms()})
                     if client not in self._windows:
                         self._windows = (self._windows + [client])[-WINDOW_RECTS:]
         except procs.ProcError:

@@ -66,6 +66,28 @@ namespace RunPilot.Core.Tests
             T.Check("bootfocus_no_foreground_does_nothing", !k.Step() && d.Given.Count == 0);
 
             T.Check("bootfocus_report", k.Report() == "0,0" && new Desk { Front = 10 }.Keeper(50) is BootFocus one && one.Step() && one.Report() == "1,0");
+
+            d = new Desk { Front = 10 };
+            k = new BootFocus(50, () => d.Front, h => h == 10,
+                h => { d.Front = 70; return true; }, h => d.Below, h => { d.Given.Add(h); return true; });
+            T.Check("bootfocus_abandon_return_when_person_switched", !k.Step() && d.Given.Count == 0);
+
+            long ms = 3871;
+            d.Front = 10;
+            k = new BootFocus(50, () => d.Front, h => h == 10, h => true, h => d.Below,
+                h => ms > 3871, () => ms);
+            k.Step();
+            ms += 2;
+            k.Step();
+            T.Check("bootfocus_accepted_is_not_observed_return",
+                k.Timing() == "frontMs=3871 firstAttemptMs=3871 lastAttemptMs=3873 awayMs=-1");
+            ms += 1;
+            d.Front = 0;
+            k.Step();
+            d.Front = 50;
+            k.Step();
+            T.Check("bootfocus_elapsed_after_retry",
+                k.Report() == "1,1" && k.Timing() == "frontMs=3871 firstAttemptMs=3871 lastAttemptMs=3873 awayMs=3874");
         }
     }
 }

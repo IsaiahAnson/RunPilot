@@ -21,19 +21,24 @@ namespace RunPilot.Guard
         internal static void Start(long returnFocusHwnd)
         {
             uint pid = Native.GetCurrentProcessId();
+            long startMs = Math.Max(0L, (long)(DateTime.UtcNow - Native.ProcessStart().ToUniversalTime()).TotalMilliseconds);
+            var clock = Stopwatch.StartNew();
+            long Elapsed() => startMs + clock.ElapsedMilliseconds;
             var keeper = new BootFocus(returnFocusHwnd,
                 () => Win.GetForegroundWindow().ToInt64(),
                 h => Owner(h) == pid,
                 Usable,
                 Below,
-                h => Win.SetForegroundWindow(new IntPtr(h)));
-            var thread = new Thread(() => Loop(keeper)) { IsBackground = true, Name = "RunPilot boot focus" };
+                h => AppDomain.CurrentDomain.GetData(StopKey) == null && Win.SetForegroundWindow(new IntPtr(h)), Elapsed);
+            // The game plugin cannot reference the preloader assembly. Expose a snapshot at handoff.
+            AppDomain.CurrentDomain.SetData("RunPilot.BootFocusTiming", (Func<string>)(() =>
+                "guardMs=" + startMs + " " + keeper.Timing() + " handoffMs=" + Elapsed()));
+            var thread = new Thread(() => Loop(keeper, clock)) { IsBackground = true, Name = "RunPilot boot focus" };
             thread.Start();
         }
 
-        static void Loop(BootFocus keeper)
+        static void Loop(BootFocus keeper, Stopwatch clock)
         {
-            var clock = Stopwatch.StartNew();
             string last = null;
             try
             {
@@ -42,7 +47,9 @@ namespace RunPilot.Guard
                     keeper.Step();
                     string now = keeper.Report();
                     if (now != last) AppDomain.CurrentDomain.SetData(ReportKey, last = now);
-                    Thread.Sleep(EveryMs);
+                    // The main window typically appears within a second of guard completion. Keep
+                    // the fast interval bounded even if a mod pack spends minutes loading.
+                    Thread.Sleep(clock.ElapsedMilliseconds < 8000 ? 1 : EveryMs);
                 }
             }
             catch (Exception)
