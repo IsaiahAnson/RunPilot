@@ -93,7 +93,7 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.hopeless": "goal stage why",
     "autopilot.loot": "target name dist how detour",
     "autopilot.skip": "target item why",
-    "autopilot.stuck": "goal target id why pos next dist pathLeft heightGap reachable navAgent",
+    "autopilot.stuck": "goal target id why pos next dist pathLeft heightGap reachable navAgent how progressM lastProgressAgoS",
     "autopilot.where": "pos goal hp zone charge reachable bold pathLeft",
     "boot.mark": "name",
     "boss.defeated": "name",
