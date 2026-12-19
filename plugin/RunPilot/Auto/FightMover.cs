@@ -19,6 +19,9 @@ namespace RunPilot
         float nextPlan, lastPlan;
         FightStep step;
         bool sprinting, active;
+        AssaultHeading assault;
+        EntityStateMachine assaultMachine;
+        Vector3 assaultMove;
         V3 lastMove;
         Vector3? refuge;
         float coverUntil;
@@ -40,6 +43,7 @@ namespace RunPilot
             float now = Time.time;
             if (body != bound)
             {
+                assaultMachine = null;
                 bound = body;
                 local.SetBody(body);
                 nextPlan = 0f;
@@ -199,8 +203,27 @@ namespace RunPilot
                 bool unsafeDash = !grounded || mv.sqrMagnitude < 0.0001f ||
                     (style.UtilityLook > FightMove.EdgeLookM && EdgeAhead(body, mv, style.UtilityLook)) ||
                     (body.inputBank && EdgeAhead(body, body.inputBank.aimDirection, style.UtilityLook));
+                var utility = skills ? skills.utility : null;
+                bool focused = utility && utility.skillDef &&
+                    utility.skillDef.activationState.stateType == typeof(EntityStates.Merc.FocusedAssaultPrep);
+                if (focused)
+                {
+                    var aim = body.inputBank ? body.inputBank.aimDirection : Vector3.zero;
+                    unsafeDash |= !utility.stateMachine || !AssaultHeading.Aligned(mv.x, mv.z, aim.x, aim.z);
+                }
                 if (unsafeDash) step.dodge = false;
-                else if (!buttons.Pending(Btn.Utility)) { buttons.Tap(Btn.Utility); DodgeAt = now; }
+                else if (!buttons.Pending(Btn.Utility))
+                {
+                    buttons.Tap(Btn.Utility);
+                    DodgeAt = now;
+                    if (focused)
+                    {
+                        assaultMachine = utility.stateMachine;
+                        assault.Arm(now);
+                        assaultMove = mv;
+                        ReportAssault(body, "tap");
+                    }
+                }
             }
             return step;
         }
@@ -213,6 +236,36 @@ namespace RunPilot
         public V3 LastMove { get { return lastMove; } }
         /// <summary>Whether the last plan saw a ledge ahead.</summary>
         public bool LastEdge { get; private set; }
+
+        // A goal or target can change before the skill commits. Suspend tracking
+        // even when the walker has taken over. The next plan resumes normal aim.
+        public void PreserveDashAim(CharacterBody body)
+        {
+            if (!assaultMachine) return;
+            if (!body || body != bound || !body.inputBank)
+            {
+                assaultMachine = null;
+                return;
+            }
+            if (!assault.Hold(Time.time, assaultMachine.state is EntityStates.Merc.FocusedAssaultPrep))
+            {
+                if (assaultMachine.state is EntityStates.Merc.FocusedAssaultDash) ReportAssault(body, "dash");
+                assaultMachine = null;
+                return;
+            }
+            LookController.Stop();
+        }
+
+        void ReportAssault(CharacterBody body, string phase)
+        {
+            Events.Emit("autopilot.assault", w =>
+            {
+                w.Name("phase"); w.Value(phase);
+                w.Name("pos"); EventHooks.Vec(w, body.footPosition);
+                w.Name("aim"); EventHooks.Vec(w, body.inputBank.aimDirection);
+                w.Name("move"); EventHooks.Vec(w, assaultMove);
+            });
+        }
 
         void ReportFooting(NovaMove action, Vector3 foot, Vector3 origin, Vector3 intent)
         {
