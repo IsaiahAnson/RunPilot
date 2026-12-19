@@ -142,7 +142,8 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
 }.items()}
 
 # Records of the bridge's own watcher. They join a run's events before it is graded, so only a check can ask for them.
-WATCHER_EVENTS = {"harness.focus_stolen": ("pid", "hwnd"), "harness.focus_returned": ("hwnd", "heldMs"),
+WATCHER_EVENTS = {"harness.focus_stolen": ("pid", "hwnd", "elapsedMs"),
+                  "harness.focus_returned": ("hwnd", "heldMs", "elapsedMs"),
                   "harness.cursor_clipped": ("rect",), "harness.cursor_released": ("rect", "afterExit"),
                   "focus_user": ("pid", "hwnd")}
 
