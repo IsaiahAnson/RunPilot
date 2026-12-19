@@ -2,6 +2,20 @@ using System;
 
 namespace RunPilot.Core
 {
+    /// <summary>A local check for a mapped walk to an idle teleporter. A reachable
+    /// waypoint across a ravine does not make a straight walk to it safe.</summary>
+    public static class RouteGuard
+    {
+        public static bool Check(bool fixedGoal, bool idleTeleporter, bool routed, bool grounded,
+            double jump, bool dropping) =>
+            fixedGoal && idleTeleporter && routed && grounded && jump <= 0 && !dropping;
+
+        // Allow the descent to the next node, plus a dip the body could jump back
+        // out of. A bold agent's extra jump allowance is not available on foot.
+        public static double Depth(double rise, double bodyJump) => Math.Min(DropDown.MaxLandingDropM,
+            Math.Max(0, -rise) + Math.Clamp(bodyJump, 0, FightMove.EdgeDropM));
+    }
+
     public enum EdgeAction { Clear, Turn, Brake, Stop }
 
     /// <summary>One horizontal movement decision. Sample the direction of travel before

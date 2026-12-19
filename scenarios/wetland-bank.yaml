@@ -1,0 +1,34 @@
+# #206. Start on solid ground just before the mapped walk across the bank.
+# Reaching the upper path matters even if the fall detector never arms.
+name: wetland-bank
+issue: IsaiahAnson/RunPilot#206
+profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
+run: {survivor: HuntressBody, seed: 927907, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: master}
+phases:
+  play:
+    - call: {command: stage.set, args: {scene: foggyswamp}}
+    - wait: {seconds: 2}
+    - call: {command: director.set, args: {combat: "off"}}
+    - teleport: {pos: [111.86, -145.4, -310.59], yaw: 0}
+    - mark: approach
+    - id: start
+      call: {command: state.get, args: {sections: [player]}}
+    - autopilot: {until: {seconds: 19}, loot: none, speed: 1, timeout_s: 150}
+    - wait_for: {grounded: true, timeout_s: 3}
+    - id: end
+      call: {command: state.get, args: {sections: [player]}}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: stage.start, match: {scene: foggyswamp}, min: 1}
+    - event: {kind: input.owner, match: {owner: Autopilot}, after: approach, min: 1}
+    - event: {kind: autopilot.where, after: approach, min: 2}
+    - event: {kind: run.gameover, max: 0}
+    - event: {kind: autopilot.ledge, match: {goal: GoToTeleporter, move: walk, fallback: false, plannedDrop: false, redirected: true}, after: approach, min: 1}
+    - event: {kind: autopilot.fall, after: approach, max: 0}
+    - event: {kind: autopilot.relocation, after: approach, max: 0}
+    - state: {path: results.start.player.position.1, op: ge, value: -147}
+    - state: {path: results.end.player.position.1, op: ge, value: -170}
+    - state: {path: results.end.player.position.2, op: ge, value: -260}

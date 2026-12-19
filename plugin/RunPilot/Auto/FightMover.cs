@@ -317,7 +317,8 @@ namespace RunPilot
         /// past head height on the way ends the look: it stops a roll too, and a ray that starts inside rock sees
         /// no ground under it. Something low on the way (the teleporter's rim, a rock) does not: a roll from the
         /// middle of the teleporter went over the plateau's edge 9 m off when it did.</summary>
-        internal static bool EdgeAhead(CharacterBody body, Vector3 dir, double look = FightMove.EdgeLookM)
+        internal static bool EdgeAhead(CharacterBody body, Vector3 dir, double look = FightMove.EdgeLookM,
+            double depth = FightMove.EdgeDropM)
         {
             dir.y = 0f;
             if (dir.sqrMagnitude < 0.0001f) return false;
@@ -332,7 +333,7 @@ namespace RunPilot
                 if (Physics.Linecast(knee, knee + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
                     && Physics.Linecast(head, head + dir * d, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return false;
                 Vector3 from = foot + dir * d + Vector3.up * up;
-                if (!Physics.Raycast(from, Vector3.down, up + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return true;
+                if (!Physics.Raycast(from, Vector3.down, up + (float)depth, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return true;
             }
             return false;
         }
