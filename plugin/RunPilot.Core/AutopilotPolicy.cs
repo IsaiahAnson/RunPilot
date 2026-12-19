@@ -93,6 +93,7 @@ namespace RunPilot.Core
         bool stood, inAir, told;
         double lastX, lastY, lastZ;
         public int Number { get; private set; }
+        public bool InAir => inAir;
         public bool Landed { get; private set; }
         public bool Displaced { get; private set; }
         public int LastLanding { get; private set; }
