@@ -23,7 +23,11 @@ namespace RunPilot
         Vector3? refuge;
         float coverUntil;
         public bool SeekingCover => refuge.HasValue;
-        public bool Redirected { get; private set; }
+        readonly GroundProbe guard = new GroundProbe();
+        Vector3 checkedDrift, checkedTarget;
+        public EdgeAction Correction { get; private set; }
+        public Vector3 Requested { get; private set; }
+        public bool Redirected => Correction != EdgeAction.Clear;
 
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
@@ -41,6 +45,27 @@ namespace RunPilot
             if (!active) { active = true; nextPlan = 0f; lastPlan = now - PlanEveryS; }
             if (now < nextPlan)
             {
+                // A push between plans can turn a safe strafe into a slide. Refresh only
+                // the ground decision, never repeat a jump, roll or attack.
+                var heldMotor = body.characterMotor;
+                if (heldMotor && heldMotor.isGrounded)
+                {
+                    var v = heldMotor.velocity;
+                    if (LedgeGuard.Recheck(checkedDrift.x, checkedDrift.z, v.x, v.z))
+                    {
+                        checkedDrift = v;
+                        var held = new Vector3((float)lastMove.X, 0, (float)lastMove.Z);
+                        var action = guard.Check(body, checkedTarget - body.footPosition, v, true, ref held);
+                        if (action != EdgeAction.Clear)
+                        {
+                            Correction = action;
+                            LastEdge = true;
+                            lastMove = new V3(held.x, 0, held.z);
+                            if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
+                            sprinting = step.sprint = false;
+                        }
+                    }
+                }
                 // The walker zeroes the move every frame it has nowhere to go, so the plan is sent again.
                 VirtualInput.SetMoveWorld(lastMove);
                 return Held();
@@ -119,27 +144,11 @@ namespace RunPilot
             var motor = body.characterMotor;
             bool grounded = motor == null || motor.isGrounded;
             var drift = motor ? motor.velocity : Vector3.zero;
-            drift.y = 0;
-            double probe = Escape.Probe(drift.magnitude);
-            // A turn does not instantly cancel lateral velocity. Check both directions
-            // while there is still ground to brake against, including a return to zone.
-            bool braking = Escape.Brake(drift.magnitude, grounded && drift.sqrMagnitude > 16 &&
-                EdgeAhead(body, drift, probe), grounded);
-            bool blocked = mv.sqrMagnitude > 0.0001f && EdgeAhead(body, mv, probe);
-            Redirected = blocked || braking;
-            if (braking)
-            {
-                var reverse = -drift.normalized;
-                mv = EdgeAhead(body, reverse, probe) ? Vector3.zero : reverse;
-                step.sprint = step.jump = step.dodge = false;
-            }
-            else if (blocked)
-            {
-                var left = Vector3.Cross(Vector3.up, mv);
-                int turn = Escape.Turn(false, !EdgeAhead(body, left, probe), !EdgeAhead(body, -left, probe), !EdgeAhead(body, -mv, probe));
-                mv = turn == 90 ? left : turn == -90 ? -left : turn == 180 ? -mv : Vector3.zero;
-                step.dodge = step.jump = false;
-            }
+            Requested = mv;
+            checkedTarget = target;
+            checkedDrift = drift;
+            Correction = guard.Check(body, target - body.footPosition, drift, grounded, ref mv);
+            if (Redirected) step.sprint = step.jump = step.dodge = false;
             lastMove = new V3(mv.x, 0, mv.z);
             VirtualInput.SetMoveWorld(lastMove);
             // The plan may have turned since the look ahead: the new way is looked along too, or the way to the
@@ -213,7 +222,7 @@ namespace RunPilot
         /// past head height on the way ends the look: it stops a roll too, and a ray that starts inside rock sees
         /// no ground under it. Something low on the way (the teleporter's rim, a rock) does not: a roll from the
         /// middle of the teleporter went over the plateau's edge 9 m off when it did.</summary>
-        static bool EdgeAhead(CharacterBody body, Vector3 dir, double look = FightMove.EdgeLookM)
+        internal static bool EdgeAhead(CharacterBody body, Vector3 dir, double look = FightMove.EdgeLookM)
         {
             dir.y = 0f;
             if (dir.sqrMagnitude < 0.0001f) return false;
@@ -256,7 +265,7 @@ namespace RunPilot
             if (!active) return;
             active = false;
             refuge = null;
-            Redirected = false;
+            Correction = EdgeAction.Clear;
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
             sprinting = false;
         }

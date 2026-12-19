@@ -293,6 +293,7 @@ namespace RunPilot.Core
     {
         readonly double minMove, windowS;
         double ax, az, at;
+        double measureFrom = double.NegativeInfinity;
         bool has;
 
         public StuckDetector(double minMove = 1.0, double windowS = 1.5)
@@ -304,10 +305,19 @@ namespace RunPilot.Core
         /// <summary>Stuck windows since the body last moved on or the detector was reset.</summary>
         public int InARow { get; private set; }
 
+        // The Wetland body was still at spawn after 1.5 s. Navigation can plan and
+        // walk immediately, but give it a full movement window after the arrival.
+        public void BeginStage(double now)
+        {
+            Reset();
+            measureFrom = now + 2;
+        }
+
         public void Reset() { has = false; InARow = 0; }
 
         public bool Update(double x, double y, double z, double now)
         {
+            if (now < measureFrom) return false;
             double dx = x - ax, dz = z - az;
             if (!has || dx * dx + dz * dz >= minMove * minMove)
             {
