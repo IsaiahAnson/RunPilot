@@ -337,8 +337,8 @@ a reward window is a timing observation. A confirmed match also needs a known ch
 with the same item name during the window and a matching reward event. Two identical items can still be
 ambiguous. Inspect unmatched purchases for reachability before grading the 95% target.
 
-For a live boss at full charge, `boss_searches` counts recorded moves requested toward the center or the
-last sighting. `boss_reacquisitions` counts later visible readings, once per group of searches without sight.
+For a live boss at full charge, `boss_searches` counts recorded requests to walk toward the center, the last
+sighting or a checked scouting point. `boss_reacquisitions` counts later visible readings, once per group of searches without sight.
 `first_search_to_sight_s` starts with the first request. `full_to_boss_s` starts with the first full meter
 sample and ends with boss defeat. A blank means no request or insufficient observations. Regaining sight
 after a request does not establish which movement restored it. These fields do not affect scoring.

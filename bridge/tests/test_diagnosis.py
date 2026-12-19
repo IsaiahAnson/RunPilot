@@ -92,6 +92,17 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual(9.88, s["first_search_to_sight_s"])
         self.assertEqual(252.19, s["full_to_boss_s"])
 
+    def test_blind_scout_is_a_search_not_a_sighting(self):
+        events = [event("stage.start", 0, scene="foggyswamp"),
+                  event("teleporter.state", 1, state="charging"),
+                  event("autopilot.where", 94, charge=1),
+                  event("autopilot.search", 112, point="Scout"),
+                  event("autopilot.combat", 119, bossVisible=False),
+                  event("boss.defeated", 123)]
+        s = report.stage(events, True)
+        self.assertEqual((1, 0), (s["boss_searches"], s["boss_reacquisitions"]))
+        self.assertIsNone(s["first_search_to_sight_s"])
+
     def test_search_cutoffs_and_missing_sight(self):
         events = [event("stage.start", 0, scene="golemplains"),
                   event("autopilot.search", 1, point="Center"),

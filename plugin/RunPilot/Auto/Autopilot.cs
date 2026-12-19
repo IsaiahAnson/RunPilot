@@ -96,6 +96,7 @@ namespace RunPilot
             public BossSearch Search = new BossSearch();
             public Vector3? Vantage;
             public SearchPoint SearchPoint;
+            public readonly ZoneScout Scout = new ZoneScout();
             public CharacterBody Body;
             public Recovery Recovery = new Recovery();
             public Danger Danger;
@@ -318,7 +319,7 @@ namespace RunPilot
                     bool fire = false;
                     SceneTargets.Found use = null;
                     Vector3? walkTo = null, fightAt = null;
-                    bool chasing = false;
+                    bool chasing = false, scouting = false;
                     HurtBox aimEnemy = null;
                     double within = 2;
                     switch (goal)
@@ -375,7 +376,9 @@ namespace RunPilot
                             if (sight.Teleporter && Objectives.WalkToZone(sight.View)) { walkTo = sight.Teleporter.transform.position; within = 3; }
                             else if (goal == Goal.HoldZone && sight.Teleporter && sight.SearchPoint != SearchPoint.None)
                             {
-                                walkTo = sight.SearchPoint == SearchPoint.LastSight ? sight.Vantage : sight.Teleporter.transform.position;
+                                scouting = sight.SearchPoint == SearchPoint.Scout;
+                                walkTo = scouting ? sight.Scout.Target :
+                                    sight.SearchPoint == SearchPoint.LastSight ? sight.Vantage : sight.Teleporter.transform.position;
                                 within = 3;
                                 chasing = true;
                             }
@@ -474,7 +477,8 @@ namespace RunPilot
                         // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
                         if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
                         bool approach = goal == Goal.GoToTeleporter && sight.View.tpState == TpState.Idle;
-                        var res = nav.Step(body, walkTo.Value, within, !chasing, approach, autopilot: true,
+                        var res = scouting ? nav.Scout(body, walkTo.Value) :
+                            nav.Step(body, walkTo.Value, within, !chasing, approach, autopilot: true,
                             allowSlide: sight.Danger == Danger.None && now - mover.JumpAt >= 2 && now - mover.DodgeAt >= 2);
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
@@ -980,6 +984,7 @@ namespace RunPilot
                 s.Recovery = new Recovery();
                 s.Search = new BossSearch();
                 s.Vantage = null;
+                s.Scout.Clear();
                 s.SearchPoint = SearchPoint.None;
             }
             v.hpFrac = body.healthComponent.combinedHealthFraction;
@@ -1064,11 +1069,26 @@ namespace RunPilot
             bool bossAlive = v.tpState == TpState.Charging && squad && squad.readOnlyMembersList.Count > 0;
             var searchPoint = s.Search.Note(now, tp ? tp.chargeFraction : 0, bossAlive,
                 s.Boss != null, s.Vantage.HasValue);
+            if (searchPoint != SearchPoint.Scout) s.Scout.Clear();
             if (s.Enemy || v.recovering || !v.inZone || v.hpFrac < .60) searchPoint = SearchPoint.None;
+            if (searchPoint == SearchPoint.Scout)
+            {
+                var zone = tp.holdoutZoneController;
+                if (!zone || s.Danger != Danger.None || !s.Scout.Prepare(body, s.Search.Sector, s.Search.Returning, zone.currentRadius, v.zoneFrac))
+                    searchPoint = SearchPoint.None;
+            }
             if (s.SearchPoint != searchPoint)
             {
                 s.SearchPoint = searchPoint;
-                Events.Emit("autopilot.search", w => { w.Name("point"); w.Value(searchPoint.ToString()); });
+                Events.Emit("autopilot.search", w =>
+                {
+                    w.Name("point"); w.Value(searchPoint.ToString());
+                    if (searchPoint == SearchPoint.Scout)
+                    {
+                        w.Name("pos"); EventHooks.Vec(w, foot);
+                        w.Name("target"); EventHooks.Vec(w, s.Scout.Target.Value);
+                    }
+                });
             }
             s.Rejoin = s.Recovery.Rejoin(v, s.Danger);
             if (v.tpState == TpState.Charging) NoteCombat(s, v, now);

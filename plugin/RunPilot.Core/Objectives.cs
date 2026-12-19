@@ -29,7 +29,7 @@ namespace RunPilot.Core
         }
     }
 
-    public enum SearchPoint { None, LastSight, Center }
+    public enum SearchPoint { None, LastSight, Center, Scout }
 
     /// <summary>When a full meter is waiting for an unseen boss, try a short walk to
     /// the last known vantage point, alternating with the center. Never track through walls.</summary>
@@ -37,6 +37,14 @@ namespace RunPilot.Core
     {
         double missingSince = -1;
         const double WaitS = 5, WalkS = 8;
+        public int Sector { get; private set; }
+        public bool Returning { get; private set; }
+
+        public static double Distance(double radius, double fraction) =>
+            radius >= 20 && fraction <= .25 ? System.Math.Min(16, radius * .3) : 0;
+
+        public static bool Floor(double normalY, double step, double rise) =>
+            normalY >= .8 && System.Math.Abs(step) <= .65 && System.Math.Abs(rise) <= 3;
 
         public SearchPoint Note(double now, double charge, bool bossAlive, bool visible, bool hasVantage)
         {
@@ -48,8 +56,14 @@ namespace RunPilot.Core
             if (missingSince < 0) missingSince = now;
             double elapsed = now - missingSince;
             if (elapsed % (WaitS + WalkS) < WaitS) return SearchPoint.None;
-            bool first = (int)(elapsed / (WaitS + WalkS)) % 2 == 0;
-            return first && hasVantage ? SearchPoint.LastSight : SearchPoint.Center;
+            int window = (int)(elapsed / (WaitS + WalkS));
+            bool first = window % 2 == 0;
+            if (hasVantage) return first ? SearchPoint.LastSight : SearchPoint.Center;
+            // Without a previous sighting, returning to the center on every
+            // window can pin the body there for the whole progress timeout.
+            Sector = window / 2;
+            Returning = elapsed % (WaitS + WalkS) >= WaitS + WalkS / 2;
+            return first ? SearchPoint.Center : SearchPoint.Scout;
         }
     }
 

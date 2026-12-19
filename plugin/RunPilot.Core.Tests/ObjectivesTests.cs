@@ -54,6 +54,29 @@ namespace RunPilot.Core.Tests
             T.Check("search_no_vantage_wait", search.Note(50, 1, true, false, false) == SearchPoint.None);
             T.Check("search_unknown_boss_position", search.Note(55, 1, true, false, false) == SearchPoint.Center);
             T.Check("search_stops_on_charge_change", search.Note(56, .999, true, false, false) == SearchPoint.None);
+            // Seed 216367, full zone, no recorded sighting. Repeating
+            // Center from 0.04 radii made no progress for a minute.
+            T.Check("blind_start", search.Note(100, 1, true, false, false) == SearchPoint.None);
+            T.Check("blind_center_first", search.Note(105, 1, true, false, false) == SearchPoint.Center);
+            T.Check("blind_pause", search.Note(114, 1, true, false, false) == SearchPoint.None);
+            T.Check("blind_try_another_position", search.Note(118, 1, true, false, false) == SearchPoint.Scout && search.Sector == 0);
+            T.Check("blind_outward_first", !search.Returning);
+            T.Check("blind_no_retarget", search.Note(125, 1, true, false, false) == SearchPoint.Scout && search.Sector == 0);
+            T.Check("blind_walk_back", search.Returning);
+            T.Check("blind_walk_bounded", search.Note(126, 1, true, false, false) == SearchPoint.None);
+            T.Check("blind_return", search.Note(131, 1, true, false, false) == SearchPoint.Center);
+            T.Check("blind_rotate", search.Note(144, 1, true, false, false) == SearchPoint.Scout && search.Sector == 1);
+            T.Check("blind_visible_stops", search.Note(145, 1, true, true, false) == SearchPoint.None);
+            T.Check("blind_new_wait", search.Note(146, 1, true, false, false) == SearchPoint.None);
+            T.Check("blind_dead_stops", search.Note(164, 1, false, false, false) == SearchPoint.None);
+            T.Check("blind_normal_zone", BossSearch.Distance(60, .04) == 16);
+            T.Check("blind_shrinking_zone", BossSearch.Distance(30, .12) == 9);
+            T.Check("blind_small_zone", BossSearch.Distance(15, .05) == 0);
+            T.Check("blind_near_edge", BossSearch.Distance(60, .58) == 0);
+            T.Check("blind_safe_floor", BossSearch.Floor(.9, .4, 1.8));
+            T.Check("blind_no_steep_bank", !BossSearch.Floor(.32, 0, 0));
+            T.Check("blind_no_drop", !BossSearch.Floor(.95, -2.8, -2.8));
+            T.Check("blind_no_lower_floor", !BossSearch.Floor(.97, -.5, -7));
             var reward = new Reward();
             reward.Paid(90, "ItemIndex.B");
             T.Check("wrong_pickup_does_not_close_paid_window", !reward.Accepts("ItemIndex.A"));

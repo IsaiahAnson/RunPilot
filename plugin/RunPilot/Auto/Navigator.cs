@@ -649,6 +649,23 @@ namespace RunPilot
             return localMove;
         }
 
+        // Keep a checked in-zone search local. The normal walker may
+        // plan a jump or a long way around even for a nearby destination.
+        public NavResult Scout(CharacterBody body, Vector3 goal)
+        {
+            Stop();
+            var motor = body.characterMotor;
+            Vector3 dir = goal - body.footPosition;
+            dir.y = 0;
+            if (dir.sqrMagnitude <= 2.25f) return NavResult.Arrived;
+            if (!motor || !motor.isGrounded || FightMover.EdgeAhead(body, dir, 3, 2))
+                return NavResult.Moving;
+            aheadBody = body;
+            Requested = lastDir = dir.normalized;
+            VirtualInput.SetMoveWorld(new V3(lastDir.x, 0, lastDir.z));
+            return NavResult.Moving;
+        }
+
         /// <summary>No move and no sprint, and the stuck count starts over: standing still on purpose isn't being
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()

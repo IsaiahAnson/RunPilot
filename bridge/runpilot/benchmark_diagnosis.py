@@ -127,7 +127,7 @@ def boss_search(events, charge, charged):
             full = t
         # Search requests require a full meter in the game. The ten-second
         # position samples can miss the entire search.
-        if kind == "autopilot.search" and d.get("point") in ("Center", "LastSight"):
+        if kind == "autopilot.search" and d.get("point") in ("Center", "LastSight", "Scout"):
             attempts += 1
             pending = True
             if first is None:
