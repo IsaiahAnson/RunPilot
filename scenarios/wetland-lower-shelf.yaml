@@ -1,5 +1,6 @@
 # Wetland #206. Isolate the navigation graph after a fall below the route.
-# Require rejection and safe footing. Escaping this basin is a separate outcome.
+# Require a supported traverse and handoff without a fall. Check later
+# positions separately for recovery of the route to the teleporter.
 name: shelf206
 issue: IsaiahAnson/RunPilot#206
 profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
@@ -21,5 +22,6 @@ checks:
     - event: {kind: input.owner, match: {owner: Autopilot}, after: lower, min: 1}
     - event: {kind: autopilot.where, after: lower, min: 2}
     - event: {kind: autopilot.waypointRejected, after: lower, min: 1}
+    - event: {kind: autopilot.shelfRoute, after: lower, match: {finished: true}, min: 1}
     - event: {kind: autopilot.fall, after: lower, max: 0}
     - event: {kind: run.gameover, max: 0}

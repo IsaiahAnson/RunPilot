@@ -23,10 +23,48 @@ namespace RunPilot.Core.Tests
             T.Check("wetland_reject_upper_floor", !WaypointHeight.Accept(185.84 - 175.60, -164.49 + 249.49,
                 -301.48 + 305.37, 8, 60));
             T.Check("wetland_request_new_agent", floor.Replan(12));
+            T.Check("shelf_wait_for_repeat", !floor.Repeated);
             T.Check("wetland_throttle_bad_replies", !floor.Replan(12.1));
             T.Check("wetland_ignore_repeat_bad_node", !WaypointHeight.Accept(-18, 103, 17, 8, 60));
             T.Check("wetland_recover_on_new_waypoint", WaypointHeight.Accept(3, 2, 5, 3.75, 45));
             T.Check("wetland_retry_if_still_below", floor.Replan(14));
+            T.Check("shelf_repeated_replans", floor.Repeated);
+            T.Check("shelf_distant_node_passes_angle", WaypointHeight.Accept(36, 84, 13, 8, 70));
+            T.Check("shelf_require_support_after_traverse", floor.NeedsRamp(84, 8));
+            T.Check("shelf_keep_traversing_under_gap", floor.Reject(true, true, 36, 84, 13, 8, 70, false) && floor.Repeated);
+            T.Check("shelf_ordinary_link_exempt", !floor.NeedsRamp(8, 8));
+            T.Check("shelf_verified_ramp", !floor.Reject(true, true, 36, 84, 13, 8, 70, true));
+            T.Check("shelf_no_probe_after_recovery", !floor.NeedsRamp(84, 8));
+            T.Check("shelf_new_route_clears_repeat", !floor.Reject(true, true, 5, 0, 0, 4, 70) && !floor.Repeated);
+            T.Check("shelf_support_along_contour", ShelfRoute.Supports(.35, .12, 70));
+            T.Check("shelf_honor_slope_limit", !ShelfRoute.Supports(.35, .12, 60));
+            T.Check("shelf_reject_steeper_face", !ShelfRoute.Supports(.29, .2, 70));
+            T.Check("shelf_reject_drop", !ShelfRoute.Supports(.8, -2.5, 70));
+            T.Check("shelf_reject_high_step", !ShelfRoute.Supports(.8, 2.5, 70));
+            T.Check("shelf_keep_heading", ShelfRoute.Score(1, -1, 0) > ShelfRoute.Score(-1, 1, 0));
+            T.Check("shelf_prefer_climb", ShelfRoute.Score(1, 0, 1) > ShelfRoute.Score(1, 0, -1));
+            T.Check("shelf_keep_level_over_wall", ShelfRoute.Score(1, 0, 0) > ShelfRoute.Score(1, 0, 2.6));
+            T.Check("shelf_prefer_goal", ShelfRoute.Score(0, 1, 0) > ShelfRoute.Score(0, -1, 0));
+            // At the bend in the basin the level route toward the goal led
+            // straight back underneath the node on the other floor.
+            T.Check("shelf_avoid_return_under_node", ShelfRoute.Score(0, -.18, 0, -.64) >
+                ShelfRoute.Score(0, .18, 0, .64));
+            T.Check("shelf_no_flip_when_node_changes", ShelfRoute.Score(1, -.18, 0, .64) >
+                ShelfRoute.Score(-1, .18, 0, -.64));
+            T.Check("shelf_end_before_retracing", ShelfRoute.Finished(69, -.97));
+            T.Check("shelf_allow_first_turn", !ShelfRoute.Finished(2, -.97));
+            T.Check("shelf_bend_around_corner", !ShelfRoute.Finished(45, .2));
+            T.Check("shelf_end_at_dead_end", ShelfRoute.Finished(18, -1));
+            T.Check("shelf_retry_after_losing_ground", ShelfRoute.Retry(74, 51, 0));
+            T.Check("shelf_no_retry_on_small_correction", !ShelfRoute.Retry(74, 67, 0));
+            T.Check("shelf_no_retry_when_closer_to_exit", !ShelfRoute.Retry(74, 84, 0));
+            T.Check("shelf_limit_retries", !ShelfRoute.Retry(74, 50, 2));
+            T.Check("shelf_brake_takes_over", ShelfRoute.BrakeHandoff(65, EdgeAction.Brake));
+            T.Check("shelf_keep_short_brake", !ShelfRoute.BrakeHandoff(3, EdgeAction.Brake));
+            T.Check("shelf_keep_clear_traverse", !ShelfRoute.BrakeHandoff(40, EdgeAction.Clear));
+            T.Check("shelf_stop_retracing", ShelfRoute.Retracing(72, 54, 2, -.8, EdgeAction.Turn));
+            T.Check("shelf_keep_forward_escape", !ShelfRoute.Retracing(72, 54, 2, .6, EdgeAction.Clear));
+            T.Check("shelf_keep_emergency_brake", !ShelfRoute.Retracing(72, 54, 2, -1, EdgeAction.Brake));
             T.Check("waypoint_keep_diagonal_ramp", WaypointHeight.Accept(6, 12, -8, 3.75, 45));
             T.Check("waypoint_reject_wall", !WaypointHeight.Accept(0, 14, .1, 3.75, 45));
             T.Check("waypoint_use_actual_slope", !WaypointHeight.Accept(10, 12, 0, 3.75, 30));
