@@ -227,7 +227,8 @@ namespace RunPilot
 
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
-        public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true)
+        public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true,
+            bool idleTeleporter = false)
         {
             if (body == null) { Release(); return NavResult.Moving; }
             Vector3 foot = body.footPosition;
@@ -309,7 +310,12 @@ namespace RunPilot
             // as a fall for this goal, like a bold jump that fell short.
             dropping = hasAgent && !reachable && unreachableSince >= 0f && falls.Allowed(goal.x, goal.y, goal.z)
                 && DropDown.Allowed(fixedGoal, LastHeightGap, flat.magnitude, now - unreachableSince);
-            if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
+            bool shelf = fixedGoal && idleTeleporter && hasAgent && !reachable && bold && unreachableSince >= 0f
+                && falls.Allowed(goal.x, goal.y, goal.z) && !pathLeft.HasValue && CurrentReading(goal);
+            bool crossing = LowerRoad(body, foot, goal, flat, now, shelf, idleTeleporter);
+            dropping |= crossing;
+            if (crossing) dir = verifiedHeading;
+            else if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
             lastDir = dir;
             aheadBody = body;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
@@ -323,7 +329,7 @@ namespace RunPilot
             var motor = body.characterMotor;
             bool grounded = motor == null || motor.isGrounded;
             lastGrounded = grounded;
-            if (jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
+            if (!crossing && jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
             {
                 // A link the jump alone doesn't clear: the utility skill in the air carries it further, so
                 // it stands at the edge until that skill is ready.
@@ -358,7 +364,8 @@ namespace RunPilot
                 // At a ledge over the goal it waits for the drop: giving up there, and starting over, would
                 // set the wait back to nought every time.
                 bool dropToCome = hasAgent && !reachable && !dropping && falls.Allowed(goal.x, goal.y, goal.z)
-                    && DropDown.Awaited(fixedGoal, LastHeightGap, flat.magnitude);
+                    && (DropDown.Awaited(fixedGoal, LastHeightGap, flat.magnitude)
+                        || (shelf && OnPlains() && now - unreachableSince < DropDown.AfterS));
                 if (stuck.InARow >= GiveUpAfter && dropToCome) stuck.Reset();
                 else if (stuck.InARow >= GiveUpAfter)
                 {
@@ -368,6 +375,68 @@ namespace RunPilot
                 }
             }
             return NavResult.Moving;
+        }
+
+        float nextProbe, verifiedUntil;
+        Vector3 verifiedFoot, verifiedGoal, verifiedHeading;
+        bool leftShelf;
+
+        static bool OnPlains() => UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "golemplains";
+
+        // A disconnected upper shelf can have a lower road directly ahead even when the teleporter itself
+        // is higher. Require solid ground across the direction of travel and a real route from that ground.
+        bool LowerRoad(CharacterBody body, Vector3 foot, Vector3 goal, Vector3 flat, float now, bool shelf, bool idle)
+        {
+            if (!shelf && verifiedUntil <= 0f) return false;
+            var motor = body.characterMotor;
+            if (idle && goal == verifiedGoal && now < verifiedUntil && motor)
+            {
+                // Keep the measured heading in the air, instead of turning back at the cliff.
+                if (!motor.isGrounded) { leftShelf = true; return true; }
+                if (!leftShelf && shelf && (foot - verifiedFoot).sqrMagnitude < 25f) return true;
+            }
+            verifiedUntil = 0f;
+            if (!shelf || now < nextProbe || !OnPlains() || !body.healthComponent ||
+                !DropDown.CheckLanding(idle, motor && motor.isGrounded, body.healthComponent.combinedHealthFraction,
+                    flat.magnitude, now - unreachableSince, agent.maxWalkSpeed)) return false;
+            nextProbe = now + 0.25f;
+            var forward = flat.normalized;
+            var side = Vector3.Cross(Vector3.up, forward) * 2f;
+            int mask = LayerIndex.world.mask;
+            float lo = float.PositiveInfinity, hi = float.NegativeInfinity, normal = 1f;
+            Vector3 landing = default;
+            for (int d = 6; d <= 22; d += 4)
+            {
+                var ahead = foot + Vector3.up + forward * d;
+                if (Physics.Linecast(foot + Vector3.up, ahead, mask, QueryTriggerInteraction.Ignore)) return false;
+                for (int i = -1; i <= 1; i++)
+                {
+                    if (!Physics.Raycast(ahead + side * i, Vector3.down, out var hit, (float)DropDown.MaxLandingDropM + 1,
+                        mask, QueryTriggerInteraction.Ignore)) return false;
+                    normal = Mathf.Min(normal, hit.normal.y);
+                    lo = Mathf.Min(lo, hit.point.y);
+                    hi = Mathf.Max(hi, hit.point.y);
+                    if (normal < .8f || hi - lo > 3f) return false;
+                    if (d == 14 && i == 0) landing = hit.point;
+                }
+            }
+            if (foot.y - hi < DropDown.MinM) return false;
+            var onward = PathLength(body, landing, goal, body.maxJumpHeight);
+            if (!DropDown.Landing(foot.y - lo, normal, hi - lo, onward)) return false;
+            verifiedFoot = foot;
+            verifiedGoal = goal;
+            verifiedHeading = forward;
+            verifiedUntil = now + 2f;
+            leftShelf = false;
+            fallGoal = goal;
+            fallWatchUntil = now + FallWatchS;
+            Events.Emit("autopilot.landing", w =>
+            {
+                w.Name("from"); EventHooks.Vec(w, foot);
+                w.Name("landing"); EventHooks.Vec(w, landing);
+                w.Name("pathLeft"); w.Value(Math.Round(onward.Value));
+            });
+            return true;
         }
 
         /// <summary>The straight line toward goal, turned back at a cliff edge. Round 2 of the two-stage run died
@@ -394,6 +463,7 @@ namespace RunPilot
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
         {
+            verifiedUntil = 0f;
             stuck.Reset();
             VirtualInput.SetMoveWorld(new V3(0, 0, 0));
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
