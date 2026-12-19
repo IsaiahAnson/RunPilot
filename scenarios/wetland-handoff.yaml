@@ -1,0 +1,35 @@
+# #206. A target becomes visible in flight. The mapped descent is an
+# expected fall event. Verify contact on the link and combat on landing.
+name: wetland-handoff
+issue: IsaiahAnson/RunPilot#206
+profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
+run: {survivor: MercBody, seed: 927907, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: master}
+phases:
+  play:
+    - call: {command: stage.set, args: {scene: foggyswamp}}
+    - wait: {seconds: 2}
+    - call: {command: director.set, args: {combat: "off"}}
+    - teleport: {pos: [85.55, -139.8, -260.74], yaw: 0}
+    - spawn: {as: dummy, master: GolemMaster, count: 1, at: [111, -143, -317], braindead: true, team: Monster}
+    - mark: approach
+    - id: start
+      call: {command: state.get, args: {sections: [player]}}
+    - autopilot: {until: {seconds: 14}, loot: none, speed: 1, timeout_s: 150}
+    - wait_for: {grounded: true, timeout_s: 3}
+    - id: end
+      call: {command: state.get, args: {sections: [player]}}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: stage.start, match: {scene: foggyswamp}, min: 1}
+    - event: {kind: input.owner, match: {owner: Autopilot}, after: approach, min: 1}
+    - event: {kind: autopilot.where, after: approach, min: 2}
+    - event: {kind: run.gameover, max: 0}
+    - event: {kind: autopilot.link, match: {phase: combat}, after: approach, min: 1}
+    - event: {kind: autopilot.link, match: {phase: landed, interrupted: true, extra: false}, after: approach, min: 1}
+    - event: {kind: autopilot.link, match: {phase: miss}, after: approach, max: 0}
+    - event: {kind: autopilot.fall, match: {jumpSource: link}, after: approach, min: 1}
+    - event: {kind: autopilot.landed, match: {goal: Fight, displaced: false}, after: approach, min: 1}
+    - event: {kind: autopilot.relocation, after: approach, max: 0}

@@ -1,0 +1,35 @@
+# #206. The path around the rock leads to a short uphill link.
+# Verify an actual second jump, contact on the upper route and continued travel.
+name: wetland-jump
+issue: IsaiahAnson/RunPilot#206
+profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
+run: {survivor: MercBody, seed: 927907, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: master}
+phases:
+  play:
+    - call: {command: stage.set, args: {scene: foggyswamp}}
+    - wait: {seconds: 2}
+    - call: {command: director.set, args: {combat: "off"}}
+    - teleport: {pos: [205.03, -137.15, -104.05], yaw: 180}
+    - mark: approach
+    - id: start
+      call: {command: state.get, args: {sections: [player]}}
+    - autopilot: {until: {seconds: 16}, loot: none, speed: 1, timeout_s: 150}
+    - wait_for: {grounded: true, timeout_s: 3}
+    - id: end
+      call: {command: state.get, args: {sections: [player]}}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: stage.start, match: {scene: foggyswamp}, min: 1}
+    - event: {kind: input.owner, match: {owner: Autopilot}, after: approach, min: 1}
+    - event: {kind: autopilot.where, after: approach, min: 2}
+    - event: {kind: run.gameover, max: 0}
+    - event: {kind: autopilot.link, match: {phase: extra}, after: approach, min: 1}
+    - event: {kind: autopilot.link, match: {phase: landed, extra: true}, after: approach, min: 1}
+    - event: {kind: autopilot.link, match: {phase: miss}, after: approach, max: 0}
+    - event: {kind: autopilot.fall, after: approach, max: 0}
+    - event: {kind: autopilot.relocation, after: approach, max: 0}
+    - state: {path: results.end.player.position.1, op: ge, value: -130}
+    - state: {path: results.end.player.position.0, op: le, value: 185}

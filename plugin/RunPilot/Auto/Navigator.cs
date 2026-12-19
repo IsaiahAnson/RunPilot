@@ -47,6 +47,23 @@ namespace RunPilot
         float fallWatchUntil = -1f;
         Vector3 fallGoal;
         bool lastGrounded = true;
+        readonly LinkFlight flight = new LinkFlight();
+
+        public Goal LandingGoal(CharacterBody body, Goal wanted, bool idle, Danger danger, float now)
+        {
+            if (!flight.Active) return wanted;
+            if (!body || body != agentBody || !body.characterMotor)
+            {
+                flight.Reset();
+                return wanted;
+            }
+            var goal = flight.Update(body, wanted, idle, danger, now, out bool replan);
+            // The follower may have advanced along a different stretch of the
+            // path. Let the next owner plan from the actual touchdown.
+            if (replan) Refresh();
+            return goal;
+        }
+
         readonly GroundProbe guard = new GroundProbe();
         WaypointHeight height;
         readonly ShelfProbe contour = new ShelfProbe();
@@ -253,6 +270,7 @@ namespace RunPilot
         {
             // A bold jump or a drop that is in the air now may still end below the map: that fall is counted.
             if ((bold || dropping) && !lastGrounded) { fallWatchUntil = Time.time + FallWatchS; fallGoal = lastGoal; }
+            flight.Reset();
             Return();
             noAgentFor = null;
             stuck.Reset();
@@ -312,6 +330,13 @@ namespace RunPilot
             Vector3 next = goal;
             var motor = body.characterMotor;
             bool grounded = motor == null || motor.isGrounded;
+            if (flight.Steering)
+            {
+                Requested = lastDir = flight.Heading(foot, motor.velocity, now);
+                VirtualInput.SetMoveWorld(new V3(lastDir.x, 0, lastDir.z));
+                lastGrounded = false;
+                return NavResult.Moving;
+            }
             bool reachable = true;
             bool routed = false;
             bool wrongFloor = false;
@@ -438,11 +463,20 @@ namespace RunPilot
                 sprinting = far;
             }
             lastGrounded = grounded;
-            if (!crossing && jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
+            if (!crossing && !flight.Active && jump > 0f && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
             {
-                // A link the jump alone doesn't clear: the utility skill in the air carries it further, so
-                // it stands at the edge until that skill is ready.
+                // Prefer a short, reachable air jump over a utility dash. On longer
+                // links the walker still waits for its usual boost.
                 bool boost = JumpLink.NeedsBoost(jump, body.jumpPower);
+                JumpLanding prediction = default;
+                if (autopilot && idleTeleporter && fixedGoal && routed && !dropping && motor)
+                {
+                    Vector3 offset = next - foot;
+                    prediction = JumpLanding.Predict(offset.y, new Vector2(offset.x, offset.z).magnitude,
+                        body.jumpPower, body.maxJumpHeight, agent.maxWalkSpeed,
+                        boost && body.maxJumpCount > 1 && motor.jumpCount == 0);
+                    if (prediction.Extra) boost = false;
+                }
                 var util = body.skillLocator != null ? body.skillLocator.utility : null;
                 if (waitSince < 0f) waitSince = now;
                 if (JumpLink.Wait(boost, util != null, util != null && util.IsReady(), now - waitSince))
@@ -457,7 +491,8 @@ namespace RunPilot
                 WalkJumpAt = now;
                 LinkJump = true;
                 LinkEnd = Waypoint;
-                if (boost) boostAt = now + BoostAfterS;
+                boostAt = boost ? now + BoostAfterS : -1f;
+                if (!boost && prediction.Reachable) flight.Begin(prediction, next, foot, now);
             }
             else if (jump <= 0f) waitSince = -1f;
             if (boostAt > 0f && now >= boostAt)
@@ -594,6 +629,7 @@ namespace RunPilot
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
         {
+            flight.Reset();
             contour.Reset();
             verifiedUntil = 0f;
             nextGuard = 0;
@@ -657,6 +693,7 @@ namespace RunPilot
         /// <summary>Stops and gives the agent back: the body is gone or the stage is changing.</summary>
         public void Release(bool letGo = true)
         {
+            flight.Reset();
             height = default;
             WalkJumpAt = -1;
             LinkJump = false;
