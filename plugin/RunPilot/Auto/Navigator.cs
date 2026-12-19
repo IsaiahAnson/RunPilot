@@ -48,6 +48,7 @@ namespace RunPilot
         Vector3 fallGoal;
         bool lastGrounded = true;
         readonly LinkFlight flight = new LinkFlight();
+        readonly SlideProbe slide = new SlideProbe();
 
         public Goal LandingGoal(CharacterBody body, Goal wanted, bool idle, Danger danger, float now)
         {
@@ -284,7 +285,7 @@ namespace RunPilot
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true,
-            bool idleTeleporter = false, bool autopilot = false)
+            bool idleTeleporter = false, bool autopilot = false, bool allowSlide = false)
         {
             if (body == null) { Release(); return NavResult.Moving; }
             Vector3 foot = body.footPosition;
@@ -334,6 +335,29 @@ namespace RunPilot
             {
                 Requested = lastDir = flight.Heading(foot, motor.velocity, now);
                 VirtualInput.SetMoveWorld(new V3(lastDir.x, 0, lastDir.z));
+                lastGrounded = false;
+                return NavResult.Moving;
+            }
+            if (motor && hasAgent && autopilot && slide.Step(body, foot, agent.maxSlopeAngle, now,
+                fixedGoal && idleTeleporter && allowSlide, flight.Active || boostAt >= 0 || now - WalkJumpAt < 2,
+                dropping, out var back, out var tap))
+            {
+                if (tap)
+                {
+                    VirtualInput.Buttons.Tap(Btn.Jump);
+                    WalkJumpAt = now;
+                    LinkJump = false;
+                    LinkEnd = null;
+                }
+                if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);
+                sprinting = false;
+                nextGuard = 0;
+                Correction = EdgeAction.Clear;
+                Waypoint = DropLanding = null;
+                Fallback = PlannedDrop = false;
+                aheadBody = body;
+                Requested = lastDir = back;
+                VirtualInput.SetMoveWorld(new V3(back.x, 0, back.z));
                 lastGrounded = false;
                 return NavResult.Moving;
             }
@@ -630,6 +654,7 @@ namespace RunPilot
         public void Stop()
         {
             flight.Reset();
+            slide.Reset();
             contour.Reset();
             verifiedUntil = 0f;
             nextGuard = 0;
@@ -694,6 +719,7 @@ namespace RunPilot
         public void Release(bool letGo = true)
         {
             flight.Reset();
+            slide.Reset();
             height = default;
             WalkJumpAt = -1;
             LinkJump = false;

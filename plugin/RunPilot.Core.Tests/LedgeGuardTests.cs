@@ -42,6 +42,41 @@ namespace RunPilot.Core.Tests
             var bankDrift = LedgeGuard.Steer(bank, default, new V3(2.45, 0, -5.39), true, bankEdge);
             T.Check("bank_brake_before_turning", bankDrift.Action == EdgeAction.Brake && bankDrift.Move.X < 0);
 
+            // Wetland. The last grounded point replayed from rest is already
+            // slipping down a 71-degree face with no planned takeoff.
+            T.Check("slide_initial_handoff", SlideRecovery.Check(true, false, false, false, -3.64, 1.22));
+            T.Check("slide_only_idle_approach", !SlideRecovery.Check(false, false, false, false, -3.64, 1.22));
+            T.Check("slide_grounded_guard_owns_step", !SlideRecovery.Check(true, true, false, false, -3.64, 1.22));
+            T.Check("slide_keep_link_or_skill", !SlideRecovery.Check(true, false, true, false, -3.64, 1.22));
+            T.Check("slide_keep_deliberate_drop", !SlideRecovery.Check(true, false, false, true, -3.64, 1.22));
+            T.Check("slide_ignore_rising_motion", !SlideRecovery.Check(true, false, false, false, 2, 3));
+            T.Check("slide_skip_terminal_fall", !SlideRecovery.Check(true, false, false, false, -22, 5));
+            T.Check("slide_ignore_vertical_fall", !SlideRecovery.Check(true, false, false, false, -2, 0));
+            T.Check("slide_steep_face", SlideRecovery.OnFace(.32, 70, 1.2, .95));
+            T.Check("slide_ordinary_slope", !SlideRecovery.OnFace(.94, 70, 1.2, .95));
+            T.Check("slide_traversing_contour", !SlideRecovery.OnFace(.32, 70, 1.2, .1));
+            T.Check("slide_keep_airborne_crossing", !SlideRecovery.OnFace(.32, 70, 4, .95));
+            T.Check("slide_safe_return", SlideRecovery.Support(.94, .5, 3.75));
+            T.Check("slide_no_second_cliff", !SlideRecovery.Support(.32, .4, 3.75));
+            T.Check("slide_no_low_shelf", !SlideRecovery.Support(.97, -6.1, 3.75));
+            T.Check("slide_no_impossible_rise", !SlideRecovery.Support(.97, 4, 3.75));
+
+            T.Check("slide_blink_aligned", SlideRecovery.CanBlink(.08, .999, 1, 7));
+            T.Check("slide_no_stale_skill", !SlideRecovery.CanBlink(.23, 1, 1, 7));
+            T.Check("slide_wrong_way", !SlideRecovery.CanBlink(.08, .93, 1, 7));
+            T.Check("slide_moved_off_probe", !SlideRecovery.CanBlink(.08, 1, 3, 7));
+            T.Check("slide_changed_speed", !SlideRecovery.CanBlink(.08, 1, .2, 9));
+            T.Check("slide_blink_runout", SlideRecovery.Support(.9, -4.5, 3.75, true));
+            T.Check("slide_blink_overshoot", !SlideRecovery.Support(.9, -7, 3.75, true));
+            T.Check("slide_trailing_contact", !SlideRecovery.Contact(true, true));
+            T.Check("slide_real_contact", SlideRecovery.Contact(true, false));
+            T.Check("slide_still_falling", !SlideRecovery.Contact(false, false));
+            T.Check("slide_past_near_probe", SlideRecovery.Landed(8, .4, -4, true));
+            T.Check("slide_down_cliff", !SlideRecovery.Landed(8, .4, -12, true));
+            T.Check("slide_wrong_side", !SlideRecovery.Landed(-2, .4, 0, true));
+            T.Check("slide_off_corridor", !SlideRecovery.Landed(6, 3, -.4, true));
+            T.Check("slide_jump_overshot", !SlideRecovery.Landed(9, .4, -.4, false));
+
             // Wetland, seed 927907. The route was reported reachable after the player
             // landed below the graph. The next position was one floor too high.
             var floor = new WaypointHeight();

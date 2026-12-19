@@ -163,6 +163,7 @@ class Reviewed(LintTestCase):
         self.load(check="event: {kind: autopilot.waypointRejected, match: {rise: 85, jumpLimit: 8}}")
         self.load(check="event: {kind: autopilot.ledge, match: {fallback: false, waypoint: [1, 2, 3]}}")
         self.load(check="event: {kind: autopilot.link, match: {phase: landed, interrupted: true, extra: true}}")
+        self.load(check="event: {kind: autopilot.slide, match: {phase: landed, jumped: true}}")
         self.load(check="event: {kind: autopilot.shelfRoute, match: {rise: 1, distance: 60, finished: true}}")
         self.load(check="event: {kind: autopilot.novaFooting, match: {action: Hold, distance: 25}}")
         self.load(check="event: {kind: autopilot.assault, match: {phase: dash}}")
