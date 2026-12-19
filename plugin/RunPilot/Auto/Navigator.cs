@@ -374,7 +374,6 @@ namespace RunPilot
                 if (JumpLink.Wait(boost, util != null, util != null && util.IsReady(), now - waitSince))
                 {
                     lastDir = Vector3.zero;
-                    lastDir = Vector3.zero;
                     VirtualInput.SetMoveWorld(new V3(0, 0, 0));
                     stuck.Reset();
                     return NavResult.Moving;
@@ -398,10 +397,21 @@ namespace RunPilot
                 // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
                 if (hasAgent && reachable) Replan(body);
                 else if (hasAgent) agent.InvalidatePath();
-                if (grounded && Correction == EdgeAction.Clear && !VirtualInput.Buttons.Pending(Btn.Jump))
+                if (grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
                 {
-                    VirtualInput.Buttons.Tap(Btn.Jump);
-                    WalkJumpAt = now;
+                    if (guard.CanUnstick(body, check, Correction, dir))
+                    {
+                        VirtualInput.Buttons.Tap(Btn.Jump);
+                        WalkJumpAt = now;
+                    }
+                    else if (check && Correction == EdgeAction.Clear)
+                    {
+                        Events.Emit("autopilot.hopBlocked", w =>
+                        {
+                            w.Name("pos"); EventHooks.Vec(w, foot);
+                            w.Name("intent"); EventHooks.Vec(w, dir);
+                        });
+                    }
                 }
                 // At a ledge over the goal it waits for the drop: giving up there, and starting over, would
                 // set the wait back to nought every time.

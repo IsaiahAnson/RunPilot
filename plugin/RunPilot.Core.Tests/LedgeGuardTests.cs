@@ -19,6 +19,19 @@ namespace RunPilot.Core.Tests
             T.Check("no_midair_walk_check", !LedgeGuard.CheckWalk(true, false, false, 0, false));
             var east = new V3(1, 0, 0);
             var north = new V3(0, 0, 1);
+            // Wetland arrival, seed 927907. One stuck window before the body starts moving.
+            var stuck = new StuckDetector();
+            stuck.Update(123.99, -140.33, -327.42, 0);
+            bool rim(V3 d, double m) => d.Z > 0 && m > 8;
+            bool arrivalWalk = LedgeGuard.CheckWalk(true, false, true, 0, false);
+            var straight = LedgeGuard.Steer(north, north, default, true, rim);
+            T.Check("wetland_walk_is_clear_but_stuck_hop_would_cross_rim", straight.Action == EdgeAction.Clear &&
+                stuck.Update(123.99, -140.32, -327.42, 1.51) &&
+                !LedgeGuard.CanUnstick(arrivalWalk, straight.Action, straight.Move, rim));
+            T.Check("wetland_do_not_hop_blindly", !LedgeGuard.CanUnstick(true, EdgeAction.Clear, default, rim));
+            T.Check("ordinary_recovery_preserved", LedgeGuard.CanUnstick(false, EdgeAction.Clear, north, rim)
+                && LedgeGuard.CanUnstick(true, EdgeAction.Clear, east, rim));
+            T.Check("no_hop_during_turn", !LedgeGuard.CanUnstick(true, EdgeAction.Turn, east, rim));
             // Running parallel to the rim, a strafe would cross it. Only south is safe.
             var s = LedgeGuard.Steer(east, north, default, true, (d, m) => d.Z >= 0);
             T.Check("strafe_uses_safe_side", s.Action == EdgeAction.Turn && s.Move.Z == -1);

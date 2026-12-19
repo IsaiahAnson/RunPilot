@@ -15,6 +15,14 @@ namespace RunPilot
         static V3 Flat(Vector3 v) => new V3(v.x, 0, v.z);
         static Vector3 Flat(V3 v) => new Vector3((float)v.X, 0, (float)v.Z);
 
+        public bool CanUnstick(CharacterBody current, bool guarded, EdgeAction correction, Vector3 move)
+        {
+            body = current;
+            bool allowed = LedgeGuard.CanUnstick(guarded, correction, Flat(move), edge);
+            body = null;
+            return allowed;
+        }
+
         public EdgeAction Check(CharacterBody current, Vector3 target, Vector3 velocity, bool grounded, ref Vector3 move)
         {
             body = current;

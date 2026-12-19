@@ -21,6 +21,12 @@ namespace RunPilot.Core
         public static bool CheckWalk(bool fixedGoal, bool routed, bool grounded, double jump, bool dropping) =>
             grounded && fixedGoal && !routed && jump <= 0 && !dropping;
 
+        // A stuck jump can travel well past the short walking probe. Only the unplanned
+        // fallback needs extra clearance. A navigation jump link is handled separately.
+        public static bool CanUnstick(bool guarded, EdgeAction correction, V3 move, Func<V3, double, bool> edge)
+            => correction == EdgeAction.Clear && (!guarded ||
+                (move.X * move.X + move.Z * move.Z >= .0001 && !edge(move, FightMove.EdgeLookM)));
+
         // A held combat input can span several physics steps. Ignore vertical motion, but
         // check a shove or a transition out of the stationary band before replaying it.
         public static bool Recheck(double oldX, double oldZ, double x, double z)
