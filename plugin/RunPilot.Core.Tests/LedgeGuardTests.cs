@@ -32,6 +32,16 @@ namespace RunPilot.Core.Tests
             T.Check("ordinary_recovery_preserved", LedgeGuard.CanUnstick(false, EdgeAction.Clear, north, rim)
                 && LedgeGuard.CanUnstick(true, EdgeAction.Clear, east, rim));
             T.Check("no_hop_during_turn", !LedgeGuard.CanUnstick(true, EdgeAction.Turn, east, rim));
+            // Huntress had a valid route at +1.43 s but the body was still at spawn.
+            // The first recovery would discard it and tap jump immediately before control returned.
+            stuck.BeginStage(109.41);
+            stuck.Update(123.99, -140.32, -327.42, 109.41);
+            stuck.Update(123.99, -140.32, -327.42, 110.84);
+            T.Check("no_recovery_during_spawn", !stuck.Update(123.97, -140.32, -327.40, 110.93)
+                && stuck.InARow == 0);
+            stuck.Update(123.97, -140.32, -327.40, 111.42);
+            T.Check("ordinary_stall_after_arrival", stuck.Update(123.97, -140.32, -327.40, 112.93)
+                && stuck.InARow == 1);
             // Running parallel to the rim, a strafe would cross it. Only south is safe.
             var s = LedgeGuard.Steer(east, north, default, true, (d, m) => d.Z >= 0);
             T.Check("strafe_uses_safe_side", s.Action == EdgeAction.Turn && s.Move.Z == -1);

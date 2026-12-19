@@ -212,7 +212,7 @@ namespace RunPilot
                             stage = Stage();
                             run.OnStage(stage, Time.time);
                             stageBegan = Time.time;
-                            nav.Release();
+                            nav.BeginStage(stageBegan);
                             mover.Release();
                             retreatAt = -1;
                             wasCovering = false;

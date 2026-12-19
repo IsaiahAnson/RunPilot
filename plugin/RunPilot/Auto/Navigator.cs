@@ -567,6 +567,12 @@ namespace RunPilot
             try { BaseAI.nodeGraphNavigationSystem.ReturnAgent(ref agent); } catch (Exception) { }
         }
 
+        public void BeginStage(float now)
+        {
+            Release();
+            stuck.BeginStage(now);
+        }
+
         /// <summary>Stops and gives the agent back: the body is gone or the stage is changing.</summary>
         public void Release(bool letGo = true)
         {
