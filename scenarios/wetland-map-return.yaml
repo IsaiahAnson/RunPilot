@@ -1,0 +1,26 @@
+# #206. Start airborne below the Wetland route with damage disabled.
+# The setup teleport precedes the pilot. Only a later map return counts.
+name: wetland-map-return
+issue: IsaiahAnson/RunPilot#206
+profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
+run: {survivor: HuntressBody, seed: 927907, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: master}
+phases:
+  play:
+    - call: {command: stage.set, args: {scene: foggyswamp}}
+    - wait: {seconds: 2}
+    - call: {command: director.set, args: {combat: "off"}}
+    - teleport: {pos: [175.60, -230, -345.37], yaw: 0}
+    - mark: below
+    - autopilot: {until: {seconds: 14}, loot: none, speed: 1, timeout_s: 110}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: stage.start, match: {scene: foggyswamp}, min: 1}
+    - event: {kind: input.owner, match: {owner: Autopilot}, after: below, min: 1}
+    - event: {kind: autopilot.relocation, after: below, min: 1, max: 1}
+    - event: {kind: autopilot.relocation, after: below, match: {mapZone: true, relocationId: 1}, min: 1, max: 1}
+    - event: {kind: autopilot.where, after: below, match: {lastRelocation: 1}, min: 1}
+    - event: {kind: autopilot.fall, after: below, max: 0}
+    - event: {kind: run.gameover, max: 0}

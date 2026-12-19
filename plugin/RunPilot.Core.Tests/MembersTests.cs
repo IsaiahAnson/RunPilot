@@ -58,6 +58,7 @@ namespace RunPilot.Core.Tests
             // Task 17's event sources, watched projectiles and states; each must be one of the rows above.
             var task17 = new[]
             {
+                PluginRows.MapZoneTeleport,
                 PluginRows.CharacterDeathServer, PluginRows.TeleporterBeginCharging, PluginRows.TeleporterCharged, PluginRows.TeleporterFinish,
                 PluginRows.InventoryChangedGlobal, PluginRows.InventoryCountPermanent, PluginRows.InventoryAcquisitionOrder,
                 PluginRows.PurchaseGlobalServer, PluginRows.RunStartGlobal, PluginRows.StageStartGlobal, PluginRows.ChatChanged, PluginRows.ChatLog,

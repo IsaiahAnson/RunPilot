@@ -410,6 +410,7 @@ namespace RunPilot
         public static readonly GameMember BuffFirstStackGained = Ev(Body, "onBuffFirstStackGained", "events: buff.added (player only)");
         public static readonly GameMember BuffFinalStackLost = Ev(Body, "onBuffFinalStackLost", "events: buff.removed (player only)");
         public static readonly GameMember BodyStartGlobal = Ev(Body, "onBodyStartGlobal", "events: player.respawned (a player body after that player's death)");
+        public static readonly GameMember MapZoneTeleport = Ev("RoR2.MapZone", "onBodyTeleportGlobal", "autopilot.relocation: map teleport");
         public static readonly GameMember BossGroupStart = Ev("RoR2.BossGroup", "onBossGroupStartServer", "events: boss.start");
         public static readonly GameMember BossGroupDefeated = Ev("RoR2.BossGroup", "onBossGroupDefeatedServer", "events: boss.defeated");
         public static readonly GameMember EquipmentActivated = Ev("RoR2.EquipmentSlot", "onServerEquipmentActivated", "events: equipment.used");
@@ -526,7 +527,7 @@ namespace RunPilot
             PurchaseGlobalServer, RunStartGlobal, RunDestroyGlobal, ServerGameOver, StageStartGlobal, ServerStageComplete, SceneDefChanged,
             ChatChanged, ChatLog, BuffFirstStackGained, BuffFinalStackLost, BodyStartGlobal, BossGroupStart, BossGroupDefeated,
             EquipmentActivated, PauseStart, PauseEnd,
-            NovaDetonate, BlastHits,
+            NovaDetonate, BlastHits, MapZoneTeleport,
             ProjectileStart, ProjectileCatalogIndex, FindProjectileIndex, StateMachineSetState, StateMachineCustomName,
             ObjectiveTrackers, FindBuffIndex, SoundPostEvent,
             MasterGodMode, MasterUpdateBodyGodMode, MasterAiComponents, MasterMoney, MasterLoadout, MasterRespawn,
