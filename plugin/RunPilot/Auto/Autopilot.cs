@@ -283,7 +283,8 @@ namespace RunPilot
                     if (sight.Reward.Expired(now)) EndReward(sight, "deadline", now);
                     else if (!AutopilotPolicy.ChestsCount(sight.View.tpState)) EndReward(sight, "teleporter active", now);
                     sight.Reward.Update(ref sight.View, now);
-                    var goal = AutopilotPolicy.Choose(sight.View);
+                    var goal = nav.LandingGoal(body, AutopilotPolicy.Choose(sight.View),
+                        sight.View.tpState == TpState.Idle, sight.Danger, now);
                     if (run.SetGoal(goal, now))
                     {
                         Events.Emit("autopilot.goal", w =>
