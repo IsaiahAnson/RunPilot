@@ -627,6 +627,7 @@ namespace RunPilot
                         }
                     }
                     if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
+                    mover.PreserveDashAim(body);
 
                     // Off a ledge: where it stood, and what it was doing when it left the ground. Rounds kept ending
                     // up under the teleporter's plateau in the middle of a charge, and nothing said how.

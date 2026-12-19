@@ -103,6 +103,24 @@ namespace RunPilot.Core.Tests
             T.Check("laser_warning_through_fire", adapter.Contains("is EntityStates.TitanMonster.ChargeMegaLaser") &&
                 adapter.Contains("is EntityStates.TitanMonster.FireMegaLaser"));
             T.Check("seek_nova_cover", Escape.SeekCover(true, Danger.Nova));
+            T.Check("assault_same_heading", AssaultHeading.Aligned(-.9, -.45, -.89, -.45));
+            T.Check("assault_steered_by_navigator", AssaultHeading.Aligned(-.95, .32, -.89, -.45));
+            T.Check("assault_reversed", !AssaultHeading.Aligned(-.9, -.45, .89, .45));
+            T.Check("assault_crossing", !AssaultHeading.Aligned(1, 0, .42, .91));
+            T.Check("assault_zero_move", !AssaultHeading.Aligned(0, 0, 1, 0));
+            T.Check("assault_vertical", !AssaultHeading.Aligned(-.9, -.45, -.001, 0));
+            var heading = new AssaultHeading();
+            T.Check("assault_unarmed", !heading.Hold(0, true));
+            heading.Arm(1);
+            T.Check("assault_input_delay", heading.Hold(1.06, false));
+            T.Check("assault_enter_prep", heading.Hold(1.13, true));
+            T.Check("assault_keep_through_windup", heading.Hold(1.35, true));
+            T.Check("assault_release_at_dash", !heading.Hold(1.39, false));
+            T.Check("assault_no_reuse", !heading.Hold(1.4, true));
+            heading.Arm(2);
+            T.Check("assault_tap_refused", !heading.Hold(2.25, false));
+            heading.Arm(3);
+            T.Check("assault_short_prep", heading.Hold(3.02, true) && !heading.Hold(3.09, false));
             // A shove on Roost travelled 11.17 m. All three post-hit inputs
             // dropped 9.90 m, while starting 1.31 m further in stayed on top.
             int probes = 0;
