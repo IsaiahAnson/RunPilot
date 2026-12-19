@@ -12,6 +12,7 @@ namespace RunPilot
         bool fighting, fallback, plannedDrop, sawEdge;
         EdgeAction correction;
         Vector3 requested, intent;
+        Vector3? waypoint, dropLanding;
 
         public void Capture(Goal current, bool fight, bool walking, FightMover mover, Navigator nav)
         {
@@ -23,10 +24,23 @@ namespace RunPilot
             intent = fight ? new Vector3((float)mover.LastMove.X, 0, (float)mover.LastMove.Z) : nav.LastMove;
             fallback = !fight && walking && nav.Fallback;
             plannedDrop = !fight && walking && nav.PlannedDrop;
+            waypoint = !fight && walking ? nav.Waypoint : null;
+            dropLanding = plannedDrop ? nav.DropLanding : null;
             sawEdge = fight ? mover.LastEdge : correction != EdgeAction.Clear;
         }
 
         public bool Redirected => correction != EdgeAction.Clear;
+
+        public void WriteDeparture(JsonWriter w, string source, Vector3? linkEnd)
+        {
+            w.Name("jumpSource"); w.Value(source);
+            if (waypoint.HasValue) { w.Name("waypoint"); EventHooks.Vec(w, waypoint.Value); }
+            if (linkEnd.HasValue) { w.Name("linkEnd"); EventHooks.Vec(w, linkEnd.Value); }
+            // The agent may have advanced by takeoff. A jump uses the target at
+            // the tap. A verified descent uses the ground found by the probe.
+            var expected = source == "link" ? linkEnd : dropLanding ?? waypoint;
+            if (expected.HasValue) { w.Name("expectedY"); w.Value(System.Math.Round(expected.Value.y, 2)); }
+        }
 
         public void Write(JsonWriter w)
         {

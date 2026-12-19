@@ -159,6 +159,11 @@ class Steps(LintTestCase):
 class Reviewed(LintTestCase):
     """What the review of the first version found."""
 
+    def test_route_evidence_can_be_checked_by_scenario(self):
+        self.load(check="event: {kind: autopilot.fall, match: {jumpSource: link, expectedY: -140, fallId: 1}}")
+        self.load(check="event: {kind: autopilot.landed, match: {displaced: false, fallId: 1}}")
+        self.load(check="event: {kind: autopilot.where, match: {lastLanding: 1}}")
+
     def test_the_watcher_s_own_events_are_for_checks_only(self):
         self.assertEqual(set(catalog.WATCHER_EVENTS), set(scenario.WATCH_KINDS))
         self.load(check="event: {kind: harness.focus_stolen, max: 0}")

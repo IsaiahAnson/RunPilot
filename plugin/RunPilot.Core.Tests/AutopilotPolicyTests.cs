@@ -283,6 +283,33 @@ namespace RunPilot.Core.Tests
             ledge.Note(true, 0, 200, 0, 5.0);
             ledge.Reset();
             T.Check("ledge_reset_forgets_where_it_stood", !ledge.Note(false, 0, 20, 0, 5.1));
+
+            var trip = new LedgeFall();
+            trip.Note(true, 1, 25, 1, 1);
+            trip.Note(false, 2, 23, 1, 2);
+            trip.Note(true, 2, 22, 1, 3);
+            T.Check("no_landing_for_small_step", !trip.Landed && trip.Number == 0);
+            trip.Note(false, 3, 14, 1, 4);
+            trip.Note(false, 4, 11, 1, 5);
+            trip.Note(true, 6, 10, 1, 6);
+            T.Check("first_contact_pairs_with_one_fall", trip.Landed && trip.Number == 1 && !trip.Displaced && trip.LeftAt == 4);
+            trip.Note(true, 6, 10, 1, 7);
+            T.Check("landing_once", !trip.Landed && trip.LastLanding == 1);
+            trip.Note(false, 6, 1, 1, 8);
+            trip.Note(false, 60, 80, 1, 9);
+            trip.Note(true, 60, 79, 1, 10);
+            T.Check("relocation_before_contact", trip.Landed && trip.Number == 2 && trip.Displaced);
+            trip.Note(false, 60, 70, 1, 11);
+            trip.Reset();
+            trip.Note(true, 1, 10, 1, 12);
+            T.Check("body_change_cancels_contact_preserves_number", !trip.Landed && trip.Number == 3 &&
+                trip.LastLanding == 0 && !trip.Displaced);
+            T.Equal("tap_from_link", "link", LedgeFall.JumpSource(8, 7.7, 7.9, true));
+            T.Equal("tap_from_recovery", "recovery", LedgeFall.JumpSource(8, -1, 7.9, false));
+            T.Equal("later_fight_tap", "fight", LedgeFall.JumpSource(8, 7.9, 7.8, true));
+            T.Equal("tie_does_not_guess", "both", LedgeFall.JumpSource(8, 7.9, 7.9, true));
+            T.Equal("old_tap_expires", "none", LedgeFall.JumpSource(8, 7, 7.5, true));
+            T.Equal("no_tap_at_startup", "none", LedgeFall.JumpSource(0, -1, -1, false));
             var row = new StuckDetector();
             row.Update(0, 0, 0, 0);
             T.Check("stuck_counts_windows_in_a_row", row.Update(0, 0, 0, 1.6) && row.InARow == 1 && row.Update(0, 0, 0, 3.2) && row.InARow == 2);
