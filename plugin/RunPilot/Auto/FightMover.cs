@@ -131,6 +131,7 @@ namespace RunPilot
                 {
                     refuge = Cover(body, enemyAt, dir);
                     nova?.Search(enemyAt, refuge.HasValue);
+                    if (warning && nova != null) SurveyNova(body, enemyAt, dir, nova);
                     coverUntil = now + 1.2f;
                 }
                 // Keep the same destination briefly if the threat disappears behind cover.
@@ -294,6 +295,40 @@ namespace RunPilot
 
         // During a nova or laser windup, prefer nearby cover on the same floor to
         // running straight over the rim. Only try points with an unobstructed walk.
+        // Observation only. Evaluate both angular offsets on the same frame,
+        // even after a match. None of these points are sent to the mover.
+        static void SurveyNova(CharacterBody body, Vector3 boss, Vector3 away, NovaWatch.Charge charge)
+        {
+            if (away.sqrMagnitude < .0001f) return;
+            var at = body.corePosition;
+            var foot = body.footPosition;
+            var coverage = charge.Coverage;
+            float speed = body.moveSpeed, now = Time.time;
+            int mask = LayerIndex.world.mask;
+            const QueryTriggerInteraction ignore = QueryTriggerInteraction.Ignore;
+            for (int metres = 4; metres <= 10; metres += 3)
+            {
+                int count = NovaCoverage.Samples(metres);
+                for (int i = 0; i < count; i++)
+                {
+                    var dir = Quaternion.Euler(0, 360f * i / count, 0) * away.normalized;
+                    var point = at + dir * metres;
+                    coverage.Probe(point.x, point.y, point.z);
+                    if (!Physics.Raycast(foot + dir * metres + Vector3.up * 3, Vector3.down,
+                        out var floor, 6, mask, ignore)) continue;
+                    float rise = floor.point.y - foot.y;
+                    if (!NovaCoverage.Walkable(rise, floor.normal.y)) continue;
+                    point.y += rise;
+                    if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f ||
+                        !Physics.Linecast(boss, point, mask, ignore) ||
+                        !Physics.Linecast(charge.Origin, point, mask, ignore) ||
+                        Physics.Linecast(at, point, mask, ignore) ||
+                        EdgeAhead(body, dir, 10)) continue;
+                    coverage.Pass(point.x, point.y, point.z, now, speed, metres);
+                }
+            }
+        }
+
         static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away)
         {
             if (away.sqrMagnitude < 0.0001f) return null;

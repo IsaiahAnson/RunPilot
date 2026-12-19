@@ -94,13 +94,26 @@ def nova_impacts(events, goals, end):
         tracked = flag("tracked")
         searches = count("searches") if tracked else None
         routes = count("routes")
+        # A charge can be tracked without a visible warning, and old
+        # recordings have no terrain survey. Keep missing data distinct from zero.
+        keys = ("probes", "probeCells", "passing", "shelterCells", "shortCells",
+                "tenCells", "withinWalk", "beforeImpact", "unknownSpeed")
+        coverage = {key: count(key) for key in keys}
+        if (searches is None or None in coverage.values() or
+                not (coverage["probeCells"] <= coverage["probes"] and
+                     coverage["beforeImpact"] <= coverage["withinWalk"] <= coverage["shelterCells"] <=
+                     coverage["passing"] <= coverage["probes"] and
+                     max(coverage["shortCells"], coverage["tenCells"]) <= coverage["shelterCells"] <=
+                     coverage["shortCells"] + coverage["tenCells"] <= coverage["passing"] and
+                     coverage["unknownSpeed"] <= coverage["passing"])):
+            coverage = None
         blasts, reports = count("blasts"), count("reports")
         impacts.append(dict(at_s=round(t - events[0]["gt"], 2), distance=value("distance"), radius=value("radius"),
                             core_blocked=flag("coreBlocked"), surface_blocked=flag("surfaceBlocked"),
                             planned_blocked=flag("plannedBlocked"), tracked=tracked,
                             lead_s=value("leadS") if tracked else None, searches=searches,
                             routes=routes if searches is not None and routes is not None and routes <= searches else None,
-                            blasts=blasts, hit=flag("hit") if blasts == 1 else None, reports=reports,
+                            coverage=coverage, blasts=blasts, hit=flag("hit") if blasts == 1 else None, reports=reports,
                             damage=value("damage") if reports else None, retreat_s=retreat))
     return impacts
 

@@ -15,6 +15,7 @@ namespace RunPilot
         internal sealed class Charge
         {
             public readonly NovaSample Sample = new NovaSample();
+            public readonly NovaCoverage Coverage = new NovaCoverage();
             public Vector3? PlannedFrom;
             public Vector3 Origin;
 
@@ -31,6 +32,8 @@ namespace RunPilot
             public GameObject Boss;
             public HealthComponent Player;
             public NovaSample Sample;
+            public NovaCoverage Coverage;
+            public float At;
             public float Radius, Distance;
             public bool CoreBlocked;
             public bool? PlannedBlocked, SurfaceBlocked;
@@ -91,6 +94,7 @@ namespace RunPilot
                     Previous = active, Boss = machine.gameObject, Player = player.healthComponent,
                     Radius = __instance.novaRadius, Distance = Vector3.Distance(origin, core),
                     Sample = sample, Tracked = tracked, Lead = Time.time - sample.SeenAt,
+                    Coverage = charge?.Coverage, At = Time.time,
                     CoreBlocked = Physics.Linecast(origin, core, mask, QueryTriggerInteraction.Ignore)
                 };
                 if (charge?.PlannedFrom is Vector3 planned)
@@ -159,6 +163,18 @@ namespace RunPilot
                     w.Name("leadS"); if (i.Lead is double lead) w.Value(Math.Round(lead, 2)); else w.Null();
                     w.Name("searches"); if (i.Tracked) w.Value(s.Searches); else w.Null();
                     w.Name("routes"); if (i.Tracked) w.Value(s.Routes); else w.Null();
+                    if (i.Coverage is NovaCoverage c)
+                    {
+                        w.Name("probes"); w.Value(c.Probes);
+                        w.Name("probeCells"); w.Value(c.Cells);
+                        w.Name("passing"); w.Value(c.Passing);
+                        w.Name("shelterCells"); w.Value(c.Sheltered);
+                        w.Name("withinWalk"); w.Value(c.WithinWalk);
+                        w.Name("beforeImpact"); w.Value(c.BeforeImpact(i.At));
+                        w.Name("shortCells"); w.Value(c.ShortCells);
+                        w.Name("tenCells"); w.Value(c.TenCells);
+                        w.Name("unknownSpeed"); w.Value(c.UnknownSpeed);
+                    }
                     w.Name("blasts"); w.Value(s.Blasts);
                     w.Name("hit"); if (s.Hit is bool hit) w.Value(hit); else w.Null();
                     w.Name("reports"); w.Value(s.Reports);

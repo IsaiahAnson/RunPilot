@@ -1,0 +1,30 @@
+# #159. The summoned Vagrant is visible but is not a member of the
+# teleporter squad. Its actual windup must trigger a warning.
+name: nova-warning
+issue: IsaiahAnson/RunPilot#159
+profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
+run: {survivor: CommandoBody, seed: 986489, stage: blackbeach, pod: false, difficulty: Easy, level: L0}
+watch:
+  states:
+    - EntityStates.VagrantMonster.ChargeMegaNova
+    - EntityStates.VagrantMonster.FireMegaNova
+phases:
+  nova:
+    - wait: {seconds: 2}
+    - call: {command: director.set, args: {combat: "off"}}
+    - call: {command: level.set, args: {level: 3}}
+    - id: zone
+      call: {command: player.teleport, args: {target: teleporter, yaw: 0}}
+    - wait_for: {grounded: true, timeout_s: 5}
+    - mark: start
+    - spawn: {as: vagrant, master: VagrantMaster, count: 1, distance: 20, bearing: 0, team: Monster}
+    - autopilot: {until: {seconds: 40}, loot: none, speed: 1, timeout_s: 230}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: input.owner, match: {owner: Autopilot}, after: start, min: 1}
+    - event: {kind: state.entered, match: {entity: VagrantBody, state: EntityStates.VagrantMonster.ChargeMegaNova}, after: start, min: 1}
+    - event: {kind: autopilot.combat, match: {target: VagrantBody, danger: Nova}, after: start, min: 1}
+    - event: {kind: run.gameover, max: 0}
