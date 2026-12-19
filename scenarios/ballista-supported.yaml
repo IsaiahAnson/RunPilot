@@ -1,0 +1,33 @@
+# #106. Same ledge as ballista-exposed, aiming away from the upper platform.
+# Spend the secondary so the first attack decision tests the special.
+name: ballista-supported
+issue: IsaiahAnson/RunPilot#106
+profile: {name: ledge106, kind: minimal, source: Default, packages: [bbepis-BepInExPack]}
+run: {survivor: HuntressBody, seed: 927907, stage: golemplains, pod: false, difficulty: Easy, level: L0, god: master}
+watch: {states: [EntityStates.Huntress.BeginArrowSnipe, EntityStates.Huntress.AimArrowSnipe, EntityStates.Huntress.HuntressWeapon.ThrowGlaive, EntityStates.Huntress.MiniBlinkState]}
+phases:
+  play:
+    - call: {command: stage.set, args: {scene: foggyswamp}}
+    - wait: {seconds: 2}
+    - call: {command: director.set, args: {combat: "off"}}
+    - teleport: {pos: [113.63, -112.93, -87.13], yaw: 316.45}
+    - spawn: {as: dummy, master: GolemMaster, count: 1, at: [100, -105, -72.5], braindead: true, team: Monster}
+    - wait: {seconds: 4}
+    - look: {at: dummy.center}
+    - act: [{tap: secondary}, {wait: {s: 0.9}}]
+    - wait_for: {grounded: true, still: true, for_s: 0.3, timeout_s: 8}
+    - look: {at: dummy.center}
+    - mark: ready
+    - autopilot: {until: {seconds: 8}, loot: none, speed: 1, timeout_s: 110}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: input.owner, after: ready, match: {owner: Autopilot}, min: 1}
+    - event: {kind: run.gameover, max: 0}
+    - event: {kind: autopilot.ballista, after: ready, within_s: 0.8, match: {decision: Clear}, min: 1}
+    - event: {kind: state.entered, after: ready, within_s: 0.8, match: {state: EntityStates.Huntress.BeginArrowSnipe}, min: 1}
+    - event: {kind: autopilot.flight, after: ready, match: {ballistaAtS: 0, displaced: false}, min: 1}
+    - event: {kind: autopilot.fall, after: ready, max: 0}
+    - event: {kind: autopilot.relocation, after: ready, max: 0}

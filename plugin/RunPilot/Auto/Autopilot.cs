@@ -626,7 +626,11 @@ namespace RunPilot
                                     sight.Danger, mover.ClearForDash(body, sight.Enemy.transform.position, sight.Style.UtilityLook));
                             bool secondary = skills.secondary != null && sight.Style.SecondaryInReach(sight.TargetDistance)
                                 && skills.secondary.IsReady() && !buttons.Pending(Btn.Secondary);
-                            if (special && sight.Style.SpecialFirst(sight.TargetDistance, sight.TargetBoss)) buttons.Tap(Btn.Special);
+                            bool preferSpecial = special && sight.Style.SpecialFirst(sight.TargetDistance, sight.TargetBoss);
+                            if (special && (preferSpecial || !secondary) && skills.special.skillDef &&
+                                skills.special.skillDef.activationState.stateType == typeof(EntityStates.Huntress.BeginArrowSnipe))
+                                special = CheckBallista(body, sight.Enemy, buttons.Pending(Btn.Jump) || buttons.Pending(Btn.Utility));
+                            if (special && preferSpecial) buttons.Tap(Btn.Special);
                             else if (secondary) buttons.Tap(Btn.Secondary);
                             else if (special) buttons.Tap(Btn.Special);
                         }
@@ -850,6 +854,32 @@ namespace RunPilot
         {
             var run = RoR2.Run.instance;
             return run != null ? run.stageClearCount + 1 : 0;
+        }
+
+        static bool CheckBallista(CharacterBody body, HurtBox enemy, bool pending)
+        {
+            var foot = body.footPosition;
+            var aim = body.inputBank ? body.inputBank.aimDirection : Vector3.zero;
+            var target = enemy ? enemy.transform.position - body.corePosition : Vector3.zero;
+            Vector3 probe = foot;
+            bool Ground(V3 offset)
+            {
+                probe = foot + new Vector3((float)offset.X, 0, (float)offset.Z);
+                return Physics.Raycast(probe + Vector3.up * 4, Vector3.down, out var hit,
+                    4 + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
+                    && hit.normal.y >= .65f;
+            }
+            var decision = BallistaLanding.Check(body.characterMotor && body.characterMotor.isGrounded,
+                pending, new V3(aim.x, 0, aim.z), new V3(target.x, 0, target.z), Ground);
+            Events.Emit("autopilot.ballista", w =>
+            {
+                w.Name("decision"); w.Value(decision.ToString());
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("aim"); EventHooks.Vec(w, aim);
+                w.Name("target"); EventHooks.Vec(w, target.normalized);
+                if (decision == BallistaDecision.Drop) { w.Name("probe"); EventHooks.Vec(w, probe); }
+            });
+            return decision == BallistaDecision.Clear;
         }
 
         static void Aim(ref object aimed, object key, Func<Vector3?> point, string label)

@@ -109,6 +109,26 @@ namespace RunPilot.Core.Tests
             T.Check("assault_crossing", !AssaultHeading.Aligned(1, 0, .42, .91));
             T.Check("assault_zero_move", !AssaultHeading.Aligned(0, 0, 1, 0));
             T.Check("assault_vertical", !AssaultHeading.Aligned(-.9, -.45, -.001, 0));
+            // Ballista travels behind the view. The Wetland case had clear
+            // ground along the strafe, but a 22 m drop behind the shot.
+            var aim = new V3(.69, .3, -.73);
+            var reverse = new V3(-.69, 0, .73);
+            bool Wetland(V3 offset) => offset.X > -5 || offset.Z < 5;
+            T.Check("ballista_exposed", BallistaLanding.Check(true, false, aim, aim, Wetland) == BallistaDecision.Drop);
+            T.Check("ballista_reversed", BallistaLanding.Check(true, false, reverse, reverse, Wetland) == BallistaDecision.Clear);
+            T.Check("ballista_turning", BallistaLanding.Check(true, false, aim, reverse, _ => true) == BallistaDecision.Turning);
+            T.Check("ballista_already_airborne", BallistaLanding.Check(false, false, aim, aim, _ => true) == BallistaDecision.Moving);
+            T.Check("ballista_jump_or_blink_pending", BallistaLanding.Check(true, true, aim, aim, _ => true) == BallistaDecision.Moving);
+            T.Check("ballista_vertical_aim", BallistaLanding.Check(true, false, new V3(0, 1, 0), aim, _ => true) == BallistaDecision.Turning);
+            var forward = new V3(0, 0, 1);
+            T.Check("ballista_current_heading", BallistaLanding.Check(true, false, forward, new V3(.21, 0, 1),
+                p => p.X != 0) == BallistaDecision.Drop);
+            T.Check("ballista_target_heading", BallistaLanding.Check(true, false, forward, new V3(.21, 0, 1),
+                p => p.X > -2) == BallistaDecision.Drop);
+            T.Check("ballista_check_outer_edge", BallistaLanding.Check(true, false, forward, forward,
+                p => p.Z > -11) == BallistaDecision.Drop);
+            T.Check("ballista_check_sides", BallistaLanding.Check(true, false, forward, forward,
+                p => p.X >= 0) == BallistaDecision.Drop);
             var heading = new AssaultHeading();
             T.Check("assault_unarmed", !heading.Hold(0, true));
             heading.Arm(1);
