@@ -11,9 +11,14 @@ namespace RunPilot.Core
             approach && !grounded && !intentional && !dropping && vertical < -.25 && vertical >= -9 &&
             horizontal > .05 && horizontal < 5;
 
-        public static bool OnFace(double normalY, double slopeLimit, double belowFeet, double alignment) =>
+        // One tick before drift starts the body can still be falling
+        // straight down. Keep sprint off while confirming the slide.
+        public static bool Settle(double vertical, double horizontal, double elapsed) =>
+            vertical <= 0 && vertical >= -9 && horizontal <= .05 && elapsed < .15;
+
+        public static bool OnFace(double normalY, double slopeLimit, double belowFeet, double? alignment) =>
             normalY > .05 && normalY < Math.Cos(Math.Clamp(slopeLimit, 0, 89) * Math.PI / 180) &&
-            belowFeet >= 0 && belowFeet <= 1.6 && alignment > .75;
+            belowFeet >= 0 && belowFeet <= 1.6 && (!alignment.HasValue || alignment > .75);
 
         public static bool Support(double normalY, double rise, double jump, bool runout = false) =>
             normalY >= .8 && rise >= (runout ? -FightMove.EdgeDropM : -2) && rise <= Math.Min(jump, 2);

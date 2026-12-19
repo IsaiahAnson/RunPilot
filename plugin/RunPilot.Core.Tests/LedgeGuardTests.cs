@@ -68,6 +68,11 @@ namespace RunPilot.Core.Tests
             T.Check("slide_changed_speed", !SlideRecovery.CanBlink(.08, 1, .2, 9));
             T.Check("slide_blink_runout", SlideRecovery.Support(.9, -4.5, 3.75, true));
             T.Check("slide_blink_overshoot", !SlideRecovery.Support(.9, -7, 3.75, true));
+            T.Check("slide_wait_to_confirm_drift", SlideRecovery.Settle(-3, 0, .05));
+            T.Check("slide_never_wait_rising", !SlideRecovery.Settle(1, 0, .05));
+            T.Check("slide_never_wait_moving", !SlideRecovery.Settle(-3, 1.41, .05));
+            T.Check("slide_never_wait_late", !SlideRecovery.Settle(-3, 0, .17));
+            T.Check("slide_sprint_no_blink", !SlideRecovery.CanBlink(.08, 1, .3, 10.15));
             T.Check("slide_trailing_contact", !SlideRecovery.Contact(true, true));
             T.Check("slide_real_contact", SlideRecovery.Contact(true, false));
             T.Check("slide_still_falling", !SlideRecovery.Contact(false, false));

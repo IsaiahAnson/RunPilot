@@ -11,9 +11,13 @@ namespace RunPilot
         static readonly float[] Angles = { 0, 30, -30, 60, -60 };
         bool active, tried, jumped, blinked;
         Vector3 origin, target, heading;
-        float started;
+        float started, settling = -1;
 
-        public void Reset() => active = tried = false;
+        public void Reset()
+        {
+            active = tried = false;
+            settling = -1;
+        }
 
         public bool Step(CharacterBody body, Vector3 foot, float slope, float now, bool eligible,
             bool intentional, bool dropping, out Vector3 move, out bool tap)
@@ -43,11 +47,18 @@ namespace RunPilot
             {
                 var v = motor.velocity;
                 Vector3 drift = new Vector3(v.x, 0, v.z);
-                if (tried || !SlideRecovery.Check(eligible, false, intentional, dropping, v.y, drift.magnitude) ||
+                bool settle = !intentional && SlideRecovery.Settle(v.y, drift.magnitude, settling < 0 ? 0 : now - settling);
+                if (tried || (!settle && !SlideRecovery.Check(eligible, motor.isGrounded, intentional, dropping, v.y, drift.magnitude)) ||
                     VirtualInput.Buttons.Pending(Btn.Jump) || VirtualInput.Buttons.Pending(Btn.Utility)) return false;
                 jumped = motor.jumpCount < body.maxJumpCount;
                 if (!jumped && !HasBlink(body)) return false;
-                if (!FindFloor(foot, drift.normalized, slope, body.maxJumpHeight)) return false;
+                if (!FindFloor(foot, settle ? (Vector3?)null : drift.normalized, slope, body.maxJumpHeight)) return false;
+                if (settle)
+                {
+                    // No direction yet. Do not start sprinting or spend a skill.
+                    if (settling < 0) settling = now;
+                    return true;
+                }
                 active = tried = true;
                 started = now;
                 origin = foot;
@@ -93,16 +104,17 @@ namespace RunPilot
                 slot.skillDef.activationState.stateType == typeof(EntityStates.Huntress.MiniBlinkState);
         }
 
-        bool FindFloor(Vector3 foot, Vector3 drift, float slope, float jump)
+        bool FindFloor(Vector3 foot, Vector3? drift, float slope, float jump)
         {
             int mask = LayerIndex.world.mask;
             const QueryTriggerInteraction ignore = QueryTriggerInteraction.Ignore;
             if (!Physics.Raycast(foot + Vector3.up, Vector3.down, out var hit, 2.6f, mask, ignore)) return false;
             var downhill = new Vector3(hit.normal.x, 0, hit.normal.z).normalized;
             if (!SlideRecovery.OnFace(hit.normal.y, slope, foot.y - hit.point.y,
-                Vector3.Dot(drift, downhill))) return false;
+                drift.HasValue ? Vector3.Dot(drift.Value, downhill) : (double?)null)) return false;
             if (Physics.Raycast(foot + downhill * 4 + Vector3.up, Vector3.down, 1 + (float)FightMove.EdgeDropM,
                 mask, ignore)) return false;
+            if (!drift.HasValue) return true;
             // Mini Blink can carry past the near shelf. Check another
             // twelve metres along the same line for walls and drops.
             int end = jumped ? 4 : 16;
