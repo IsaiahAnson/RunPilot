@@ -87,6 +87,10 @@ namespace RunPilot.Core.Tests
                 airTarget = true, grounded = true, compatibleDash = true, height = 9, alignment = .99, utilityReady = true };
             var lunge = new FightMove().Next(air);
             T.Check("merc_dash_up_at_flyer", lunge.dodge && lunge.airDash && !lunge.jump);
+            T.Check("merc_overhead_direction", lunge.radial == 1 && lunge.strafe == 0);
+            air.dist = 1;
+            var highClose = new FightMove().Next(air);
+            T.Check("merc_high_close_does_not_backpedal", highClose.airDash && highClose.radial == 1 && highClose.strafe == 0);
             air.dist = 12;
             air.targetDistance = 18;
             T.Check("merc_diagonal_dash", new FightMove().Next(air).airDash);
@@ -129,6 +133,14 @@ namespace RunPilot.Core.Tests
             air.dist = 0;
             air.height = air.targetDistance = 10;
             T.Check("merc_vertical_dash", new FightMove().Next(air).airDash);
+            var overhead = new FightMove().Next(air);
+            T.Check("merc_overhead_moves_with_aim", overhead.radial == 1 && overhead.strafe == 0);
+            var diagonal = new V3(.6, .8, 0);
+            T.Check("merc_land_flat", FightMove.AirLanding(diagonal, p => true));
+            T.Check("merc_land_side_gap", !FightMove.AirLanding(diagonal, p => p.Z < 1));
+            T.Check("merc_land_high_shelf", !FightMove.AirLanding(diagonal, p => p.X < 19 || p.Y < 20));
+            T.Check("merc_land_far_gap", !FightMove.AirLanding(diagonal, p => p.X < 26));
+            T.Check("merc_land_no_bearing", !FightMove.AirLanding(new V3(0, 1, 0), p => true));
             air.airTarget = false;
             T.Check("merc_tall_grounded_target_no_dash", !new FightMove().Next(air).dodge);
             air.airTarget = true;

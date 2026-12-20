@@ -133,6 +133,8 @@ namespace RunPilot
             else
             {
                 Vector3 ahead = dist > 0.01f ? to / dist : body.transform.forward;
+                if (step.airDash && dist <= .01f)
+                    ahead = Vector3.ProjectOnPlane(body.inputBank.aimDirection, Vector3.up).normalized;
                 Vector3 side = Vector3.Cross(Vector3.up, ahead);
                 Vector3 dir = side * step.strafe + ahead * step.radial;
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
@@ -218,7 +220,9 @@ namespace RunPilot
                 if (step.airDash)
                     unsafeDash |= !flyer || !flyer.healthComponent || !flyer.healthComponent.alive ||
                         !flyer.healthComponent.body || !flyer.healthComponent.body.isFlying ||
+                        buttons.Pending(Btn.Jump) || buttons.Pending(Btn.Special) || buttons.Pending(Btn.Secondary) ||
                         EdgeAhead(body, enemyAt - body.corePosition, style.UtilityLook) ||
+                        !AirLanding(body) ||
                         Physics.Linecast(body.corePosition, enemyAt, LayerIndex.world.mask, QueryTriggerInteraction.Ignore);
                 var utility = skills ? skills.utility : null;
                 bool focused = utility && utility.skillDef &&
@@ -308,6 +312,20 @@ namespace RunPilot
                 w.Name("intent"); EventHooks.Vec(w, intent);
                 w.Name("correction"); w.Value(Correction.ToString());
             });
+        }
+
+        static bool AirLanding(CharacterBody body)
+        {
+            var foot = body.footPosition;
+            var aim = body.inputBank.aimDirection.normalized;
+            bool Supported(V3 offset)
+            {
+                var start = foot + new Vector3((float)offset.X, (float)offset.Y + 2, (float)offset.Z);
+                return Physics.Raycast(start, Vector3.down, out var hit,
+                    (float)offset.Y + 2 + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
+                    && hit.normal.y >= .65f && hit.point.y - foot.y <= FightMove.EdgeDropM;
+            }
+            return FightMove.AirLanding(new V3(aim.x, aim.y, aim.z), Supported);
         }
 
         // A movement special can follow the previous aim while the look controller turns.

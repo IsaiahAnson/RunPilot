@@ -54,6 +54,22 @@ namespace RunPilot.Core
 
         static bool Ranged(AttackRange skill) => skill == AttackRange.Ranged || skill == AttackRange.Long;
 
+        // The ground-level probe can stop at a wall below an upward dash.
+        // Sample the elevated path as well. Leave room for a landing on
+        // either side and reject isolated high shelves.
+        public static bool AirLanding(V3 aim, Func<V3, bool> supported)
+        {
+            double flat = Math.Sqrt(aim.X * aim.X + aim.Z * aim.Z);
+            if (!(flat >= .01 && aim.Y > 0)) return false;
+            for (int d = 16; d <= 44; d += 4)
+            {
+                V3 Point(double side) => new V3(aim.X * d - aim.Z * side / flat,
+                    aim.Y * d, aim.Z * d + aim.X * side / flat);
+                if (!supported(Point(0)) || !supported(Point(-1.5)) || !supported(Point(1.5))) return false;
+            }
+            return true;
+        }
+
         public FightStep Next(in FightView v)
         {
             if (!started) { started = true; lastFlip = v.now; }
@@ -116,6 +132,13 @@ namespace RunPilot.Core
             if (v.zoneRadius > 0 && v.zoneDist > v.zoneRadius * ZoneEdge)
             {
                 s.toZone = true;
+                return s;
+            }
+            // An overhead target can be well outside melee reach. A sideways
+            // or backward move would fail the Focused Assault heading check.
+            if (s.airDash)
+            {
+                s.radial = 1;
                 return s;
             }
             s.strafe = side;
