@@ -50,6 +50,16 @@ namespace RunPilot.Core.Tests
 
             T.Check("recovery_exact_ten_metres", !Objectives.RecoveryTarget(true, true, 10, Danger.None, true));
             T.Check("recovery_nova_priority", !Objectives.RecoveryTarget(true, true, 18, Danger.Nova, true));
+            T.Check("boss_sight_after_full", BossSearch.LookFar(1, true, true, false));
+            T.Check("boss_sight_keep_charging", !BossSearch.LookFar(.999, true, true, false));
+            T.Check("boss_sight_keep_finished", !BossSearch.LookFar(1, false, true, false));
+            T.Check("boss_sight_keep_rejoin", !BossSearch.LookFar(1, true, false, false));
+            T.Check("boss_sight_keep_melee", !BossSearch.LookFar(1, true, true, true));
+            T.Check("boss_sight_local", BossSearch.InRange(60, false, false));
+            T.Check("boss_sight_no_distant_add", !BossSearch.InRange(61, true, false));
+            T.Check("boss_sight_no_early_target", !BossSearch.InRange(61, false, true));
+            T.Check("boss_sight_distant", BossSearch.InRange(95, true, true));
+            T.Check("boss_sight_limit", !BossSearch.InRange(101, true, true));
             var search = new BossSearch();
             T.Check("search_never_interferes_with_charge", search.Note(0, .99, true, false, true) == SearchPoint.None);
             T.Check("search_waits_for_lost_sight", search.Note(10, 1, true, false, true) == SearchPoint.None);

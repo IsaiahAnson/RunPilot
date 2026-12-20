@@ -39,6 +39,16 @@ namespace RunPilot.Core
     /// the last known vantage point, alternating with the center. Never track through walls.</summary>
     public sealed class BossSearch
     {
+        public const float LocalM = 60, DistantM = 100;
+
+        // Consider distant targets only from inside a full zone. The game
+        // search still filters by line of sight before squad membership.
+        public static bool LookFar(double charge, bool alive, bool inside, bool melee) =>
+            charge >= 1 && alive && inside && !melee;
+
+        public static bool InRange(double distance, bool lookingFar, bool squadMember) =>
+            distance <= LocalM || (lookingFar && squadMember && distance <= DistantM);
+
         double missingSince = -1;
         const double WaitS = 5, WalkS = 8;
 

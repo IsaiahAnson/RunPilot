@@ -72,7 +72,7 @@ namespace RunPilot
             return f;
         }
 
-        const float SenseEveryS = 0.25f, LootEveryS = 1f, EnemyRangeM = 60f, LookAtWithinM = 12f;
+        const float SenseEveryS = 0.25f, LootEveryS = 1f, LookAtWithinM = 12f;
         const double TargetPatienceS = 30;
         /// <summary>Saving up, it stands this close to the chest: near enough to buy at once, with room to fight.</summary>
         const double SaveUpWithinM = 4;
@@ -1019,7 +1019,11 @@ namespace RunPilot
                 w.Name("target"); w.Value(target ? BodyCatalog.GetBodyName(target.bodyIndex) : "");
                 w.Name("bossVisible"); w.Value(visible);
                 w.Name("bossTarget"); w.Value(s.TargetBoss);
-                if (visible) { w.Name("bossHp"); w.Value(Math.Round(s.Boss.healthComponent.combinedHealthFraction, 3)); }
+                if (visible)
+                {
+                    w.Name("bossHp"); w.Value(Math.Round(s.Boss.healthComponent.combinedHealthFraction, 3));
+                    w.Name("bossDistance"); w.Value(Math.Round(Vector3.Distance(s.Body.corePosition, s.Boss.transform.position), 2));
+                }
                 w.Name("danger"); w.Value(s.Danger.ToString());
                 w.Name("hp"); w.Value(Math.Round(v.hpFrac, 2));
                 w.Name("style"); w.Value(s.Style.ToString());
@@ -1077,13 +1081,18 @@ namespace RunPilot
             v.level = body.level;
             s.Style = s.Equipped.Read(body);
 
+            var group = s.Teleporter && s.Teleporter.isCharging ? s.Teleporter.GetComponent<BossGroup>() : null;
+            var squad = group ? group.combatSquad : null;
+            bool far = squad && BossSearch.LookFar(s.Teleporter.chargeFraction, squad.readOnlyMembersList.Count > 0,
+                s.Teleporter.holdoutZoneController && s.Teleporter.holdoutZoneController.IsBodyInChargingRadius(body),
+                s.Style.Melee);
             var search = new BullseyeSearch
             {
                 viewer = body,
                 searchOrigin = body.corePosition,
                 searchDirection = Vector3.forward,
                 maxAngleFilter = 180f,
-                maxDistanceFilter = EnemyRangeM,
+                maxDistanceFilter = far ? BossSearch.DistantM : BossSearch.LocalM,
                 teamMaskFilter = TeamMask.GetEnemyTeams(body.teamComponent.teamIndex),
                 filterByLoS = true,
                 filterByDistinctEntity = true,
@@ -1096,20 +1105,24 @@ namespace RunPilot
             s.Boss = null;
             s.TargetBoss = false;
             HurtBox threat = null;
-            var group = s.Teleporter && s.Teleporter.isCharging ? s.Teleporter.GetComponent<BossGroup>() : null;
-            var squad = group ? group.combatSquad : null;
             foreach (var hurt in search.GetResults())
             {
                 if (hurt == null) continue;
-                if (s.Enemy == null)
+                var other = hurt.healthComponent ? hurt.healthComponent.body : null;
+                bool member = (far || !s.Boss) && squad && other && other.master && squad.ContainsMember(other.master);
+                if (far || s.Enemy == null)
                 {
-                    s.Enemy = hurt;
-                    v.nearestEnemyDist = Vector3.Distance(body.corePosition, hurt.transform.position);
+                    float distance = Vector3.Distance(body.corePosition, hurt.transform.position);
+                    if (far && !BossSearch.InRange(distance, far, member)) continue;
+                    if (s.Enemy == null)
+                    {
+                        s.Enemy = hurt;
+                        v.nearestEnemyDist = distance;
+                    }
                 }
                 v.enemiesInRange++;
-                var other = hurt.healthComponent ? hurt.healthComponent.body : null;
                 if (!other) continue;
-                if (!s.Boss && squad && other.master && squad.ContainsMember(other.master)) s.Boss = hurt;
+                if (!s.Boss && member) s.Boss = hurt;
                 // A visible Vagrant can charge outside a boss squad. Keep
                 // boss targeting and all other warning eligibility unchanged.
                 bool boss = other.isBoss || hurt == s.Boss;
