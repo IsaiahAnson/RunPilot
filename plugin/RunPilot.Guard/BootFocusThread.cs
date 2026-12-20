@@ -16,9 +16,10 @@ namespace RunPilot.Guard
     internal static class BootFocusThread
     {
         public const string StopKey = "RunPilot.BootFocusStop", ReportKey = "RunPilot.BootFocus";
-        const int EveryMs = 15, MaxSeconds = 120, BelowLimit = 64;
+        internal const int MaxSeconds = 120;
+        const int EveryMs = 15, BelowLimit = 64;
 
-        internal static void Start(long returnFocusHwnd)
+        internal static void Start(long returnFocusHwnd, bool preventActivation)
         {
             uint pid = Native.GetCurrentProcessId();
             long startMs = Math.Max(0L, (long)(DateTime.UtcNow - Native.ProcessStart().ToUniversalTime()).TotalMilliseconds);
@@ -32,9 +33,16 @@ namespace RunPilot.Guard
                 h => AppDomain.CurrentDomain.GetData(StopKey) == null && Win.SetForegroundWindow(new IntPtr(h)), Elapsed);
             // The game plugin cannot reference the preloader assembly. Expose a snapshot at handoff.
             AppDomain.CurrentDomain.SetData("RunPilot.BootFocusTiming", (Func<string>)(() =>
-                "guardMs=" + startMs + " " + keeper.Timing() + " handoffMs=" + Elapsed()));
+                "guardMs=" + startMs + " " + keeper.Snapshot(Elapsed())
+                + (preventActivation ? " " + BootActivation.Report() : "")));
             var thread = new Thread(() => Loop(keeper, clock)) { IsBackground = true, Name = "RunPilot boot focus" };
-            thread.Start();
+            if (preventActivation) BootActivation.Start(pid, clock, startMs);
+            try { thread.Start(); }
+            catch
+            {
+                BootActivation.Stop();
+                throw;
+            }
         }
 
         static void Loop(BootFocus keeper, Stopwatch clock)
@@ -56,6 +64,7 @@ namespace RunPilot.Guard
             {
                 // nothing to do: the watcher and the plugin are the later nets.
             }
+            finally { BootActivation.Stop(); }
         }
 
         static uint Owner(long h)

@@ -23,6 +23,15 @@ namespace RunPilot.Core.Tests
 
         public static void Run()
         {
+            T.Check("auto_unity_activation", BootFocus.SuppressActivation(5, true, "UnityWndClass", false, true));
+            T.Check("pass_other_notification", !BootFocus.SuppressActivation(3, true, "UnityWndClass", false, true));
+            T.Check("pass_negative_code", !BootFocus.SuppressActivation(-1, true, "UnityWndClass", false, true));
+            T.Check("pass_unknown_window", !BootFocus.SuppressActivation(5, true, null, false, true));
+            T.Check("pass_other_owner", !BootFocus.SuppressActivation(5, false, "UnityWndClass", false, true));
+            T.Check("pass_dialog", !BootFocus.SuppressActivation(5, true, "#32770", false, true));
+            T.Check("pass_mouse_activation", !BootFocus.SuppressActivation(5, true, "UnityWndClass", true, true));
+            T.Check("pass_after_boot", !BootFocus.SuppressActivation(5, true, "UnityWndClass", false, false));
+
             // LIVE A: Unity's new window takes the foreground about 5 s into the boot and kept it for 5.4 s, until
             // the plugin loaded. The bridge can't take it back while the game isn't pumping messages, so the guard
             // gives it back from inside the process, where SetForegroundWindow is always allowed.
@@ -88,6 +97,31 @@ namespace RunPilot.Core.Tests
             k.Step();
             T.Check("bootfocus_elapsed_after_retry",
                 k.Report() == "1,1" && k.Timing() == "frontMs=3871 firstAttemptMs=3871 lastAttemptMs=3873 awayMs=3874");
+            T.Check("retries_one_episode", k.Episodes() == "episodes=1 closed=1 longestMs=3 lastFrontMs=3871 lastRequestMs=3873 lastAwayMs=3874");
+
+            // A foreground change during target selection ends the first episode
+            // without a return attempt. Never pair it with a later request.
+            d.Front = 10;
+            ms = 7317;
+            k = new BootFocus(50, () => d.Front, h => h == 10,
+                h => { if (ms == 7317) { ms = 7332; d.Front = 50; } return true; },
+                h => d.Below, h => { ms += 2; d.Front = h; return true; }, () => ms);
+            T.Check("activation_returned_during_selection", !k.Step() && k.GivenBack == 0 &&
+                k.Episodes() == "episodes=1 closed=1 longestMs=15 lastFrontMs=7317 lastRequestMs=-1 lastAwayMs=7332");
+            d.Front = 10;
+            ms = 7360;
+            T.Check("activation_second_attempt_paired", k.Step() &&
+                k.Episodes() == "episodes=2 closed=2 longestMs=15 lastFrontMs=7360 lastRequestMs=7360 lastAwayMs=7362");
+            d.Front = 10;
+            ms = 7400;
+            d.Usable.Clear();
+            k = new BootFocus(0, () => d.Front, h => h == 10, d.Usable.Contains,
+                h => d.Below, h => false, () => ms);
+            k.Step();
+            d.Front = 0;
+            k.Step();
+            T.Check("activation_unknown_does_not_close",
+                k.Episodes() == "episodes=1 closed=0 longestMs=-1 lastFrontMs=7400 lastRequestMs=-1 lastAwayMs=-1");
         }
     }
 }
