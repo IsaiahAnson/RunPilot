@@ -87,7 +87,7 @@ namespace RunPilot
             public WorldView View;
             public readonly EquippedStyle Equipped = new EquippedStyle();
             public CombatStyle Style;
-            public bool TargetBoss;
+            public bool TargetBoss, AirTarget;
             public double TargetDistance;
             public HurtBox LastTarget, Boss;
             public bool LastBossVisible;
@@ -345,7 +345,11 @@ namespace RunPilot
                                 fire = true;
                                 // Far off, it walks the ground graph toward the enemy. In range it never stands
                                 // still: the fight mover circles, backs off, dodges and stays in the zone.
-                                if (goal == Goal.Fight && sight.View.tpState != TpState.Charging && sight.View.nearestEnemyDist > Math.Max(14, sight.Style.Far))
+                                var utility = sight.AirTarget && body.skillLocator ? body.skillLocator.utility : null;
+                                bool canReach = utility && utility.IsReady() && sight.View.hpFrac >= .60 &&
+                                    sight.Danger == Danger.None && EquippedStyle.MercDash(utility);
+                                if (goal == Goal.Fight && sight.View.tpState != TpState.Charging &&
+                                    sight.View.nearestEnemyDist > Math.Max(canReach ? FightMove.AirReachM : 14, sight.Style.Far))
                                 {
                                     walkTo = enemy.transform.position;
                                     chasing = true;
@@ -524,7 +528,8 @@ namespace RunPilot
                         // Changing aim must not turn a retreat toward the nearest pursuer.
                         if (goal == Goal.Retreat)
                             fightAt = sight.EscapeFrom ? sight.EscapeFrom.transform.position : sight.LastThreat;
-                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova);
+                        var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova,
+                            goal == Goal.Fight && sight.AirTarget ? aimEnemy : null);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
@@ -1089,6 +1094,9 @@ namespace RunPilot
             }
             s.TargetBoss = s.Boss && s.Enemy == s.Boss;
             s.TargetDistance = s.Enemy ? Vector3.Distance(body.corePosition, s.Enemy.transform.position) : 0;
+            var flyer = s.Style.Name == "Mercenary" && s.Style.Melee && s.Enemy && s.Enemy.healthComponent
+                ? s.Enemy.healthComponent.body : null;
+            s.AirTarget = flyer && flyer.isFlying && s.Enemy.transform.position.y - body.corePosition.y >= 2.5;
             v.noGear = !HasGear(body.inventory);
 
             if (now >= s.NextLoot)

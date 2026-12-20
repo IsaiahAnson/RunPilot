@@ -93,6 +93,7 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.slide": "phase pos target jumped",
     "autopilot.link": "phase pos target predictedS elapsedS extra interrupted",
     "autopilot.ledge": "goal pos move vel sawEdge intent redirected requested correction fallback plannedDrop waypoint",
+    "autopilot.airDash": "target distance height alignment",
     "autopilot.assault": "phase pos aim move",
     "autopilot.ballista": "decision pos aim target probe",
     "autopilot.hopBlocked": "pos intent",

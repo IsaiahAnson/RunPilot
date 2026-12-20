@@ -363,6 +363,8 @@ Within one autopilot command, pair `autopilot.fall` and `autopilot.landed` by `f
 
 `autopilot.novaFooting {action, pos, origin, distance, requested, intent, correction}` samples a grounded adjustment during a visible Nova charge when the pilot has no cover route. Distance is horizontal metres to the threat. Left and Right sidestep relative to the outward push. Inward steps toward the threat only from beyond close range. Hold stops the retreat. The ground guard can still brake a slide. Check the subsequent impact and landing events to assess the result.
 
+`autopilot.airDash {target, distance, height, alignment}` records an upward Mercenary utility request for a visible flyer. Distances are metres and alignment is the dot product between aim and direction to the target. Check a later `character.death` for the victim, killer and game-reported damage source. Time and body type alone cannot identify an individual in a group.
+
 `autopilot.assault {phase, pos, aim, move}` records Mercenary Focused Assault. Compare the input bank's aim with the move sent at `tap` and the aim at `dash` after preparation. The move is the original command for both samples. A tap alone does not prove activation. The pilot suspends target tracking during preparation because a late turn can reverse the dash.
 
 `autopilot.hopBlocked {pos, intent}` records a stuck jump withheld on a fixed fallback walk. The walk needed no immediate correction but there was no movement direction or the longer jump probe found a drop. Planned navigation jumps use their own path.

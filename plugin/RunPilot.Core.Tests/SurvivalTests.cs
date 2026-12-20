@@ -166,10 +166,10 @@ namespace RunPilot.Core.Tests
             T.Check("nova_wall_is_not_floor", !NovaFooting.StepSupported(.1, .2, 0));
             T.Check("nova_separate_shelf", !NovaFooting.StepSupported(.42, .44, -1.2));
             T.Check("nova_gentle_ramp", NovaFooting.StepSupported(.8, .7, .6));
-            var firing = new FightStep { fire = true, dodge = true, jump = true, radial = -1 };
+            var firing = new FightStep { fire = true, dodge = true, airDash = true, jump = true, radial = -1 };
             var ordinary = Escape.Shelter(firing, Danger.None);
             T.Check("shelter_keeps_counter", ordinary.fire && !ordinary.sprint && ordinary.radial == -1);
-            T.Check("shelter_no_move_skill", !ordinary.dodge && !ordinary.jump);
+            T.Check("shelter_no_move_skill", !ordinary.dodge && !ordinary.airDash && !ordinary.jump);
             var sprint = Escape.Shelter(new FightStep { sprint = true }, Danger.None);
             T.Check("shelter_keeps_sprint", sprint.sprint && !sprint.fire);
             foreach (var warning in new[] { Danger.Nova, Danger.Laser })

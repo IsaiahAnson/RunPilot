@@ -38,7 +38,7 @@ namespace RunPilot
 
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
-        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger, NovaWatch.Charge nova)
+        public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger, NovaWatch.Charge nova, HurtBox flyer)
         {
             float now = Time.time;
             if (body != bound)
@@ -105,6 +105,15 @@ namespace RunPilot
             view.edgeAhead = EdgeAhead(body, going.sqrMagnitude > 0.0001f ? going : to);
             var skills = body.skillLocator;
             view.utilityReady = skills != null && skills.utility != null && skills.utility.IsReady();
+            if (flyer && body.inputBank)
+            {
+                var offset = flyer.transform.position - body.corePosition;
+                view.airTarget = true;
+                view.compatibleDash = skills && EquippedStyle.MercDash(skills.utility);
+                view.height = offset.y;
+                view.alignment = Vector3.Dot(body.inputBank.aimDirection.normalized, offset.normalized);
+                view.grounded = body.characterMotor && body.characterMotor.isGrounded;
+            }
             if (retreat && style.Melee && skills)
             {
                 view.specialReady = skills.special && skills.special.IsReady();
@@ -124,6 +133,8 @@ namespace RunPilot
             else
             {
                 Vector3 ahead = dist > 0.01f ? to / dist : body.transform.forward;
+                if (step.airDash && dist <= .01f)
+                    ahead = Vector3.ProjectOnPlane(body.inputBank.aimDirection, Vector3.up).normalized;
                 Vector3 side = Vector3.Cross(Vector3.up, ahead);
                 Vector3 dir = side * step.strafe + ahead * step.radial;
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
@@ -194,7 +205,7 @@ namespace RunPilot
                 if (step.sprint) buttons.Hold(Btn.Sprint); else buttons.Release(Btn.Sprint);
                 sprinting = step.sprint;
             }
-            if ((step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
+            if (!step.airDash && (step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
             if (step.dodge)
             {
                 // The camera can still point at the enemy as a retreat begins. Do not let
@@ -202,6 +213,15 @@ namespace RunPilot
                 bool unsafeDash = !grounded || mv.sqrMagnitude < 0.0001f ||
                     (style.UtilityLook > FightMove.EdgeLookM && EdgeAhead(body, mv, style.UtilityLook)) ||
                     (body.inputBank && EdgeAhead(body, body.inputBank.aimDirection, style.UtilityLook));
+                // Repeat the line check against the current position. Never use a
+                // stale sight sample to commit a dash through terrain.
+                if (step.airDash)
+                    unsafeDash |= !flyer || !flyer.healthComponent || !flyer.healthComponent.alive ||
+                        !flyer.healthComponent.body || !flyer.healthComponent.body.isFlying ||
+                        buttons.Pending(Btn.Jump) || buttons.Pending(Btn.Special) || buttons.Pending(Btn.Secondary) ||
+                        EdgeAhead(body, enemyAt - body.corePosition, style.UtilityLook) ||
+                        !AirLanding(body) ||
+                        Physics.Linecast(body.corePosition, enemyAt, LayerIndex.world.mask, QueryTriggerInteraction.Ignore);
                 var utility = skills ? skills.utility : null;
                 bool focused = utility && utility.skillDef &&
                     utility.skillDef.activationState.stateType == typeof(EntityStates.Merc.FocusedAssaultPrep);
@@ -210,11 +230,23 @@ namespace RunPilot
                     var aim = body.inputBank ? body.inputBank.aimDirection : Vector3.zero;
                     unsafeDash |= !utility.stateMachine || !AssaultHeading.Aligned(mv.x, mv.z, aim.x, aim.z);
                 }
-                if (unsafeDash) step.dodge = false;
-                else if (!buttons.Pending(Btn.Utility))
+                if (unsafeDash || buttons.Pending(Btn.Utility)) step.airDash = step.dodge = false;
+                else
                 {
                     buttons.Tap(Btn.Utility);
                     DodgeAt = now;
+                    if (step.airDash)
+                    {
+                        step.fire = false;
+                        var targetBody = flyer.healthComponent.body;
+                        Events.Emit("autopilot.airDash", w =>
+                        {
+                            w.Name("target"); w.Value(BodyCatalog.GetBodyName(targetBody.bodyIndex));
+                            w.Name("distance"); w.Value(Math.Round(view.targetDistance, 2));
+                            w.Name("height"); w.Value(Math.Round(view.height, 2));
+                            w.Name("alignment"); w.Value(Math.Round(view.alignment, 3));
+                        });
+                    }
                     if (focused)
                     {
                         assaultMachine = utility.stateMachine;
@@ -278,6 +310,20 @@ namespace RunPilot
                 w.Name("intent"); EventHooks.Vec(w, intent);
                 w.Name("correction"); w.Value(Correction.ToString());
             });
+        }
+
+        static bool AirLanding(CharacterBody body)
+        {
+            var foot = body.footPosition;
+            var aim = body.inputBank.aimDirection.normalized;
+            bool Supported(V3 offset)
+            {
+                var start = foot + new Vector3((float)offset.X, (float)offset.Y + 2, (float)offset.Z);
+                return Physics.Raycast(start, Vector3.down, out var hit,
+                    (float)offset.Y + 2 + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
+                    && hit.normal.y >= .65f && hit.point.y - foot.y <= FightMove.EdgeDropM;
+            }
+            return FightMove.AirLanding(new V3(aim.x, aim.y, aim.z), Supported);
         }
 
         // A movement special can follow the previous aim while the look controller turns.
@@ -384,7 +430,7 @@ namespace RunPilot
         FightStep Held()
         {
             var s = step;
-            s.jump = s.dodge = false;
+            s.airDash = s.jump = s.dodge = false;
             return s;
         }
 

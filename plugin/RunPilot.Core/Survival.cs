@@ -65,7 +65,7 @@ namespace RunPilot.Core
                 step.sprint = true;
                 step.fire = false;
             }
-            step.dodge = step.jump = false;
+            step.airDash = step.dodge = step.jump = false;
             return step;
         }
 
