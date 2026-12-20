@@ -7,6 +7,26 @@ namespace RunPilot.Core.Tests
     {
         public static void Run()
         {
+            var reply = new NovaPistol { Primary = true, Sprint = true, Outward = true, Exposed = true,
+                Distance = 20, Duration = 4, SprintSpeed = 12, Radius = 80 };
+            Check("nova_pistol_exposed", reply.CanFire);
+            var test = reply; test.Exposed = false;
+            Check("nova_pistol_waits_for_failed_search", !test.CanFire);
+            test = reply; test.Distance = 28;
+            Check("nova_pistol_reserves_sprint_at_boundary", !test.CanFire);
+            test = reply; test.Edge = true;
+            Check("nova_pistol_edge", !test.CanFire);
+            test = reply; test.Outward = false;
+            Check("nova_pistol_never_closes", !test.CanFire);
+            test = reply; test.OtherWarning = true;
+            Check("nova_pistol_multiple", !test.CanFire);
+            test = reply; test.Evading = true;
+            Check("nova_pistol_dodge", !test.CanFire);
+            test = reply; test.Primary = false;
+            Check("nova_pistol_only", !test.CanFire);
+            test = reply; test.Duration = double.NaN;
+            Check("nova_pistol_needs_budget", !test.CanFire);
+
             var sample = new NovaSample();
             Check("nova_unseen", sample.SeenAt == null && sample.Searches == 0);
             sample.RequestPrimary();

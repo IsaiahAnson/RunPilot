@@ -25,6 +25,7 @@ namespace RunPilot
         V3 lastMove;
         Vector3? refuge;
         float coverUntil;
+        public NovaWatch.Charge FailedSearch { get; private set; }
         public bool SeekingCover => refuge.HasValue;
         readonly GroundProbe guard = new GroundProbe();
         readonly NovaProbe novaProbe = new NovaProbe();
@@ -127,6 +128,7 @@ namespace RunPilot
             }
             step = move.Next(view);
 
+            FailedSearch = null;
             if (!retreat || now >= coverUntil) refuge = null;
             Vector3 target;
             if (step.toZone && zone != null) target = zone.transform.position;
@@ -141,6 +143,7 @@ namespace RunPilot
                 if (!refuge.HasValue && Escape.SeekCover(retreat, danger))
                 {
                     refuge = Cover(body, enemyAt, dir);
+                    if (warning && !refuge.HasValue && dir.sqrMagnitude >= .0001f) FailedSearch = nova;
                     nova?.Search(enemyAt, refuge.HasValue);
                     if (warning && nova != null) SurveyNova(body, enemyAt, dir, nova);
                     coverUntil = now + 1.2f;
@@ -200,11 +203,6 @@ namespace RunPilot
             lastFooting = footing;
 
             var buttons = VirtualInput.Buttons;
-            if (step.sprint != sprinting)
-            {
-                if (step.sprint) buttons.Hold(Btn.Sprint); else buttons.Release(Btn.Sprint);
-                sprinting = step.sprint;
-            }
             if (!step.airDash && (step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
             if (step.dodge)
             {
@@ -458,6 +456,15 @@ namespace RunPilot
         }
 
         /// <summary>Between plans the last step holds, without its one-off presses.</summary>
+        // Apply the final sprint decision on held frames as well as new plans.
+        public void Sprint(bool requested)
+        {
+            if (sprinting == requested) return;
+            if (requested) VirtualInput.Buttons.Hold(Btn.Sprint);
+            else VirtualInput.Buttons.Release(Btn.Sprint);
+            sprinting = requested;
+        }
+
         FightStep Held()
         {
             var s = step;
@@ -470,6 +477,7 @@ namespace RunPilot
         {
             if (!active) return;
             active = false;
+            FailedSearch = null;
             refuge = null;
             plannedDanger = Danger.None;
             lastFooting = NovaMove.Normal;

@@ -1,5 +1,17 @@
 namespace RunPilot.Core
 {
+    /// <summary>Only return pistol fire on a visible, exposed retreat. Budget
+    /// the entire windup plus four metres even on a late sighting.</summary>
+    public struct NovaPistol
+    {
+        public bool Primary, Sprint, Outward, Exposed, OtherWarning, Edge, Evading;
+        public double Distance, Radius, Duration, SprintSpeed;
+
+        public bool CanFire => Primary && Sprint && Outward && Exposed && !OtherWarning && !Edge && !Evading &&
+            Distance > 0 && Duration > 0 && SprintSpeed > 0 && Radius < double.PositiveInfinity &&
+            Distance + Duration * SprintSpeed + 4 < Radius;
+    }
+
     /// <summary>One Vagrant charge. The hit list and the damage reports are independent observations.</summary>
     public sealed class NovaSample
     {

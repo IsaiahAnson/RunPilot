@@ -99,6 +99,7 @@ namespace RunPilot
             public CharacterBody Body;
             public Recovery Recovery = new Recovery();
             public Danger Danger;
+            public bool OtherWarning;
             public NovaWatch.Charge Nova;
             public bool Rejoin;
             public Vector3 LastThreat;
@@ -151,7 +152,7 @@ namespace RunPilot
             float nextGuardSample = 0;
             Vector3 leftVel = Vector3.zero;
             TakeoffHits.Hit? takeoffHit = null;
-            bool wasCovering = false;
+            bool wasCovering = false, wasReplying = false;
             bool? shootingBoss = null;
             float retreatAt = -1;
             bool leftDodge = false, wasGrounded = true;
@@ -328,7 +329,7 @@ namespace RunPilot
                         usingId = null;
                     }
 
-                    bool fire = false;
+                    bool fire = false, replying = false;
                     SceneTargets.Found use = null;
                     Vector3? walkTo = null, fightAt = null;
                     bool chasing = false;
@@ -531,9 +532,21 @@ namespace RunPilot
                             fightAt = sight.EscapeFrom ? sight.EscapeFrom.transform.position : sight.LastThreat;
                         var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova,
                             goal == Goal.Fight && sight.AirTarget ? aimEnemy : null);
+                        if (goal == Goal.Retreat && sight.Danger == Danger.Nova && step.sprint &&
+                            PistolReply(body, sight, mover, aimEnemy))
+                        {
+                            step.sprint = false;
+                            replying = step.fire = true;
+                        }
+                        mover.Sprint(step.sprint);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
+                    }
+                    if (replying != wasReplying)
+                    {
+                        wasReplying = replying;
+                        Events.Emit("autopilot.novaPistol", w => { w.Name("held"); w.Value(replying); });
                     }
                     bool covering = fightAt.HasValue && mover.SeekingCover;
                     if (covering != wasCovering)
@@ -638,7 +651,7 @@ namespace RunPilot
                         Events.Emit("autopilot.bossFire", w => { w.Name("held"); w.Value(firingAtBoss); });
                         shootingBoss = firingAtBoss;
                     }
-                    if (fire && body != null && now >= nextTap)
+                    if (fire && !replying && body != null && now >= nextTap)
                     {
                         nextTap = now + TapEveryS;
                         var skills = body.skillLocator;
@@ -984,6 +997,33 @@ namespace RunPilot
             });
         }
 
+        // Keep the retreat vector. Recheck visibility and the current state even
+        // between sense ticks, restoring sprint as soon as the opening closes.
+        static bool PistolReply(CharacterBody body, Sight sight, FightMover mover, HurtBox target)
+        {
+            var charge = sight.Nova;
+            if (charge == null || !target || !target.healthComponent || !target.healthComponent.alive ||
+                !sight.Equipped.Pistol || !body.characterMotor || !body.characterMotor.isGrounded) return false;
+            var boss = target.healthComponent.body;
+            var at = body.corePosition;
+            if (!charge.Matches(boss) ||
+                Physics.Linecast(at, target.transform.position, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return false;
+            var to = boss.transform.position - at;
+            var move = mover.LastMove;
+            return new NovaPistol
+            {
+                Primary = sight.Equipped.Pistol, Sprint = mover.LastStep.sprint,
+                Outward = move.X * to.x + move.Z * to.z < 0,
+                Exposed = mover.FailedSearch == charge && !mover.SeekingCover,
+                OtherWarning = sight.OtherWarning, Edge = mover.LastEdge,
+                Evading = mover.LastStep.dodge || mover.LastStep.jump || VirtualInput.Buttons.Pending(Btn.Utility) ||
+                    VirtualInput.Buttons.Pending(Btn.Jump) || Time.time - mover.DodgeAt < .6f,
+                Distance = to.magnitude, Radius = EntityStates.VagrantMonster.ChargeMegaNova.novaRadius,
+                Duration = boss.attackSpeed > 0 ? EntityStates.VagrantMonster.ChargeMegaNova.baseDuration / boss.attackSpeed : 0,
+                SprintSpeed = body.moveSpeed * (body.isSprinting ? 1 : body.sprintingSpeedMultiplier)
+            }.CanFire;
+        }
+
         static Danger Telegraph(CharacterBody body, out NovaWatch.Charge nova)
         {
             nova = null;
@@ -1050,6 +1090,7 @@ namespace RunPilot
             search.RefreshCandidates();
             search.FilterOutGameObject(body.gameObject);
             s.Danger = Danger.None;
+            s.OtherWarning = false;
             s.Nova = null;
             s.Boss = null;
             s.TargetBoss = false;
@@ -1074,6 +1115,7 @@ namespace RunPilot
                 if (!boss && BodyCatalog.GetBodyName(other.bodyIndex) != "VagrantBody") continue;
                 var warning = Telegraph(other, out var nova);
                 if (warning == Danger.None || (!boss && warning != Danger.Nova)) continue;
+                if (threat) s.OtherWarning = true;
                 threat = hurt;
                 s.Danger = warning;
                 s.Nova = nova;
