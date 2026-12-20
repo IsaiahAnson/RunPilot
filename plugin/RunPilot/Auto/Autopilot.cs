@@ -150,6 +150,7 @@ namespace RunPilot
             var ground = new GroundTrace();
             float nextGuardSample = 0;
             Vector3 leftVel = Vector3.zero;
+            TakeoffHits.Hit? takeoffHit = null;
             bool wasCovering = false;
             bool? shootingBoss = null;
             float retreatAt = -1;
@@ -648,6 +649,8 @@ namespace RunPilot
                     {
                         ledgeBody = body;
                         ledge.Reset();
+                        EventHooks.PlayerHits.Clear();
+                        takeoffHit = null;
                         flight = default;
                         huntress = body && body.characterMotor && BodyCatalog.GetBodyName(body.bodyIndex) == "HuntressBody"
                             ? body.GetComponents<EntityStateMachine>() : null;
@@ -682,6 +685,8 @@ namespace RunPilot
                         else if (wasGrounded)
                         {
                             leftVel = m.velocity;
+                            takeoffHit = EventHooks.PlayerHits.At(now);
+                            EventHooks.PlayerHits.Clear();
                             jumpSource = LedgeFall.JumpSource(now, mover.JumpAt, nav.WalkJumpAt, nav.LinkJump);
                             linkEnd = jumpSource == "link" ? nav.LinkEnd : null;
                             leftDodge = mover.DodgeAt >= 0f && now - mover.DodgeAt < 1.5f;
@@ -712,6 +717,16 @@ namespace RunPilot
                                 w.Name("fallId"); w.Value(ledge.Number);
                                 w.Name("from"); EventHooks.Vec(w, from); w.Name("pos"); EventHooks.Vec(w, foot);
                                 w.Name("vel"); EventHooks.Vec(w, vel);
+                                w.Name("takeoffHitAgeS");
+                                if (takeoffHit is TakeoffHits.Hit hit)
+                                {
+                                    w.Value(Math.Round(ledge.LeftAt - hit.At, 4));
+                                    w.Name("takeoffAttacker"); w.Value(hit.Attacker);
+                                    w.Name("takeoffDamage"); w.Value(Math.Round(hit.Damage, 2));
+                                    w.Name("takeoffForce"); EventHooks.Vec(w, new Vector3(
+                                        (float)hit.Force.X, (float)hit.Force.Y, (float)hit.Force.Z));
+                                }
+                                else w.Null();
                                 w.Name("jumped"); w.Value(jumped); w.Name("dodged"); w.Value(dodged); w.Name("dodgedInAir"); w.Value(dodgedInAir); w.Name("airS"); w.Value(airS);
                                 if (zoneAt > 0) { w.Name("zone"); w.Value(zoneAt); }
                             });
