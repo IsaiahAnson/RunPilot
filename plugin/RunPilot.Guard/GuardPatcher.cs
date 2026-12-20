@@ -118,7 +118,7 @@ namespace RunPilot.Guard
                 // here until the plugin's window keeper takes over. Never a reason to end the boot.
                 try
                 {
-                    BootFocusThread.Start(gate.Session.ReturnFocusHwnd);
+                    BootFocusThread.Start(gate.Session.ReturnFocusHwnd, manifest.Game == "ror2");
                 }
                 catch (Exception e)
                 {

@@ -11,10 +11,17 @@ namespace RunPilot.Core
     /// every look at the desktop comes in as a delegate, so the rules are tested without one.</summary>
     public sealed class BootFocus
     {
+        public const int Activate = 5; // HCBT_ACTIVATE
+        public static bool SuppressActivation(int code, bool owned, string windowClass, bool mouse, bool booting) =>
+            code == Activate && booting && owned && !mouse && windowClass == "UnityWndClass";
+
         readonly long back;
         readonly Func<long> front;
         readonly Func<long> elapsedMs;
         long firstFront = -1, firstAttempt = -1, lastAttempt = -1, firstAway = -1;
+        readonly object observations = new object();
+        int episodes, closed;
+        long longest = -1, lastFront = -1, lastRequest = -1, lastAway = -1;
         readonly Func<long, bool> ours, usable, give;
         readonly Func<long, IEnumerable<long>> below;
 
@@ -46,17 +53,34 @@ namespace RunPilot.Core
             long now = front();
             if (now == 0 || !ours(now))
             {
-                if (firstFront >= 0 && firstAway < 0 && now != 0) firstAway = elapsedMs();
+                if (now != 0) NoteAway();
                 return false;
             }
-            if (firstFront < 0) firstFront = elapsedMs();
+            lock (observations)
+            {
+                if (episodes == closed)
+                {
+                    episodes++;
+                    lastFront = elapsedMs();
+                    lastRequest = lastAway = -1;
+                    if (firstFront < 0) firstFront = lastFront;
+                }
+            }
             long target = Target(now);
             // Finding an eligible target can take several desktop calls. Don't undo a newer focus switch.
-            if (front() != now) return false;
+            long checkedFront = front();
+            if (checkedFront != now)
+            {
+                if (checkedFront != 0 && !ours(checkedFront)) NoteAway();
+                return false;
+            }
             if (target != 0)
             {
-                lastAttempt = elapsedMs();
-                if (firstAttempt < 0) firstAttempt = lastAttempt;
+                lock (observations)
+                {
+                    lastRequest = lastAttempt = elapsedMs();
+                    if (firstAttempt < 0) firstAttempt = lastAttempt;
+                }
             }
             if (target == 0 || !give(target))
             {
@@ -66,9 +90,33 @@ namespace RunPilot.Core
             GivenBack++;
             // An accepted request alone does not prove which window is in front.
             long after = front();
-            if (firstAway < 0 && after != 0 && !ours(after)) firstAway = elapsedMs();
+            if (after != 0 && !ours(after)) NoteAway();
             return true;
         }
+
+        void NoteAway()
+        {
+            if (episodes == closed) return;
+            lock (observations)
+            {
+                lastAway = elapsedMs();
+                if (firstAway < 0) firstAway = lastAway;
+                longest = Math.Max(longest, lastAway - lastFront);
+                closed++;
+            }
+        }
+
+        // The plugin reads on the Unity thread. Never hold this lock across
+        // a window lookup or return request on the background thread.
+        public string Snapshot(long handoff)
+        {
+            lock (observations) return Timing() + " handoffMs=" + handoff + " " + Episodes();
+        }
+
+        // The last request belongs to the last observed episode, including
+        // when no request was needed. An unknown foreground cannot close it.
+        public string Episodes() => "episodes=" + episodes + " closed=" + closed + " longestMs=" + longest
+            + " lastFrontMs=" + lastFront + " lastRequestMs=" + lastRequest + " lastAwayMs=" + lastAway;
 
         // First foreground episode and attempt range, in process-relative ms. -1 means unobserved.
         public string Timing() => "frontMs=" + firstFront + " firstAttemptMs=" + firstAttempt
