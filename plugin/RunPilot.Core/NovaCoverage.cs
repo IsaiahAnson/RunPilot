@@ -52,6 +52,11 @@ namespace RunPilot.Core
         // Both sets of eight directions considered by the short-route
         // experiment, in the same frame, with no repeated 180-degree spoke.
         public static int Samples(int metres) => metres == 4 || metres == 7 || metres == 10 ? 16 : 0;
+        // Visit the rings in ascending order and keep the first safe short
+        // walk that fits in the mover's existing window. The original 10 m
+        // search stays responsible for the fallback.
+        public static bool ShortWalk(int metres, double speed) =>
+            (metres == 4 || metres == 7) && speed > 0 && metres / speed <= WalkSeconds;
         public static bool Walkable(double rise, double normalY) =>
             rise >= -2.5 && rise <= 2.5 && normalY >= .7;
     }

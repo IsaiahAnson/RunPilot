@@ -142,11 +142,12 @@ namespace RunPilot
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
                 if (!refuge.HasValue && Escape.SeekCover(retreat, danger))
                 {
-                    refuge = Cover(body, enemyAt, dir);
+                    int metres = 10;
+                    if (warning && nova != null) refuge = SurveyNova(body, enemyAt, dir, nova, out metres);
+                    if (!refuge.HasValue) refuge = Cover(body, enemyAt, dir);
                     shelterCharge = warning && refuge.HasValue ? nova : null;
-                    nova?.Search(enemyAt, refuge, 10);
+                    nova?.Search(enemyAt, refuge, metres);
                     shelterCharge?.Observe(body.corePosition);
-                    if (warning && nova != null) SurveyNova(body, enemyAt, dir, nova);
                     coverUntil = now + 1.2f;
                 }
                 // Keep the same destination briefly if the threat disappears behind cover.
@@ -374,11 +375,12 @@ namespace RunPilot
 
         // During a nova or laser windup, prefer nearby cover on the same floor to
         // running straight over the rim. Only try points with an unobstructed walk.
-        // Observation only. Evaluate both angular offsets on the same frame,
-        // even after a match. None of these points are sent to the mover.
-        static void SurveyNova(CharacterBody body, Vector3 boss, Vector3 away, NovaWatch.Charge charge)
+        // Keep surveying all rings after a selection for a matching comparison.
+        static Vector3? SurveyNova(CharacterBody body, Vector3 boss, Vector3 away, NovaWatch.Charge charge, out int selected)
         {
-            if (away.sqrMagnitude < .0001f) return;
+            selected = 10;
+            Vector3? shortWalk = null;
+            if (away.sqrMagnitude < .0001f) return null;
             var at = body.corePosition;
             var foot = body.footPosition;
             var coverage = charge.Coverage;
@@ -404,8 +406,14 @@ namespace RunPilot
                         Physics.Linecast(at, point, mask, ignore) ||
                         EdgeAhead(body, dir, 10)) continue;
                     coverage.Pass(point.x, point.y, point.z, now, speed, metres);
+                    if (!shortWalk.HasValue && NovaCoverage.ShortWalk(metres, speed))
+                    {
+                        shortWalk = point;
+                        selected = metres;
+                    }
                 }
             }
+            return shortWalk;
         }
 
         static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away)

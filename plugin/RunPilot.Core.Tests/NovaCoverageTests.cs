@@ -30,6 +30,11 @@ namespace RunPilot.Core.Tests
             Check("nova_exclude_steep_floor", !NovaCoverage.Walkable(0,.5));
             Check("nova_exclude_roof", !NovaCoverage.Walkable(3,.95));
             Check("nova_exclude_shelf", !NovaCoverage.Walkable(-3,.95));
+            Check("nova_4m_walk", NovaCoverage.ShortWalk(4, 4));
+            Check("nova_7m_walk", NovaCoverage.ShortWalk(7, 7));
+            Check("nova_keep_standard_fallback", !NovaCoverage.ShortWalk(10, 11));
+            Check("nova_no_late_short_walk", !NovaCoverage.ShortWalk(7, 5));
+            Check("nova_no_unknown_speed_walk", !NovaCoverage.ShortWalk(4, 0));
             Check("nova_flat_floor", NovaCoverage.Walkable(0,1));
             Equal("nova_short_window", 0, sample.BeforeImpact(10.2));
             sample.Pass(.2, 12, 2, 11, 10, 10);
