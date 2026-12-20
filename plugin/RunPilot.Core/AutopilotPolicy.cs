@@ -145,6 +145,11 @@ namespace RunPilot.Core
 
     public static class AutopilotPolicy
     {
+        // A combat sample can outlive the body during a stage transition.
+        // Drop it immediately on loss, respawn or a live body replacement.
+        public static bool SenseDue(in WorldView previous, bool alive, bool changed, double now, double next) =>
+            now >= next || (alive ? previous.noBody || changed : !previous.noBody);
+
         /// <summary>Below this health, with an enemy in range, the autopilot backs off.</summary>
         public const double RetreatHp = 0.40;
 

@@ -110,6 +110,14 @@ namespace RunPilot.Core.Tests
             Eq("ap_a_free_chest_it_is_on_is_dropped_when_it_runs_very_late", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 140, chestDetourM = 804, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + AutopilotPolicy.KeepFreeS - 19, looting = true });
             Eq("ap_after_the_free_time_a_far_chest_is_left", Goal.GoToTeleporter, new WorldView { hpFrac = 1, affordableChestDist = 350, chestDetourM = 650, tpState = TpState.Idle, tpDist = 50, stageSeconds = AutopilotPolicy.FreeLootS + 1 });
             Eq("ap_no_teleporter_keeps_looting", Goal.Loot, new WorldView { hpFrac = 1, affordableChestDist = 200, stageSeconds = AutopilotPolicy.LootBudgetS + 1 });
+            var seen = new WorldView { hpFrac = 1, enemiesInRange = 1 };
+            var absent = new WorldView { noBody = true };
+            T.Check("ap_lost_body_invalidates_fight", AutopilotPolicy.SenseDue(seen, false, false, 1, 1.25));
+            T.Check("ap_new_body_replaces_fight", AutopilotPolicy.SenseDue(seen, true, true, 1, 1.25));
+            T.Check("ap_body_back_immediately", AutopilotPolicy.SenseDue(absent, true, false, 1, 1.25));
+            T.Check("ap_same_body_waits", !AutopilotPolicy.SenseDue(seen, true, false, 1, 1.25));
+            T.Check("ap_body_still_absent", !AutopilotPolicy.SenseDue(absent, false, true, 1, 1.25));
+            T.Check("ap_sense_at_deadline", AutopilotPolicy.SenseDue(seen, true, false, 1.25, 1.25));
             Eq("ap_no_body_waits", Goal.Wait, new WorldView { noBody = true, enemiesInRange = 4, hpFrac = 0.1 });
 
             // Saving up (issue 44): seven rounds started the stage 1 boss by 83 s, at level 1 with one chest bought,
