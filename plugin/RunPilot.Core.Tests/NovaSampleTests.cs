@@ -7,6 +7,16 @@ namespace RunPilot.Core.Tests
     {
         public static void Run()
         {
+            var route = new NovaRoute(4, 3);
+            route.Observe(3, 4, false);
+            route.Observe(3.25, 2, true);
+            route.Observe(3.75, 1, false);
+            route.Observe(4, .5, true);
+            Check("nova_arrival_and_line_independent", route.Metres == 4 && route.Samples == 4
+                && route.ArrivalS == .75 && route.BlockedS == .25);
+            var late = new NovaRoute(10, 1);
+            late.Observe(2.25, 0, true);
+            Check("nova_expired_plan_unknown", late.Samples == 0 && !late.ArrivalS.HasValue && !late.BlockedS.HasValue);
             var sample = new NovaSample();
             Check("nova_unseen", sample.SeenAt == null && sample.Searches == 0);
             sample.RequestPrimary();

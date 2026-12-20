@@ -1,5 +1,26 @@
 namespace RunPilot.Core
 {
+    /// <summary>One selected shelter point, independent of the actual blast result.</summary>
+    public sealed class NovaRoute
+    {
+        public readonly int Metres;
+        readonly double started;
+        public int Samples { get; private set; }
+        public double? ArrivalS { get; private set; }
+        public double? BlockedS { get; private set; }
+
+        public NovaRoute(int metres, double now) { Metres = metres; started = now; }
+
+        public void Observe(double now, double distance, bool blocked)
+        {
+            double elapsed = now - started;
+            if (elapsed < 0 || elapsed > NovaCoverage.WalkSeconds) return;
+            Samples++;
+            if (distance <= 1.5) ArrivalS ??= elapsed;
+            if (blocked) BlockedS ??= elapsed;
+        }
+    }
+
     /// <summary>One Vagrant charge. The hit list and the damage reports are independent observations.</summary>
     public sealed class NovaSample
     {
