@@ -522,7 +522,7 @@ The [plugin](../plugin/RunPilot) runs only in a lab game and accepts authenticat
 
 ## Read a failure report
 
-Look at startup errors first. The automatic checks cover save integrity (`saves_unchanged`), plugin initialization (`startup_threw`), and evidence that a sideloaded mod applied (`mod_applied`). Missing evidence counts as failure.
+Look at startup errors first. The automatic checks cover save integrity (`saves_unchanged`), plugin initialization (`startup_threw`), and evidence that a sideloaded mod applied (`mod_applied`). Missing evidence counts as failure. A mod that can't start because it needs a package the lab keeps off isn't blamed: the startup row names that package and reads **INCONCLUSIVE**, because the run didn't test the mod.
 
 If the bug itself is a startup error, declare the affected variant and plugin with `expect_startup_errors: {patch-off: <plugin>}`. The error must appear in that variant and disappear with the patch enabled. If the original failure never appears, the comparison is inconclusive.
 

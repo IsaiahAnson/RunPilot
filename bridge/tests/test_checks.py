@@ -993,6 +993,56 @@ class StartupTests(unittest.TestCase):
                      "Plugin [Some Mod 1.1.38] targets a wrong version of BepInEx (5.4.23.2) and might not work"):
             self.assertEqual(says(text, "warning").status, "PASS", text)
 
+    def test_a_mod_that_needs_one_the_lab_keeps_off_is_not_blamed(self):
+        """The lab itself is why it didn't start, so the run says nothing about the mod. That is no pass either."""
+        off = [{"package": "Owner-Saver", "guids": ["owner.saver"], "needed_by": ["me-somemod"]},
+               {"package": "Owner-Net", "guids": ["owner.net"], "needed_by": []}]
+        why = "Some Mod 1.1.38 needs Owner-Saver, which the lab keeps off, so this run didn't test it: "
+
+        def left_out(needs):
+            return L("Could not load [Some Mod 1.1.38] because it has missing dependencies: " + needs, level="error",
+                     source="BepInEx", startup=True)
+
+        def says(*logs, kept_off=off, **args):
+            return ev("startup_threw", started(startup_logs=list(logs), kept_off=kept_off), **args)
+        no_type = L("TypeLoadException: Failure has occurred while loading a type.", level="error", stack=BY_LOADER,
+                    startup=True)
+        for what, logs in (("the loader names it", [left_out("owner.saver")]),
+                           ("in another case, with a version", [left_out("Owner.Saver (v1.2.0 or newer)")]),
+                           ("one of its types is gone", [loading(), no_type])):
+            with self.subTest(what):
+                row = says(*logs)
+                self.assertEqual((row.status, len(row.evidence)), ("INCONCLUSIVE", 1))
+                self.assertTrue(row.evidence[0].startswith(why), row.evidence[0])
+                self.assertIn(logs[-1]["text"], row.evidence[0], "the error itself stays in sight")
+        both = says(left_out("owner.saver, owner.net"))
+        self.assertIn("needs Owner-Net and Owner-Saver, which the lab keeps off", both.evidence[0])
+        self.assertEqual(says(left_out("owner.saver"), expected=["Some Mod"]).status, "PASS", "it was counted on")
+
+        gone = L(GONE, level="error", stack=BY_LOADER, startup=True)
+        null = L(NULL, level="error", stack=BY_LOADER, startup=True)
+        in_library = dict(no_type, stack="Other.Need ()" + chr(10) + BY_LOADER)
+        in_awake = dict(no_type, plugin="com.Some.Mod", stack="Some.Mod.SomePlugin.Awake ()" + chr(10) + BY_LOADER)
+        for what, logs, kept_off in (
+                ("one it needs really is missing", [left_out("owner.saver, com.Gone.Lib")], off),
+                ("the lab keeps nothing off", [left_out("owner.saver")], []),
+                ("an old record, or an unreadable profile", [left_out("owner.saver")], None),
+                ("the missing type has a name", [loading(), gone], off),
+                ("no type is missing", [loading(), null], off),
+                ("it doesn't need the one that is off", [loading("Other 2.0.0"), no_type], off),
+                ("its own code was running by then", [loading(), in_library], off),
+                ("it did start", [loading(), in_awake], off)):
+            with self.subTest(what):
+                row = says(*logs, kept_off=kept_off)
+                self.assertEqual(row.status, "FAIL")
+                self.assertNotIn("the lab keeps off", " ".join(row.evidence))
+        row = says(left_out("owner.saver"), loading("Other 2.0.0"), gone)
+        self.assertEqual((row.status, row.data["count"]), ("FAIL", 1), "another mod's own error still counts")
+        self.assertIn("Other 2.0.0 couldn't start", row.evidence[0])
+        self.assertTrue(row.evidence[1].startswith(why))
+        row = ev("startup_threw", started(startup_logs=[left_out("owner.saver")], kept_off=off, logs_dropped=3))
+        self.assertEqual(row.status, "FAIL", "what nobody read may hold another mod's error")
+
     def test_what_is_a_mods_own_start(self):
         for frame, its in (
                 ("Some.Mod.SomePlugin.Awake () (at <08513dc8>:IL_0000)", True),

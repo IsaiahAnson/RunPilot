@@ -190,6 +190,10 @@ def issue_comment(rs, issue, ctx=None):
     elif word == "PASS" and looks:
         result = "every graded check passed and %d frame%s still need%s a look" % (
             looks, "" if looks == 1 else "s", "s" if looks == 1 else "")
+    unread = [r for rows in (rs.get("rows") or {}).values() for r in rows if r.get("status") == "INCONCLUSIVE"
+              and r.get("name") not in (checks.PARTIAL, checks.KEPT_GAME)]
+    if word == "INCONCLUSIVE" and unread and all((r.get("data") or {}).get("untested") for r in unread):
+        result = "a mod needs one that the lab keeps off, so it is inconclusive"      # the check's text names them
     kept = any((v.get("game") or {}).get("kept") for v in rs.get("variants") or [])
     if _partial(rs):
         other = [r for rows in (rs.get("rows") or {}).values() for r in rows
