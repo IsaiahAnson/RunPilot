@@ -157,6 +157,47 @@ def boss_search(events, charge, charged):
                 full_to_boss_s=round(defeated - full, 2) if full is not None and defeated is not None else None)
 
 
+def switch_sample(window):
+    samples = [e["data"] for e in window]
+
+    def delta(key):
+        values = [s.get(key) for s in samples]
+        if all(type(x) is int and x >= 0 for x in values) and values == sorted(values):
+            return values[-1] - values[0]
+        return None
+
+    visible = [s.get("visible") for s in samples]
+    flips = None
+    if all(type(x) is bool for x in visible):
+        flips = sum(a != b for a, b in zip(visible, visible[1:]))
+    positions = [s.get("pos") for s in samples]
+    movement = net = None
+    if all(isinstance(p, list) and len(p) == 3 and
+           all(type(v) in (float, int) and math.isfinite(v) for v in p) for p in positions):
+        movement = round(sum(math.dist(a, b) for a, b in zip(positions, positions[1:])), 2)
+        net = round(math.dist(positions[0], positions[-1]), 2)
+    return dict(start=round(window[0]["gt"], 2), end=round(window[-1]["gt"], 2), samples=len(window),
+                goals=sorted({s["goal"] for s in samples}), movement_m=movement, net_m=net,
+                visibility_changes=flips, aim_changes=delta("aimChanges"),
+                walk_stops=delta("walkStops"), path_resets=delta("pathResets"))
+
+
+def switch_bursts(goals):
+    """Merge overlapping seven-sample windows with the same two goals."""
+    intervals = []
+    for end in range(6, len(goals)):
+        start = end - 6
+        if goals[end]["gt"] - goals[start]["gt"] > 3:
+            continue
+        pair = {e["data"]["goal"] for e in goals[start:end+1]}
+        if len(pair) != 2:
+            continue
+        if intervals and intervals[-1][2] == pair and intervals[-1][1] >= start:
+            start = intervals.pop()[0]
+        intervals.append((start, end, pair))
+    return [switch_sample(goals[start:end+1]) for start, end, _ in intervals]
+
+
 def engagement(events, start, end):
     if start is None or end is None or end < start:
         return None, None, None
@@ -228,12 +269,14 @@ def explain(events, stage_number, charge, charged, end, death, flags):
         suggestions[106] = "Review the fall against the commanded direction, velocity and preceding hits."
     if retreat is not None and death is not None:
         suggestions[110] = "Check the retreat destination, incoming hits and whether cover was reached."
-    for i in range(6, len(goals)):
-        window = goals[i-6:i+1]
-        if (window[-1]["gt"]-window[0]["gt"] <= 3 and
-                {e["data"].get("goal") for e in window} == {"HoldZone", "Retreat"}):
+    bursts = switch_bursts(goals)
+    if bursts:
+        flags.add("rapid goal switching")
+    for burst in bursts:
+        if burst["goals"] == ["HoldZone", "Retreat"]:
             suggestions[110] = "Inspect repeated retreat and zone changes against health and visibility."
-            break
+        elif "Fight" in burst["goals"]:
+            suggestions[123] = "Compare position changes, visibility, aim and path resets before adjusting priorities."
     if "boss seldom targeted" in flags:
         suggestions[111] = "Compare visible boss time, nearby threats, primary fire and boss damage."
     if charge is not None and any(g["gt"] <= charge and g["data"].get("goal") == "StartTeleporter" and
@@ -261,7 +304,7 @@ def explain(events, stage_number, charge, charged, end, death, flags):
         advice = "Check the last goal and progress samples before the in-game timeout."
     if not advice and death is not None:
         advice = "Inspect the damage and movement before death. The trace does not isolate a cause."
-    return dict(last_goal=last, final_retreat_s=retreat, fall_near_death=recent, cover_attempts=cover,
+    return dict(switch_bursts=bursts, last_goal=last, final_retreat_s=retreat, fall_near_death=recent, cover_attempts=cover,
                 boss_fire_s=fire, boss_damage=damage, last_boss_hp=hp, paid_chests=paid,
                 matched_rewards=matched, issues=list(suggestions), follow_up=advice,
                 warnings=warning_windows(before, charge, charged, end, death),
