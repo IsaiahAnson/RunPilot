@@ -8,7 +8,7 @@ namespace RunPilot
     // Pick a viewpoint using only local terrain and the charging zone.
     internal sealed class ZoneScout
     {
-        readonly List<Vector3> visited = new List<Vector3>();
+        readonly List<Vector3> attempted = new List<Vector3>();
         int window = -1;
         bool arrived;
         Vector3 origin;
@@ -16,7 +16,7 @@ namespace RunPilot
 
         public void Reset()
         {
-            visited.Clear();
+            attempted.Clear();
             window = -1;
             Target = null;
             arrived = false;
@@ -60,6 +60,7 @@ namespace RunPilot
                 Mathf.Abs(known.y - vantage.Value.y) <= 1 && IsNew(foot, known))
             {
                 Target = known;
+                attempted.Add(known);
                 return true;
             }
 
@@ -77,6 +78,7 @@ namespace RunPilot
                     Target = candidate;
                 }
             }
+            if (Target.HasValue) attempted.Add(Target.Value);
             return Target.HasValue;
         }
 
@@ -85,7 +87,7 @@ namespace RunPilot
         bool IsNew(Vector3 foot, Vector3 target)
         {
             if ((target - foot).sqrMagnitude < 36) return false;
-            foreach (var point in visited)
+            foreach (var point in attempted)
                 if ((target - point).sqrMagnitude < 36) return false;
             return true;
         }
@@ -94,7 +96,6 @@ namespace RunPilot
         {
             if (arrived || !Target.HasValue || (foot - Target.Value).sqrMagnitude > 2.25f) return false;
             arrived = true;
-            visited.Add(foot);
             return true;
         }
 
