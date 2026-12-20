@@ -267,7 +267,8 @@ namespace RunPilot
                         yield return null;
                         continue;
                     }
-                    if (now >= sight.NextSense)
+                    bool alive = body && body.healthComponent && body.healthComponent.alive;
+                    if (AutopilotPolicy.SenseDue(sight.View, alive, sight.Body != body, now, sight.NextSense))
                     {
                         sight.NextSense = now + SenseEveryS;
                         Sense(body, sight, skip, now, nav, survey, items, StageSeconds(now - stageBegan), options.Loot, run.StageChests);
@@ -345,7 +346,7 @@ namespace RunPilot
                                 fire = true;
                                 // Far off, it walks the ground graph toward the enemy. In range it never stands
                                 // still: the fight mover circles, backs off, dodges and stays in the zone.
-                                var utility = sight.AirTarget && body.skillLocator ? body.skillLocator.utility : null;
+                                var utility = sight.AirTarget && body && body.skillLocator ? body.skillLocator.utility : null;
                                 bool canReach = utility && utility.IsReady() && sight.View.hpFrac >= .60 &&
                                     sight.Danger == Danger.None && EquippedStyle.MercDash(utility);
                                 if (goal == Goal.Fight && sight.View.tpState != TpState.Charging &&
@@ -991,6 +992,7 @@ namespace RunPilot
             var v = new WorldView { loot = loot };
             double itemRange = AutopilotPolicy.ItemRangeM(loot);
             s.Enemy = null;
+            s.AirTarget = false;
             var savingFor = s.SaveChest != null ? s.SaveChest.Object : null;
             s.Chest = s.Pickup = s.SaveChest = null;
             s.Short.Clear();
