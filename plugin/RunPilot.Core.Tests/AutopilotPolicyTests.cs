@@ -11,8 +11,47 @@ namespace RunPilot.Core.Tests
 
         static JsonObject Fields(string json) { return (JsonObject)Json.Parse(json); }
 
+        static void FundedTrips()
+        {
+            var trip = new WorldView { hpFrac = .8, enemiesInRange = 2, nearestEnemyDist = 27, money = 40,
+                tpState = TpState.Idle, tpDist = 220, loot = LootMode.Full, stageSeconds = 170,
+                affordableChestDist = 65, chestDetourM = 120, carefulTrip = true, bought = 1 };
+            Eq("ap_funded_trip_past_distant_threat", Goal.Loot, trip);
+            var change = trip; change.enemiesInRange = 0;
+            Eq("ap_funded_trip_after_fight", Goal.Loot, change);
+            change = trip; change.nearestEnemyDist = 16;
+            Eq("ap_funded_still_fights_close", Goal.Fight, change);
+            change = trip; change.nearestEnemyDist = 22; change.enemiesInRange = 5;
+            Eq("ap_funded_still_fights_crowd", Goal.Fight, change);
+            change = trip; change.hpFrac = .65;
+            Eq("ap_funded_still_fights_hurt", Goal.Fight, change);
+            change = trip; change.warned = true;
+            Eq("ap_funded_still_heeds_warning", Goal.Fight, change);
+            change = trip; change.recovering = true;
+            Eq("ap_funded_recovery_first", Goal.Retreat, change);
+            change = trip; change.waitForDrop = true;
+            Eq("ap_funded_waits_for_drop", Goal.WaitForDrop, change);
+            change = trip; change.pickupDist = 6; change.preferDrop = true;
+            Eq("ap_funded_paid_drop_first", Goal.Pickup, change);
+            change = trip; change.tpState = TpState.Charging;
+            Eq("ap_funded_charging_first", Goal.HoldZone, change);
+            change = trip; change.loot = LootMode.Near;
+            Eq("ap_funded_leaves_near_alone", Goal.Fight, change);
+            change.loot = LootMode.None;
+            Eq("ap_funded_leaves_none_alone", Goal.Fight, change);
+            change = trip; change.carefulTrip = false;
+            Eq("ap_funded_no_line_route", Goal.Fight, change);
+            change = trip; change.affordableChestDist = 245; change.chestDetourM = 1;
+            Eq("ap_funded_on_way_to_teleporter", Goal.Loot, change);
+            change.stageSeconds = 205;
+            Eq("ap_funded_arrival_budget", Goal.Fight, change);
+            change = trip; change.chestDetourM = 251;
+            Eq("ap_funded_no_long_return", Goal.Fight, change);
+        }
+
         public static void Run()
         {
+            FundedTrips();
             Eq("ap_retreat_low_hp", Goal.Retreat, new WorldView { hpFrac = 0.2, enemiesInRange = 3 });
             Eq("ap_low_hp_alone_is_not_retreat", Goal.Wander, new WorldView { hpFrac = 0.2 });
             Eq("ap_fight", Goal.Fight, new WorldView { hpFrac = 0.9, enemiesInRange = 1 });

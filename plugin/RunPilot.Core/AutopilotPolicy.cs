@@ -25,6 +25,8 @@ namespace RunPilot.Core
         public double affordableChestDist;
         /// <summary>How many metres longer the way to the teleporter is through that chest. 0: not measured.</summary>
         public double chestDetourM;
+        public bool carefulTrip, warned;
+        public int bought;
         public TpState tpState;
         public bool inZone;
         /// <summary>While the teleporter charges: the distance to the middle of its zone over the zone's radius,
@@ -218,6 +220,12 @@ namespace RunPilot.Core
             return teleporter == TpState.Unknown || teleporter == TpState.Idle;
         }
 
+        // A brief second chance for a funded chest after free exploration (#140).
+        // Count the path to it and require a measured way back to the teleporter.
+        public static bool ShortTrip(LootMode loot, int bought, double seconds, double path, double detour, bool careful) =>
+            careful && loot == LootMode.Full && bought < FewChests && path > 0 && path <= 120 &&
+            detour > 0 && detour <= 150 && seconds + path / WalkMps < LootBudgetS;
+
         public static Goal Choose(in WorldView v)
         {
             if (v.noBody) return Goal.Wait;
@@ -229,13 +237,25 @@ namespace RunPilot.Core
                 return !v.inZone || v.zoneFrac > ZoneLeaveFrac || v.returning || !enemies ? Goal.HoldZone : Goal.Fight;
             if (v.preferDrop && v.pickupDist > 0 && v.loot != LootMode.None) return Goal.Pickup;
             if (v.waitForDrop && v.loot != LootMode.None) return Goal.WaitForDrop;
-            if (enemies) return Goal.Fight;
+            bool teleporterWaits = v.tpState == TpState.Idle && v.tpDist > 0;
+            bool shortTrip = teleporterWaits && ShortTrip(v.loot, v.bought, v.stageSeconds,
+                v.affordableChestDist, v.chestDetourM, v.carefulTrip);
             bool full = v.loot == LootMode.Full;
+            if (enemies)
+            {
+                // A longer approach is fine on the way to the teleporter. Never
+                // start a saving trip or a last-resort detour under fire.
+                bool onWay = v.carefulTrip && v.affordableChestDist > 0 && v.chestDetourM > 0 &&
+                    v.chestDetourM <= DetourM && v.stageSeconds + v.affordableChestDist / WalkMps < LootBudgetS;
+                if (full && teleporterWaits && (shortTrip || onWay) && !v.warned && v.hpFrac >= .70 &&
+                    v.nearestEnemyDist > 16 && (v.enemiesInRange <= 4 || v.nearestEnemyDist > 25)) return Goal.Loot;
+                return Goal.Fight;
+            }
             if (v.pickupDist > 0 && v.loot != LootMode.None) return Goal.Pickup;
             if (v.tpState == TpState.Charged) return Goal.Leave;
-            bool teleporterWaits = v.tpState == TpState.Idle && v.tpDist > 0;
             bool anyChest = full && !teleporterWaits;
-            if (v.affordableChestDist > 0 && ChestsCount(v.tpState) && (anyChest || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting, v.loot))) return Goal.Loot;
+            if (v.affordableChestDist > 0 && ChestsCount(v.tpState) &&
+                (anyChest || shortTrip || WorthTheWalk(v.stageSeconds, v.affordableChestDist, v.chestDetourM, v.looting, v.loot))) return Goal.Loot;
             // Not ready for the boss yet: the money for the next chest comes from what it fights by that chest.
             if (full && teleporterWaits && v.saveUpChestDist > 0 && v.level < ReadyLevel && v.stageSeconds < ReadyS && WorthTheWalkByLine(v, v.saveUpChestDist, v.saving)) return Goal.SaveUp;
             if (Objectives.Prepare(v)) return Goal.Prepare;

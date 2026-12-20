@@ -78,6 +78,7 @@ namespace RunPilot
         public EdgeAction Correction { get; private set; }
         public bool Fallback { get; private set; }
         public bool PlannedDrop { get; private set; }
+        public bool ShootingOnRoute { get; private set; }
         public float WalkJumpAt { get; private set; } = -1;
         public bool LinkJump { get; private set; }
         public Vector3? LinkEnd { get; private set; }
@@ -288,8 +289,9 @@ namespace RunPilot
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true,
-            bool idleTeleporter = false, bool autopilot = false, bool allowSlide = false)
+            bool idleTeleporter = false, bool autopilot = false, bool allowSlide = false, bool shootOnRoute = false)
         {
+            ShootingOnRoute = false;
             if (body == null) { Release(); return NavResult.Moving; }
             Vector3 foot = body.footPosition;
             Vector3 flat = goal - foot;
@@ -486,7 +488,10 @@ namespace RunPilot
             walking = true;
             VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
 
-            bool far = flat.magnitude > SprintBeyondM && !check && Correction == EdgeAction.Clear;
+            // Preserve the sprint and forward aim for links, drops and uncertain footing.
+            ShootingOnRoute = shootOnRoute && grounded && routed && !bold && !wrongFloor && !dropping &&
+                jump <= 0 && !flight.Active && Correction == EdgeAction.Clear;
+            bool far = !ShootingOnRoute && flat.magnitude > SprintBeyondM && !check && Correction == EdgeAction.Clear;
             if (far != sprinting)
             {
                 if (far) VirtualInput.Buttons.Hold(Btn.Sprint); else VirtualInput.Buttons.Release(Btn.Sprint);
