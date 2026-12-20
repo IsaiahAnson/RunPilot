@@ -1,6 +1,7 @@
 """The issue watcher: what one round's events say about the open issues that only show once in a while, the
 ledger that outlives the lab's run folders, and the lines rp issues prints."""
 
+import hashlib
 import io
 import os
 import re
@@ -229,16 +230,16 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(lines[0], "issue watch: 2 rounds on file, 20261211-152119-smoke-default to "
                                    "20261211-153640-smoke-default")
 
-    def test_a_met_done_when(self):
+    def test_completed_charges_cannot_certify_the_attempt_streak(self):
         rows = [row("r%02d" % i) for i in range(12)]
         self.assertEqual(self.line(rows, 49), "#49 stage 2 charge of 120 s or more: in 0 of 12 rounds; "
-                                              "12 clean in a row, 10 asked: met")
+                                              "12 clean in a row among completed charges only")
 
     def test_a_shown_round_ends_the_streak(self):
         rows = [row("r%02d" % i) for i in range(12)]
         rows[8] = row("r08", charge2S=147.0)
         self.assertEqual(self.line(rows, 49), "#49 stage 2 charge of 120 s or more: in 1 of 12 rounds, last r08; "
-                                              "3 clean in a row, 10 asked")
+                                              "3 clean in a row among completed charges only")
 
     def test_rounds_that_say_nothing_are_left_out(self):
         rows = [row("r1"), row("r2", stages=1, stage2S=None, charge2S=None), row("r3", autopilot=False)]
@@ -456,6 +457,89 @@ class LedgerTests(HostTestCase):
         self.assertEqual(code, 0)
         self.assertTrue(lines[0].endswith("issue watch: 1 round on file, 20261211-152119-smoke-default"), lines)
         self.assertEqual(len(lines), 2 + len(issuewatch.WATCHES))
+
+
+class ChargeSeriesTests(HostTestCase):
+    def setUp(self):
+        super().setUp()
+        self.paths = config.load(world_env(self.root))
+        source = config.REPO_ROOT / "scenarios" / "autopilot-stage2.yaml"
+        self.sha = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    def attempt(self, n, seconds=90, **over):
+        name = "20261219-1800%02d-autopilot-stage2" % n
+        start = dict(ev("run.start", 0), t=n * 500)
+        events = [start] + two_stages(charge2=seconds, extra=[begin()])
+        manifest = dict(seed=7, runSeedRead=7, level="L0", difficulty="Easy", god="off",
+                        survivor="CommandoBody", stage="golemplains", game={"buildId": "123"})
+        dlls = {k: "a" * 64 for k in ("RunPilot.dll", "RunPilot.Core.dll", "RunPilot.Guard.dll")}
+        variant = dict(run_id="same-game", variant="default", manifest=manifest, events=events,
+                       build={"runpilot": dlls}, logs_dropped=0, events_dropped=0)
+        checks = [dict(kind=k, status="PASS") for k in ["single_player", "pc_untouched", "saves_unchanged"]]
+        return dict(set_id=name, scenario="autopilot-stage2", scenario_file={"sha256": self.sha},
+                    variants=[variant], rows={"default": checks}, verdicts={"default": "PASS"}) | over
+
+    def save(self, result):
+        path = self.paths.lab_root / "results" / result["set_id"] / "results.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        jsonio.write_atomic(path, result)
+        return path
+
+    def check(self, count):
+        line = issuewatch.charge_series(self.paths)
+        self.assertIn("%d/10" % count, line)
+        self.assertEqual("met" in line, count == 10)
+
+    def test_ten_full_rounds_even_in_a_shared_game(self):
+        for n in range(10):
+            self.save(self.attempt(n, seconds=119.98))
+        self.check(10)
+        self.save(self.attempt(4, seconds=120))
+        self.check(5)
+
+    def test_death_or_missing_result_breaks_the_series(self):
+        for n in range(10):
+            self.save(self.attempt(n))
+        path = self.save(self.attempt(8, verdicts={"default": "FAIL"}))
+        self.check(1)
+        path.write_text("{", encoding="utf-8")
+        self.check(1)
+        path.unlink()
+        self.check(1)
+
+    def test_incomplete_evidence_cannot_count_as_success(self):
+        self.save(self.attempt(1))
+        for change in ("speed", "safety", "seed", "dropped", "stage", "duplicate", "scenario", "build", "pending"):
+            with self.subTest(change=change):
+                rs = self.attempt(2)
+                v = rs["variants"][0]
+                if change == "speed":
+                    v["events"].append(scale(451, 2))
+                elif change == "safety":
+                    rs["rows"]["default"].pop()
+                elif change == "seed":
+                    v["manifest"]["runSeedRead"] = 1
+                elif change == "dropped":
+                    v["events_dropped"] = 1
+                elif change == "stage":
+                    v["events"].pop()
+                elif change == "duplicate":
+                    v["events"][0]["t"] = 500
+                elif change == "scenario":
+                    rs["scenario_file"]["sha256"] = "e" * 64
+                elif change == "build":
+                    v["build"]["runpilot"]["RunPilot.Core.dll"] = "b" * 64
+                else:
+                    rs["verdicts"]["default"] = "INCONCLUSIVE"
+                self.save(rs)
+                self.check(1 if change in ("duplicate", "build") else 0)
+
+    def test_rp_issues_reports_series_even_without_the_old_ledger(self):
+        self.save(self.attempt(1))
+        out = io.StringIO()
+        with mock.patch.object(cli.config, "load", return_value=self.paths):
+            self.assertEqual(cli.main(["issues"], out=out), 0)
+        self.assertIn("1/10", out.getvalue())
 
 
 class RunnerTests(test_scenario.ScenarioTestCase):

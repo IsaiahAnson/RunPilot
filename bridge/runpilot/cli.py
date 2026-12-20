@@ -1109,7 +1109,7 @@ def _say_issue_watch(paths, sets, out):
         return
     mine = {v["run_id"] for rs in sets for v in rs["variants"]}
     if any(r["run"].partition("#")[0] in mine and r.get("autopilot") for r in rows):
-        for line in issuewatch.report(rows):
+        for line in issuewatch.summary(paths, rows):
             out.say(line)
 
 
@@ -1121,7 +1121,7 @@ def cmd_issues(ns, out, stdin):
     except OSError as e:
         out.say("the issue watch couldn't read its ledger: %s" % e)
         return 1
-    for line in issuewatch.report(rows):
+    for line in issuewatch.summary(paths, rows):
         out.say(line)
     return 0
 
