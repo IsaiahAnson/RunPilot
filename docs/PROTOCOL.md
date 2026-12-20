@@ -365,6 +365,8 @@ Within one autopilot command, pair `autopilot.fall` and `autopilot.landed` by `f
 
 `autopilot.airDash {target, distance, height, alignment}` records an upward Mercenary utility request for a visible flyer. Distances are metres and alignment is the dot product between aim and direction to the target. Check a later `character.death` for the victim, killer and game-reported damage source. Time and body type alone cannot identify an individual in a group.
 
+`autopilot.assaultCheck {decision, pos, aim, probe?}` records the ground check before a Mercenary Focused Assault tap. The pilot checks the current and intended horizontal headings out to 44 m, including 1.5 m side margins. Turning defers a large aim change. Gap means missing or steep support. Rise and Drop indicate a height change greater than 6 m from the start or previous sample. The optional probe is the first failed sample at the original foot height. Clear alone cannot confirm a dash or a landing.
+
 `autopilot.assault {phase, pos, aim, move}` records Mercenary Focused Assault. Compare the input bank's aim with the move sent at `tap` and the aim at `dash` after preparation. The move is the original command for both samples. A tap alone does not prove activation. The pilot suspends target tracking during preparation because a late turn can reverse the dash.
 
 `autopilot.hopBlocked {pos, intent}` records a stuck jump withheld on a fixed fallback walk. The walk needed no immediate correction but there was no movement direction or the longer jump probe found a drop. Planned navigation jumps use their own path.

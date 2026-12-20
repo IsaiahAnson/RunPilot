@@ -1,0 +1,28 @@
+# #106. Isolate the first Focused Assault decision on a fixed approach.
+name: assault-rise
+issue: IsaiahAnson/RunPilot#106
+profile: {name: smoke, kind: minimal, source: Default, packages: []}
+run: {survivor: MercBody, seed: 708035, stage: blackbeach, pod: false, difficulty: Easy, level: L0}
+phases:
+  play:
+    - call: {command: director.set, args: {combat: "off"}}
+    - teleport: {pos: [-93.68, -212.65, -238.9], yaw: 173.6}
+    - spawn: {as: foe, master: LemurianMaster, count: 1, at: [-92.76, -210, -247.1], braindead: true, team: Monster}
+    - wait: {seconds: 3}
+    - wait_for: {grounded: true, still: true, for_s: 0.3, timeout_s: 8}
+    - wait_for: {skill_ready: utility, timeout_s: 8}
+    - look: {at: foe.center}
+    - mark: ready
+    - autopilot: {until: {seconds: 6}, loot: none, speed: 1, timeout_s: 110}
+checks:
+  all:
+    - saves_unchanged: {}
+    - single_player: {}
+    - pc_untouched: {}
+    - event: {kind: input.owner, after: ready, match: {owner: Autopilot}, min: 1}
+    - event: {kind: autopilot.goal, after: ready, match: {goal: Fight}, within_s: 1, min: 1}
+    - event: {kind: autopilot.assault, after: ready, match: {phase: dash}, within_s: 1, max: 0}
+    - event: {kind: autopilot.fall, after: ready, max: 0}
+    - event: {kind: autopilot.relocation, after: ready, max: 0}
+    - event: {kind: run.gameover, max: 0}
+    - event: {kind: autopilot.assaultCheck, after: ready, match: {decision: Gap}, within_s: 1, min: 1}

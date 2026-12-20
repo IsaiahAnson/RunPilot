@@ -229,6 +229,8 @@ namespace RunPilot
                 {
                     var aim = body.inputBank ? body.inputBank.aimDirection : Vector3.zero;
                     unsafeDash |= !utility.stateMachine || !AssaultHeading.Aligned(mv.x, mv.z, aim.x, aim.z);
+                    if (!unsafeDash && !step.airDash && !buttons.Pending(Btn.Utility))
+                        unsafeDash = !GroundAssault(body, aim, enemyAt);
                 }
                 if (unsafeDash || buttons.Pending(Btn.Utility)) step.airDash = step.dodge = false;
                 else
@@ -310,6 +312,35 @@ namespace RunPilot
                 w.Name("intent"); EventHooks.Vec(w, intent);
                 w.Name("correction"); w.Value(Correction.ToString());
             });
+        }
+
+        static bool GroundAssault(CharacterBody body, Vector3 aim, Vector3 enemyAt)
+        {
+            var foot = body.footPosition;
+            var target = enemyAt - body.corePosition;
+            Vector3 probe = foot;
+            double? Height(V3 offset)
+            {
+                probe = foot + new Vector3((float)offset.X, 0, (float)offset.Z);
+                const float up = 10f;
+                if (!Physics.Raycast(probe + Vector3.up * up, Vector3.down, out var hit,
+                    up + (float)FightMove.EdgeDropM + 2, LayerIndex.world.mask, QueryTriggerInteraction.Ignore)
+                    || hit.normal.y < .65f) return null;
+                return hit.point.y - foot.y;
+            }
+            var decision = AssaultLanding.Check(new V3(aim.x, aim.y, aim.z),
+                new V3(target.x, target.y, target.z), Height);
+            Events.Emit("autopilot.assaultCheck", w =>
+            {
+                w.Name("decision"); w.Value(decision.ToString());
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("aim"); EventHooks.Vec(w, aim);
+                if (decision != AssaultDecision.Clear && decision != AssaultDecision.Turning)
+                {
+                    w.Name("probe"); EventHooks.Vec(w, probe);
+                }
+            });
+            return decision == AssaultDecision.Clear;
         }
 
         static bool AirLanding(CharacterBody body)
