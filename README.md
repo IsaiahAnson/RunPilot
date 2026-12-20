@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/runpilot-icon.png" alt="RunPilot Icon" width="96" height="96" />
+  <img src="docs/assets/runpilot-icon.png" alt="RunPilot Icon" width="160" height="160" />
 </p>
 
 <h1 align="center">RunPilot</h1>
