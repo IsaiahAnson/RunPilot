@@ -129,6 +129,32 @@ namespace RunPilot.Core.Tests
                 p => p.Z > -11) == BallistaDecision.Drop);
             T.Check("ballista_check_sides", BallistaLanding.Check(true, false, forward, forward,
                 p => p.X >= 0) == BallistaDecision.Drop);
+            // Two Distant Roost approach vectors. A clear near field doesn't
+            // establish the destination, even when a wall stops the walk probe.
+            var rimAim = new V3(.25, -.13, -.96);
+            var riseAim = new V3(.11, .23, -.97);
+            double? FlatDash(V3 p) => 0;
+            T.Check("assault_level_route", AssaultLanding.Check(rimAim, rimAim, FlatDash) == AssaultDecision.Clear);
+            T.Check("assault_roost_beyond_ledge", AssaultLanding.Check(rimAim, rimAim,
+                p => p.Z < -29 ? (double?)null : 0) == AssaultDecision.Gap);
+            T.Check("assault_roost_high_crossing", AssaultLanding.Check(riseAim, riseAim,
+                p => p.Z < -16 && p.Z > -20 ? 8 : 0) == AssaultDecision.Rise);
+            var straight = new V3(0, 0, 1);
+            T.Check("assault_reject_lower_shelf", AssaultLanding.Check(straight, straight,
+                p => p.Z >= 30 ? -6.1 : 0) == AssaultDecision.Drop);
+            T.Check("assault_reject_sudden_descending_step", AssaultLanding.Check(straight, straight,
+                p => p.Z < 26 ? 4 : -4) == AssaultDecision.Drop);
+            T.Check("assault_reject_side_gap", AssaultLanding.Check(straight, straight,
+                p => p.X < -1 && p.Z > 32 ? (double?)null : 0) == AssaultDecision.Gap);
+            T.Check("assault_probe_end", AssaultLanding.Check(straight, straight,
+                p => p.Z >= 44 ? (double?)null : 0) == AssaultDecision.Gap);
+            T.Check("assault_recheck_target_bearing", AssaultLanding.Check(straight, new V3(.16, .02, .98),
+                p => p.X > 5 ? (double?)null : 0) == AssaultDecision.Gap);
+            T.Check("assault_wait_for_aim", AssaultLanding.Check(straight, rimAim, FlatDash) == AssaultDecision.Turning);
+            T.Check("assault_wait_vertical", AssaultLanding.Check(new V3(0, 1, 0), straight, FlatDash) == AssaultDecision.Turning);
+            T.Check("assault_gentle_slope", AssaultLanding.Check(straight, straight, p => p.Z * -.08) == AssaultDecision.Clear);
+            T.Check("assault_unknown_height", AssaultLanding.Check(straight, straight, p => double.NaN) == AssaultDecision.Gap);
+
             var heading = new AssaultHeading();
             T.Check("assault_unarmed", !heading.Hold(0, true));
             heading.Arm(1);
