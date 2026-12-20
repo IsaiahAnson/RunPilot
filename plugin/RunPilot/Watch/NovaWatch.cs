@@ -16,17 +16,30 @@ namespace RunPilot
         {
             public readonly NovaSample Sample = new NovaSample();
             public readonly NovaCoverage Coverage = new NovaCoverage();
+            public readonly List<NovaRoute> Plans = new List<NovaRoute>();
             public Vector3? PlannedFrom;
+            Vector3 destination;
             public Vector3 Origin;
             public ChargeMegaNova State;
 
             public bool Matches(CharacterBody body) => body && State.outer &&
                 State.outer.state == State && State.outer.gameObject == body.gameObject;
 
-            public void Search(Vector3 origin, bool found)
+            public void Search(Vector3 origin, Vector3? target, int metres)
             {
-                Sample.Search(found);
-                if (found) PlannedFrom = origin;
+                Sample.Search(target.HasValue);
+                if (!target.HasValue) return;
+                destination = target.Value;
+                PlannedFrom = origin;
+                Plans.Add(new NovaRoute(metres, Time.time));
+            }
+
+            // Use the threat point that selected this route even after sight is lost.
+            public void Observe(Vector3 core)
+            {
+                if (Plans.Count == 0 || !PlannedFrom.HasValue) return;
+                Plans[Plans.Count - 1].Observe(Time.time, Vector3.Distance(core, destination),
+                    Physics.Linecast(PlannedFrom.Value, core, LayerIndex.world.mask, QueryTriggerInteraction.Ignore));
             }
         }
 
@@ -37,6 +50,7 @@ namespace RunPilot
             public HealthComponent Player;
             public NovaSample Sample;
             public NovaCoverage Coverage;
+            public List<NovaRoute> Plans;
             public float At;
             public float Radius, Distance;
             public bool CoreBlocked;
@@ -98,7 +112,7 @@ namespace RunPilot
                     Previous = active, Boss = machine.gameObject, Player = player.healthComponent,
                     Radius = __instance.novaRadius, Distance = Vector3.Distance(origin, core),
                     Sample = sample, Tracked = tracked, Lead = Time.time - sample.SeenAt,
-                    Coverage = charge?.Coverage, At = Time.time,
+                    Coverage = charge?.Coverage, Plans = charge?.Plans, At = Time.time,
                     CoreBlocked = Physics.Linecast(origin, core, mask, QueryTriggerInteraction.Ignore)
                 };
                 if (charge?.PlannedFrom is Vector3 planned)
@@ -180,6 +194,20 @@ namespace RunPilot
                     w.Name("leadS"); if (i.Lead is double lead) w.Value(Math.Round(lead, 2)); else w.Null();
                     w.Name("searches"); if (i.Tracked) w.Value(s.Searches); else w.Null();
                     w.Name("routes"); if (i.Tracked) w.Value(s.Routes); else w.Null();
+                    if (i.Plans != null)
+                    {
+                        w.Name("plans"); w.BeginArray();
+                        foreach (var plan in i.Plans)
+                        {
+                            w.BeginObject();
+                            w.Name("metres"); w.Value(plan.Metres);
+                            w.Name("samples"); w.Value(plan.Samples);
+                            w.Name("arrivalS"); if (plan.ArrivalS is double a) w.Value(Math.Round(a, 3)); else w.Null();
+                            w.Name("blockedS"); if (plan.BlockedS is double b) w.Value(Math.Round(b, 3)); else w.Null();
+                            w.EndObject();
+                        }
+                        w.EndArray();
+                    }
                     if (i.Tracked && s.SeenAt.HasValue)
                     {
                         w.Name("primaryRequested"); w.Value(s.PrimaryRequested);

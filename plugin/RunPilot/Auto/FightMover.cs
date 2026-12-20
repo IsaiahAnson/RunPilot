@@ -28,6 +28,7 @@ namespace RunPilot
         public bool SeekingCover => refuge.HasValue;
         readonly GroundProbe guard = new GroundProbe();
         readonly NovaProbe novaProbe = new NovaProbe();
+        NovaWatch.Charge shelterCharge;
         Danger plannedDanger;
         NovaMove lastFooting;
         float nextFootingSample;
@@ -50,6 +51,7 @@ namespace RunPilot
                 lastMove = default;
                 refuge = null;
             }
+            if (refuge.HasValue && now < coverUntil) shelterCharge?.Observe(body.corePosition);
             if (!active) { active = true; nextPlan = 0f; lastPlan = now - PlanEveryS; }
             bool warning = retreat && danger == Danger.Nova;
             if (now < nextPlan && danger == plannedDanger)
@@ -141,7 +143,9 @@ namespace RunPilot
                 if (!refuge.HasValue && Escape.SeekCover(retreat, danger))
                 {
                     refuge = Cover(body, enemyAt, dir);
-                    nova?.Search(enemyAt, refuge.HasValue);
+                    shelterCharge = warning && refuge.HasValue ? nova : null;
+                    nova?.Search(enemyAt, refuge, 10);
+                    shelterCharge?.Observe(body.corePosition);
                     if (warning && nova != null) SurveyNova(body, enemyAt, dir, nova);
                     coverUntil = now + 1.2f;
                 }
@@ -471,6 +475,7 @@ namespace RunPilot
             if (!active) return;
             active = false;
             refuge = null;
+            shelterCharge = null;
             plannedDanger = Danger.None;
             lastFooting = NovaMove.Normal;
             Correction = EdgeAction.Clear;
