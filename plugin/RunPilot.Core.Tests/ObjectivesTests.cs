@@ -58,11 +58,15 @@ namespace RunPilot.Core.Tests
             T.Check("search_resets_delay", search.Note(17, 1, true, false, true) == SearchPoint.None);
             T.Check("search_again", search.Note(22, 1, true, false, true) == SearchPoint.LastSight);
             T.Check("search_bound", search.Note(31, 1, true, false, true) == SearchPoint.None);
-            T.Check("search_alternate", search.Note(36, 1, true, false, true) == SearchPoint.Center);
+            T.Check("search_alternate", search.Note(36, 1, true, false, true) == SearchPoint.Scout && search.Window == 1);
             T.Check("search_defeated", search.Note(37, 1, false, false, true) == SearchPoint.None);
             T.Check("search_no_vantage_wait", search.Note(50, 1, true, false, false) == SearchPoint.None);
-            T.Check("search_unknown_boss_position", search.Note(55, 1, true, false, false) == SearchPoint.Center);
+            T.Check("search_unknown_boss_position", search.Note(55, 1, true, false, false) == SearchPoint.Scout && search.Window == 0);
             T.Check("search_stops_on_charge_change", search.Note(56, .999, true, false, false) == SearchPoint.None);
+            T.Check("scout_stays_inside_margin", BossSearch.Inside(40, 50) && !BossSearch.Inside(44, 50));
+            T.Check("scout_walkable_rise", BossSearch.Floor(.87, .6, 9));
+            T.Check("scout_no_step_or_cliff", !BossSearch.Floor(.93, .9, 8) && !BossSearch.Floor(.72, .4, 3));
+            T.Check("scout_reversible", !BossSearch.Floor(.93, -.9, -8) && !BossSearch.Floor(.93, -.5, -13));
             var reward = new Reward();
             reward.Paid(90, "ItemIndex.B");
             T.Check("wrong_pickup_does_not_close_paid_window", !reward.Accepts("ItemIndex.A"));

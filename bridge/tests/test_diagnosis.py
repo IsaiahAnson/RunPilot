@@ -133,7 +133,7 @@ class DiagnosisTests(unittest.TestCase):
                   event("autopilot.combat", 583.87, bossVisible=True),
                   event("autopilot.combat", 585.9, bossVisible=True),
                   event("autopilot.search", 604.6, point="LastSight"),
-                  event("autopilot.search", 613.96, point="Center"),
+                  event("autopilot.search", 613.96, point="Scout"),
                   event("autopilot.combat", 624.59, bossVisible=True),
                   event("boss.defeated", 773.21), event("teleporter.state", 773.26, state="charged")]
         s = report.stage(events, True, stage_number=2)

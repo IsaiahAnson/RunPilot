@@ -33,12 +33,19 @@ namespace RunPilot.Core
         }
     }
 
-    public enum SearchPoint { None, LastSight, Center }
+    public enum SearchPoint { None, LastSight, Center, Scout }
 
     /// <summary>When a full meter is waiting for an unseen boss, try a short walk to
     /// the last known vantage point, alternating with the center. Never track through walls.</summary>
     public sealed class BossSearch
     {
+        public const float MaxScoutM = 24;
+        public int Window { get; private set; }
+
+        public static bool Inside(double distance, double radius) => radius > 0 && distance <= radius * .85;
+        public static bool Floor(double normalY, double step, double rise) =>
+            normalY >= .75 && System.Math.Abs(step) <= .8 && System.Math.Abs(rise) <= 12;
+
         double missingSince = -1;
         const double WaitS = 5, WalkS = 8;
 
@@ -52,8 +59,8 @@ namespace RunPilot.Core
             if (missingSince < 0) missingSince = now;
             double elapsed = now - missingSince;
             if (elapsed % (WaitS + WalkS) < WaitS) return SearchPoint.None;
-            bool first = (int)(elapsed / (WaitS + WalkS)) % 2 == 0;
-            return first && hasVantage ? SearchPoint.LastSight : SearchPoint.Center;
+            Window = (int)(elapsed / (WaitS + WalkS));
+            return Window == 0 && hasVantage ? SearchPoint.LastSight : SearchPoint.Scout;
         }
     }
 

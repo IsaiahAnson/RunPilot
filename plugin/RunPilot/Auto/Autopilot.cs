@@ -94,6 +94,7 @@ namespace RunPilot
             public float NextCombat;
             public readonly Reward Reward = new Reward();
             public BossSearch Search = new BossSearch();
+            public readonly ZoneScout Scout = new ZoneScout();
             public Vector3? Vantage;
             public SearchPoint SearchPoint;
             public CharacterBody Body;
@@ -335,7 +336,7 @@ namespace RunPilot
                     bool fire = false;
                     SceneTargets.Found use = null;
                     Vector3? walkTo = null, fightAt = null;
-                    bool chasing = false;
+                    bool chasing = false, scouting = false;
                     HurtBox aimEnemy = null;
                     double within = 2;
                     switch (goal)
@@ -396,9 +397,8 @@ namespace RunPilot
                             if (sight.Teleporter && Objectives.WalkToZone(sight.View)) { walkTo = sight.Teleporter.transform.position; within = 3; }
                             else if (goal == Goal.HoldZone && sight.Teleporter && sight.SearchPoint != SearchPoint.None)
                             {
-                                walkTo = sight.SearchPoint == SearchPoint.LastSight ? sight.Vantage : sight.Teleporter.transform.position;
-                                within = 3;
-                                chasing = true;
+                                walkTo = sight.Scout.Target;
+                                scouting = walkTo.HasValue;
                             }
                             // On the way back into the zone it still shoots what it can see.
                             if (sight.Enemy != null)
@@ -500,9 +500,16 @@ namespace RunPilot
                         bool far = Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM;
                         bool shoot = far && goal == Goal.Loot && sight.Enemy && !sight.Style.Melee;
                         bool approach = goal == Goal.GoToTeleporter && sight.View.tpState == TpState.Idle;
-                        var res = nav.Step(body, walkTo.Value, within, !chasing, approach, autopilot: true,
+                        var res = scouting ? nav.Scout(body, walkTo.Value) :
+                            nav.Step(body, walkTo.Value, within, !chasing, approach, autopilot: true,
                             allowSlide: sight.Danger == Danger.None && now - mover.JumpAt >= 2 && now - mover.DodgeAt >= 2,
                             shootOnRoute: shoot, saving: goal == Goal.SaveUp);
+                        if (scouting && res == NavResult.Arrived && sight.Scout.Arrive(body.footPosition))
+                            Events.Emit("autopilot.searchArrived", w =>
+                            {
+                                w.Name("pos"); EventHooks.Vec(w, body.footPosition);
+                                w.Name("target"); EventHooks.Vec(w, walkTo.Value);
+                            });
                         if (nav.ShootingOnRoute && res == NavResult.Moving)
                         {
                             fire = true;
@@ -1069,6 +1076,7 @@ namespace RunPilot
                 s.Body = body;
                 s.Recovery = new Recovery();
                 s.Search = new BossSearch();
+                s.Scout.Reset();
                 s.Vantage = null;
                 s.SearchPoint = SearchPoint.None;
             }
@@ -1172,11 +1180,34 @@ namespace RunPilot
             bool bossAlive = v.tpState == TpState.Charging && squad && squad.readOnlyMembersList.Count > 0;
             var searchPoint = s.Search.Note(now, tp ? tp.chargeFraction : 0, bossAlive,
                 s.Boss != null, s.Vantage.HasValue);
-            if (s.Enemy || v.recovering || !v.inZone || v.hpFrac < .60) searchPoint = SearchPoint.None;
-            if (s.SearchPoint != searchPoint)
+            if (!bossAlive || tp.chargeFraction < 1 || s.Boss) s.Scout.Reset();
+            if (s.Enemy || s.Danger != Danger.None || v.recovering || !v.inZone || v.hpFrac < .60)
+            {
+                s.Scout.Cancel();
+                searchPoint = SearchPoint.None;
+            }
+            Vector3? previous = s.Scout.Target;
+            if (searchPoint != SearchPoint.None)
+            {
+                var known = searchPoint == SearchPoint.LastSight ? s.Vantage : null;
+                if (s.Scout.Prepare(body, tp.holdoutZoneController, s.Search.Window, known))
+                {
+                    if (known.HasValue && (s.Scout.Target.Value - known.Value).sqrMagnitude > 4)
+                        searchPoint = SearchPoint.Scout;
+                }
+                else searchPoint = SearchPoint.None;
+            }
+            if (s.SearchPoint != searchPoint || (searchPoint != SearchPoint.None && previous != s.Scout.Target))
             {
                 s.SearchPoint = searchPoint;
-                Events.Emit("autopilot.search", w => { w.Name("point"); w.Value(searchPoint.ToString()); });
+                Events.Emit("autopilot.search", w =>
+                {
+                    w.Name("point"); w.Value(searchPoint.ToString());
+                    if (searchPoint == SearchPoint.None) return;
+                    w.Name("pos"); EventHooks.Vec(w, foot);
+                    w.Name("target"); EventHooks.Vec(w, s.Scout.Target.Value);
+                    w.Name("window"); w.Value(s.Search.Window);
+                });
             }
             s.Rejoin = s.Recovery.Rejoin(v, s.Danger);
             if (v.tpState == TpState.Charging) NoteCombat(s, v, now);

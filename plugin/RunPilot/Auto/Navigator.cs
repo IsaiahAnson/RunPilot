@@ -664,6 +664,26 @@ namespace RunPilot
             return localMove;
         }
 
+        public NavResult Scout(CharacterBody body, Vector3 goal)
+        {
+            Stop();
+            ShootingOnRoute = false;
+            var motor = body.characterMotor;
+            if (!motor || !motor.isGrounded) return NavResult.Moving;
+            Vector3 dir = goal - body.footPosition;
+            if (dir.sqrMagnitude <= 2.25f) return NavResult.Arrived;
+            dir.y = 0;
+            dir.Normalize();
+            Requested = dir;
+            Correction = guard.Check(body, dir, motor.velocity, true, ref dir);
+            // The surveyed corridor only vouches for the requested direction.
+            if (Correction == EdgeAction.Turn) dir = Vector3.zero;
+            aheadBody = body;
+            lastDir = dir;
+            VirtualInput.SetMoveWorld(new V3(dir.x, 0, dir.z));
+            return NavResult.Moving;
+        }
+
         /// <summary>No move and no sprint, and the stuck count starts over: standing still on purpose isn't being
         /// stuck. The agent is kept for the next step.</summary>
         public void Stop()
