@@ -26,6 +26,14 @@ namespace RunPilot.Core.Tests
             T.Check("keep_flight", !RouteGuard.Check(true, true, true, false, 0, false));
             T.Check("keep_merc_link", !RouteGuard.Check(true, true, true, true, 14.5, false));
             T.Check("keep_planned_drop", !RouteGuard.Check(true, true, true, true, 0, true));
+            // Titanic Plains 464825. The chest itself was returned as the
+            // next node, 41 m below the takeoff and still 290 m away.
+            T.Check("save_up_lower_floor", RouteGuard.Check(true, false, true, true, 0, false, 41));
+            T.Check("save_up_same_floor", !RouteGuard.Check(true, false, true, true, 0, false, FightMove.EdgeDropM));
+            T.Check("save_up_higher_floor", !RouteGuard.Check(true, false, true, true, 0, false, -41));
+            T.Check("save_up_keep_links", !RouteGuard.Check(true, false, true, true, 7, false, 41));
+            T.Check("save_up_keep_drop", !RouteGuard.Check(true, false, true, true, 0, true, 41));
+            T.Check("save_up_keep_air", !RouteGuard.Check(true, false, true, false, 0, false, 41));
             T.Check("bank_below_uphill_waypoint", RouteGuard.Depth(2.34, 3.75) < 6.4);
             T.Check("allow_one_jump_dip", RouteGuard.Depth(2.34, 3.75) >= 3.75);
             T.Check("allow_verified_grade", RouteGuard.Depth(-4.5, 3.75) >= 4.5);

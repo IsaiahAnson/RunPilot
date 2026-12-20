@@ -2,13 +2,14 @@ using System;
 
 namespace RunPilot.Core
 {
-    /// <summary>A local check for a mapped walk to an idle teleporter. A reachable
+    /// <summary>Check mapped teleporter approaches and downhill saving trips. A reachable
     /// waypoint across a ravine does not make a straight walk to it safe.</summary>
     public static class RouteGuard
     {
         public static bool Check(bool fixedGoal, bool idleTeleporter, bool routed, bool grounded,
-            double jump, bool dropping) =>
-            fixedGoal && idleTeleporter && routed && grounded && jump <= 0 && !dropping;
+            double jump, bool dropping, double saveDropM = 0) =>
+            fixedGoal && (idleTeleporter || saveDropM > FightMove.EdgeDropM) &&
+            routed && grounded && jump <= 0 && !dropping;
 
         // Allow the descent to the next node, plus a dip the body could jump back
         // out of. A bold agent's extra jump allowance is not available on foot.

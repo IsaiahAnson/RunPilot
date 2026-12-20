@@ -502,7 +502,7 @@ namespace RunPilot
                         bool approach = goal == Goal.GoToTeleporter && sight.View.tpState == TpState.Idle;
                         var res = nav.Step(body, walkTo.Value, within, !chasing, approach, autopilot: true,
                             allowSlide: sight.Danger == Danger.None && now - mover.JumpAt >= 2 && now - mover.DodgeAt >= 2,
-                            shootOnRoute: shoot);
+                            shootOnRoute: shoot, saving: goal == Goal.SaveUp);
                         if (nav.ShootingOnRoute && res == NavResult.Moving)
                         {
                             fire = true;
