@@ -28,7 +28,7 @@ namespace RunPilot
         public bool SeekingCover => refuge.HasValue;
         readonly GroundProbe guard = new GroundProbe();
         readonly NovaProbe novaProbe = new NovaProbe();
-        bool novaWarning;
+        Danger plannedDanger;
         NovaMove lastFooting;
         float nextFootingSample;
         Vector3 checkedDrift, checkedTarget;
@@ -52,7 +52,7 @@ namespace RunPilot
             }
             if (!active) { active = true; nextPlan = 0f; lastPlan = now - PlanEveryS; }
             bool warning = retreat && danger == Danger.Nova;
-            if (now < nextPlan && warning == novaWarning)
+            if (now < nextPlan && danger == plannedDanger)
             {
                 // A push between plans can turn a safe strafe into a slide. Refresh only
                 // the ground decision, never repeat a jump, roll or attack.
@@ -80,7 +80,7 @@ namespace RunPilot
                 return Held();
             }
             float dt = Mathf.Clamp(now - lastPlan, 0.02f, 0.5f);
-            novaWarning = warning;
+            plannedDanger = danger;
             nextPlan = now + PlanEveryS;
             lastPlan = now;
 
@@ -138,9 +138,7 @@ namespace RunPilot
                 if (refuge.HasValue)
                 {
                     target = refuge.Value;
-                    step.sprint = true;
-                    step.fire = false;
-                    step.jump = step.dodge = false;
+                    step = Escape.Shelter(step, danger);
                 }
             }
             var motor = body.characterMotor;
@@ -396,7 +394,7 @@ namespace RunPilot
             if (!active) return;
             active = false;
             refuge = null;
-            novaWarning = false;
+            plannedDanger = Danger.None;
             lastFooting = NovaMove.Normal;
             Correction = EdgeAction.Clear;
             if (sprinting) VirtualInput.Buttons.Release(Btn.Sprint);

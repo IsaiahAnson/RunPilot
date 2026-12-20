@@ -102,7 +102,7 @@ namespace RunPilot
             public NovaWatch.Charge Nova;
             public bool Rejoin;
             public Vector3 LastThreat;
-            public HurtBox Enemy;
+            public HurtBox Enemy, EscapeFrom;
             public SceneTargets.Found Chest, Pickup, SaveChest;
             /// <summary>How the distance to Chest was read: RouteProgress.Line, Careful or Bold.</summary>
             public int ChestKind;
@@ -521,6 +521,9 @@ namespace RunPilot
                     if (fightAt != null && body != null)
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
+                        // Changing aim must not turn a retreat toward the nearest pursuer.
+                        if (goal == Goal.Retreat)
+                            fightAt = sight.EscapeFrom ? sight.EscapeFrom.transform.position : sight.LastThreat;
                         var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova);
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
@@ -644,9 +647,18 @@ namespace RunPilot
                             if (special && (preferSpecial || !secondary) && skills.special.skillDef &&
                                 skills.special.skillDef.activationState.stateType == typeof(EntityStates.Huntress.BeginArrowSnipe))
                                 special = CheckBallista(body, sight.Enemy, buttons.Pending(Btn.Jump) || buttons.Pending(Btn.Utility));
-                            if (special && preferSpecial) buttons.Tap(Btn.Special);
-                            else if (secondary) buttons.Tap(Btn.Secondary);
-                            else if (special) buttons.Tap(Btn.Special);
+                            if (secondary || special)
+                            {
+                                var slot = special && (preferSpecial || !secondary) ? Btn.Special : Btn.Secondary;
+                                buttons.Tap(slot);
+                                if (sight.Style.Melee) Events.Emit("autopilot.melee", w =>
+                                {
+                                    w.Name("tap"); w.Value(slot.ToString());
+                                    w.Name("metres"); w.Value(Math.Round(sight.TargetDistance, 1));
+                                    w.Name("retreat"); w.Value(goal == Goal.Retreat);
+                                    w.Name("boss"); w.Value(sight.TargetBoss);
+                                });
+                            }
                         }
                     }
                     if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
@@ -1062,9 +1074,21 @@ namespace RunPilot
             if (threat) s.Enemy = threat;
             else if (Objectives.PreferBoss(group != null, s.Boss != null, v.nearestEnemyDist, v.hpFrac, v.recovering))
                 s.Enemy = s.Boss;
-            if (s.Enemy) s.LastThreat = s.Enemy.transform.position;
+            s.EscapeFrom = s.Enemy;
+            if (s.EscapeFrom) s.LastThreat = s.EscapeFrom.transform.position;
+            // During recovery the movement target stays on the pursuer or the
+            // warning. A visible boss may be a better target for a ready attack.
+            if (v.recovering && s.Boss && !threat && s.Enemy != s.Boss)
+            {
+                var skills = body.skillLocator;
+                bool canAnswer = s.Style.CanAnswer(Vector3.Distance(body.corePosition, s.Boss.transform.position),
+                    skills && skills.secondary && skills.secondary.IsReady(),
+                    skills && skills.special && skills.special.IsReady());
+                if (Objectives.RecoveryTarget(v.recovering, true, v.nearestEnemyDist, s.Danger, canAnswer))
+                    s.Enemy = s.Boss;
+            }
             s.TargetBoss = s.Boss && s.Enemy == s.Boss;
-            s.TargetDistance = s.Enemy ? Vector3.Distance(body.corePosition, s.LastThreat) : 0;
+            s.TargetDistance = s.Enemy ? Vector3.Distance(body.corePosition, s.Enemy.transform.position) : 0;
             v.noGear = !HasGear(body.inventory);
 
             if (now >= s.NextLoot)

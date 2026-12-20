@@ -56,6 +56,19 @@ namespace RunPilot.Core
         public static bool SeekCover(bool retreat, Danger danger) =>
             retreat && (danger == Danger.Nova || danger == Danger.Laser);
 
+        // Ordinary shelter changes the route, not the attack decision. During a
+        // warning turn toward the refuge to sprint. A dash could overshoot either.
+        public static FightStep Shelter(FightStep step, Danger danger)
+        {
+            if (danger != Danger.None)
+            {
+                step.sprint = true;
+                step.fire = false;
+            }
+            step.dodge = step.jump = false;
+            return step;
+        }
+
         // A flat or gently sloping alternative is better than continuing over a known drop.
         public static int Turn(bool aheadClear, bool leftClear, bool rightClear, bool backClear, double leftBias = 0)
         {

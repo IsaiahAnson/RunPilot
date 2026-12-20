@@ -7,6 +7,10 @@ namespace RunPilot.Core
             return charging && visible && !retreat && nearest > (hp < 0.6 ? 10 : 5);
         }
 
+        // This selects aim only. Keep moving away from the nearest pursuer.
+        public static bool RecoveryTarget(bool recovering, bool visible, double nearest, Danger danger, bool canAnswer) =>
+            recovering && visible && nearest > 10 && danger == Danger.None && canAnswer;
+
         public static bool WalkToZone(in WorldView v)
         {
             // Already charging here. A path to the center can leave the sphere for hundreds of metres.

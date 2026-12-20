@@ -50,8 +50,6 @@ namespace RunPilot.Core
         double lastFlip, lastJump = double.NegativeInfinity, lastDodge = double.NegativeInfinity;
         bool started;
 
-        static bool Ranged(AttackRange skill) => skill == AttackRange.Ranged || skill == AttackRange.Long;
-
         public FightStep Next(in FightView v)
         {
             if (!started) { started = true; lastFlip = v.now; }
@@ -92,7 +90,7 @@ namespace RunPilot.Core
                 double reach = v.targetDistance > 0 ? v.targetDistance : v.dist;
                 // An equipped ranged skill can answer a pursuer beyond the primary
                 // band. Resume sprinting as soon as that skill goes on cooldown.
-                bool ranged = (v.specialReady && Ranged(style.Special)) || (v.secondaryReady && Ranged(style.Secondary));
+                bool ranged = style.RangedReady(v.secondaryReady, v.specialReady);
                 bool counter = style.Melee && reach > 0 && (reach <= style.Far || ranged) && v.danger == Danger.None;
                 s.sprint = !style.FireRetreat && !counter && (v.danger != Danger.None || v.dist < FleeM);
                 s.fire = !s.sprint;
