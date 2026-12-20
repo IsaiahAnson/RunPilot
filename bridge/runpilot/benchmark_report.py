@@ -422,17 +422,20 @@ def shelter_table(rows):
 def impact_table(rows):
     impacts = [[name, s["scene"], i["at_s"], i["lead_s"], i["searches"], i["routes"], i["distance"],
                 i["radius"], i["planned_blocked"], i["core_blocked"], i["surface_blocked"], i["hit"],
-                i["damage"], i["retreat_s"]]
-               for name, row in rows for s in row["stages"] for i in s.get("nova_impacts", [])]
+                i["damage"], i["retreat_s"], contact.get("primary"), contact.get("reports"), contact.get("damage")]
+               for name, row in rows for s in row["stages"] for i in s.get("nova_impacts", [])
+               for contact in [i.get("contact") or {}]]
     if not impacts:
         return ""
     return ("<h3>Nova impacts</h3>" +
             table(["Run", "Scene", "Stage s", "Warning lead (s)", "Searches", "Routes", "Distance (m)",
                    "Radius (m)", "Plan blocked", "Core blocked", "Surface blocked", "Blast hit",
-                   "Damage", "Retreat after (s)"], impacts) +
+                   "Blast damage", "Retreat after (s)", "Requested primary", "Outgoing reports", "Damage to Vagrant"], impacts) +
             "<small>Lines use the last selected origin, the live origin to the player centre and the live origin "
             "to the main hurt box. The game reports blast contact separately. A dash means unknown. "
-            "Retreat ends at a goal change, death or stage end.</small>")
+            "Retreat ends at a goal change, death or stage end. Outgoing damage counts positive player reports on "
+            "this Vagrant from first sight of its charge until detonation. Earlier shots can land during this "
+            "interval. A primary request alone cannot establish a hit.</small>")
 
 
 def warning_table(rows):

@@ -107,11 +107,19 @@ def nova_impacts(events, goals, end):
                      coverage["shortCells"] + coverage["tenCells"] <= coverage["passing"] and
                      coverage["unknownSpeed"] <= coverage["passing"])):
             coverage = None
+        # This Vagrant only, from first sight to the start of detonation.
+        # No sighting or an older build cannot establish zero outgoing damage.
+        contact = None
+        lead = value("leadS") if tracked else None
+        primary, outgoing, amount = flag("primaryRequested"), count("outgoingReports"), value("outgoingDamage")
+        if (lead is not None and primary is not None and outgoing is not None and amount is not None
+                and (outgoing or amount == 0)):
+            contact = dict(primary=primary, reports=outgoing, damage=amount)
         blasts, reports = count("blasts"), count("reports")
         impacts.append(dict(at_s=round(t - events[0]["gt"], 2), distance=value("distance"), radius=value("radius"),
                             core_blocked=flag("coreBlocked"), surface_blocked=flag("surfaceBlocked"),
                             planned_blocked=flag("plannedBlocked"), tracked=tracked,
-                            lead_s=value("leadS") if tracked else None, searches=searches,
+                            lead_s=lead, contact=contact, searches=searches,
                             routes=routes if searches is not None and routes is not None and routes <= searches else None,
                             coverage=coverage, blasts=blasts, hit=flag("hit") if blasts == 1 else None, reports=reports,
                             damage=value("damage") if reports else None, retreat_s=retreat))

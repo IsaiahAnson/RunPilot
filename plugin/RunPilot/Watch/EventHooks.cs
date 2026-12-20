@@ -273,6 +273,7 @@ namespace RunPilot
             float amount = r.damageDealt;
             if (r.attackerBody == player)
             {
+                NovaWatch.Outgoing(r);
                 dealt += amount;
                 hitsDealt++;
                 if (chargingSquad && r.victimBody && r.victimBody.master &&

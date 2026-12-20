@@ -667,6 +667,8 @@ namespace RunPilot
                             }
                         }
                     }
+                    if (fire && sight.Nova != null && aimEnemy && aimEnemy.healthComponent &&
+                        sight.Nova.Matches(aimEnemy.healthComponent.body)) sight.Nova.Sample.RequestPrimary();
                     if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
                     if (!ReferenceEquals(priorAim, aimed)) aimChanges++;
                     mover.PreserveDashAim(body);
