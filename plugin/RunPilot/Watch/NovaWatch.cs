@@ -18,6 +18,10 @@ namespace RunPilot
             public readonly NovaCoverage Coverage = new NovaCoverage();
             public Vector3? PlannedFrom;
             public Vector3 Origin;
+            public ChargeMegaNova State;
+
+            public bool Matches(CharacterBody body) => body && State.outer &&
+                State.outer.state == State && State.outer.gameObject == body.gameObject;
 
             public void Search(Vector3 origin, bool found)
             {
@@ -61,9 +65,9 @@ namespace RunPilot
 
         public static void Clear() => charges.Clear();
 
-        public static void Start(EntityStateMachine machine)
+        public static void Start(EntityStateMachine machine, ChargeMegaNova state)
         {
-            if (VirtualInput.Owner == InputOwner.Autopilot && machine) charges[machine] = new Charge();
+            if (VirtualInput.Owner == InputOwner.Autopilot && machine) charges[machine] = new Charge { State = state };
         }
 
         public static Charge See(EntityStateMachine machine)
@@ -127,6 +131,19 @@ namespace RunPilot
             catch (Exception e) { EventHooks.Warn(Kind, e); }
         }
 
+        // Called only for player damage. A second Vagrant or an interrupted
+        // charge on the same machine must not inherit the report.
+        public static void Outgoing(DamageReport report)
+        {
+            if (charges.Count == 0 || VirtualInput.Owner != InputOwner.Autopilot) return;
+            try
+            {
+                foreach (var charge in charges.Values)
+                    if (charge.Matches(report.victimBody)) charge.Sample.Outgoing(report.damageDealt);
+            }
+            catch (Exception e) { EventHooks.Warn(Kind, e); }
+        }
+
         public static void Damage(DamageReport report)
         {
             var current = active;
@@ -163,6 +180,12 @@ namespace RunPilot
                     w.Name("leadS"); if (i.Lead is double lead) w.Value(Math.Round(lead, 2)); else w.Null();
                     w.Name("searches"); if (i.Tracked) w.Value(s.Searches); else w.Null();
                     w.Name("routes"); if (i.Tracked) w.Value(s.Routes); else w.Null();
+                    if (i.Tracked && s.SeenAt.HasValue)
+                    {
+                        w.Name("primaryRequested"); w.Value(s.PrimaryRequested);
+                        w.Name("outgoingReports"); w.Value(s.OutgoingReports);
+                        w.Name("outgoingDamage"); w.Value(Math.Round(s.OutgoingDamage, 2));
+                    }
                     if (i.Coverage is NovaCoverage c)
                     {
                         w.Name("probes"); w.Value(c.Probes);

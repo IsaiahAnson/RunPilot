@@ -9,7 +9,19 @@ namespace RunPilot.Core.Tests
         {
             var sample = new NovaSample();
             Check("nova_unseen", sample.SeenAt == null && sample.Searches == 0);
+            sample.RequestPrimary();
+            sample.Outgoing(10);
+            Check("nova_before_sight_unknown", !sample.PrimaryRequested && sample.OutgoingReports == 0);
             sample.See(1.25);
+            sample.Outgoing(0);
+            sample.Outgoing(-3);
+            sample.Outgoing(double.NaN);
+            sample.Outgoing(double.PositiveInfinity);
+            Check("nova_invalid_damage_ignored", sample.OutgoingReports == 0);
+            sample.Outgoing(10);
+            sample.Outgoing(2.5);
+            Check("nova_damage_without_request", !sample.PrimaryRequested && sample.OutgoingDamage == 12.5 &&
+                sample.OutgoingReports == 2 && !sample.Damage.HasValue);
             sample.See(1.5);
             Equal("nova_first_sighting", 1.25, sample.SeenAt.Value);
             sample.Search(false);
@@ -22,6 +34,11 @@ namespace RunPilot.Core.Tests
             sample.Blast(true);
             Check("nova_nested_blast_ambiguous", sample.Hit == null);
             var next = new NovaSample();
+            var observed = new NovaSample();
+            observed.See(2);
+            observed.RequestPrimary();
+            Check("nova_request_without_hit", observed.PrimaryRequested && observed.OutgoingReports == 0 &&
+                observed.OutgoingDamage == 0 && !sample.PrimaryRequested);
             next.Blast(true);
             Check("nova_contact_without_report", next.Hit == true && next.Damage == null);
             next.Report(0);

@@ -246,7 +246,7 @@ namespace RunPilot
         {
             try
             {
-                if (__0 is EntityStates.VagrantMonster.ChargeMegaNova) NovaWatch.Start(__instance);
+                if (__0 is EntityStates.VagrantMonster.ChargeMegaNova nova) NovaWatch.Start(__instance, nova);
                 if (anyState) State(__instance, __0);
             }
             catch (Exception e) { EventHooks.Warn("state.entered", e); }
