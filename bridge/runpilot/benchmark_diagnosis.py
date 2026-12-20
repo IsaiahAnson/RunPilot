@@ -61,6 +61,24 @@ def warning_windows(events, charge, charged, end, death):
     return windows
 
 
+def nova_plans(plans, routes):
+    """An old or partial record is unknown. An empty recorded list is evidence."""
+    if not isinstance(plans, list) or len(plans) != routes:
+        return None
+    result = []
+    for plan in plans:
+        if not isinstance(plan, dict) or not {"metres", "samples", "arrivalS", "blockedS"} <= plan.keys():
+            return None
+        metres, samples = plan["metres"], plan["samples"]
+        times = (plan["arrivalS"], plan["blockedS"])
+        if type(metres) is not int or metres not in (4, 7, 10) or type(samples) is not int or samples < 0:
+            return None
+        if any(t is not None and (not samples or not number(t) or t > 1.2) for t in times):
+            return None
+        result.append(dict(metres=metres, samples=samples, arrivalS=times[0], blockedS=times[1]))
+    return result
+
+
 def nova_impacts(events, goals, end):
     """Detonations can be lethal or unseen. Keep them independent of sampled warning windows."""
     impacts = []
@@ -94,6 +112,8 @@ def nova_impacts(events, goals, end):
         tracked = flag("tracked")
         searches = count("searches") if tracked else None
         routes = count("routes")
+        if searches is None or routes is None or routes > searches:
+            routes = None
         # A charge can be tracked without a visible warning, and old
         # recordings have no terrain survey. Keep missing data distinct from zero.
         keys = ("probes", "probeCells", "passing", "shelterCells", "shortCells",
@@ -120,7 +140,7 @@ def nova_impacts(events, goals, end):
                             core_blocked=flag("coreBlocked"), surface_blocked=flag("surfaceBlocked"),
                             planned_blocked=flag("plannedBlocked"), tracked=tracked,
                             lead_s=lead, contact=contact, searches=searches,
-                            routes=routes if searches is not None and routes is not None and routes <= searches else None,
+                            routes=routes, plans=nova_plans(d.get("plans"), routes),
                             coverage=coverage, blasts=blasts, hit=flag("hit") if blasts == 1 else None, reports=reports,
                             damage=value("damage") if reports else None, retreat_s=retreat))
     return impacts
