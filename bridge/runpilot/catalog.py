@@ -83,7 +83,7 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.novaFooting": "action pos origin distance requested intent correction",
     "autopilot.novaImpact": "radius distance coreBlocked surfaceBlocked plannedBlocked tracked leadS searches routes blasts hit reports damage probes probeCells passing shelterCells withinWalk beforeImpact shortCells tenCells unknownSpeed",
     "autopilot.drop": "target why",
-    "autopilot.fall": "goal from pos move vel jumped dodged dodgedInAir sawEdge zone airS intent redirected requested correction fallback plannedDrop fallId waypoint linkEnd expectedY jumpSource ballistaAtS blinkAtS",
+    "autopilot.fall": "goal from pos move vel jumped dodged dodgedInAir sawEdge zone airS intent redirected requested correction fallback plannedDrop fallId waypoint linkEnd expectedY jumpSource ballistaAtS blinkAtS takeoffHitAgeS takeoffAttacker takeoffDamage takeoffForce",
     "autopilot.flight": "from peak pos airS displaced fallId ballistaAtS blinkAtS ballistaFrom ballistaLast aim",
     "autopilot.landed": "fallId pos airS displaced goal waypoint",
     "autopilot.relocation": "relocationId from pos metres dt wasGrounded grounded mapZone goal fallId",

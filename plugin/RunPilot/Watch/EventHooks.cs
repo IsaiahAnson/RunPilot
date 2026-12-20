@@ -17,6 +17,7 @@ namespace RunPilot
     {
         const double BigHitFraction = 0.2;
         internal static int PlayerZoneTeleports { get; private set; }
+        internal static readonly TakeoffHits PlayerHits = new TakeoffHits();
 
         static readonly object warnGate = new object();
         static readonly HashSet<string> warned = new HashSet<string>(StringComparer.Ordinal);
@@ -210,6 +211,7 @@ namespace RunPilot
         {
             if (kind == "stage.start")
             {
+                PlayerHits.Clear();
                 chargingSquad = null;
                 bossDealt = 0;
             }
@@ -279,6 +281,13 @@ namespace RunPilot
             if (r.victimBody != player) return;
             taken += amount;
             hitsTaken++;
+            // Small hits can also launch the player. Keep this optional read
+            // separate from the ordinary damage summary and big-hit event.
+            if (AutopilotRun.Current != null)
+            {
+                try { NoteForce(r); }
+                catch (Exception e) { Warn("takeoff force", e); }
+            }
             var hc = player.healthComponent;
             float full = hc != null ? hc.fullCombinedHealth : 0f;
             if (!(full > 0f) || amount < BigHitFraction * full) return;
@@ -291,6 +300,15 @@ namespace RunPilot
                 w.Name("attacker"); w.Value(attacker);
                 w.Name("health"); w.Value(Math.Round(left, 2));
             });
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void NoteForce(DamageReport r)
+        {
+            if (r.damageInfo == null) return;
+            var f = r.damageInfo.force;
+            string attacker = r.attackerBodyIndex == BodyIndex.None ? null : BodyCatalog.GetBodyName(r.attackerBodyIndex);
+            PlayerHits.Note(Time.time, attacker, r.damageDealt, new V3(f.x, f.y, f.z));
         }
 
         // --- items and interactions ---
