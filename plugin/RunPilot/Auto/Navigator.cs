@@ -289,7 +289,8 @@ namespace RunPilot
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
         /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true,
-            bool idleTeleporter = false, bool autopilot = false, bool allowSlide = false, bool shootOnRoute = false)
+            bool idleTeleporter = false, bool autopilot = false, bool allowSlide = false, bool shootOnRoute = false,
+            bool saving = false)
         {
             ShootingOnRoute = false;
             if (body == null) { Release(); return NavResult.Moving; }
@@ -451,11 +452,14 @@ namespace RunPilot
             else if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
             Requested = dir;
             bool check = autopilot && LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping);
-            bool approach = autopilot && RouteGuard.Check(fixedGoal, idleTeleporter, routed, grounded, jump, dropping);
+            bool approach = autopilot && RouteGuard.Check(fixedGoal, idleTeleporter, routed, grounded, jump,
+                dropping, saving ? foot.y - next.y : 0);
             if (check || approach)
             {
                 var velocity = motor ? motor.velocity : Vector3.zero;
-                Vector3? node = approach ? next : (Vector3?)null;
+                // SaveUp can get the distant chest itself as the first waypoint
+                // after a pickup. Its height says nothing about the next few metres.
+                Vector3? node = approach && idleTeleporter ? next : (Vector3?)null;
                 // A different waypoint can change the safe landing height even
                 // if the heading hasn't changed. Recheck a turn or shove too.
                 if (now >= nextGuard || checkedWaypoint != node || (dir - checkedDir).sqrMagnitude > .01f
