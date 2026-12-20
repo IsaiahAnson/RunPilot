@@ -629,8 +629,6 @@ namespace RunPilot
 
                     var buttons = VirtualInput.Buttons;
                     if (fire) buttons.Hold(Btn.Primary); else buttons.Release(Btn.Primary);
-                    if (fire && sight.Nova != null && aimEnemy && aimEnemy.healthComponent &&
-                        sight.Nova.Matches(aimEnemy.healthComponent.body)) sight.Nova.Sample.RequestPrimary();
                     bool chargingNow = sight.View.tpState == TpState.Charging;
                     bool firingAtBoss = chargingNow && fire && sight.TargetBoss;
                     if (shootingBoss != firingAtBoss && (chargingNow || shootingBoss == true))
@@ -669,6 +667,8 @@ namespace RunPilot
                             }
                         }
                     }
+                    if (fire && sight.Nova != null && aimEnemy && aimEnemy.healthComponent &&
+                        sight.Nova.Matches(aimEnemy.healthComponent.body)) sight.Nova.Sample.RequestPrimary();
                     if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
                     if (!ReferenceEquals(priorAim, aimed)) aimChanges++;
                     mover.PreserveDashAim(body);
