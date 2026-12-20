@@ -8,7 +8,8 @@ the newest twenty).
 - facts(run_id, events, logs) are the numbers one round gives.
 - WATCHES says, per issue, which rounds say anything about it, what the issue looks like in a row, and how
   many clean rounds in a row its done-when asks for.
-- record() and backfill() feed the ledger from finished runs; report() is what rp issues prints.
+- record() and backfill() feed the ledger from finished runs. summary() adds the original #49 scenario
+  results to the historical report. The ledger cannot distinguish builds or safety verdicts.
 
 A round can take shortcuts: run faster than 1x, take less loot, end a charge with the boss, begin on stage 2. Its
 row says so, and it doesn't count for an issue the shortcut could hide. A row from before they were written down has
@@ -17,7 +18,9 @@ none of them, and counts as it always did.
 Nothing here posts, labels or closes anything: it says when a streak is long enough, and Mentalize decides.
 """
 
+import hashlib
 import json
+import re
 import statistics
 from collections import namedtuple
 
@@ -28,6 +31,8 @@ INTERACT = "needs the interact button"
 LOOT = ("none", "near", "full")          # autopilot.start's loot, the least first
 PACE = ("toTeleporterS", "bossS", "afterBossS", "saveUpS", "lootS")
 PACE_ROUNDS = 10
+CHARGE_LIMIT_S = 120
+CHARGE_ROUNDS = 10
 
 
 def _num(v):
@@ -207,7 +212,7 @@ Watch = namedtuple("Watch", "issue what counts shown need")
 WATCHES = (
     Watch(49, "stage 2 charge of 120 s or more",
           lambda r: bool(r.get("autopilot")) and r.get("charge2S") is not None and r.get("charge") != "after_boss",
-          lambda r: r["charge2S"] >= 120, 10),
+          lambda r: r["charge2S"] >= CHARGE_LIMIT_S, CHARGE_ROUNDS),
     # Closed 2026-12-12 and kept as a guard: a long stage 2 is fine when it finds more to buy, a chest given
     # up on twice is not.
     Watch(46, "a chest given up on twice",
@@ -254,7 +259,7 @@ def _pace_line(rows):
 
 
 def report(rows):
-    """The lines rp issues prints for these ledger rows, oldest first: the rounds on file, one per watch, the pace."""
+    """The historical report for these ledger rows, oldest first."""
     if not rows:
         return ["issue watch: no round on file yet"]
     span = rows[0]["run"] if len(rows) == 1 else "%s to %s" % (rows[0]["run"], rows[-1]["run"])
@@ -272,7 +277,9 @@ def report(rows):
             streak += 1
         line = "#%d %s: in %d of %d rounds%s; %d clean in a row" % (
             w.issue, w.what, len(shown), len(counted), ", last %s" % shown[-1]["run"] if shown else "", streak)
-        if w.need is not None:
+        if w.issue == 49:
+            line += " among completed charges only"
+        elif w.need is not None:
             line += ", %d asked%s" % (w.need, ": met" if streak >= w.need else "")
         if w.issue == 48:
             with_skips = [r for r in counted if _n(r, "pickupSkips")]
@@ -281,6 +288,86 @@ def report(rows):
                 line += " in %s" % _times(len(with_skips), "round")
         lines.append(line)
     return lines + [_pace_line(rows)]
+
+
+def _charge_attempt(folder, digest):
+    """One original #49 result. Return build and round identities only for a complete pass."""
+    result = jsonio.read(folder / "results.json")
+    if (not result or result["set_id"] != folder.name or result["scenario"] != "autopilot-stage2" or
+            result["scenario_file"]["sha256"] != digest or result["verdicts"] != {"default": "PASS"}):
+        return None
+    v, = result["variants"]
+    checks = result["rows"]["default"]
+    safety = {"single_player", "saves_unchanged", "pc_untouched"}
+    if (v["variant"] != "default" or v["events_dropped"] != 0 or v["logs_dropped"] != 0 or
+            any(c["status"] != "PASS" for c in checks) or not safety.issubset(c["kind"] for c in checks)):
+        return None
+    m = v["manifest"]
+    expected = dict(seed=7, runSeedRead=7, survivor="CommandoBody", stage="golemplains",
+                    difficulty="Easy", level="L0", god="off")
+    if any(m[k] != value for k, value in expected.items()):
+        return None
+    events = v["events"]
+    run, = [e for e in events if e["kind"] == "run.start"]
+    ap, = [_data(e) for e in events if e["kind"] == "autopilot.begin"]
+    if (ap["until"] != {"stage": 3} or ap["stage"] != 1 or ap["speed"] != 1 or
+            ap["loot"] != "full" or ap["charge"] != "full" or _shortcuts(_options(events)) or
+            any(e["kind"] == "run.gameover" for e in events)):
+        return None
+    # Use the raw interval. The historical ledger rounds to tenths and has no build or verdict.
+    _, second, third = [i for i, e in enumerate(events) if e["kind"] == "stage.start"]
+    zone = [e for e in events[second:third] if e["kind"] == "teleporter.state"
+            and _data(e).get("state") in ("charging", "charged")]
+    if ([_data(e)["state"] for e in zone] != ["charging", "charged"] or
+            not 0 < _gt(zone[1]) - _gt(zone[0]) < CHARGE_LIMIT_S):
+        return None
+    dlls = v["build"]["runpilot"]
+    build = tuple(dlls[name] for name in ("RunPilot.dll", "RunPilot.Core.dll", "RunPilot.Guard.dll"))
+    game = m["game"]["buildId"]
+    if (not game or any(not re.fullmatch("[0-9a-fA-F]{64}", h) for h in build) or
+            not v["run_id"] or _num(run["t"]) is None):
+        return None
+    return (build, game), (v["run_id"], run["t"])
+
+
+def charge_series(paths):
+    """Latest consecutive original scenarios, independent of the broad historical duration watch."""
+    root = paths.lab_root / "results"
+    pattern = re.compile(r"(\d{8}-\d{6})-autopilot-stage2(?:-(\d+))?")
+    try:
+        folders = [(match[1], int(match[2] or 0), p) for p in root.iterdir()
+                   if (match := pattern.fullmatch(p.name))]
+        if not folders:
+            return None
+        source = config.REPO_ROOT / "scenarios" / "autopilot-stage2.yaml"
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "#49 original scenario results unavailable"
+    seen, build = set(), None
+    for _, _, folder in sorted(folders, reverse=True)[:CHARGE_ROUNDS]:
+        try:
+            attempt = _charge_attempt(folder, digest)
+            if not attempt:
+                break
+            key, identity = attempt
+            if (build and key != build) or identity in seen:
+                break
+            seen.add(identity)
+            build = key
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            break  # An unreadable or incomplete attempt breaks the series.
+    return "#49 autopilot-stage2 seed 7 at 1x, same build, under %d s: %d/%d consecutive passes%s" % (
+        CHARGE_LIMIT_S, len(seen), CHARGE_ROUNDS, " (met)" if len(seen) == CHARGE_ROUNDS else "")
+
+
+def summary(paths, rows):
+    lines = report(rows)
+    series = charge_series(paths)
+    if series:
+        lines.append(series)
+    return lines
 
 
 def _lines(path):

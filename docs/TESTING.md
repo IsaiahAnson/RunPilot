@@ -11,6 +11,7 @@ Start with the [quick start](../README.md#quick-start) to build the plugin and c
 | Did the patch fix it? | Follow the [Ancient Scepter example](../scenarios/ancientscepter-flower.yaml) to run the same steps with the patch off and on. |
 | Will a mod update break my pack? | [Test the updates](#test-updates-before-you-install-them) on a copy of the pack. `gate run` says which to install and which to hold. |
 | Does the issue recur during normal play? | Use [stage one](../scenarios/autopilot-stage1.yaml) or [stage two](../scenarios/autopilot-stage2.yaml). The autopilot fights, loots, and charges the teleporter. |
+| Does the latest build meet #49? | Run `scenario run scenarios/autopilot-stage2.yaml --times 10` and read `issues`. The historical line counts completed charges across runs. The separate seed-7 line checks the latest ten saved attempts of the original scenario at 1× on one game and plugin build. Each needs a passing verdict, all three safety checks, no dropped events or logs, stage three reached and a stage-two charge under 120 seconds including time waiting for the boss. A death, a changed build or missing evidence breaks the streak. |
 
 A successful load tells you the mod started. To test a feature, assert the effect a player should see.
 
