@@ -104,9 +104,6 @@ def stage(events, next_scene, stage_number=1):
     if (seconds(charged, charge) or 0) >= 120:
         flags.add("charge took at least 120s")
     details = diagnostics(events, flags)
-    for i in range(6, len(goals)):
-        if goals[i]["gt"] - goals[i-6]["gt"] <= 3 and len({g["data"]["goal"] for g in goals[i-6:i+1]}) == 2:
-            flags.add("rapid goal switching")
     fight = 0
     if charge is not None:
         for i, e in enumerate(goals):
@@ -543,6 +540,12 @@ def dashboard(rows, total, stopped, plans, cases):
                                  "%.1f%%" % (100*s["last_boss_hp"]) if s["last_boss_hp"] is not None else None,
                                  "%d / %d" % (s["matched_rewards"], s["paid_chests"]) if s["paid_chests"] else None]
                                 for s in r["stages"]]))
+            switches = [[s["scene"], " / ".join(b["goals"]), b["start"], b["end"], b["movement_m"],
+                         b["net_m"], b["visibility_changes"], b["aim_changes"], b["walk_stops"], b["path_resets"]]
+                        for s in r["stages"] for b in s.get("switch_bursts", [])]
+            if switches:
+                parts.append(table(["Scene", "Goals", "From (s)", "To (s)", "Sampled m", "Net m",
+                                    "Sight changes", "Aim changes", "Walk stops", "Path resets"], switches))
             for s in r["stages"]:
                 if s["follow_up"]:
                     refs = " ".join("#%d" % n for n in s["issues"])

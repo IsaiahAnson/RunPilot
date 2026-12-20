@@ -162,6 +162,7 @@ namespace RunPilot
             var leftSaid = new HashSet<string>(StringComparer.Ordinal);
             var sight = new Sight();
             object aimed = null;
+            int aimChanges = 0;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
             string usingId = null;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
@@ -286,11 +287,21 @@ namespace RunPilot
                     sight.Reward.Update(ref sight.View, now);
                     var goal = nav.LandingGoal(body, AutopilotPolicy.Choose(sight.View),
                         sight.View.tpState == TpState.Idle, sight.Danger, now);
+                    object priorAim = aimed;
                     if (run.SetGoal(goal, now))
                     {
                         Events.Emit("autopilot.goal", w =>
                         {
                             w.Name("goal"); w.Value(goal.ToString());
+                            // Counters describe the interval ending just before this decision.
+                            if (body)
+                            {
+                                w.Name("pos"); EventHooks.Vec(w, body.footPosition);
+                                w.Name("visible"); w.Value(sight.View.enemiesInRange > 0);
+                                w.Name("aimChanges"); w.Value(aimChanges);
+                                w.Name("walkStops"); w.Value(nav.WalkStops);
+                                w.Name("pathResets"); w.Value(nav.PathResets);
+                            }
                             if (goal == Goal.Retreat)
                             {
                                 retreatAt = now;
@@ -639,6 +650,7 @@ namespace RunPilot
                         }
                     }
                     if (!fire && use == null && fightAt == null && walkTo == null && aimed != null) { LookController.Stop(); aimed = null; }
+                    if (!ReferenceEquals(priorAim, aimed)) aimChanges++;
                     mover.PreserveDashAim(body);
 
                     // Off a ledge: where it stood, and what it was doing when it left the ground. Rounds kept ending
