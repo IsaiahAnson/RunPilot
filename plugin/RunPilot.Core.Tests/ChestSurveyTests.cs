@@ -65,6 +65,12 @@ namespace RunPilot.Core.Tests
             T.Check("survey_counts_measured_even_if_rejected", mixed.Pick(true, 170).carefulTrip && mixed.Measured == 2);
             mixed.Put(Here("paid"), Inf, Line, .5);
             T.Check("survey_pending_miss_does_not_justify_combat_trip", mixed.Pick(true, 170).id == null && mixed.Measured == 1);
+            T.Check("survey_rejected_path_stays_measured", mixed.Nearest.id == "far" &&
+                mixed.Nearest.dist == 300 && mixed.Nearest.detour == 700 && mixed.Nearest.carefulTrip);
+            mixed.Begin(true);
+            mixed.Offer("line", 45);
+            mixed.Pick(true, 170);
+            T.Check("survey_line_never_measured", mixed.Nearest.id == null && mixed.Measured == 0);
             mixed.Reset();
             T.Check("survey_measured_resets", mixed.Measured == 0);
 

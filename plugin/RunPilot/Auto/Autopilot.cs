@@ -107,6 +107,7 @@ namespace RunPilot
             /// <summary>How the distance to Chest was read: RouteProgress.Line, Careful or Bold.</summary>
             public int ChestKind;
             public int MeasuredChests;
+            public ChestPick Nearest;
             /// <summary>The same for Pickup.</summary>
             public int PickupKind;
             /// <summary>The items in sight this look, by id.</summary>
@@ -834,6 +835,14 @@ namespace RunPilot
                                 w.Name("money"); w.Value(sight.View.money);
                                 w.Name("affordable"); w.Value(sight.Offers.Count);
                                 w.Name("measured"); w.Value(sight.MeasuredChests);
+                                if (sight.Nearest.id != null)
+                                {
+                                    var nearest = sight.Nearest;
+                                    w.Name("nearestChest"); w.Value(nearest.id);
+                                    w.Name("nearestPath"); w.Value(Math.Round(nearest.dist));
+                                    w.Name("nearestDetour"); if (nearest.detour > 0) w.Value(Math.Round(nearest.detour)); else w.Null();
+                                    w.Name("nearestCareful"); w.Value(nearest.carefulTrip);
+                                }
                                 if (sight.Chest != null)
                                 {
                                     w.Name("chest"); w.Value(sight.Chest.Info.Id);
@@ -1278,6 +1287,7 @@ namespace RunPilot
             }
             var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought);
             s.MeasuredChests = survey.Measured;
+            s.Nearest = survey.Nearest;
             v.warned = s.Danger != Danger.None;
             SceneTargets.Found picked;
             if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))

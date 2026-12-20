@@ -111,12 +111,15 @@ namespace RunPilot.Core
 
         /// <summary>Offered chests with a path reading from here at the last Pick, before ranking.</summary>
         public int Measured { get; private set; }
+        /// <summary>Shortest measured approach before the budget and detour filters.</summary>
+        public ChestPick Nearest { get; private set; }
 
         /// <summary>A new stage: every reading is forgotten.</summary>
         public void Reset()
         {
             rows.Clear();
             Measured = 0;
+            Nearest = default;
             teleporter = false;
             tpHere = double.NaN;
             tpAt = double.NegativeInfinity;
@@ -223,6 +226,7 @@ namespace RunPilot.Core
         public ChestPick Pick(bool teleporterWaits, double stageSeconds, LootMode loot = LootMode.Full, int bought = 0)
         {
             var best = new ChestPick();
+            Nearest = default;
             Measured = 0;
             var mine = new ChestPick();
             Row bestRow = null, mineRow = null;
@@ -231,13 +235,17 @@ namespace RunPilot.Core
                 if (!r.offered || double.IsNaN(r.here)) continue;
                 bool isCurrent = r.id == Current;
                 bool noPath = double.IsInfinity(r.here);
-                if (!noPath && r.hereKind != RouteProgress.Line && double.IsNaN(r.missAt)) Measured++;
                 if (noPath && r.line > (isCurrent ? AutopilotPolicy.KeepLootM : AutopilotPolicy.NearLootM)) continue;
                 var c = new ChestPick { id = r.id, dist = noPath ? r.line : r.here, kind = noPath ? RouteProgress.Line : r.hereKind, kept = isCurrent };
                 bool legs = !noPath && !double.IsNaN(r.tpThen) && !double.IsInfinity(r.tpThen) && !double.IsNaN(r.toTp) && !double.IsInfinity(r.toTp);
                 if (legs) c.detour = Math.Max(r.here + r.toTp - r.tpThen, 0.01);
                 c.carefulTrip = legs && double.IsNaN(r.missAt) && r.hereKind == RouteProgress.Careful &&
                     r.toTpKind == RouteProgress.Careful && r.tpThenKind == RouteProgress.Careful;
+                if (!noPath && c.kind != RouteProgress.Line && double.IsNaN(r.missAt))
+                {
+                    Measured++;
+                    if (Nearest.id == null || c.dist < Nearest.dist) Nearest = c;
+                }
                 if ((teleporterWaits || loot != LootMode.Full) &&
                     !AutopilotPolicy.WorthTheWalk(stageSeconds, c.dist, c.detour, isCurrent, loot) &&
                     !AutopilotPolicy.ShortTrip(loot, bought, stageSeconds, c.dist, c.detour, c.carefulTrip)) continue;
