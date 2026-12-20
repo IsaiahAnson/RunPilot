@@ -52,6 +52,13 @@ namespace RunPilot.Core
 
         static bool Ranged(AttackRange skill) => skill == AttackRange.Ranged || skill == AttackRange.Long;
 
+        // A guarded close retreat can lose sprint after Next has withheld fire.
+        // Only restore the primary. Do not turn this into a new skill decision.
+        public static bool GuardPrimary(in FightStep step, CombatStyle style, Danger danger,
+            EdgeAction correction, bool seekingCover) =>
+            correction != EdgeAction.Clear && !step.sprint && !step.fire && !seekingCover &&
+            danger == Danger.None && style?.Name == CombatStyle.Commando.Name && style.Band == AttackRange.Ranged;
+
         public FightStep Next(in FightView v)
         {
             if (!started) { started = true; lastFlip = v.now; }

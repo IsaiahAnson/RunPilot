@@ -315,7 +315,7 @@ namespace RunPilot
                         usingId = null;
                     }
 
-                    bool fire = false;
+                    bool fire = false, guardPrimary = false;
                     SceneTargets.Found use = null;
                     Vector3? walkTo = null, fightAt = null;
                     bool chasing = false;
@@ -510,7 +510,9 @@ namespace RunPilot
                     {
                         var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
                         var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova);
-                        fire = step.fire && aimEnemy != null;
+                        guardPrimary = goal == Goal.Retreat && zone && aimEnemy &&
+                            FightMove.GuardPrimary(step, sight.Style, sight.Danger, mover.Correction, mover.SeekingCover);
+                        fire = aimEnemy && (step.fire || guardPrimary);
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
                     }
@@ -615,7 +617,7 @@ namespace RunPilot
                         Events.Emit("autopilot.bossFire", w => { w.Name("held"); w.Value(firingAtBoss); });
                         shootingBoss = firingAtBoss;
                     }
-                    if (fire && body != null && now >= nextTap)
+                    if (fire && !guardPrimary && body != null && now >= nextTap)
                     {
                         nextTap = now + TapEveryS;
                         var skills = body.skillLocator;
@@ -674,6 +676,8 @@ namespace RunPilot
                                 Events.Emit("autopilot.ledge", w =>
                                 {
                                     ground.Write(w);
+                                    w.Name("guardPrimary"); w.Value(guardPrimary);
+                                    w.Name("primaryHeld"); w.Value(fire);
                                     w.Name("pos"); EventHooks.Vec(w, foot);
                                     w.Name("vel"); EventHooks.Vec(w, velocity);
                                 });

@@ -81,6 +81,23 @@ namespace RunPilot.Core.Tests
             s = new FightMove().Next(r);
             T.Check("retreat_moves_away", s.radial == -1);
             T.Check("retreat_runs_when_enemy_close", s.sprint && !s.fire);
+            // A correction can cancel that sprint on a fresh or held plan.
+            bool Counter(EdgeAction edge, Danger danger = Danger.None, bool cover = false, CombatStyle style = null) =>
+                FightMove.GuardPrimary(s, style ?? CombatStyle.Commando, danger, edge, cover);
+            T.Check("guard_no_shot_while_sprinting", !Counter(EdgeAction.Brake));
+            s.sprint = false;
+            T.Check("guard_brake_returns_primary", Counter(EdgeAction.Brake));
+            T.Check("guard_turn_returns_primary", Counter(EdgeAction.Turn));
+            T.Check("guard_stop_returns_primary", Counter(EdgeAction.Stop));
+            T.Check("guard_clear_leaves_plan_alone", !Counter(EdgeAction.Clear));
+            T.Check("guard_cover_keeps_priority", !Counter(EdgeAction.Turn, cover: true));
+            T.Check("guard_laser_keeps_priority", !Counter(EdgeAction.Brake, Danger.Laser));
+            T.Check("guard_nova_keeps_priority", !Counter(EdgeAction.Stop, Danger.Nova));
+            T.Check("guard_excludes_other_survivors", !Counter(EdgeAction.Brake, style: CombatStyle.Huntress));
+            T.Check("guard_excludes_melee_loadout", !Counter(EdgeAction.Brake,
+                style: CombatStyle.Resolve("CommandoBody", AttackRange.Melee)));
+            s.fire = true;
+            T.Check("guard_leaves_regular_attacks_alone", !Counter(EdgeAction.Brake));
             r.dist = FightMove.FleeM + 5;
             s = new FightMove().Next(r);
             T.Check("retreat_shoots_from_far", s.radial == -1 && !s.sprint && s.fire);
