@@ -15,6 +15,13 @@
   <img alt="Agents" src="https://img.shields.io/badge/Agents-Any%20MCP%20Client-d97706?style=flat-square" />
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/runpilot-banner.webp" />
+    <img src="docs/assets/runpilot-banner.svg" alt="RunPilot. A game controller connects to a test results graph." width="100%" />
+  </picture>
+</p>
+
 ---
 
 **RunPilot** lets AI coding agents playtest game mechanics and mods autonomously. Agents can reproduce bugs and use game events, logs, and screenshots to trace the cause. With access to the code, they can fix the issue and replay the same test to verify the change.
