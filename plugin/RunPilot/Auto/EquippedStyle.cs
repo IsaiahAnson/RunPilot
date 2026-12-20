@@ -52,6 +52,15 @@ namespace RunPilot
             return current;
         }
 
+        // Recheck the live slot before an aerial tap. A mod can override the
+        // utility after the last sight sample.
+        public static bool MercDash(GenericSkill slot)
+        {
+            var def = Definition(slot);
+            return def && ((slot.skillFamily && def == slot.defaultSkillDef) ||
+                def.activationState.stateType == typeof(EntityStates.Merc.FocusedAssaultPrep));
+        }
+
         static SkillDef Definition(GenericSkill slot) => slot ? slot.skillDef : null;
 
         static AttackRange Range(SkillDef skill)

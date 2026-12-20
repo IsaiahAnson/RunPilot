@@ -15,6 +15,8 @@ namespace RunPilot.Core
         public double zoneRadius, zoneDist;
         /// <summary>The ground drops away within FightMove.EdgeLookM along the way it is moving.</summary>
         public bool edgeAhead;
+        public bool airTarget, compatibleDash, grounded;
+        public double height, alignment;
     }
 
     /// <summary>How to move in a fight. strafe is -1 or 1 (sideways around the enemy) or 0; radial is 1 toward
@@ -22,7 +24,7 @@ namespace RunPilot.Core
     public struct FightStep
     {
         public int strafe, radial;
-        public bool toZone, jump, dodge, sprint, fire;
+        public bool toZone, jump, dodge, sprint, fire, airDash;
     }
 
     /// <summary>The autopilot's fight movement (issue 37): never stand still. It circles the enemy at a middle
@@ -33,7 +35,7 @@ namespace RunPilot.Core
         /// <summary>The range band it holds: closer than NearM it backs off, farther than FarM it closes in.</summary>
         public const double NearM = 12, FarM = 25;
         /// <summary>An enemy this close is worth the dodge.</summary>
-        public const double CloseM = 8;
+        public const double CloseM = 8, AirReachM = 20;
         /// <summary>On a retreat it runs without shooting while an enemy is this close.</summary>
         public const double FleeM = 20;
         /// <summary>Below this health the dodge is used whenever it is ready.</summary>
@@ -65,12 +67,23 @@ namespace RunPilot.Core
                 lastFlip = v.now;
             }
 
-            if (!v.edgeAhead && v.utilityReady && style.UseUtility(v.dist, v.retreat, v.hpFrac) && v.now - lastDodge >= DodgeEveryS)
+            // Only a visible flyer can extend Mercenary's approach range. A tall
+            // ground target directly above the pilot is not an aerial opportunity.
+            bool merc = style.Name == "Mercenary" && style.Melee;
+            bool overhead = merc && !v.retreat && v.targetDistance > style.Far && v.dist < style.Far;
+            bool flyer = merc && v.airTarget && v.height >= 2.5 && !v.retreat;
+            bool engage = flyer
+                ? v.compatibleDash && v.grounded && v.hpFrac >= .60 && v.danger == Danger.None &&
+                    v.alignment >= .985 && v.targetDistance > style.Far && v.targetDistance <= AirReachM &&
+                    (v.zoneRadius <= 0 || v.zoneDist <= v.zoneRadius * ZoneEdge)
+                : !overhead && style.UseUtility(v.dist, v.retreat, v.hpFrac);
+            if (!v.edgeAhead && v.utilityReady && engage && v.now - lastDodge >= DodgeEveryS)
             {
                 s.dodge = true;
+                s.airDash = flyer;
                 lastDodge = v.now;
             }
-            if (!v.edgeAhead && v.dist > 0 && v.dist < style.Near && v.now - lastJump >= JumpEveryS)
+            if (!s.airDash && !overhead && !v.edgeAhead && v.dist > 0 && v.dist < style.Near && v.now - lastJump >= JumpEveryS)
             {
                 s.jump = true;
                 lastJump = v.now;

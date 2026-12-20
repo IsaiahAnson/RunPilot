@@ -83,6 +83,59 @@ namespace RunPilot.Core.Tests
             var assault = CombatStyle.Resolve("MercBody", AttackRange.Melee, movement: MovementSkill.Engage);
             T.Check("assault_for_approach_only", assault.UseUtility(10, false, 1) && !assault.UseUtility(10, true, .4)
                 && !assault.UseUtility(10, false, .25) && !assault.UseUtility(2, false, 1) && assault.UtilityLook >= 44);
+            var air = new FightView { style = assault, dist = 2, targetDistance = 10, hpFrac = 1,
+                airTarget = true, grounded = true, compatibleDash = true, height = 9, alignment = .99, utilityReady = true };
+            var lunge = new FightMove().Next(air);
+            T.Check("merc_dash_up_at_flyer", lunge.dodge && lunge.airDash && !lunge.jump);
+            air.dist = 12;
+            air.targetDistance = 18;
+            T.Check("merc_diagonal_dash", new FightMove().Next(air).airDash);
+            air.targetDistance = 23;
+            T.Check("merc_air_out_of_reach", !new FightMove().Next(air).dodge);
+            air.dist = 6;
+            air.targetDistance = 10;
+            air.alignment = .68;
+            T.Check("merc_waits_to_aim", !new FightMove().Next(air).dodge);
+            air.alignment = .999;
+            air.edgeAhead = true;
+            T.Check("merc_no_air_dash_at_edge", !new FightMove().Next(air).dodge);
+            air.edgeAhead = false;
+            air.zoneRadius = 30;
+            air.zoneDist = 25;
+            T.Check("merc_do_not_leave_zone", !new FightMove().Next(air).dodge);
+            air.zoneDist = 2;
+            air.retreat = true;
+            T.Check("merc_no_air_dash_fleeing", !new FightMove().Next(air).airDash);
+            air.retreat = false;
+            air.hpFrac = .52;
+            T.Check("merc_no_air_dash_hurt", !new FightMove().Next(air).dodge);
+            air.hpFrac = 1;
+            air.danger = Danger.Nova;
+            T.Check("merc_no_air_dash_at_warning", !new FightMove().Next(air).dodge);
+            air.danger = Danger.None;
+            air.utilityReady = false;
+            T.Check("merc_waits_for_cooldown", !new FightMove().Next(air).dodge);
+
+            air.utilityReady = true;
+            air.grounded = false;
+            T.Check("merc_dash_requires_ground", !new FightMove().Next(air).dodge);
+            air.grounded = true;
+            air.compatibleDash = false;
+            T.Check("merc_dash_equipped_check", !new FightMove().Next(air).dodge);
+            air.compatibleDash = true;
+            air.danger = Danger.Laser;
+            T.Check("merc_dash_yields_to_beam", !new FightMove().Next(air).dodge);
+            air.danger = Danger.None;
+            air.dist = 0;
+            air.height = air.targetDistance = 10;
+            T.Check("merc_vertical_dash", new FightMove().Next(air).airDash);
+            air.airTarget = false;
+            T.Check("merc_tall_grounded_target_no_dash", !new FightMove().Next(air).dodge);
+            air.airTarget = true;
+            var dash = new FightMove();
+            dash.Next(air);
+            air.now = .5;
+            T.Check("merc_dash_never_repeated_on_hold", !dash.Next(air).dodge);
             T.Check("known_unclassified_keeps_band", CombatStyle.Resolve("LoaderBody", AttackRange.Unknown).Melee);
         }
     }
