@@ -475,6 +475,22 @@ class ImpactTests(unittest.TestCase):
         self.assertIsNone(a["coverage"])
         self.assertEqual(b["coverage"]["beforeImpact"], 0)
 
+    def test_nova_contact_excludes_missing_and_unseen_data(self):
+        base = dict(tracked=True, leadS=2.5, primaryRequested=False, outgoingReports=2, outgoingDamage=15.5)
+        def sample(**changes):
+            stage = self.sample(event("autopilot.novaImpact", 24, **{**base, **changes}))
+            return stage["nova_impacts"][0]["contact"]
+        self.assertEqual(sample(), {"primary": False, "reports": 2, "damage": 15.5})
+        self.assertEqual(sample(primaryRequested=True, outgoingReports=0, outgoingDamage=0),
+                         {"primary": True, "reports": 0, "damage": 0})
+        for change in (dict(tracked=False), dict(leadS=None), dict(primaryRequested=1),
+                       dict(outgoingReports=True), dict(outgoingReports=0), dict(outgoingDamage=-1),
+                       dict(outgoingReports=-1), dict(outgoingDamage=None), dict(outgoingDamage=float("nan"))):
+            self.assertIsNone(sample(**change), change)
+        old = self.sample(event("autopilot.novaImpact", 25, tracked=True, leadS=2))
+        self.assertIsNone(old["nova_impacts"][0]["contact"])
+        self.assertIn("Damage to Vagrant", report.warning_table([("One", {"stages": [old]})]))
+
     def test_separate_impacts_retreat_and_damage_reports(self):
         s = self.sample(event("autopilot.goal", 21, goal="Retreat"),
                         event("autopilot.novaImpact", 24, blasts=1, hit=False, reports=0, tracked=True,

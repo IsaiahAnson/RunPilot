@@ -9,10 +9,27 @@ namespace RunPilot.Core
         public int Blasts { get; private set; }
         public int Reports { get; private set; }
         public double? Damage { get; private set; }
+        public bool PrimaryRequested { get; private set; }
+        public int OutgoingReports { get; private set; }
+        public double OutgoingDamage { get; private set; }
         bool hit;
         public bool? Hit => Blasts == 1 ? hit : (bool?)null;
 
         public void See(double now) { SeenAt ??= now; }
+        // Only the adapter knows which charge owns a target. A held button and a
+        // positive damage report are independent, including shots already in flight.
+        public void RequestPrimary()
+        {
+            if (SeenAt.HasValue) PrimaryRequested = true;
+        }
+
+        public void Outgoing(double damage)
+        {
+            if (!SeenAt.HasValue || !(damage > 0) || double.IsInfinity(damage)) return;
+            OutgoingReports++;
+            OutgoingDamage += damage;
+        }
+
         public void Search(bool found)
         {
             Searches++;
