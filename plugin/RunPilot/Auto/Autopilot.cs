@@ -107,6 +107,8 @@ namespace RunPilot
             public SceneTargets.Found Chest, Pickup, SaveChest;
             /// <summary>How the distance to Chest was read: RouteProgress.Line, Careful or Bold.</summary>
             public int ChestKind;
+            public int MeasuredChests;
+            public ChestPick Nearest;
             /// <summary>The same for Pickup.</summary>
             public int PickupKind;
             /// <summary>The items in sight this look, by id.</summary>
@@ -153,6 +155,7 @@ namespace RunPilot
             Vector3 leftVel = Vector3.zero;
             TakeoffHits.Hit? takeoffHit = null;
             bool wasCovering = false, wasReplying = false;
+            bool wasShootingOnRoute = false;
             bool? shootingBoss = null;
             float retreatAt = -1;
             bool leftDodge = false, wasGrounded = true;
@@ -226,6 +229,7 @@ namespace RunPilot
                             mover.Release();
                             retreatAt = -1;
                             wasCovering = false;
+                            wasShootingOnRoute = false;
                             shootingBoss = null;
                             sight = new Sight();
                             zoneReturn.Drop();
@@ -453,6 +457,10 @@ namespace RunPilot
                         {
                             w.Name("target"); w.Value(chest); w.Name("name"); w.Value(chestName);
                             w.Name("dist"); w.Value(path); w.Name("how"); w.Value(how);
+                            w.Name("money"); w.Value(sight.View.money);
+                            w.Name("affordable"); w.Value(sight.Offers.Count);
+                            w.Name("measured"); w.Value(sight.MeasuredChests);
+                            w.Name("carefulTrip"); w.Value(sight.View.carefulTrip);
                             // 0 is a chest that lies on the way; null is a detour nobody measured.
                             w.Name("detour"); if (known) w.Value(detour); else w.Null();
                         });
@@ -490,10 +498,18 @@ namespace RunPilot
                     if (walkTo != null && body != null)
                     {
                         // On a long leg it looks where it walks: the game only lets a body sprint the way it looks.
-                        if (!fire && Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM) Aim(ref aimed, nav, nav.Ahead, "path");
+                        bool far = Vector3.Distance(body.footPosition, walkTo.Value) > LookAtWithinM;
+                        bool shoot = far && goal == Goal.Loot && sight.Enemy && !sight.Style.Melee;
                         bool approach = goal == Goal.GoToTeleporter && sight.View.tpState == TpState.Idle;
                         var res = nav.Step(body, walkTo.Value, within, !chasing, approach, autopilot: true,
-                            allowSlide: sight.Danger == Danger.None && now - mover.JumpAt >= 2 && now - mover.DodgeAt >= 2);
+                            allowSlide: sight.Danger == Danger.None && now - mover.JumpAt >= 2 && now - mover.DodgeAt >= 2,
+                            shootOnRoute: shoot);
+                        if (nav.ShootingOnRoute && res == NavResult.Moving)
+                        {
+                            fire = true;
+                            aimEnemy = sight.Enemy;
+                        }
+                        else if (!fire && far) Aim(ref aimed, nav, nav.Ahead, "path");
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
@@ -642,6 +658,12 @@ namespace RunPilot
 
                     var buttons = VirtualInput.Buttons;
                     if (fire) buttons.Hold(Btn.Primary); else buttons.Release(Btn.Primary);
+                    bool shootingOnRoute = fire && goal == Goal.Loot;
+                    if (shootingOnRoute != wasShootingOnRoute)
+                    {
+                        wasShootingOnRoute = shootingOnRoute;
+                        Events.Emit("autopilot.lootFire", w => { w.Name("held"); w.Value(shootingOnRoute); });
+                    }
                     bool chargingNow = sight.View.tpState == TpState.Charging;
                     bool firingAtBoss = chargingNow && fire && sight.TargetBoss;
                     if (shootingBoss != firingAtBoss && (chargingNow || shootingBoss == true))
@@ -649,7 +671,7 @@ namespace RunPilot
                         Events.Emit("autopilot.bossFire", w => { w.Name("held"); w.Value(firingAtBoss); });
                         shootingBoss = firingAtBoss;
                     }
-                    if (fire && !replying && body != null && now >= nextTap)
+                    if (fire && !shootingOnRoute && !replying && body != null && now >= nextTap)
                     {
                         nextTap = now + TapEveryS;
                         var skills = body.skillLocator;
@@ -823,6 +845,26 @@ namespace RunPilot
                         Events.Emit("autopilot.where", w =>
                         {
                             w.Name("pos"); EventHooks.Vec(w, at); w.Name("goal"); w.Value(goal.ToString()); w.Name("hp"); w.Value(hp);
+                            if (sight.View.tpState == TpState.Idle)
+                            {
+                                w.Name("money"); w.Value(sight.View.money);
+                                w.Name("affordable"); w.Value(sight.Offers.Count);
+                                w.Name("measured"); w.Value(sight.MeasuredChests);
+                                if (sight.Nearest.id != null)
+                                {
+                                    var nearest = sight.Nearest;
+                                    w.Name("nearestChest"); w.Value(nearest.id);
+                                    w.Name("nearestPath"); w.Value(Math.Round(nearest.dist));
+                                    w.Name("nearestDetour"); if (nearest.detour > 0) w.Value(Math.Round(nearest.detour)); else w.Null();
+                                    w.Name("nearestCareful"); w.Value(nearest.carefulTrip);
+                                }
+                                if (sight.Chest != null)
+                                {
+                                    w.Name("chest"); w.Value(sight.Chest.Info.Id);
+                                    w.Name("chestDist"); w.Value(Math.Round(sight.View.affordableChestDist));
+                                    w.Name("carefulTrip"); w.Value(sight.View.carefulTrip);
+                                }
+                            }
                             if (ledge.LastLanding > 0) { w.Name("lastLanding"); w.Value(ledge.LastLanding); }
                             if (reloc.Last > 0) { w.Name("lastRelocation"); w.Value(reloc.Last); }
                             if (zoneFrac > 0) { w.Name("zone"); w.Value(zoneFrac); }
@@ -1043,7 +1085,7 @@ namespace RunPilot
 
         static void Sense(CharacterBody body, Sight s, SkipList skip, float now, Navigator nav, ChestSurvey survey, ItemErrand items, double stageSeconds, LootMode loot, int bought)
         {
-            var v = new WorldView { loot = loot };
+            var v = new WorldView { loot = loot, bought = bought };
             double itemRange = AutopilotPolicy.ItemRangeM(loot);
             s.Enemy = null;
             s.AirTarget = false;
@@ -1288,11 +1330,15 @@ namespace RunPilot
                 if (canMeasure && (kind == RouteProgress.Bold || double.IsInfinity(metres))) break;
             }
             var pick = survey.Pick(v.tpState == TpState.Idle && v.tpDist > 0, stageSeconds, loot, bought);
+            s.MeasuredChests = survey.Measured;
+            s.Nearest = survey.Nearest;
+            v.warned = s.Danger != Danger.None;
             SceneTargets.Found picked;
             if (pick.id != null && s.Offers.TryGetValue(pick.id, out picked))
             {
                 s.Chest = picked;
                 s.ChestKind = pick.kind;
+                v.carefulTrip = pick.carefulTrip;
                 v.affordableChestDist = Math.Max(pick.dist, 0.01);
                 v.chestDetourM = pick.detour;
                 v.looting = pick.kept;

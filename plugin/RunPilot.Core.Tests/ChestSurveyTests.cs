@@ -40,6 +40,40 @@ namespace RunPilot.Core.Tests
         {
             const double early = 10, mid = AutopilotPolicy.FreeLootS + 20, late = AutopilotPolicy.LootBudgetS + 1;
 
+            // A short funded trip with a measured return, after free exploration (#140).
+            var funded = Make(200, "box", 40, 65, 255);
+            T.Check("survey_short_funded_detour_after_free_time", funded.Pick(true, 170, LootMode.Full, 1).id == "box");
+            T.Check("survey_funded_detour_needs_time_to_arrive", funded.Pick(true, 231, LootMode.Full, 1).id == null);
+            T.Check("survey_funded_detour_respects_near", Make(200, "box", 40, 65, 255).Pick(true, 170, LootMode.Near).id == null);
+            T.Check("survey_funded_detour_respects_count", Make(200, "box", 40, 65, 255).Pick(true, 170, LootMode.Full, 3).id == null);
+            T.Check("survey_funded_detour_rejects_long_return", Make(200, "box", 40, 65, 450).Pick(true, 170).id == null);
+            T.Check("survey_funded_detour_rejects_long_approach", Make(200, "box", 40, 180, 140).Pick(true, 170).id == null);
+            var fallback = Make(200, "box", 40, 65, 255);
+            fallback.Put(ToTp("box"), 255, Line, 0);
+            T.Check("survey_funded_detour_needs_return_route", fallback.Pick(true, 170).id == null);
+            fallback.Put(ToTp("box"), 255, Careful, 0);
+            fallback.Put(Tp(), 200, Line, 0);
+            fallback.Put(Here("box"), 65, Careful, 0);
+            T.Check("survey_funded_detour_needs_direct_route", fallback.Pick(true, 170).id == null);
+            fallback.Put(Tp(), 200, Careful, 0);
+            fallback.Put(Here("box"), 65, Bold, 0);
+            T.Check("survey_funded_detour_needs_careful_route", fallback.Pick(true, 170).id == null);
+            var mixed = Make(200, "paid", 40, 65, 255, "island", 70, Inf, 100, "far", 250, 300, 600);
+            mixed.Offer("unread", 20);
+            mixed.Offer("line", 45);
+            mixed.Put(Here("line"), 45, Line, 0);
+            T.Check("survey_counts_measured_even_if_rejected", mixed.Pick(true, 170).carefulTrip && mixed.Measured == 2);
+            mixed.Put(Here("paid"), Inf, Line, .5);
+            T.Check("survey_pending_miss_does_not_justify_combat_trip", mixed.Pick(true, 170).id == null && mixed.Measured == 1);
+            T.Check("survey_rejected_path_stays_measured", mixed.Nearest.id == "far" &&
+                mixed.Nearest.dist == 300 && mixed.Nearest.detour == 700 && mixed.Nearest.carefulTrip);
+            mixed.Begin(true);
+            mixed.Offer("line", 45);
+            mixed.Pick(true, 170);
+            T.Check("survey_line_never_measured", mixed.Nearest.id == null && mixed.Measured == 0);
+            mixed.Reset();
+            T.Check("survey_measured_resets", mixed.Measured == 0);
+
             // What to measure next. One reading is a run of the path finder, so they are taken a few a second.
             var s = new ChestSurvey();
             s.Begin(false);
