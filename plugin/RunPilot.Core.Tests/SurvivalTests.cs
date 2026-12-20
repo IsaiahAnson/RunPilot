@@ -166,6 +166,29 @@ namespace RunPilot.Core.Tests
             T.Check("nova_wall_is_not_floor", !NovaFooting.StepSupported(.1, .2, 0));
             T.Check("nova_separate_shelf", !NovaFooting.StepSupported(.42, .44, -1.2));
             T.Check("nova_gentle_ramp", NovaFooting.StepSupported(.8, .7, .6));
+            var firing = new FightStep { fire = true, dodge = true, airDash = true, jump = true, radial = -1 };
+            var ordinary = Escape.Shelter(firing, Danger.None);
+            T.Check("shelter_keeps_counter", ordinary.fire && !ordinary.sprint && ordinary.radial == -1);
+            T.Check("shelter_no_move_skill", !ordinary.dodge && !ordinary.airDash && !ordinary.jump);
+            var sprint = Escape.Shelter(new FightStep { sprint = true }, Danger.None);
+            T.Check("shelter_keeps_sprint", sprint.sprint && !sprint.fire);
+            foreach (var warning in new[] { Danger.Nova, Danger.Laser })
+            {
+                var urgent = Escape.Shelter(firing, warning);
+                T.Check("shelter_urgent_" + warning, !urgent.fire && urgent.sprint && !urgent.dodge && !urgent.jump);
+            }
+
+            var melee = CombatStyle.Resolve("MercBody", AttackRange.Melee, AttackRange.Melee, AttackRange.Ranged);
+            T.Check("recovery_melee_cannot_chase", !melee.CanAnswer(15, true, false));
+            T.Check("recovery_ready_special", melee.CanAnswer(15, false, true));
+            T.Check("recovery_special_bounded", !melee.CanAnswer(41, false, true));
+            T.Check("recovery_primary_in_reach", CombatStyle.Commando.CanAnswer(18, false, false));
+            T.Check("recovery_missing_distance", !melee.CanAnswer(0, true, true));
+            var fighter = new FightMove();
+            var view = new FightView { style = melee, dist = 15, targetDistance = 16, retreat = true, specialReady = true };
+            T.Check("recovery_counter_on_route", Escape.Shelter(fighter.Next(view), Danger.None).fire);
+            view.specialReady = false;
+            T.Check("recovery_cooldown_run", Escape.Shelter(fighter.Next(view), Danger.None).sprint);
             T.Check("no_cover_detour_while_kiting", !Escape.SeekCover(true, Danger.None));
             T.Check("walk_probe_floor", Escape.Probe(0) == 4);
             T.Check("fast_probe_brakes_early", Escape.Probe(25) > 8);

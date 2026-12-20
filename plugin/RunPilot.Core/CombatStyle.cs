@@ -133,6 +133,13 @@ namespace RunPilot.Core
 
         static bool InReach(AttackRange range, double metres) =>
             range == AttackRange.Melee ? metres <= 6 : range != AttackRange.Close || metres <= 16;
+        static bool Ranged(AttackRange skill) => skill == AttackRange.Ranged || skill == AttackRange.Long;
+        public bool RangedReady(bool secondary, bool special) =>
+            (secondary && Ranged(Secondary)) || (special && Ranged(Special));
+
+        public bool CanAnswer(double metres, bool secondary, bool special) =>
+            metres > 0 && (metres <= Far || (metres <= 40 && RangedReady(secondary, special)));
+
         public bool SecondaryInReach(double metres) => InReach(Secondary, metres);
         public bool SpecialInReach(double metres) => InReach(Special, metres);
 
