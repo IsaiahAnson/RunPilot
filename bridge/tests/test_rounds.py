@@ -1212,6 +1212,33 @@ class RecordTests(RoundsTestCase):
         self.assertGreater(first["events_dropped"], 0)
         self.assertEqual(second["events_dropped"], 0)
 
+    def losing_end(self, then=lambda game: None):
+        """run.end of the first run: the game logs three lines and keeps only the last one."""
+        def end(n, game, args):
+            if n == 1:
+                game.log_ring = game.event_ring = 1
+                for i in range(3):
+                    game.push_log({"text": "late %d" % i})
+                    game.push_event("late", {"i": i})
+                game.log_ring = game.event_ring = 8192
+                then(game)
+        self.each_run("run.end", end)
+
+    def test_what_is_lost_on_the_way_back_counts_for_the_run_it_belongs_to(self):
+        """The game tells a loss with the next line it can store, so one from the end of a run shows only then."""
+        self.losing_end()
+        first, second = [rs["variants"][0] for rs in self.play(self.job(), self.job())]
+        self.assertEqual(len(self.launches), 1)
+        self.assertGreater(first["logs_dropped"], 0)
+        self.assertGreater(first["events_dropped"], 0)
+        self.assertEqual((second["logs_dropped"], second["events_dropped"]), (0, 0))
+
+    def test_what_is_lost_when_the_game_ends_on_the_way_back_counts_too(self):
+        self.losing_end(then=self.dies)
+        first = self.play(self.job(), self.job())[0]["variants"][0]
+        self.assertGreater(first["logs_dropped"], 0)
+        self.assertGreater(first["events_dropped"], 0)
+
     def broken_start(self, start=lambda n, game, args: game.push_event("run.start", {})):
         """Every game's log has a mod whose Start threw while the game loaded, then a run.start event per run."""
         self.each_run("run.start", start)

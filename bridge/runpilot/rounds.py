@@ -681,6 +681,7 @@ class _Player:
         plugin setting is, or may be, still as the run set it."""
         v, runner, started = run.v, run.runner, time.monotonic()
         logs, events = len(runner.logs), len(runner.events)
+        logs_lost, events_lost = runner.logs_dropped, runner.events_dropped
         why, r = None, {}
         end_cmd = "run.end" if run.job.sc.session_command == "run.start" else "session.end"
         try:
@@ -697,6 +698,8 @@ class _Player:
         # What the game and the mods wrote while the run was torn down belongs to this run, not to the next.
         v["after"] = {"logs": runner.logs[logs:], "events": runner.events[events:],
                       "settings": r.get("settingsRestored") or []}
+        v["logs_dropped"] += runner.logs_dropped - logs_lost
+        v["events_dropped"] += runner.events_dropped - events_lost
         self._write(run.job)
         if why is not None:
             self._left(run, why)
@@ -842,9 +845,8 @@ class _Player:
             _catch_up(runner)              # it ended on the way back or after the last read
             into["logs"] += runner.logs[logs:]
             into["events"] += runner.events[events:]
-            if into is last.v:
-                last.v["logs_dropped"] += runner.logs_dropped - logs_lost
-                last.v["events_dropped"] += runner.events_dropped - events_lost
+            last.v["logs_dropped"] += runner.logs_dropped - logs_lost
+            last.v["events_dropped"] += runner.events_dropped - events_lost
             handle.close(release=False)
             result = launcher.collect(self.paths, handle.run_id)
             last.v["error"] = last.v["error"] or "the game ended during the run"
