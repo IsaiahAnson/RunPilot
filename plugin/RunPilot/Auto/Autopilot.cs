@@ -521,7 +521,9 @@ namespace RunPilot
                             allowSlide: sight.Danger == Danger.None && now - mover.JumpAt >= 2 && now - mover.DodgeAt >= 2,
                             shootOnRoute: shoot, saving: goal == Goal.SaveUp, guardChase: Objectives.GuardChase(chasing, sight.View),
                             freshPath: Objectives.FreshPath(goal, sight.Search.Walking, sight.View));
-                        if (toHiddenBoss && walkTrace.Due(now, nav.LastReachable, nav.WrongFloor, nav.Bold, nav.PathResets, nav.WalkJumpAt))
+                        // A step that arrives returns before it asks the agent: no row, or it would show an older answer.
+                        if (toHiddenBoss && res != NavResult.Arrived &&
+                            walkTrace.Due(now, nav.LastReachable, nav.WrongFloor, nav.Bold, nav.PathResets, nav.WalkJumpAt))
                             ReportWalk(nav, body, walkTo.Value, now);
                         if (nav.ShootingOnRoute && res == NavResult.Moving)
                         {
@@ -934,6 +936,7 @@ namespace RunPilot
                 w.Name("dist"); w.Value(Math.Round(Vector3.Distance(foot, goal), 1));
                 w.Name("reachable"); w.Value(nav.LastReachable);
                 w.Name("routed"); w.Value(!nav.Fallback);
+                w.Name("onPath"); w.Value(nav.OnPath);
                 w.Name("wrongFloor"); w.Value(nav.WrongFloor);
                 w.Name("bold"); w.Value(nav.Bold);
                 w.Name("move"); EventHooks.Vec(w, nav.LastMove);

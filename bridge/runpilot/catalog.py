@@ -111,7 +111,7 @@ EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.skip": "target item why",
     "autopilot.stuck": "goal target id why pos next dist pathLeft heightGap reachable navAgent how progressM lastProgressAgoS",
     "autopilot.landing": "from landing pathLeft",
-    "autopilot.walk": "pos grounded next goal dist reachable routed wrongFloor bold move correction jumpM lastJump jumpAgoS dropping stuckWindows pathResets resetWhy",
+    "autopilot.walk": "pos grounded next goal dist reachable routed onPath wrongFloor bold move correction jumpM lastJump jumpAgoS dropping stuckWindows pathResets resetWhy",
     "autopilot.where": "pos goal hp zone charge reachable bold pathLeft lastLanding lastRelocation money affordable measured chest chestDist carefulTrip nearestChest nearestPath nearestDetour nearestCareful",
     "boot.mark": "name",
     "boss.defeated": "name",

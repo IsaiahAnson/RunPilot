@@ -435,6 +435,12 @@ namespace RunPilot.Core.Tests
             Has("wired_guarded_starts_careful", walker, "if ((goal - lastGoal).sqrMagnitude > 25f || (guardChase && bold))");
             Has("wired_guard_used", walker, "LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping) || LedgeGuard.CheckChaseEnd(guardChase, onPath, grounded, jump, dropping)");
             Has("wired_walk_end", pilot, "if (sight.Search.Walked(goal, now, res == NavResult.Arrived, gaveUpWhy)) sight.NextSense = 0f;");
+            // The rows that follow the walk. The agent still says reachable when its path has run out, so the row tells
+            // that apart. A step that arrives hasn't asked the agent: its row would show an earlier step's answer.
+            Has("wired_row_path_end", walker, "Fallback = !routed; OnPath = onPath;");
+            Has("wired_row_path_end_told", pilot, @"w.Name(""onPath""); w.Value(nav.OnPath);");
+            T.Check("wired_row_path_end_cleared", Regex.Matches(walker, "Fallback = PlannedDrop = OnPath = false;").Count == 2);
+            Has("wired_row_not_on_arrival", pilot, "if (toHiddenBoss && res != NavResult.Arrived && walkTrace.Due(now, ");
             Has("wired_sighting", pilot, "if (Objectives.RecordVantage(v, s.Boss, grounded)) s.Vantage = foot;");
             Has("wired_member_lives", pilot, "s.Members.Add(new BossMember(bossBody.GetInstanceID(), bossBody.healthComponent && bossBody.healthComponent.alive, Vector3.Distance(foot, bossBody.footPosition)));");
             Has("wired_member_picked", pilot, "int chosen = s.Search.Pick(now, s.Members); if (chosen >= 0) s.BossAt = s.MemberFeet[chosen];");
@@ -449,7 +455,7 @@ namespace RunPilot.Core.Tests
             // step that ends a walk is told too.
             Has("wired_trace_boss_only", pilot, "toHiddenBoss = point == SearchPoint.Boss;");
             Has("wired_trace_starts_over", pilot, "if (!toHiddenBoss) walkTrace.Reset();");
-            int row = pilot.IndexOf("if (toHiddenBoss && walkTrace.Due(now, nav.LastReachable, nav.WrongFloor, nav.Bold, " +
+            int row = pilot.IndexOf("if (toHiddenBoss && res != NavResult.Arrived && walkTrace.Due(now, nav.LastReachable, nav.WrongFloor, nav.Bold, " +
                 "nav.PathResets, nav.WalkJumpAt)) ReportWalk(nav, body, walkTo.Value, now);");
             T.Check("wired_trace_after_step", row > pilot.IndexOf("var res = nav.Step(") && row < pilot.IndexOf("sight.Search.Walked("));
             // Every path thrown away has a reason: nothing else counts one.

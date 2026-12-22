@@ -81,6 +81,9 @@ namespace RunPilot
         public Vector3 Requested { get; private set; }
         public EdgeAction Correction { get; private set; }
         public bool Fallback { get; private set; }
+        /// <summary>The last step followed a path that hadn't run out. Past the end of one the agent still says
+        /// reachable and gives the goal as the next point, so the walker heads straight for it.</summary>
+        public bool OnPath { get; private set; }
         public bool PlannedDrop { get; private set; }
         public bool ShootingOnRoute { get; private set; }
         public float WalkJumpAt { get; private set; } = -1;
@@ -384,7 +387,7 @@ namespace RunPilot
                 nextGuard = 0;
                 Correction = EdgeAction.Clear;
                 Waypoint = DropLanding = null;
-                Fallback = PlannedDrop = false;
+                Fallback = PlannedDrop = OnPath = false;
                 aheadBody = body;
                 Requested = lastDir = back;
                 walking = true;
@@ -514,6 +517,7 @@ namespace RunPilot
             }
             PlannedDrop = dropping;
             Fallback = !routed;
+            OnPath = onPath;
             Waypoint = routed ? next : (Vector3?)null;
             DropLanding = crossing ? verifiedLanding : (Vector3?)null;
             lastDir = dir;
@@ -705,7 +709,7 @@ namespace RunPilot
             verifiedUntil = 0f;
             nextGuard = 0;
             Requested = lastDir = Vector3.zero;
-            Fallback = PlannedDrop = false;
+            Fallback = PlannedDrop = OnPath = false;
             Waypoint = DropLanding = null;
             Correction = EdgeAction.Clear;
             stuck.Reset();
