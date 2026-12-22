@@ -876,12 +876,20 @@ class ReviewFixTests(HostTestCase):
             stop, run_dir = self.after_exit(self.quits)
         self.assertIsInstance(stop, dict, "no stop.json: nobody would know the check is missing")
         self.assertTrue(launcher.unchanged(stop["diff"]), stop)
-        self.assertEqual(stop["collectError"], "RuntimeError: boom")
+        self.assertEqual(stop["collectError"], "RuntimeError")
         self.assertTrue((run_dir / "keep").exists())
         self.assertIsNone(lab.lock_info(self.P), "the lab is let go all the same")
 
+    def test_a_launch_error_from_the_collect_is_no_reason_to_try_for_ever(self):
+        """A step that raises one ends the game; here the game is gone, and the step came round again without end."""
+        with mock.patch.object(launcher, "collect", side_effect=launcher.LaunchError("boom")) as collect:
+            stop, _ = self.after_exit(self.quits)
+        self.assertEqual(collect.call_count, 1)
+        self.assertTrue(launcher.unchanged(stop["diff"]), stop)
+        self.assertIsNone(lab.lock_info(self.P))
+
     def test_a_save_check_that_fails_with_the_collect_is_said(self):
-        self.verify.side_effect = RuntimeError("no manifest")
+        self.verify.side_effect = baseline.BaselineError("no manifest")
         stop, run_dir = self.after_exit(lambda script, d: script.exit("quit-requested"))
         self.assertIsInstance(stop, dict)
         self.assertIn("no manifest", stop["diff"]["error"])
@@ -899,7 +907,7 @@ class ReviewFixTests(HostTestCase):
         self.clock.advance(launcher.QUIET_S + 5)
         stop = jsonio.read(run_dir / "stop.json")
         self.assertTrue(launcher.unchanged(stop["diffAfterSettle"]), stop)
-        self.assertEqual(stop["collectError"], "RuntimeError: boom")
+        self.assertEqual(stop["collectError"], "RuntimeError")
 
     def test_an_error_after_stop_json_keeps_what_it_says(self):
         real = launcher.collect
@@ -910,7 +918,7 @@ class ReviewFixTests(HostTestCase):
         with mock.patch.object(launcher, "collect", side_effect=late):
             stop, run_dir = self.after_exit(lambda script, d: script.exit("quit-requested"))
         self.assertEqual(stop["exit"]["reason"], "quit-requested")
-        self.assertEqual(stop["collectError"], "RuntimeError: boom")
+        self.assertEqual(stop["collectError"], "RuntimeError")
         self.assertEqual(self.verify.call_count, 1, "the check that was made counts")
 
     def test_clean_exits_release_the_lock_at_once(self):
@@ -965,12 +973,18 @@ class ReviewFixTests(HostTestCase):
         self.assertEqual(self.verify.call_count, verifies + 1, "the settle check still ran")
         self.assertIn("diffAfterSettle", jsonio.read(run_dir / "stop.json"))
 
+    lasting_error = PermissionError("appmanifest locked")
+
+    def test_quiet_hold_gives_up_on_a_lasting_launch_error_too(self):
+        self.lasting_error = launcher.LaunchError("no such run")
+        self.test_quiet_hold_gives_up_on_a_lasting_error_but_keeps_the_run()
+
     def test_quiet_hold_gives_up_on_a_lasting_error_but_keeps_the_run(self):   # review #10
         self.script.guard_at = None
         with self.assertRaises(launcher.LaunchError):
             self.launch()
         run_dir = self.run_dirs()[-1]
-        with mock.patch.object(launcher, "state_flags", side_effect=PermissionError("appmanifest locked")):
+        with mock.patch.object(launcher, "state_flags", side_effect=self.lasting_error):
             self.clock.advance(launcher.QUIET_S + 30)
         self.assertIsNone(lab.lock_info(self.P))
         settle = jsonio.read(run_dir / "stop.json")["diffAfterSettle"]

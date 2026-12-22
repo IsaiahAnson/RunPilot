@@ -555,14 +555,11 @@ def cmd_doctor(ns, out, stdin):
 
 def cmd_launch(ns, out, stdin):
     paths = _load_paths(ns)
-    warning = launcher.settle_warning(paths)
-    if warning is not None:
-        out.say(warning)                     # this launch takes a fresh baseline, so say it before it is gone
     out.say("checking the PC and starting profile %s%s" % (ns.profile, ", " + boots.words(ns.start) if ns.start else ""))
     extra = {"allow_experimental": True} if getattr(ns, "allow_experimental", False) else {}
     if ns.no_wait:
         started = launcher.start(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes,
-                                 scenario={"start": ns.start}, **extra)
+                                 scenario={"start": ns.start}, say=out.say, **extra)
         if started.watcher is not None:
             started.watcher.close()
         marker = profiles.marker_of(paths, ns.profile)
@@ -581,7 +578,7 @@ def cmd_launch(ns, out, stdin):
         out.say("rp status, rp scenario run and rp stop %s follow it" % started.run_id)
         return 0
     handle = launcher.launch(paths, ns.profile, label=ns.label, reason=ns.reason, orphan_minutes=ns.orphan_minutes,
-                             scenario={"start": ns.start}, **extra)
+                             scenario={"start": ns.start}, say=out.say, **extra)
     try:
         out.say("run %s is ready (game pid %d)" % (handle.run_id, handle.pid))
         out.say("rp call, rp stop %s and the MCP tools attach to it" % handle.run_id)
@@ -617,7 +614,7 @@ def cmd_stop(ns, out, stdin):
             result = launcher.stop_starting(paths, run_id)
             out.say(launcher.exit_text(result))
             out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
-            return 0 if launcher.unchanged(result.get("diff")) else 1
+            return 0 if launcher.clean(result) else 1
         if run_id is None or not launcher.orphaned_run(paths, run_id):
             # The run ended by itself and the watcher collected it (a crash, the orphan exit, a closed window):
             # nobody was reading then, so its save check is printed now. With no run named and none live, it is
@@ -633,7 +630,7 @@ def cmd_stop(ns, out, stdin):
         if isinstance(ended, dict) and ended.get("reason"):       # an exit record this collect found
             out.say("the game ended: %s" % ended["reason"])
         out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
-        return 0 if launcher.unchanged(result.get("diff")) else 1
+        return 0 if launcher.clean(result) else 1
     out.say("stopping run %s" % handle.run_id)
     result = launcher.stop(paths, handle, yes=ns.yes, say=out.say)
     if result.get("held"):
@@ -651,7 +648,7 @@ def cmd_stop(ns, out, stdin):
     out.say(launcher.exit_text(result))
     out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % handle.run_id, result,
                                   handle.run_id))
-    return 0 if launcher.unchanged(result.get("diff")) else 1
+    return 0 if launcher.clean(result) else 1
 
 
 def cmd_status(ns, out, stdin):
@@ -1013,6 +1010,8 @@ def _say_set(job, out):
                     % (v["variant"], v["run_id"], v["run_id"]))
         elif v["run_id"]:
             out.say("%s saves: no save check was recorded for run %s" % (v["variant"], v["run_id"]))
+        for line in launcher.missed_lines(stop) if isinstance(stop, dict) else ():
+            out.say("%s: %s" % (v["variant"], line))
     if rs["held"]:
         out.say("Steam's cloud copy changed during the run, so the set stops here")
         out.say("run %s is held for your decision; rp stop %s --yes ends it" % (rs["held"]["run_id"], rs["held"]["run_id"]))

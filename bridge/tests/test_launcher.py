@@ -3,6 +3,7 @@ with the fake game's API on a real 127.0.0.1 port."""
 
 import _winapi
 import contextlib
+import ast
 import json
 import os
 import socket
@@ -87,6 +88,53 @@ class LaunchTests(HostTestCase):
         with self.assertRaises(launcher.LaunchError):
             launcher.start(self.P, self.profile)
         self.assertFalse(self.fake.shell_open)
+
+    # A change Steam made after a crash is visible only until the next baseline is taken.
+    def changed_late(self):
+        run_dir = self.P.lab_root / "runs" / "20261208-090000-smoke"
+        run_dir.mkdir(parents=True)
+        clean = test_scenario.ScenarioTestCase.CLEAN
+        jsonio.write_atomic(run_dir / "stop.json", {"runId": run_dir.name, "diff": clean, "failure": "a crash",
+                                                    "diffAfterSettle": dict(clean, changed=["remote/a"])})
+        return run_dir.name
+
+    def test_a_late_save_change_is_said_before_the_new_baseline(self):
+        run_id, order, capture = self.changed_late(), [], baseline.capture
+
+        def captured(paths, run_dir, tag):
+            order.append(tag)
+            return capture(paths, run_dir, tag)
+        with mock.patch.object(baseline, "capture", captured):
+            self.launch(say=order.append)
+        self.assertEqual(order[1], "pre", order)
+        self.assertIn("after run %s ended and Steam settled" % run_id, order[0])
+        self.assertIn("Changed: remote/a", order[0])
+        self.assertIn(launcher.LATE_CHANGE, order[0])
+
+    def test_a_late_save_change_waits_for_the_launch_that_gets_the_lab(self):
+        """It may come to light while a scenario waits for the screen, after its first try was refused."""
+        said = []
+        with mock.patch.object(launcher, "preflight", return_value=[launcher.BUSY_PROBLEM]), \
+                self.assertRaises(launcher.LaunchError):
+            launcher.start(self.P, self.profile, say=said.append)
+        self.assertEqual(said, [])
+        self.changed_late()
+        self.launch(say=said.append)
+        self.assertEqual(len(said), 1, said)
+
+    def test_whoever_launches_hands_on_what_changed_late(self):
+        """A route that doesn't is one on which a changed save passes unseen."""
+        calls = 0
+        for path in sorted(Path(launcher.__file__).parent.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = ast.unparse(node.func)
+                if name in ("launcher.launch", "launcher.start", "scenario._launch_when_free") \
+                        or (path.name, name) == ("selftest.py", "_launch"):
+                    calls += 1
+                    self.assertIn("say", [k.arg for k in node.keywords], "%s:%d" % (path.name, node.lineno))
+        self.assertGreaterEqual(calls, 15, "the search finds fewer calls than there are")
 
     def test_the_save_copy_and_the_registry_snapshot_run_side_by_side(self):
         copy, snapshot, reading = baseline.capture, baseline.registry_snapshot, threading.Event()
@@ -991,7 +1039,7 @@ class CollectTests(HostTestCase):
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("[Info   : BepInEx] Chainloader started", encoding="utf-8")
         crash = self.P.crash_dir / "Crash_1"
-        crash.mkdir(parents=True)
+        crash.mkdir(parents=True, exist_ok=True)
         (crash / "error.log").write_text("access violation", encoding="utf-8")
         return run_dir
 
@@ -1029,6 +1077,79 @@ class CollectTests(HostTestCase):
     def test_a_run_that_was_gathered_whole_names_nothing_missing(self):
         run_dir = self.left_behind()
         self.assertNotIn("notCollected", launcher.collect(self.P, run_dir.name))
+
+    def test_a_registry_checker_that_cannot_be_asked_does_not_cost_the_save_check(self):
+        run_dir = self.left_behind()
+        run = jsonio.read(run_dir / "run.json")
+        jsonio.write_atomic(run_dir / "run.json", dict(run, regwatch={"pid": 4321, "created": 5}))
+        for collect in (lambda: launcher.collect(self.P, run_dir.name),
+                        lambda: launcher.collect_failed(self.P, run_dir.name, RuntimeError("boom"))):
+            self.verify.reset_mock()
+            (run_dir / "stop.json").unlink(missing_ok=True)
+            with mock.patch.object(launcher.procs, "is_running", side_effect=procs.ProcError("access denied")):
+                collect()
+            self.assert_saves_checked(run_dir)
+
+    # What the watcher writes when collect itself failed.
+    def failed(self, error=None, **kw):
+        run_dir = self.left_behind()
+        for name, record in kw.pop("files", {}).items():
+            jsonio.write_atomic(run_dir / (name + ".json"), record)
+        launcher.collect_failed(self.P, run_dir.name, error or RuntimeError("boom"), **kw)
+        return run_dir, jsonio.read(run_dir / "stop.json")
+
+    def test_the_record_of_a_failed_collect_names_no_path(self):
+        path = r"C:\Users\someone\AppData\Player.log"
+        self.verify.side_effect = PermissionError(13, "Permission denied", path)
+        _, stop = self.failed(PermissionError(13, "Permission denied", path))
+        self.assertEqual(stop["collectError"], "PermissionError: Permission denied")
+        self.assertEqual(stop["diff"], {"error": "PermissionError: Permission denied"})
+        _, stop = self.failed(RuntimeError("can't read " + path))
+        self.assertNotIn("someone", str(stop))
+
+    def test_a_keep_mark_that_cannot_be_written_does_not_cost_the_save_check(self):
+        with mock.patch.object(launcher, "mark_keep", side_effect=PermissionError(13, "Permission denied")):
+            run_dir, stop = self.failed()
+        self.assert_saves_checked(run_dir)
+        self.assertEqual([n["what"] for n in stop["notCollected"]], ["the keep mark"])
+
+    def test_a_failed_collect_still_knows_how_the_game_ended(self):
+        _, stop = self.failed(files={"exit": {"reason": "quit-requested", "code": 0}, "terminated": {"by": "stop"}})
+        self.assertEqual(stop["exit"], "terminated")
+        _, stop = self.failed(files={"exit": {"reason": "orphan", "code": 0}})
+        self.assertEqual(stop["exit"], {"reason": "orphan", "code": 0})
+
+    def test_a_failed_collect_finishes_the_result_sets_of_a_kept_game(self):
+        """With a stop.json there, nothing else would: their verdict stayed open for good."""
+        kept = {"state": "title", "sets": [{"set_id": "s", "variant": "default"}], "runs": 1}
+        with mock.patch("runpilot.rounds.finalize_kept") as finalize:
+            run_dir, stop = self.failed(files={"kept": kept, "held": {"steamChanged": ["remote/a"]}})
+        self.assertEqual(finalize.call_args.args[1:3], (run_dir.name, kept))
+        self.assertEqual((stop["keptSets"], stop["keptWhenEnded"]["state"]), (kept["sets"], "title"))
+        self.assertEqual(stop["heldWhenEnded"], {"steamChanged": ["remote/a"]})
+        self.assertFalse((run_dir / "kept.json").exists() or (run_dir / "held.json").exists())
+
+    def test_what_the_run_was_asked_to_collect_is_missing_after_a_failed_collect(self):
+        run_dir = self.left_behind()
+        jsonio.write_atomic(run_dir / "run.json", dict(jsonio.read(run_dir / "run.json"), collect=["config/x.cfg"]))
+        launcher.collect_failed(self.P, run_dir.name, RuntimeError("boom"))
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertEqual((stop["collectedFiles"], stop["collectMissing"]), ([], ["config/x.cfg"]))
+
+    def test_a_failure_the_stop_record_does_not_know_yet_is_added(self):
+        """Without it rp status wouldn't say that the check after Steam settles is still to come."""
+        _, stop = self.failed(files={"stop": {"diff": dict(self.CLEAN), "exit": "gone"}}, failure="a crash")
+        self.assertEqual((stop["failure"], stop["collectError"]), ("a crash", "RuntimeError"))
+        _, stop = self.failed(files={"stop": {"diff": dict(self.CLEAN), "failure": "first"}}, failure="second")
+        self.assertEqual(stop["failure"], "first")
+
+    def test_every_text_about_a_stop_names_what_was_not_collected(self):
+        stop = {"diff": dict(self.CLEAN), "notCollected": [{"what": "crashes/Crash_1", "error": "Permission denied"}],
+                "collectError": "RuntimeError"}
+        text = launcher.failure_text("run X is collected", stop, "X")
+        self.assertIn("Not collected: crashes/Crash_1 (Permission denied)", text)
+        self.assertIn("Collecting the run failed: RuntimeError", text)
+        self.assertNotIn("ollect", launcher.failure_text("run X ended", {"diff": dict(self.CLEAN)}, "X"))
 
     def test_ended_report_names_what_was_not_collected(self):
         run_dir = self.collected_run(notCollected=[{"what": "LogOutput.log", "error": "Permission denied"}])

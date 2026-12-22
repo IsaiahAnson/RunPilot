@@ -617,12 +617,13 @@ class Run:
                     raise launcher.LaunchError(str(launch_failure.get("reason") or "the launch failed"))
             getattr(self, "_" + self.phase)()
             self.quiet_error_since = None
-        except launcher.LaunchError as e:
-            if self._holding():                     # only rp stop --yes, on his word, ends a held run
-                self.log("held_error", {"error": str(e)})
-                return
-            self._fail(str(e))
         except Exception as e:                      # keep watching: a broken step must not strand the game
+            if isinstance(e, launcher.LaunchError) and self.phase not in ("collect", "quiet"):
+                if self._holding():                 # only rp stop --yes, on his word, ends a held run
+                    self.log("held_error", {"error": str(e)})
+                    return
+                self._fail(str(e))
+                return
             self.log("error", {"phase": self.phase, "error": "%s: %s" % (type(e).__name__, e),
                                "where": traceback.format_exc(limit=3)[-600:]})
             if self._holding():

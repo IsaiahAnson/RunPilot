@@ -578,14 +578,16 @@ class StopTests(unittest.TestCase):
     def test_launch_says_first_what_changed_after_the_last_run_settled(self):
         out = io.StringIO()
         handle = mock.Mock(run_id="20261209-111500-smoke", pid=77, boot=["ready in 41 s: 2 to the process"])
-        with mock.patch.object(launcher, "settle_warning", lambda paths: "after run X ended and Steam settled: "
-                               "Your saves and settings changed:\n- Changed: remote/a"), \
-                mock.patch.object(launcher, "launch", lambda paths, profile, **kw: handle):
+
+        def launch(paths, profile, **kw):
+            kw["say"]("after run X ended and Steam settled: Your saves and settings changed:\n- Changed: remote/a")
+            return handle
+        with mock.patch.object(launcher, "launch", launch):
             code = cli.main(["launch", "smoke", "--reason", "test"], out=out)
         lines = out.getvalue().splitlines()
         self.assertEqual(code, 0)
-        self.assertIn("after run X ended and Steam settled", lines[0])
-        self.assertTrue(any("checking the PC" in line for line in lines[1:]), lines)
+        self.assertIn("after run X ended and Steam settled", lines[1])
+        self.assertIn("- Changed: remote/a", lines[2])
         self.assertTrue(lines[-1].endswith("ready in 41 s: 2 to the process"), lines)
 
     def test_launch_ends_well_whatever_a_mod_logs(self):
@@ -593,8 +595,7 @@ class StopTests(unittest.TestCase):
         out = pipe()
         handle = mock.Mock(run_id="20261209-111500-smoke", pid=77,
                            boot=["the line after it: " + ANY_TEXT, "the PC was busy: 97%"])
-        with mock.patch.object(launcher, "settle_warning", lambda paths: None), \
-                mock.patch.object(launcher, "launch", lambda paths, profile, **kw: handle):
+        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: handle):
             self.assertEqual(cli.main(["launch", "smoke", "--reason", "test"], out=out), 0)
         gap, busy = piped(out)[-2:]
         self.assertTrue(gap.endswith(" the line after it: \\u52a0\\u8f7d caf\u00e9 \\ud83d\\ude00 \\u0081"), gap)
@@ -603,8 +604,7 @@ class StopTests(unittest.TestCase):
     def launch_with(self, *argv):
         asked, err = [], io.StringIO()
         handle = mock.Mock(run_id="20261209-111500-smoke", pid=77, boot=[])
-        with mock.patch.object(launcher, "settle_warning", lambda paths: None), \
-                mock.patch.object(launcher, "launch", lambda paths, profile, **kw: asked.append(kw["scenario"]) or handle):
+        with mock.patch.object(launcher, "launch", lambda paths, profile, **kw: asked.append(kw["scenario"]) or handle):
             code = cli.main(["launch", "smoke", "--reason", "test"] + list(argv), out=io.StringIO(), messages=err)
         return code, asked, err.getvalue()
 
@@ -619,6 +619,14 @@ class StopTests(unittest.TestCase):
             code, asked, err = self.launch_with(*argv)
             self.assertEqual((code, asked), (2, []))
             self.assertIn(why, err)
+
+    def test_stop_of_a_run_whose_collecting_failed_is_no_success(self):
+        clean = {"changed": [], "added": [], "removed": [], "steam": [], "guard": [],
+                 "registry": {"changed": [], "added": [], "removed": [], "deviceId": "unchanged"}}
+        code, text, _ = self.stop_with(result={"exit": "gone", "diff": clean, "collectError": "RuntimeError"})
+        self.assertEqual(code, 1, text)
+        self.assertIn("Collecting the run failed: RuntimeError", text)
+        self.assertEqual(self.stop_with(result={"exit": "gone", "diff": clean})[0], 0)
 
     def test_stop_without_a_run_reports_the_newest_ended_run(self):
         code, text, calls = self.stop_with(attach_error="no run is live", argv=["stop"],

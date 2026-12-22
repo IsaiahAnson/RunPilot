@@ -180,7 +180,7 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 - **Python's append mode doesn't keep two processes apart on Windows.** It looks for the end of the file and writes there afterwards, so `rp call` and the MCP server could overwrite each other's line in `calls.jsonl`: 12 broken lines of 3,000 at 10 ms apart. `jsonio.append_jsonl` opens the file with the right to append and nothing else, and then Windows puts each write at the end by itself. A new file that several processes write to goes through it.
 
 - **Nothing a run left may cost its save check.** Collecting a crashed run copied its log first, and a locked log ended the collecting there: no save check, no `stop.json`, and the lab let go. Each copy is guarded now and what failed is named under `notCollected`; if collecting still fails, the watcher checks the saves itself, writes `collectError` and keeps the run (`launcher.collect_failed`).
-- **Every command that launches says what changed after the last crash.** The next launch takes a fresh baseline, so a change Steam made late is only visible before it. `rounds.play` says it for scenarios, checks, gates and benchmarks; a new way to launch has to call `launcher.settle_warning` first.
+- **Every launch says what changed after the last crash.** The new baseline hides a change Steam made late, so `launcher.start` says it once it has the lab and before it takes that baseline: a check at the start of a command missed what came to light while it waited for the screen. Whoever calls `start` or `launch` hands it a `say`, and a test looks at every call.
 
 ## Starting, waiting and sharing a game (2026-12-13)
 
