@@ -762,7 +762,7 @@ class SettingTests(RoundsTestCase):
 
 class LostRecordTests(unittest.TestCase):
     def test_a_gap_in_the_files_of_a_game_that_is_gone_counts_as_dropped(self):
-        """Each record has the next number, so one that never reached the file (a full disk) leaves a gap. The checks
+        """Each record has the next number, so one that never reached the file (a failed write) leaves a gap. The checks
         that need every record fail on a dropped one; read from the file, a gap passed for a whole record."""
         def gone():
             raise steps.Died("the game ended")
