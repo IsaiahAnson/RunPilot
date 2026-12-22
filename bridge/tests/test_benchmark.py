@@ -451,6 +451,35 @@ class ImpactTests(unittest.TestCase):
         self.assertEqual(s["warnings"], [])
         self.assertIn("Nova impacts", report.warning_table([("One", {"stages": [s]})]))
 
+    def test_nova_cover_separates_arrival_obstruction_and_blast(self):
+        plan = dict(metres=7, samples=44, arrivalS=.58, blockedS=.596)
+        data = dict(tracked=True, searches=2, routes=1, plans=[plan], blasts=1, hit=True)
+        s = self.sample(event("autopilot.novaImpact", 24, **data))
+        impact, = s["nova_impacts"]
+        self.assertEqual(impact["plans"], [plan])
+        self.assertTrue(impact["hit"])
+        html = report.warning_table([("One", {"stages": [s]})])
+        self.assertIn("Selected Nova cover routes", html)
+        self.assertIn("<td>0.596</td>", html)
+
+    def test_nova_cover_missing_incomplete_and_empty_plans(self):
+        plan = dict(metres=4, samples=20, arrivalS=None, blockedS=0)
+        data = dict(tracked=True, searches=2, routes=1, blasts=1, hit=True)
+
+        def plans(**overrides):
+            result = self.sample(event("autopilot.novaImpact", 24, **(data | overrides)))
+            return result["nova_impacts"][0]["plans"]
+
+        self.assertEqual(plans(plans=[plan]), [plan])
+        self.assertIsNone(plans())
+        self.assertIsNone(plans(tracked=False, plans=[plan]))
+        self.assertIsNone(plans(plans=[]))
+        self.assertIsNone(plans(plans=[dict(plan, samples=0)]))
+        self.assertIsNone(plans(plans=[dict(plan, metres=8)]))
+        self.assertIsNone(plans(plans=[dict(plan, arrivalS=float("nan"))]))
+        self.assertIsNone(plans(plans=[{k: v for k, v in plan.items() if k != "arrivalS"}]))
+        self.assertEqual(plans(routes=0, plans=[]), [])
+
     def test_nova_shelter_counts_do_not_imply_a_miss(self):
         data = dict(tracked=True, searches=2, probes=96, probeCells=57, passing=7,
                     shelterCells=5, shortCells=3, tenCells=3, withinWalk=3, beforeImpact=1,

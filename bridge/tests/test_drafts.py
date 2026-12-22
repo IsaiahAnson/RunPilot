@@ -67,6 +67,21 @@ class DraftTests(unittest.TestCase):
         self.assertIn("only grab was played", c)
         self.assertNotIn("left out", drafts.testing_round(self.RS) + drafts.issue_comment(self.RS, 3))
 
+    def test_a_mod_that_the_lab_left_without_another_is_the_reason(self):
+        """In the draft's own words: the check's text names the mods."""
+        rs = test_report.passing(self.RS)
+        start = {"name": "the mods started without errors", "kind": "startup_threw", "status": "INCONCLUSIVE",
+                 "expect": "", "evidence": ["Some Mod 1.0.0 needs Owner-Saver, which the lab keeps off"],
+                 "data": {"untested": 1}}
+        rs["rows"]["mod-on"].append(start)
+        rs["verdicts"]["mod-on"] = "INCONCLUSIVE"
+        c = drafts.issue_comment(rs, 3)
+        self.assertIn("a mod needs one that the lab keeps off, so it is inconclusive", c)
+        self.assertNotIn("didn't reach the condition", c)
+        self.assertNotIn("Owner-Saver", c)
+        rs["rows"]["mod-on"].append(dict(start, name="INCONCLUSIVE throw: it landed too far", kind=None, data={}))
+        self.assertIn("didn't reach the condition", drafts.issue_comment(rs, 3), "that is true as well then")
+
     def test_a_result_nobody_can_read_is_not_explained_away(self):
         rs = test_report.passing(self.RS)
         rs["rows"]["mod-on"][0]["status"] = "DIM"

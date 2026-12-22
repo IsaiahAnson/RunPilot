@@ -46,17 +46,18 @@ def make(paths, sc, say=None, prepare=True):
 
 
 def tested(paths, sc, toggles):
-    """What a game that has just come up runs, for its variant's record: {build, settings, settings_unread}, and error
-    when that isn't what the scenario file and toggles, the variant's {path: on}, ask for.
+    """What a game that has just come up runs, for its variant's record: {build, settings, settings_unread, kept_off},
+    and error when that isn't what the scenario file and toggles, the variant's {path: on}, ask for.
 
     build is what the profile's marker names, or None when it can't be read. The pre-flight has held every file
     against that, and nobody can change a DLL the game has in use. The next two are profiles.sideload_settings:
     the plugins have just written their files, and no step has run that could save something else. Nothing here
-    changes a setting.
+    changes a setting. kept_off is profiles.packages_off, or None when nobody could read it: then a mod that didn't
+    start gets the blame, as if the lab had nothing off.
 
     The error is there because nothing holds the lab between make and a launch, and a launch can wait minutes for the
     screen. Another run on the same profile may have built it again meanwhile, or toggled it."""
-    found = {"build": None, "settings": [], "settings_unread": ["every sideload"]}
+    found = {"build": None, "settings": [], "settings_unread": ["every sideload"], "kept_off": None}
     try:
         marker = profiles.marker_of(paths, sc.profile["name"])
         found["build"] = _build(sc, marker)
@@ -64,6 +65,7 @@ def tested(paths, sc, toggles):
         if changed:
             found["error"] = "the profile isn't as this variant asks (did another run change it?): %s" % changed
         found["settings"], found["settings_unread"] = profiles.sideload_settings(paths, sc.profile["name"])
+        found["kept_off"] = profiles.packages_off(paths, sc.profile["name"])
     except Exception:                  # whatever it is: the game is up, and has to be played and stopped
         pass
     return found

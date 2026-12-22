@@ -438,8 +438,24 @@ def impact_table(rows):
             "interval. A primary request alone cannot establish a hit.</small>")
 
 
+def cover_plan_table(rows):
+    plans = [[name, stage["scene"], impact["at_s"], order, plan["metres"], plan["samples"],
+              plan["arrivalS"], plan["blockedS"], impact["core_blocked"], impact["surface_blocked"], impact["hit"]]
+             for name, row in rows for stage in row["stages"] for impact in stage.get("nova_impacts", [])
+             for order, plan in enumerate(impact.get("plans") or (), 1)]
+    if not plans:
+        return ""
+    return ("<h3>Selected Nova cover routes</h3>" +
+            table(["Run", "Scene", "Blast stage s", "Route", "Ring (m)", "Samples",
+                   "Arrival (s)", "First obstruction (s)", "Core blocked at blast",
+                   "Surface blocked at blast", "Blast hit"], plans) +
+            "<small>Arrival and obstruction are seconds since the route was selected. "
+            "The last three columns describe the shared detonation for each route in the same warning. "
+            "A dash means the event did not establish a value.</small>")
+
+
 def warning_table(rows):
-    impacts = impact_table(rows) + shelter_table(rows)
+    impacts = impact_table(rows) + shelter_table(rows) + cover_plan_table(rows)
     samples = [[name, s["scene"], w["kind"], w["at_s"], w["hp"], w["boss_hp"], w["cover_requested"],
                 w["samples"], w["boss_damage"], w["taken"], w["survived_5s"]]
                for name, row in rows for s in row["stages"] for w in s.get("warnings", [])]

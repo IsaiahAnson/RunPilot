@@ -797,6 +797,22 @@ def turned_off_by(paths, name, package):
     return found - {package, None}
 
 
+def packages_off(paths, name):
+    """[{package, guids, needed_by}] for the outside writers that are off in lab profile name: their plugins, and the
+    packages whose own list of dependencies has them. Those can't start here, and that is the lab's doing."""
+    prof = _profile_dir(paths, name)
+    marker = _read_marker(prof, name)
+    toggles, on = _toggles(marker), set()
+    for rel in _dlls(marker):
+        if not _off_by(rel, toggles):
+            on.add(str(package_of(rel)).casefold())
+    needs = {mod.name: {_base_name(dep).casefold() for dep in mod.deps} for mod in read_mods(prof)}
+    return [{"package": writer["package"], "guids": writer["guids"],
+             "needed_by": sorted(mod for mod, deps in needs.items() if writer["package"].casefold() in deps)}
+            for writer in marker.get("outsideWriters") or []
+            if _stays_off(writer) and writer["package"].casefold() not in on]
+
+
 def _stays_off(writer):
     """Whether a lab profile has this outside writer off. RunPilot redirects the writes of one that loads after it."""
     return writer["why"] != "persist" or writer["before"]
