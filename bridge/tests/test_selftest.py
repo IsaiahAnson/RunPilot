@@ -239,15 +239,6 @@ RUNS = ("boot", "no --runpilot", "stale session", "member check", "throwing patc
 REAL_SLEEP = time.sleep
 
 
-def profile_xml(special):
-    """The part of a profile that holds Commando's skills. An extra slot that a mod adds has skills of its own."""
-    family = '<SkillPreference skillFamily="%s">%s</SkillPreference>'
-    skills = family % ("COMMANDO_BODY_NAMEExtraFourthFamily", "ThrowGrenade")
-    skills += family % ("CommandoBodySpecialFamily", special) if special else ""
-    return ('<UserProfile><loadout><BodyLoadouts><BodyLoadout bodyName="CommandoBody"><Skin>0</Skin>%s</BodyLoadout>'
-            '</BodyLoadouts></loadout><unlock>Skills.Commando.ThrowGrenade</unlock></UserProfile>' % skills).encode()
-
-
 class FakeLab:
     """Stands in for the launcher, the watcher and the game. Each run leaves the files a good one leaves; what a test
     puts in early, late, breaks or the quit fields is what goes wrong."""
@@ -266,9 +257,8 @@ class FakeLab:
         self.holder = self.next_holder = None          # another run that takes the lab as soon as it is free
         self.quit_s, self.windows = 0.02, "at once"    # RunPilot's own time, and how the process ends after it
         self.quit_reason = "quit-requested"
-        self.special = "CommandoBodyBarrage"           # what the test profile has picked, None when it never picked one
         self.saving, self.saves_land = None, True      # a save on its way, and whether it gets to the run's copy
-        self.run_start = None                          # what run.start raises
+        self.refuses = {}                              # what the game says to a command instead of doing it
         self.created = True                            # run.json says when the run began
 
     def begin(self, before_start):
@@ -282,7 +272,7 @@ class FakeLab:
         fixtures.put(run_dir / "Player.log", b"nothing of note")
         fixtures.put(run_dir / "watch.jsonl", b'{"kind": "attached", "data": {}}\n')
         profile = run_dir / "cloud" / "UserProfiles" / "test.xml"
-        fixtures.put(profile, profile_xml(self.special))
+        fixtures.put(profile, b"<x/>")
         os.utime(profile, (time.time() - 120,) * 2)    # the lab copied it before the run began: that is no save
         if before_start is not None:
             before_start(run_dir)
@@ -342,14 +332,16 @@ class FakeLab:
         """Time passes, and with it the moment the game takes to save."""
         REAL_SLEEP(0)
         if self.saving is not None:
-            looks, path, data = self.saving
-            self.saving = (looks - 1, path, data) if looks > 1 else None
+            looks, profile = self.saving
+            self.saving = (looks - 1, profile) if looks > 1 else None
             if self.saving is None and self.saves_land:
-                fixtures.put(path, data)
+                fixtures.put(profile, b"<saved/>")
 
     def run(self, only=None):
         said = []
+        # Only a wait that is meant to run out is cut short: on a full PC a look can take longer than that.
         unlock_s = 0.2 if self.steam_busy or self.next_holder else selftest.UNLOCK_WAIT_S
+        save_s = selftest.SAVE_WAIT_S if self.saves_land and self.created else 0.2
         screen = (0, 0, 2560, 1440)
         fake_procs = mock.Mock(idle_ms=lambda: 10 ** 6, virtual_screen=lambda: screen, clip_rect=lambda: screen,
                                foreground_pid=lambda: 1, ProcError=selftest.procs.ProcError)
@@ -358,7 +350,7 @@ class FakeLab:
                 mock.patch.object(launcher, "stop", self.stop), \
                 mock.patch.object(selftest.lab, "lock_info", self.lock_info), \
                 mock.patch.object(selftest.time, "sleep", self.sleep), \
-                mock.patch.object(selftest, "SAVE_WAIT_S", 0.2, create=True), \
+                mock.patch.object(selftest, "SAVE_WAIT_S", save_s), \
                 mock.patch.object(selftest, "BREAK_WAIT_S", 0.2), \
                 mock.patch.object(selftest, "UNLOCK_WAIT_S", unlock_s):
             code = selftest.run(self.P, "smoke", said.append, only=only)
@@ -370,7 +362,7 @@ class FakeGame:
 
     def __init__(self, lab, name, run_dir):
         self.lab, self.name, self.run_dir, self.run_id = lab, name, run_dir, run_dir.name
-        self.pid, self.alive = 4242, True
+        self.pid, self.alive, self.in_run = 4242, True, False
         self.proc = SimpleNamespace(cmdline=lambda: "game.exe -silent-crashes", wait=self.wait)
         self.client = SimpleNamespace(hello=self.hello, call=self.call, quit=self.quit,
                                       events=lambda **kw: ([], 0, 0), logs=lambda **kw: ([], 0, 0, 0))
@@ -396,24 +388,34 @@ class FakeGame:
             return {"lines": ['"%s" = "%d"' % (args["line"], args["line"] == "audio_focused_only")]}
         if command == "debug.app_quit":
             self.end("quit-intercepted")
-        if command == "run.start":
-            return self.run_start(args, **kw)
+        if command in ("run.start", "run.end"):
+            return self.play(command, args, **kw)
         return {}
 
-    def run_start(self, args, lease_id=None, **kw):
-        """The title saves nothing, and neither does a run that picks what the profile has already. A new pick is saved
-        a moment after the answer."""
-        lint.run(args)                                 # the game refuses a name or a value it doesn't know
-        if self.lab.run_start is not None:
-            if self.lab.run_start == "the game dies":
-                self.end(None)
-            raise client.RunPilotError("precondition_failed", 409, self.lab.run_start)
-        if lease_id != "L":
-            raise client.RunPilotError("lease_required", 409, "run.start needs the lease")
-        special = (args.get("loadout") or {}).get("special")
-        if special not in (None, self.lab.special or "CommandoBodyBarrage"):      # a new profile has the first of the two
-            self.lab.saving = (3, self.run_dir / "cloud" / "UserProfiles" / "test.xml", profile_xml(special))
-        return {"survivor": args["survivor"], "ready": True}
+    def play(self, command, args, lease_id=None, **kw):
+        """The game saves nothing on its title and nothing when a run starts: it saves the profile when the run is
+        left, a moment after its answer. A mod may keep files of its own next to it."""
+        why = self.lab.refuses.get(command)
+        if why == "the game dies":
+            self.end(None)
+        if why is None and lease_id != "L":
+            why = command + " needs the lease"
+        if why is None and command == "run.start":
+            lint.run(args)
+            if self.in_run or (args["survivor"], args["stage"]) != ("CommandoBody", "golemplains"):
+                why = "the game isn't on its title, or it doesn't know %s" % args
+        elif why is None and args:
+            why = "run.end takes no arguments"
+        if why is not None:
+            raise client.RunPilotError("precondition_failed", 409, why)
+        saves = self.run_dir / "cloud" / "UserProfiles"
+        if command == "run.start":
+            fixtures.put(saves.parent / "mod.cfg", b"its own")
+            fixtures.put(saves / "mod.cfg", b"its own")
+        elif self.in_run:
+            self.lab.saving = (3, saves / "test.xml")
+        self.in_run = command == "run.start"
+        return {"ready": True}
 
     def quit(self, lease_id):
         if self.lab.windows == "no exit record":
@@ -443,21 +445,12 @@ class WholeSelfTest(unittest.TestCase):
         world = self.lab()
         code, said = world.run()
         self.assertEqual((code, self.failed(said), tuple(world.launched)), (0, [], RUNS), said)
+        self.assertTrue(any(self.SAVED in line and "test.xml" in line for line in said), said)
 
     SAVED = "3 isolation: the test profile's writes land in the run's cloud copy"
 
-    def test_the_game_saves_whichever_skill_the_test_profile_has(self):
-        """That profile is a copy of a real one, and picking the skill it has already would save nothing."""
-        for special in ("CommandoBodyBarrage", "ThrowGrenade", None):
-            with self.subTest(special=special):
-                world = self.lab()
-                world.special = special
-                code, said = world.run()
-                self.assertEqual((code, self.failed(said)), (0, []), said)
-                row = next(line for line in said if self.SAVED in line)
-                self.assertTrue(row.startswith(selftest.PASS) and "test.xml" in row, row)
-
     def test_a_save_that_doesnt_get_to_the_runs_copy_fails(self):
+        """What a mod wrote there is no save by the game."""
         world = self.lab()
         world.saves_land = False
         code, said = world.run()
@@ -471,17 +464,19 @@ class WholeSelfTest(unittest.TestCase):
         failed = self.failed(world.run(only="boot")[1])
         self.assertTrue(len(failed) == 1 and self.SAVED in failed[0], failed)
 
-    def test_a_run_that_doesnt_start_is_named_and_the_rest_is_still_checked(self):
-        world = self.lab()
-        world.run_start = "stage: want golemplains, got bazaar"
-        code, said = world.run()
-        self.assertEqual((code, len(self.failed(said)), tuple(world.launched)), (1, 1, RUNS), said)
-        self.assertIn("got bazaar", self.failed(said)[0])
-        self.assertTrue(any(line.startswith(selftest.UNPROVEN) and self.SAVED in line for line in said), said)
+    def test_a_run_that_doesnt_start_or_end_is_named_and_the_rest_is_still_checked(self):
+        for command in ("run.start", "run.end"):
+            with self.subTest(command=command):
+                world = self.lab()
+                world.refuses[command] = "it got stuck"
+                code, said = world.run()
+                self.assertEqual((code, len(self.failed(said)), tuple(world.launched)), (1, 1, RUNS), said)
+                self.assertTrue(command in self.failed(said)[0] and "it got stuck" in self.failed(said)[0], said)
+                self.assertTrue(any(line.startswith(selftest.UNPROVEN) and self.SAVED in line for line in said), said)
 
     def test_a_game_that_dies_as_its_run_starts_still_has_its_saves_named(self):
         world = self.lab()
-        world.run_start, world.late["boot"] = "the game dies", CHANGED
+        world.refuses["run.start"], world.late["boot"] = "the game dies", CHANGED
         code, said = world.run()
         self.assertEqual((code, world.launched), (1, ["boot"]), said)
         for text in ("the game ended", "remote/profile.xml"):
