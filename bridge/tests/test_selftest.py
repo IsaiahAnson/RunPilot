@@ -2,14 +2,19 @@ import os
 """rp selftest's pure parts (Task 15 review fixes): it never ends a held run, its hangs return at once, and a
 fail-dead row needs evidence that the case ran before it reads PASS."""
 
+import dataclasses
 import json
+import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from runpilot import launcher, selftest
+from tests import fixtures
 
 # The items are stand-ins here, so the self-test needs only the verified game they run on.
 VERIFIED = SimpleNamespace(spec=SimpleNamespace(id="ror2", is_verified=True))
@@ -219,6 +224,341 @@ class HisPcTests(unittest.TestCase):
         focus = next(r for r in rows if "never kept the foreground" in r[0])
         self.assertIn("watcher pid 777", focus[2])
         self.assertIn("in front in", focus[2], "the samples that saw the watcher in front weren't counted")
+
+
+CLEAN = {"added": [], "changed": [], "removed": [], "steam": [], "guard": [],
+         "registry": {"added": [], "changed": [], "removed": [], "lastWriteChanged": False, "deviceId": "unchanged"}}
+CHANGED = dict(CLEAN, changed=["remote/profile.xml"])
+
+# The ten runs of a whole self-test, in order.
+RUNS = ("boot", "no --runpilot", "stale session", "member check", "throwing patcher", "no plugin",
+        "quit", "orphan", "app quit", "his PC")
+
+
+class FakeLab:
+    """Stands in for the launcher, the watcher and the game. Each run leaves the files a good one leaves; what a test
+    puts in early, late, breaks or the quit fields is what goes wrong."""
+
+    def __init__(self, root):
+        self.P = dataclasses.replace(fixtures.make_world(root), repo_root=root)
+        fixtures.put(root / "plugin" / "out" / "RunPilot.SelfTest.dll", b"MZ")
+        bx = launcher.profile_dir(self.P, "smoke") / "BepInEx"
+        fixtures.put(bx / "plugins" / "RunPilot" / "RunPilot.dll", b"MZ")
+        (bx / "patchers" / "RunPilot").mkdir(parents=True)
+        self.bx, self.launched, self.settling, self.waits = bx, [], None, 0
+        self.early = {}                                # run: its first save check
+        self.late = {"no plugin": CLEAN}               # run: the check after Steam settled, None when it never comes
+        self.breaks = {}                               # run: "hello" or "launch", where its item breaks off
+        self.steam_busy = False                        # Steam never settles, so the watcher never lets the lab go
+        self.holder = self.next_holder = None          # another run that takes the lab as soon as it is free
+        self.quit_s, self.windows = 0.02, "at once"    # RunPilot's own time, and how the process ends after it
+        self.quit_reason = "quit-requested"
+
+    def begin(self, before_start):
+        name = RUNS[len(self.launched)]
+        self.launched.append(name)
+        run_dir = self.P.lab_root / "runs" / ("%02d-%s" % (len(self.launched), name.replace(" ", "")))
+        fixtures.put(run_dir / "session.json", b'{"created": "2026-12-22T12:00:00-05:00"}')
+        fixtures.put(run_dir / "run.json", json.dumps({"created": launcher._iso(time.time() - 60)}).encode())
+        fixtures.put(run_dir / "guard.json", b'{"finished": true, "pid": 4242}')
+        fixtures.put(run_dir / "Player.log", b"nothing of note")
+        fixtures.put(run_dir / "watch.jsonl", b'{"kind": "attached", "data": {}}\n')
+        fixtures.put(run_dir / "cloud" / "UserProfiles" / "test.xml", b"<x/>")
+        if before_start is not None:
+            before_start(run_dir)
+        return name, run_dir
+
+    def end(self, name, run_dir, reason, after_s=0.0):
+        """The game writes its exit record, and the watcher its stop record."""
+        utc = datetime.fromtimestamp(time.time() + after_s, timezone.utc).isoformat(timespec="milliseconds")
+        if reason is not None:
+            fixtures.put(run_dir / "exit.json", json.dumps({"reason": reason, "code": 0, "utc": utc}).encode())
+        diff = self.early.get(name, CLEAN)
+        stop = {"runId": run_dir.name, "exit": {"reason": reason, "code": 0} if reason else "terminated", "diff": diff,
+                "registry": CLEAN["registry"]}
+        if name in self.late:
+            stop["failure"], self.settling = "the game exited before hello", (name, run_dir)
+        fixtures.put(run_dir / "stop.json", json.dumps(stop).encode())
+        return stop
+
+    def lock_info(self, paths):
+        """After a failure the watcher keeps the lab until Steam has settled and writes its last check then."""
+        if self.settling is None:
+            return self.holder
+        name, run_dir = self.settling
+        self.waits += 1
+        if self.steam_busy or self.waits % 3:
+            return {"runId": run_dir.name, "pid": 777, "alive": True}
+        self.settling, self.holder = None, self.next_holder
+        if self.late[name] is not None:
+            stop = json.loads((run_dir / "stop.json").read_bytes())
+            fixtures.put(run_dir / "stop.json", json.dumps(dict(stop, diffAfterSettle=self.late[name])).encode())
+        return self.holder
+
+    def start(self, paths, profile, before_start=None, **kw):
+        name, run_dir = self.begin(before_start)
+        if self.breaks.get(name) == "launch":
+            raise launcher.LaunchError("the game didn't come up", self.end(name, run_dir, None))
+        self.end(name, run_dir, {"throwing patcher": "guard:RoR2 loaded without the guard's patches",
+                                 "no plugin": "guard:LoadUserProfiles: not armed"}.get(name, "guard:no session"))
+        return SimpleNamespace(run_dir=run_dir, run_id=run_dir.name, close=lambda: None)
+
+    def launch(self, paths, profile, before_start=None, **kw):
+        name, run_dir = self.begin(before_start)
+        if self.breaks.get(name) == "launch":
+            raise launcher.LaunchError("the game didn't come up", self.end(name, run_dir, None))
+        game = FakeGame(self, name, run_dir)
+        if name == "orphan":
+            game.keeper.stop = lambda release: game.end("orphan")
+        return game
+
+    def stop(self, paths, game, **kw):
+        if game.alive:
+            game.end("quit-requested")
+        return json.loads((game.run_dir / "stop.json").read_bytes())
+
+    def run(self, only=None):
+        said, real_sleep = [], time.sleep
+        unlock_s = 0.2 if self.steam_busy or self.next_holder else selftest.UNLOCK_WAIT_S
+        screen = (0, 0, 2560, 1440)
+        fake_procs = mock.Mock(idle_ms=lambda: 10 ** 6, virtual_screen=lambda: screen, clip_rect=lambda: screen,
+                               foreground_pid=lambda: 1, ProcError=selftest.procs.ProcError)
+        with mock.patch.object(selftest, "procs", fake_procs), mock.patch.object(selftest, "api", mock.Mock()), \
+                mock.patch.object(launcher, "start", self.start), mock.patch.object(launcher, "launch", self.launch), \
+                mock.patch.object(launcher, "stop", self.stop), \
+                mock.patch.object(selftest.lab, "lock_info", self.lock_info), \
+                mock.patch.object(selftest.time, "sleep", lambda s: real_sleep(0)), \
+                mock.patch.object(selftest, "BREAK_WAIT_S", 0.2), \
+                mock.patch.object(selftest, "UNLOCK_WAIT_S", unlock_s):
+            code = selftest.run(self.P, "smoke", said.append, only=only)
+        return code, said
+
+
+class FakeGame:
+    """A run handle and its game."""
+
+    def __init__(self, lab, name, run_dir):
+        self.lab, self.name, self.run_dir, self.run_id = lab, name, run_dir, run_dir.name
+        self.pid, self.alive = 4242, True
+        self.proc = SimpleNamespace(cmdline=lambda: "game.exe -silent-crashes", wait=self.wait)
+        self.client = SimpleNamespace(hello=self.hello, call=self.call, quit=self.quit)
+        self.keeper = SimpleNamespace(lease_id="L", stop=lambda release: None)
+        self.closing = False
+
+    def end(self, reason, after_s=0.0):
+        self.alive = False
+        self.lab.end(self.name, self.run_dir, reason, after_s)
+
+    def close(self, release=True):
+        pass
+
+    def hello(self):
+        if self.lab.breaks.get(self.name) == "hello":
+            raise OSError("no answer")
+        return {"armed": True, "guard": {"blockedRegistryWrites": 3},
+                "pins": {"volume_master": 0, "audio_focused_only": 1},
+                "testProfile": {"name": selftest.lab.TEST_PROFILE_NAME, "fileSystem": "lab"}}
+
+    def call(self, command, args, **kw):
+        if command == "console.run":
+            return {"lines": ['"%s" = "%d"' % (args["line"], args["line"] == "audio_focused_only")]}
+        if command == "debug.app_quit":
+            self.end("quit-intercepted")
+        return {}
+
+    def quit(self, lease_id):
+        if self.lab.windows == "no exit record":
+            self.end(None)
+            return
+        self.end(self.lab.quit_reason, self.lab.quit_s)
+        self.alive = self.closing = self.lab.windows != "at once"
+
+    def wait(self, ms):
+        if self.closing and self.lab.windows == "slowly" and ms > 5000:
+            self.alive = self.closing = False          # Windows took longer than 5 s to close it
+        return not self.alive
+
+
+class WholeSelfTest(unittest.TestCase):
+    """The real items from the first run to the last, on stand-ins."""
+
+    def lab(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return FakeLab(Path(tmp.name))
+
+    def failed(self, said):
+        return [line for line in said if line.startswith(selftest.FAIL)]
+
+    def test_a_good_self_test_passes(self):
+        world = self.lab()
+        code, said = world.run()
+        self.assertEqual((code, self.failed(said), tuple(world.launched)), (0, [], RUNS), said)
+
+    def test_a_change_in_the_first_save_check_of_any_run_is_named_and_nothing_more_starts(self):
+        for i, name in enumerate(RUNS):
+            with self.subTest(run=name):
+                world = self.lab()
+                world.early[name] = CHANGED
+                code, said = world.run()
+                self.assertEqual((code, tuple(world.launched)), (1, RUNS[:i + 1]), said)
+                self.assertTrue(any("remote/profile.xml" in line for line in self.failed(said)), said)
+
+    def test_a_change_in_the_check_after_steam_settled_is_named_and_nothing_more_starts(self):
+        for i, name in enumerate(RUNS):
+            with self.subTest(run=name):
+                world = self.lab()
+                world.late[name] = CHANGED
+                code, said = world.run()
+                self.assertEqual((code, tuple(world.launched)), (1, RUNS[:i + 1]), said)
+                self.assertTrue(any("remote/profile.xml" in line and "after Steam settled" in line
+                                    for line in self.failed(said)), said)
+
+    def test_a_check_after_steam_settled_that_never_came_fails(self):
+        for late in (None, {"error": "the settle check didn't run"}):
+            world = self.lab()
+            world.late["no plugin"] = late
+            code, said = world.run()
+            self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
+            self.assertTrue(any("after Steam settled" in line for line in self.failed(said)), said)
+
+    def test_a_first_check_that_failed_doesnt_hide_what_the_second_found(self):
+        locked, partial = {"error": "a file was locked"}, {"added": [], "removed": []}
+        for first, said_of_it in ((locked, "a file was locked"), (CHANGED, "remote/profile.xml"),
+                                  (partial, "a part of it is missing")):
+            world = self.lab()
+            world.early["no plugin"], world.late["no plugin"] = first, dict(CLEAN, added=["remote/new.xml"])
+            code, said = world.run()
+            self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
+            for text in (said_of_it, "remote/new.xml"):
+                self.assertTrue(any(text in line for line in self.failed(said)), said)
+
+    def test_a_clean_second_check_doesnt_make_up_for_a_first_one_that_failed(self):
+        world = self.lab()
+        world.early["no plugin"] = CHANGED
+        code, said = world.run()
+        self.assertEqual((code, tuple(world.launched), len(self.failed(said))), (1, RUNS[:6], 1), said)
+        named = next(i for i, line in enumerate(said) if "remote/profile.xml" in line)
+        waited = next(i for i, line in enumerate(said) if line.startswith("waiting for the last save check"))
+        self.assertLess(named, waited, "a changed save is said before the wait")
+
+    def test_a_second_check_is_read_though_another_run_has_the_lab_by_then(self):
+        for late, status, text in ((CHANGED, selftest.FAIL, "remote/profile.xml"), (CLEAN, selftest.PASS, "")):
+            world = self.lab()
+            world.late["no plugin"], world.next_holder = late, {"runId": "another-run", "pid": 778, "alive": True}
+            code, said = world.run()
+            self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
+            self.assertTrue(any(line.startswith(status) and "after Steam settled" in line and text in line
+                                for line in said), said)
+
+    def test_a_lock_that_cant_be_read_for_a_moment_doesnt_end_the_wait(self):
+        for unreadable in ({"return_value": {"unreadable": True, "alive": True}},
+                           {"side_effect": selftest.lab.LabError("can't read the lab lock")}):
+            world = self.lab()
+            settled, once = world.lock_info, [mock.Mock(**unreadable)]
+            world.lock_info = lambda paths: once.pop()() if world.settling and once else settled(paths)
+            code, said = world.run()
+            self.assertEqual((code, self.failed(said), once), (0, [], []), said)
+
+    def test_every_change_of_one_check_is_named(self):
+        world = self.lab()
+        value = {"name": "resolution_h1", "before": 1, "after": 2}
+        world.early["boot"] = dict(CLEAN, changed=["remote/profile.xml", "remote/other.xml"], added=["remote/new.xml"],
+                                   registry=dict(CLEAN["registry"], changed=[value]))
+        row = self.failed(world.run()[1])[0]
+        for text in ("remote/profile.xml", "remote/other.xml", "remote/new.xml", "resolution_h1", "rp registry restore"):
+            self.assertIn(text, row)
+
+    def test_a_second_check_still_to_come_is_said(self):
+        world = self.lab()
+        world.steam_busy = True
+        code, said = world.run()
+        self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
+        self.assertTrue(any("still to come" in line and "rp status" in line for line in self.failed(said)), said)
+
+    def test_a_game_without_steam_owes_no_second_check(self):
+        """Its watcher makes none, so waiting for one would fail every such run."""
+        rows = selftest.Rows(lambda line: None)
+        paths = SimpleNamespace(spec=SimpleNamespace(has_steam=False))
+        selftest._check_saves(paths, rows, "saves", "run", {"failure": "the game exited before hello", "diff": CLEAN})
+        self.assertEqual(rows.rows, [("saves", selftest.PASS, "")])
+
+    def test_one_item_alone_waits_for_the_last_check_too(self):
+        """Nothing starts after it that would wait."""
+        world = self.lab()
+        world.late["no plugin"] = CHANGED
+        with mock.patch.object(sys.modules[__name__], "RUNS", RUNS[1:]):
+            code, said = world.run(only="fail_dead")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("remote/profile.xml" in line for line in self.failed(said)), said)
+
+    def test_the_plugin_is_back_before_the_wait(self):
+        world, there = self.lab(), []
+        settled = world.lock_info
+
+        def lock_info(paths):
+            if world.settling is not None:
+                there.append((world.bx / "plugins" / "RunPilot" / "RunPilot.dll").is_file())
+            return settled(paths)
+        world.lock_info = lock_info
+        world.run()
+        self.assertTrue(there and all(there), there)
+
+    def test_a_run_that_broke_off_still_has_its_saves_named(self):
+        broken = [("boot", "hello", "no answer", "early"), ("boot", "hello", "no answer", "late")]
+        broken += [(name, "launch", "the game didn't come up", "early") for name in RUNS]
+        for name, where, why, check in broken + [("boot", "launch", "the game didn't come up", "late")]:
+            with self.subTest(run=name, where=where, check=check):
+                world = self.lab()
+                world.breaks[name] = where
+                getattr(world, check)[name] = CHANGED
+                code, said = world.run()
+                self.assertEqual((code, tuple(world.launched)), (1, RUNS[:RUNS.index(name) + 1]), said)
+                self.assertTrue(any(why in line for line in self.failed(said)), said)
+                self.assertTrue(any("remote/profile.xml" in line for line in self.failed(said)), said)
+
+    def test_an_edit_that_failed_before_the_game_started_owes_no_save_check(self):
+        world = self.lab()
+        with mock.patch.object(selftest, "_plant_member", mock.Mock(side_effect=OSError("the profile is locked"))):
+            code, said = world.run()
+        self.assertEqual((code, len(self.failed(said))), (1, 1), said)
+        self.assertIn("the profile is locked", self.failed(said)[0])
+
+    def test_a_run_that_broke_off_with_clean_saves_says_so_and_still_fails(self):
+        world = self.lab()
+        world.breaks["boot"] = "hello"
+        code, said = world.run()
+        self.assertEqual((code, world.launched, len(self.failed(said))), (1, ["boot"], 1), said)
+        self.assertTrue(any(line.startswith(selftest.PASS) and "broke off" in line for line in said), said)
+
+    def quit_row(self, **fields):
+        world = self.lab()
+        for key, value in fields.items():
+            setattr(world, key, value)
+        said = world.run()[1]
+        return next(line for line in said if "/v1/quit during a hang" in line)
+
+    def test_the_quit_row_judges_runpilot_and_not_how_long_windows_takes(self):
+        row = self.quit_row(windows="slowly")
+        self.assertTrue(row.startswith(selftest.PASS), row)
+        self.assertRegex(row, r"RunPilot was done after 0\.\d\d s, the game was gone after \d+\.\d\d s")
+
+    def test_the_quit_row_fails_when_runpilot_is_slow_or_its_time_makes_no_sense(self):
+        for quit_s, windows in ((1.4, "at once"), (1.4, "slowly"), (-5, "at once")):
+            row = self.quit_row(quit_s=quit_s, windows=windows)
+            self.assertTrue(row.startswith(selftest.FAIL), row)
+
+    def test_the_quit_row_fails_when_the_game_ended_for_another_reason(self):
+        row = self.quit_row(quit_reason="lobby")
+        self.assertTrue(row.startswith(selftest.FAIL) and "lobby" in row, row)
+
+    def test_the_quit_row_fails_when_the_game_never_goes(self):
+        row = self.quit_row(windows="never")
+        self.assertTrue(row.startswith(selftest.FAIL) and "still there" in row, row)
+
+    def test_the_quit_row_fails_without_an_exit_record(self):
+        row = self.quit_row(windows="no exit record")
+        self.assertTrue(row.startswith(selftest.FAIL) and "no exit record" in row, row)
 
 
 class ProfileEditTests(unittest.TestCase):

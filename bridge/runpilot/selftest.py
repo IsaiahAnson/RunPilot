@@ -26,6 +26,7 @@ IDLE_NEEDED_MS = 200_000
 IDLE_WAIT_S = 600
 UNLOCK_WAIT_S = launcher.QUIET_S + 120
 DEAD_WAIT_S = launcher.HOOKGEN_LIMIT_S + 60
+BREAK_WAIT_S = 120             # the stop record of a run whose item broke off gets this long
 MISSING_MEMBER = "method|UnityEngine.CoreModule.dll|UnityEngine.Application|RunPilotSelfTestMissingMember|"
 STEAMWORKS_LINE = "Facepunch.Steamworks"
 
@@ -33,6 +34,16 @@ STEAMWORKS_LINE = "Facepunch.Steamworks"
 class Rows:
     def __init__(self, say):
         self.say, self.rows = say, []
+        self.unread = None                            # the folder of the run whose save check hasn't been read yet
+
+    def begins(self, hook=None):
+        """before_start for a launch, with the item's own hook: from here on this run owes a save check. A hook that
+        fails ends the launch before there is a game, so nothing is owed then."""
+        def before_start(run_dir):
+            if hook is not None:
+                hook(run_dir)
+            self.unread = Path(run_dir)
+        return before_start
 
     def add(self, name, status, detail=""):
         self.rows.append((name, status, detail))
@@ -81,6 +92,7 @@ def run(paths, profile, say, only=None, allow_experimental=False):
             break
         except Exception as e:                        # a broken item may never have reached its save check
             rows.add(item.__name__, FAIL, "%s: %s" % (type(e).__name__, e))
+            _saves_after_a_break(paths, rows, item.__name__)
             break
     passed, failed, unproven = rows.count(PASS), rows.count(FAIL), rows.count(UNPROVEN)
     if only is not None:
@@ -100,6 +112,23 @@ def _wait_unlocked(paths):
             return
         if time.monotonic() >= deadline:
             raise launcher.LaunchError("the lab stayed locked by run %s" % info.get("runId"))
+        time.sleep(2)
+
+
+def _wait_settled(paths, run_dir):
+    """The stop record once the run's watcher let the lab go, which it does after it wrote the check after Steam
+    settled; None when that is still to come. Another run may have the lab by then."""
+    run_dir = Path(run_dir)
+    deadline = time.monotonic() + UNLOCK_WAIT_S
+    while True:
+        try:
+            info = lab.lock_info(paths) or {}
+        except lab.LabError:
+            info = {"alive": True}                    # no runId: it can't be read just now
+        if not info.get("alive") or info.get("runId") not in (None, run_dir.name):
+            return launcher._read(run_dir / "stop.json") or {}
+        if time.monotonic() >= deadline:
+            return None
         time.sleep(2)
 
 
@@ -136,7 +165,8 @@ def _registry_row(rows, label, registry):
     if isinstance(registry, dict) and registry.get("notApplicable") is True:
         rows.add(label, UNPROVEN, "the game names no registry key, so nothing was compared")
     else:
-        rows.check(label, baseline.registry_unchanged(registry), "%s" % registry)
+        same = baseline.registry_unchanged(registry)
+        rows.check(label, same, "" if same else "; ".join(baseline.registry_lines(registry)))
 
 
 def _unarmed_ended(stop):
@@ -156,16 +186,57 @@ def _diff_detail(stop):
         return "no save check"
     if "error" in diff:
         return diff["error"]
-    return baseline.describe(diff).splitlines()[-1] if not launcher.unchanged(diff) else ""
+    if launcher.unchanged(diff):
+        return ""
+    lines = baseline.describe(diff).splitlines()      # a heading, then a line for each change
+    return "; ".join(line.removeprefix("- ") for line in lines[1:] or lines)
 
 
 def _check_isolation(rows, label, stop):
     diff = stop.get("diff") if isinstance(stop, dict) else None
     if not isinstance(diff, dict) or not all(isinstance(diff.get(k), list) for k in ("added", "changed", "removed")):
-        raise IsolationFailed("%s failed, stopping the self-test. No complete save comparison." % label)
+        why = "a part of it is missing" if isinstance(diff, dict) and "error" not in diff else _diff_detail(stop)
+        raise IsolationFailed("%s failed, stopping the self-test. No complete save comparison: %s" % (label, why))
     if not launcher.unchanged(diff):
         raise IsolationFailed("%s failed, stopping the self-test. %s" % (label, _diff_detail(stop)))
     rows.add(label, PASS)
+
+
+def _check_saves(paths, rows, label, run_dir, stop):
+    """Reads every save check of a run, or ends the self-test. A run that ended in a failure, as the one without the
+    plugin always does, has two: its watcher keeps the lab until Steam has settled, about five minutes, and checks
+    again. A launch only prints what that one found, so it is waited for and read here, whatever the first said."""
+    rows.unread, first = None, None
+    try:
+        _check_isolation(rows, label, stop)
+    except IsolationFailed as e:
+        first = e
+    if isinstance(stop, dict) and stop.get("failure") and paths.spec.has_steam:
+        if first is not None:
+            rows.say(str(first))                      # its row comes after the wait, with what the last check found
+        rows.say("waiting for the last save check of run %s (about %d minutes after the game ended)"
+                 % (Path(run_dir).name, launcher.QUIET_S // 60))
+        label = "%s, checked again after Steam settled" % label
+        settled = _wait_settled(paths, run_dir)
+        try:
+            if settled is None:
+                raise IsolationFailed("%s failed, stopping the self-test. %s" % (label, launcher.SETTLE_PENDING))
+            _check_isolation(rows, label, {"diff": settled.get("diffAfterSettle")})
+        except IsolationFailed as e:
+            raise e if first is None else IsolationFailed("%s; %s" % (first, e))
+    if first is not None:
+        raise first
+
+
+def _saves_after_a_break(paths, rows, name):
+    """An item that broke off left its run's save check unread: a changed save has to be named all the same."""
+    run_dir, label = rows.unread, "%s broke off: the saves are unchanged" % name
+    if run_dir is None:
+        return
+    try:
+        _check_saves(paths, rows, label, run_dir, _wait_stop(run_dir, BREAK_WAIT_S))
+    except Exception as e:
+        rows.add(label, FAIL, str(e))
 
 
 def _ensure_stopped(paths, handle, stop=None):
@@ -215,7 +286,7 @@ def _probe_call(paths):
 def boot(paths, profile, rows):
     _wait_unlocked(paths)
     handle = launcher.launch(paths, profile, label="selftest-boot", reason="selftest: boot and exit", selftest=True,
-                             allow_experimental=True, say=rows.say)
+                             allow_experimental=True, before_start=rows.begins(), say=rows.say)
     stop = None
     spec = paths.spec
     try:
@@ -260,7 +331,7 @@ def boot(paths, profile, rows):
             _ensure_stopped(paths, handle, stop)
         finally:
             handle.close(release=False)
-    _check_isolation(rows, "1 boot: every baseline matches", stop)
+    _check_saves(paths, rows, "1 boot: every baseline matches", handle.run_dir, stop)
     if not _is_external(paths):
         rows.check("1 boot: exit goes through LabExit", _exit_reason(stop) == "quit-requested", "%s" % _exit_reason(stop))
     key_label = "the Hopoo key" if paths.game == games.DEFAULT_GAME else (spec.safety.registry_key or "the registry key")
@@ -638,7 +709,7 @@ def fail_dead(paths, profile, rows):
         try:
             started = launcher.start(paths, profile, label="selftest-dead", reason="selftest: fail dead %s" % name,
                                      selftest=True, expect="lab", allow_experimental=True,
-                                     before_start=(lambda d, h=hook: h(d, undo)) if hook else None,
+                                     before_start=rows.begins((lambda d, h=hook: h(d, undo)) if hook else None),
                                      say=rows.say, **kw)
             stop = _wait_stop(started.run_dir)
             started.close()
@@ -646,7 +717,7 @@ def fail_dead(paths, profile, rows):
             _undo_all(undo)
         status, detail = _fail_dead_verdict(started.run_dir, stop, patcher_target)
         rows.add("2 fail dead: %s, the game ends itself before Steamworks" % name, status, detail)
-        _check_isolation(rows, "2 fail dead: %s, the saves are unchanged" % name, stop)
+        _check_saves(paths, rows, "2 fail dead: %s, the saves are unchanged" % name, started.run_dir, stop)
     plugin_dll = paths.spec.mod_manager.plugin_dll or "RunPilot.dll"
     dll = prof / "plugins" / "RunPilot" / plugin_dll
     _wait_unlocked(paths)
@@ -656,7 +727,8 @@ def fail_dead(paths, profile, rows):
 
     try:
         started = launcher.start(paths, profile, label="selftest-unarmed", reason="selftest: %s missing" % plugin_dll,
-                                 selftest=True, allow_experimental=True, before_start=rename, say=rows.say)
+                                 selftest=True, allow_experimental=True, before_start=rows.begins(rename),
+                                 say=rows.say)
         stop = _wait_stop(started.run_dir)
         started.close()
     finally:
@@ -667,10 +739,10 @@ def fail_dead(paths, profile, rows):
     else:
         ok, detail = _unarmed_ended(stop)
         rows.check("2 fail dead: without %s, the unarmed game is ended" % plugin_dll, ok, detail)
-    _check_isolation(rows, "2 fail dead: without %s, the saves are unchanged" % plugin_dll, stop)
     # Nothing shims the game's cursor writes in this case, and a clip outlives the game: the watcher frees it.
-    free, clip = _cursor_free()
+    free, clip = _cursor_free()                       # before the save checks, which take minutes
     rows.check("2 fail dead: without %s, the cursor is free afterwards" % plugin_dll, free, clip)
+    _check_saves(paths, rows, "2 fail dead: without %s, the saves are unchanged" % plugin_dll, started.run_dir, stop)
 
 
 def _cursor_free():
@@ -690,28 +762,46 @@ def _launch(paths, profile, label, reason, say, **kw):
                            **kw)
 
 
+def _quit(handle):
+    """(ok, detail) for a quit that has to work while the game hangs. RunPilot's part ends with exit.json, and that is
+    held to 1 s. The process still has to go, but Windows takes its memory back first, for minutes on a full PC."""
+    asked, t0 = time.time(), time.monotonic()
+    handle.client.quit(handle.keeper.lease_id)
+    gone = handle.proc.wait(5000)
+    record = launcher._read(handle.run_dir / "exit.json")
+    if not gone and isinstance(record, dict):
+        gone = handle.proc.wait(launcher.CLOSE_WAIT_S * 1000)
+    total = time.monotonic() - t0
+    process = "the game was %s after %.2f s" % ("gone" if gone else "still there", total)
+    done = launcher._parse_iso(record.get("utc")) if isinstance(record, dict) else None
+    if done is None:
+        return False, "no exit record; %s" % process
+    if record.get("reason") != "quit-requested":
+        return False, "the game ended for another reason: %s; %s" % (record.get("reason"), process)
+    took = done - asked                               # both by this PC's clock; well below 0 it was set back meanwhile
+    return gone and -0.1 < took < 1.0, "RunPilot was done after %.2f s, %s" % (took, process)
+
+
 def exit_paths(paths, profile, rows):
     if _is_external(paths):
         rows.add("4 exit: no in-process API for external-watch", UNPROVEN,
                  "Tier 0 external-watch has no in-process hang/orphan/AppQuit path")
         return
-    handle = _launch(paths, profile, "selftest-quit", "selftest: quit during a hang", say=rows.say)
+    handle = _launch(paths, profile, "selftest-quit", "selftest: quit during a hang", before_start=rows.begins(),
+                     say=rows.say)
     try:
         _start_hang(handle, 30)
         time.sleep(2)
-        t0 = time.monotonic()
-        handle.client.quit(handle.keeper.lease_id)
-        exited = handle.proc.wait(5000)
-        took = time.monotonic() - t0
+        quit_ok, quit_detail = _quit(handle)
     finally:
         _ensure_stopped(paths, handle)
         handle.close(release=False)
     stop = _wait_stop(handle.run_dir, 120)
-    rows.check("4 exit: /v1/quit during a hang exits in under 1 s", exited and took < 1.0, "%.2f s" % took)
-    _check_isolation(rows, "4 exit: quit during a hang leaves the saves unchanged", stop)
+    rows.check("4 exit: /v1/quit during a hang exits in under 1 s", quit_ok, quit_detail)
+    _check_saves(paths, rows, "4 exit: quit during a hang leaves the saves unchanged", handle.run_dir, stop)
 
-    handle = _launch(paths, profile, "selftest-orphan", "selftest: orphan exit during a hang", say=rows.say,
-                     orphan_minutes=0.25)
+    handle = _launch(paths, profile, "selftest-orphan", "selftest: orphan exit during a hang",
+                     before_start=rows.begins(), say=rows.say, orphan_minutes=0.25)
     try:
         _start_hang(handle, 60)
         handle.keeper.stop(release=False)
@@ -725,9 +815,10 @@ def exit_paths(paths, profile, rows):
     stop = _wait_stop(handle.run_dir, 120)
     rows.check("4 exit: orphanExitMinutes 0.25 during a hang ends with orphan within 30 s", reason == "orphan",
                "%s" % reason)
-    _check_isolation(rows, "4 exit: orphan exit leaves the saves unchanged", stop)
+    _check_saves(paths, rows, "4 exit: orphan exit leaves the saves unchanged", handle.run_dir, stop)
 
-    handle = _launch(paths, profile, "selftest-appquit", "selftest: Application.Quit", say=rows.say)
+    handle = _launch(paths, profile, "selftest-appquit", "selftest: Application.Quit", before_start=rows.begins(),
+                     say=rows.say)
     try:
         try:
             handle.client.call("debug.app_quit", {}, lease_id=handle.keeper.lease_id, timeout_ms=5000, wait_ms=5000)
@@ -740,7 +831,7 @@ def exit_paths(paths, profile, rows):
     stop = _wait_stop(handle.run_dir, 120)
     rows.check("4 exit: debug.app_quit leaves exit.json quit-intercepted", _exit_reason(stop) == "quit-intercepted",
                "%s" % _exit_reason(stop))
-    _check_isolation(rows, "4 exit: debug.app_quit leaves the config unchanged", stop)
+    _check_saves(paths, rows, "4 exit: debug.app_quit leaves the config unchanged", handle.run_dir, stop)
 
 
 # ---- item 5: his PC ----------------------------------------------------------------------------------------
@@ -799,7 +890,7 @@ def his_pc(paths, profile, rows):
     sampler.start()
     handle = stop = watcher_pid = None
     try:
-        handle = _launch(paths, profile, "selftest-pc", "selftest: his PC", say=rows.say)
+        handle = _launch(paths, profile, "selftest-pc", "selftest: his PC", before_start=rows.begins(), say=rows.say)
         # The lock names the watcher only while the run lives; after the stop it is gone.
         info = lab.lock_info(paths)
         if isinstance(info, dict) and info.get("runId") == handle.run_id:
@@ -837,7 +928,7 @@ def his_pc(paths, profile, rows):
     rows.check("5 his PC: the cursor clip stayed the virtual screen", not clipped, clip_detail)
     free, after = _cursor_free()
     rows.check("5 his PC: the cursor is free after the exit", free, after)
-    _check_isolation(rows, "5 his PC: the saves are unchanged", stop)
+    _check_saves(paths, rows, "5 his PC: the saves are unchanged", handle.run_dir, stop)
 
 
 ITEMS = (boot, fail_dead, exit_paths, his_pc)

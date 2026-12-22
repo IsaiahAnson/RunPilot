@@ -787,10 +787,10 @@ def _saves_unchanged(args, vr):
         evidence.append("no data: the run has no registry check")
     elif "error" in reg:
         evidence.append("the registry check failed: %s" % reg["error"])
-    else:
+    elif reg.get("notApplicable") is not True:
         for key in ("changed", "added", "removed"):
-            if reg.get(key):
-                evidence.append("registry %s: %s" % (key, ", ".join(map(str, reg[key][:EVIDENCE_MAX]))))
+            if reg.get(key):                          # names only: the data can be an id or a sign-in token
+                evidence.append("registry %s: %s" % (key, ", ".join(r["name"] for r in reg[key][:EVIDENCE_MAX])))
         if reg.get("deviceId") != "unchanged":
             evidence.append("registry: the device id changed")
         if reg.get("unityKeyAppeared"):
@@ -802,7 +802,10 @@ def _saves_unchanged(args, vr):
         evidence.append("the game found bad profile files in the lab: %s" % ", ".join(map(str, b.get("files") or [])))
     if evidence:
         return Row(name, "FAIL", expect, evidence, data)
-    return Row(name, "PASS", expect, ["the save, registry and Steam cloud checks found no change"]
+    found = "the save, registry and Steam cloud checks found no change"
+    if reg.get("notApplicable") is True:
+        found = "the save and Steam cloud checks found no change; the game names no registry key, so none was compared"
+    return Row(name, "PASS", expect, [found]
                + (["%d blocked call%s (nothing was written)" % (len(blocked), "" if len(blocked) == 1 else "s")]
                   if blocked else []), data)
 
