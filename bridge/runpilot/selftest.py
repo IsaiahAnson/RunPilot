@@ -116,13 +116,16 @@ def _wait_unlocked(paths):
 
 
 def _wait_settled(paths, run_dir):
-    """The stop record once the run's watcher let the lab go, which it does after it wrote the check after Steam settled;
-    None when that is still to come. Another run may have the lab by then."""
+    """The stop record once the run's watcher let the lab go, which it does after it wrote the check after Steam
+    settled; None when that is still to come. Another run may have the lab by then."""
     run_dir = Path(run_dir)
     deadline = time.monotonic() + UNLOCK_WAIT_S
     while True:
-        info = lab.lock_info(paths) or {}
-        if not info.get("alive") or info.get("runId") not in (None, run_dir.name):     # None: it can't be read just now
+        try:
+            info = lab.lock_info(paths) or {}
+        except lab.LabError:
+            info = {"alive": True}                    # no runId: it can't be read just now
+        if not info.get("alive") or info.get("runId") not in (None, run_dir.name):
             return launcher._read(run_dir / "stop.json") or {}
         if time.monotonic() >= deadline:
             return None
@@ -182,7 +185,10 @@ def _diff_detail(stop):
         return "no save check"
     if "error" in diff:
         return diff["error"]
-    return baseline.describe(diff).splitlines()[-1] if not launcher.unchanged(diff) else ""
+    if launcher.unchanged(diff):
+        return ""
+    lines = baseline.describe(diff).splitlines()      # a heading, then a line for each change
+    return "; ".join(line.removeprefix("- ") for line in lines[1:] or lines)
 
 
 def _check_isolation(rows, label, stop):
@@ -206,7 +212,7 @@ def _check_saves(paths, rows, label, run_dir, stop):
         first = e
     if isinstance(stop, dict) and stop.get("failure") and paths.spec.has_steam:
         if first is not None:
-            rows.say("the first save check of run %s failed: %s" % (Path(run_dir).name, _diff_detail(stop)))
+            rows.say(str(first))                      # its row comes after the wait, with what the last check found
         rows.say("waiting for the last save check of run %s (about %d minutes after the game ended)"
                  % (Path(run_dir).name, launcher.QUIET_S // 60))
         label = "%s, checked again after Steam settled" % label

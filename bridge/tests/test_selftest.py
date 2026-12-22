@@ -423,8 +423,9 @@ class WholeSelfTest(unittest.TestCase):
             self.assertTrue(any("after Steam settled" in line for line in self.failed(said)), said)
 
     def test_a_first_check_that_failed_doesnt_hide_what_the_second_found(self):
-        locked = {"error": "a file was locked"}
-        for first, said_of_it in ((locked, "a file was locked"), (CHANGED, "remote/profile.xml")):
+        locked, partial = {"error": "a file was locked"}, {"added": [], "removed": []}
+        for first, said_of_it in ((locked, "a file was locked"), (CHANGED, "remote/profile.xml"),
+                                  (partial, "a part of it is missing")):
             world = self.lab()
             world.early["no plugin"], world.late["no plugin"] = first, dict(CLEAN, added=["remote/new.xml"])
             code, said = world.run()
@@ -451,11 +452,22 @@ class WholeSelfTest(unittest.TestCase):
                                 for line in said), said)
 
     def test_a_lock_that_cant_be_read_for_a_moment_doesnt_end_the_wait(self):
-        world, half_written = self.lab(), [{"unreadable": True, "alive": True}]
-        settled = world.lock_info
-        world.lock_info = lambda paths: half_written.pop() if world.settling and half_written else settled(paths)
-        code, said = world.run()
-        self.assertEqual((code, self.failed(said)), (0, []), said)
+        for unreadable in ({"return_value": {"unreadable": True, "alive": True}},
+                           {"side_effect": selftest.lab.LabError("can't read the lab lock")}):
+            world = self.lab()
+            settled, once = world.lock_info, [mock.Mock(**unreadable)]
+            world.lock_info = lambda paths: once.pop()() if world.settling and once else settled(paths)
+            code, said = world.run()
+            self.assertEqual((code, self.failed(said), once), (0, [], []), said)
+
+    def test_every_change_of_one_check_is_named(self):
+        world = self.lab()
+        value = {"name": "resolution_h1", "before": 1, "after": 2}
+        world.early["boot"] = dict(CLEAN, changed=["remote/profile.xml", "remote/other.xml"], added=["remote/new.xml"],
+                                   registry=dict(CLEAN["registry"], changed=[value]))
+        row = self.failed(world.run()[1])[0]
+        for text in ("remote/profile.xml", "remote/other.xml", "remote/new.xml", "resolution_h1", "rp registry restore"):
+            self.assertIn(text, row)
 
     def test_a_second_check_still_to_come_is_said(self):
         world = self.lab()
