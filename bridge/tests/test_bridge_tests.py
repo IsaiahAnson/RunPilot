@@ -49,14 +49,16 @@ while not (ROOT / "{other}").exists():
 """
 
 
-# Stands in for dotnet: built once, each suite run once. A suite waits until all the SUITES run, and then for the ones
+# Stands in for dotnet: each project built once, each suite run once. A build leaves a file with its arguments, named
+# after the project. A suite waits until all the SUITES run, and then for the ones
 # that are shown after it, so they end in the opposite order. The one named in LONG has 6 MB to say before that. The one
 # named in STUCK begins one more line, and ends only when the cmd.exe it runs in is ended.
 DOTNET = """
 import _winapi, os, sys, time
 from pathlib import Path
 HERE = Path(__file__).parent
-WHAT = "build" if sys.argv[1] == "build" else sys.argv[sys.argv.index("--only") + 1]
+BUILD = sys.argv[1] == "build"
+WHAT = "build " + Path(sys.argv[2]).stem if BUILD else sys.argv[sys.argv.index("--only") + 1]
 SUITES = os.environ["SUITES"].split(",")
 
 
@@ -69,8 +71,8 @@ def wait_for(names):
 
 
 with open(HERE / WHAT, "x") as mark:
-    mark.write(str(os.getpid()))
-if WHAT != "build":
+    mark.write(" ".join(sys.argv[1:]) if BUILD else str(os.getpid()))
+if not BUILD:
     wait_for(SUITES)
     wait_for([name + ".said" for name in SUITES[SUITES.index(WHAT) + 1:]])
     stuck, long = WHAT == os.environ["STUCK"], WHAT == os.environ["LONG"]
@@ -83,6 +85,7 @@ if WHAT != "build":
         _winapi.WaitForSingleObject(_winapi.OpenProcess(0x100000, False, os.getppid()), 300000)
 sys.exit(WHAT == os.environ["BROKEN"])
 """
+HOST, TESTS = "build RunPilot.Unity.Host", "build RunPilot.Core.Tests"        # what it calls the two builds
 # Runs a command in this process's own console, and presses Ctrl+C there once the file named first exists.
 CTRL_C = """
 import ctypes, subprocess, sys, time
@@ -526,9 +529,37 @@ class CSharpTests(ToolTestCase):
         self.assertFalse((self.root / "members").exists())
 
     def test_nothing_runs_after_a_failed_build(self):
-        code, out, err = self.run_suites("core", "members", broken="build")
-        self.assertEqual((code, out), (1, [b"The C# test build failed.", b"FAILED: core, members"]), err)
-        self.assertFalse((self.root / "core").exists() or (self.root / "members").exists())
+        for project in (HOST, TESTS):
+            with self.subTest(project):
+                code, out, err = self.run_suites("core", "members", broken=project)
+                self.assertEqual((code, out), (1, [b"The C# test build failed.", b"FAILED: core, members"]), err)
+                self.assertFalse((self.root / "core").exists() or (self.root / "members").exists())
+                for built in self.root.glob("build *"):
+                    built.unlink()
+
+    def test_the_host_is_built_before_the_core_suite_that_reads_its_dll(self):
+        """Not built, its rows were left out and the suite passed all the same."""
+        code, out, err = self.run_suites("core")
+        self.assertEqual(code, 0, out + err)
+        host, tests = self.root / HOST, self.root / TESTS
+        self.assertLessEqual(host.stat().st_mtime_ns, tests.stat().st_mtime_ns)
+        self.assertIn("-p:NoGame=false", tests.read_text())
+
+    def test_the_other_suites_build_no_host(self):
+        code, out, err = self.run_suites("members", "guard")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([path.name for path in self.root.glob("build *")], [TESTS])
+
+    def test_without_the_game_the_core_and_bridge_suites_run(self):
+        self.plant(test_one=planted("pass"))
+        command = self.command("core")[:-2] + ["-NoGame"]
+        with mock.patch.dict(os.environ, RUNPILOT_PYTHON=sys.executable):
+            code, out, err = self.run_suites("core", command=command)
+        self.assertEqual((code, out[:2], out[-1]),
+                         (0, self.rows("core"), b"All suites passed: core, bridge (not run without the game: members, guard)"),
+                         out + err)
+        self.assertEqual([path.name for path in self.root.glob("build *")], [TESTS], "the host needs the game")
+        self.assertIn("-p:NoGame=true", (self.root / TESTS).read_text())
 
 
 if __name__ == "__main__":

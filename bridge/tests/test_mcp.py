@@ -383,7 +383,7 @@ class JobTests(McpTestCase):
         handle = self.make_handle()
         seen = {}
 
-        def launch(paths, profile, label="", reason="", **kw):
+        def launch(paths, profile, label="", reason="", say=None):
             seen.update(profile=profile, label=label, reason=reason)
             return handle
         with mock.patch.object(launcher, "launch", launch):
@@ -419,6 +419,36 @@ class JobTests(McpTestCase):
         self.assertTrue(is_error)
         self.assertEqual(text, "launch: game repo is experimental")
         self.assertEqual(self.server.paths.game, self.P.game)
+
+    def test_launch_hands_on_what_changed_after_the_last_crash(self):
+        """Once the launch has its new baseline nobody can tell any more, so one that then fails says it as well."""
+        self.attach_error = "no run is live"
+        late, fail, handle = "after run X %s Changed: a" % launcher.LATE_CHANGE, True, self.make_handle()
+
+        def launch(paths, profile, say=None, **kw):
+            say(late)
+            if fail:
+                raise launcher.LaunchError("Steam isn't running")
+            return handle
+        with mock.patch.object(launcher, "launch", launch):
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "x", "wait_s": 10})
+            self.assertEqual((is_error, text), (True, "launch: %s. Steam isn't running" % late))
+            fail = False
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "x", "wait_s": 10})
+            self.assertFalse(is_error, text)
+            self.assertIn(late, text)
+
+    def test_launch_hands_it_on_whatever_ends_the_launch(self):
+        self.attach_error = "no run is live"
+        late = "after run X %s Changed: a" % launcher.LATE_CHANGE
+
+        def launch(paths, profile, say=None, **kw):
+            say(late)
+            raise PermissionError(13, "Permission denied")
+        with mock.patch.object(launcher, "launch", launch):
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "x", "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertEqual(text, "internal: %s. PermissionError: [Errno 13] Permission denied" % late)
 
     def test_long_work_returns_a_job_id_and_status_polls_it(self):
         gate = threading.Event()
@@ -642,15 +672,19 @@ class ScenarioRunTests(McpTestCase):
                              "variants: {mod-off: {toggle: {a: off}}, mod-on: {toggle: {a: on}}}\nrun: {survivor: CommandoBody, seed: 1, stage: golemplains}\n"
                              "phases:\n  grab:\n    - tap: jump\n  throw:\n    - tap: jump\n", encoding="utf-8")
         self.argv, self.go, self.said = None, threading.Event(), threading.Event()
-        self.more, self.code = "", 0
+        self.more, self.code, self.late, self.raises = "", 0, None, None
         self.addCleanup(self.go.set)
 
         def main(argv, out=None, progress=None, **kw):
             self.argv = argv
             progress("starting a game for demo mod-on")
             progress("phase main (1 steps)")
+            if self.late:
+                progress(self.late)
             self.said.set()
             self.go.wait(60)
+            if self.raises:
+                raise self.raises
             out.write("1:02:03 AM result set X\n" + self.more)
             return self.code
         patcher = mock.patch.object(mcp_server.cli, "main", main)
@@ -672,6 +706,25 @@ class ScenarioRunTests(McpTestCase):
         _, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
         self.assertIn("... cut:", text)
         self.assertTrue(text.splitlines()[1].startswith("STOP and tell Mentalize: a run is held"), text[:300])
+
+    def test_what_changed_after_the_last_crash_settled_is_in_the_result(self):
+        """The command says it on its way, and the lines about that aren't in the result."""
+        self.go.set()
+        self.late = "after run X %s Changed: a" % launcher.LATE_CHANGE
+        _, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertEqual(text.splitlines()[1], self.late)
+        self.assertIn("result set X", text)
+        self.assertNotIn("phase main", text)
+        self.more = "1:02:04 AM failed: no such profile\n"
+        is_error, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertIn("failed: %s" % self.late, text)
+        self.assertIn("no such profile", text)
+        self.raises = PermissionError(13, "Permission denied")
+        is_error, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertIn("internal: %s" % self.late, text)
+        self.assertIn("Permission denied", text)
 
     def test_one_file_is_enough(self):
         self.go.set()
