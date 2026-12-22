@@ -689,6 +689,15 @@ class TestRunnerTests(unittest.TestCase):
         self.assertNotIn("All suites passed", result.stdout)
 
 
+    def test_a_suite_that_needs_the_game_is_refused_without_it(self):
+        """It would have no rows there, and no rows is no failure."""
+        result = subprocess.run(["powershell", "-NoProfile", "-File", str(REPO / "tools" / "run_tests.ps1"),
+                                 "-Only", "core,guard", "-NoGame"], capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Needs the game, so -NoGame can't run it: guard.", result.stdout)
+        self.assertNotIn("RESULT", result.stdout)
+
+
 class ScenarioExitTests(test_scenario.ScenarioTestCase):
     """rp scenario run exits 0 only when every variant it was asked to run was checked and passed."""
 

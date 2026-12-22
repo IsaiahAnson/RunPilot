@@ -26,6 +26,10 @@ namespace RunPilot.Core.Tests
             foreach (var bad in ForbiddenRefs)
                 T.Check("host_csproj_no_" + bad, !text.Contains(bad), "csproj mentions " + bad);
 
+#if NO_GAME
+            // One left from an earlier build would be judged in place of this code.
+            T.Note("host_built", "RunPilot.Unity.Host needs the game's DLLs, so without the game only its project file is checked");
+#else
             // Inspect compiled RunPilot.Unity.Host.dll if built into plugin/out or bin/Release.
             string[] candidates =
             {
@@ -33,7 +37,12 @@ namespace RunPilot.Core.Tests
                 Path.Combine(pluginRoot, "out", "RunPilot.Unity.Host.dll"),
             };
             string dll = candidates.FirstOrDefault(File.Exists);
-            if (dll == null) return;   // RunPilot.Core.Tests can run before tools/build.ps1 in a clean checkout
+            if (dll == null)
+            {
+                // These rows were left out without a word in a checkout that hadn't built it.
+                T.Check("host_built", false, "RunPilot.Unity.Host.dll isn't built, so its contract wasn't checked; tools/run_tests.ps1 builds it");
+                return;
+            }
             using (var asm = AssemblyDefinition.ReadAssembly(dll))
             {
                 var refs = asm.MainModule.AssemblyReferences.Select(r => r.Name).ToArray();
@@ -84,6 +93,7 @@ namespace RunPilot.Core.Tests
                     T.Check("repo_adapter_has_type", asm.MainModule.GetType("RunPilot.Adapter.REPO.RepoAdapter") != null);
                 }
             }
+#endif
         }
     }
 }

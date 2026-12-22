@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Offline tests: prints PASS/FAIL rows and RESULT lines, exits 1 on any failure. -->
+  <!-- Offline tests: prints PASS/FAIL rows and RESULT lines, exits 1 on any failure. With -p:NoGame=true only the core
+       suite is built, which needs neither the game nor BepInEx: the guard is left out, and so are its tests. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net6.0</TargetFramework>
@@ -10,15 +11,20 @@
     <PackVersions Condition="'$(PackVersions)' == ''">$(APPDATA)\Thunderstore Mod Manager\DataFolder\RiskOfRain2\cache\RiskofThunder-RoR2BepInExPack</PackVersions>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(NoGame)' == 'true'">
+    <DefineConstants>$(DefineConstants);NO_GAME</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(NoGame)' == 'true'">
+    <Compile Remove="GuardTests.cs;NetworkPackTests.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\RunPilot.Core\RunPilot.Core.csproj" />
     <!-- The guard compiles Json.cs, Tokens.cs, SessionGate.cs and GameMembers.cs in as public types, so it is
          referenced under an alias: GuardTests reaches it through guard::, and nothing else sees it twice. -->
-    <ProjectReference Include="..\RunPilot.Guard\RunPilot.Guard.csproj" Aliases="guard" />
+    <ProjectReference Condition="'$(NoGame)' != 'true'" Include="..\RunPilot.Guard\RunPilot.Guard.csproj" Aliases="guard" />
     <Compile Include="..\RunPilot\GameMembers.cs" Link="GameMembers.cs" />
-    <Reference Include="Mono.Cecil">
-      <HintPath>$(CecilDll)</HintPath>
-    </Reference>
+    <PackageReference Include="Mono.Cecil" Version="0.11.4" />
   </ItemGroup>
 
   <!-- MembersTests reads the DLL folders from its own assembly metadata, TypeSearchTests the plugin's source folder. -->
