@@ -191,5 +191,6 @@ if ($failed.Count -gt 0) {
 }
 $part = ''
 if ($named) { $part = " (only " + ($testFiles -join ', ') + ")" }       # a part of the bridge suite isn't the suite
+if ($NoGame) { $part += ' (not run without the game: members, guard)' }
 Write-Host ("All suites passed: " + ($suites -join ', ') + $part)
 exit 0

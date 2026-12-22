@@ -26,6 +26,10 @@ namespace RunPilot.Core.Tests
             foreach (var bad in ForbiddenRefs)
                 T.Check("host_csproj_no_" + bad, !text.Contains(bad), "csproj mentions " + bad);
 
+#if NO_GAME
+            // One left from an earlier build would be judged in place of this code.
+            T.Note("host_built", "RunPilot.Unity.Host needs the game's DLLs, so without the game only its project file is checked");
+#else
             // Inspect compiled RunPilot.Unity.Host.dll if built into plugin/out or bin/Release.
             string[] candidates =
             {
@@ -35,12 +39,8 @@ namespace RunPilot.Core.Tests
             string dll = candidates.FirstOrDefault(File.Exists);
             if (dll == null)
             {
-                // Where the game's and BepInEx's DLLs are, the host can be built, so there it must exist: these rows were
-                // left out without a word in a checkout that hadn't built it.
-                const string why = "RunPilot.Unity.Host.dll isn't built, so its contract wasn't checked; tools/run_tests.ps1 builds it";
-                if (Directory.Exists(MembersTests.Meta("Managed")) && Directory.Exists(MembersTests.Meta("BepInExCore")))
-                    T.Check("host_built", false, why);
-                else T.Note("host_built", why);
+                // These rows were left out without a word in a checkout that hadn't built it.
+                T.Check("host_built", false, "RunPilot.Unity.Host.dll isn't built, so its contract wasn't checked; tools/run_tests.ps1 builds it");
                 return;
             }
             using (var asm = AssemblyDefinition.ReadAssembly(dll))
@@ -93,6 +93,7 @@ namespace RunPilot.Core.Tests
                     T.Check("repo_adapter_has_type", asm.MainModule.GetType("RunPilot.Adapter.REPO.RepoAdapter") != null);
                 }
             }
+#endif
         }
     }
 }

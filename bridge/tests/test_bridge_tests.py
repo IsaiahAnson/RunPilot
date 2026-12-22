@@ -555,7 +555,9 @@ class CSharpTests(ToolTestCase):
         command = self.command("core")[:-2] + ["-NoGame"]
         with mock.patch.dict(os.environ, RUNPILOT_PYTHON=sys.executable):
             code, out, err = self.run_suites("core", command=command)
-        self.assertEqual((code, out[:2], out[-1]), (0, self.rows("core"), b"All suites passed: core, bridge"), out + err)
+        self.assertEqual((code, out[:2], out[-1]),
+                         (0, self.rows("core"), b"All suites passed: core, bridge (not run without the game: members, guard)"),
+                         out + err)
         self.assertEqual([path.name for path in self.root.glob("build *")], [TESTS], "the host needs the game")
         self.assertIn("-p:NoGame=true", (self.root / TESTS).read_text())
 
