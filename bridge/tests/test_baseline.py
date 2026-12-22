@@ -243,6 +243,20 @@ class DescribeTests(unittest.TestCase):
         failed = baseline.describe(dict(fixtures.EMPTY_DIFF, registry={"error": "no pre-launch snapshot"}))
         self.assertIn("no pre-launch snapshot", failed)
 
+    def test_describe_shows_a_registry_value_only_when_it_is_a_number(self):
+        """A text can be a player's id or a sign-in token."""
+        def line(before, after):
+            check = dict(fixtures.EMPTY_CHECK, changed=[{"name": "some_value_h1", "before": before, "after": after}])
+            return baseline.describe(dict(fixtures.EMPTY_DIFF, registry=check)).splitlines()[1]
+        self.assertEqual(line(2560, 1280), "- Registry value some_value_h1 changed: 2560 -> 1280")
+        for before, after in (("secret-one", "secret-two"), (0, "secret-two"), ("secret-one", 0), (["secret-one"], None)):
+            self.assertIn("some_value_h1 changed", line(before, after))
+            self.assertNotIn("secret", line(before, after))
+
+    def test_describe_names_a_changed_save_of_a_game_without_a_registry_key(self):
+        text = baseline.describe(dict(fixtures.EMPTY_DIFF, changed=["locallow/slot1"], registry={"notApplicable": True}))
+        self.assertEqual(text, "Your saves and settings changed:\n- Changed: locallow/slot1")
+
     def test_repo_baseline_sources_and_not_applicable_registry(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

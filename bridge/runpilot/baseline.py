@@ -360,7 +360,13 @@ def _registry_lines(chk, run):
         return ["The registry check is missing, so registry changes are unknown"]
     if "error" in chk:
         return ["The registry check failed: %s" % chk["error"]]
-    lines = ["Registry value %s changed: %r -> %r" % (c["name"], c["before"], c["after"]) for c in chk["changed"]]
+    if chk.get("notApplicable") is True:
+        return []
+    lines = []
+    for c in chk["changed"]:                          # only numbers are shown: a text can be an id or a sign-in token
+        numbers = type(c["before"]) is int and type(c["after"]) is int
+        shown = ": %d -> %d" % (c["before"], c["after"]) if numbers else " (not a number, so not shown)"
+        lines.append("Registry value %s changed%s" % (c["name"], shown))
     lines += ["Registry value %s was added" % a["name"] for a in chk["added"]]
     lines += ["Registry value %s was removed" % r["name"] for r in chk["removed"]]
     if chk.get("lastWriteChanged") and not lines:
