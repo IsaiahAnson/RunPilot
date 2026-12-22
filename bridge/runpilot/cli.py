@@ -971,7 +971,8 @@ def cmd_scenario(ns, out, stdin):
     codes = [_say_set(job, out) for job in jobs if job.rs is not None]
     if 3 not in codes:                       # a held run is what matters then
         _say_issue_watch(paths, sets, out)
-    return 3 if 3 in codes else max(codes + [1 if len(sets) < len(jobs) else 0])
+    # a play that ended early did so for a reason he has to see, whatever its rows say
+    return 3 if 3 in codes else max(codes + [1 if over is not None or len(sets) < len(jobs) else 0])
 
 
 def _word(job):

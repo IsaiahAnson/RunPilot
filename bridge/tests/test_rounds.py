@@ -780,6 +780,17 @@ class SafetyTests(RoundsTestCase):
                 self.assertEqual(rs["verdicts"]["mod-off"], "FAIL")
                 self.assertTrue(all("save check" in r["evidence"][0] for r in rs["rows"]["mod-on"]), rs["rows"])
 
+    def test_what_changed_after_the_last_crash_settled_is_said_before_the_launch(self):
+        """The launch takes a fresh baseline, and only rp launch said it: a scenario, a gate or a benchmark never did."""
+        run_dir = self.P.lab_root / "runs" / "20261208-090000-demo"
+        run_dir.mkdir(parents=True)
+        jsonio.write_atomic(run_dir / "stop.json", {"runId": run_dir.name, "diff": dict(self.CLEAN), "failure": "a crash",
+                                                    "diffAfterSettle": dict(self.CLEAN, changed=["remote/a"])})
+        self.play(self.job())
+        self.assertIn("after run %s ended and Steam settled" % run_dir.name, self.said[0])
+        self.assertIn("Changed: remote/a", self.said[0])
+        self.assertEqual(sum("Steam settled" in s for s in self.said), 1, self.said)
+
     def test_a_game_that_is_still_closing_ends_everything(self):
         self.stop_answers[FIRST] = {"runId": FIRST, "closing": True, "diff": None, "exit": {"reason": "quit-requested"}}
         self.play(self.job(), self.job(variants=("mod-off",)))

@@ -628,6 +628,7 @@ class Run:
             if self._holding():
                 return
             if self.phase == "collect":
+                self._collect_error(e)
                 self._after_collect()
             elif self.phase == "quiet":
                 self._quiet_error(e)
@@ -637,6 +638,13 @@ class Run:
     def _holding(self):
         """True while the run is held for his decision and its game still runs."""
         return self.phase == "running" and os.path.lexists(self.run_dir / "held.json")
+
+    def _collect_error(self, e):
+        """The lab is let go after this, so the save check collect didn't get to is made here, or its absence said."""
+        try:
+            launcher.collect_failed(self.paths, self.run_id, e, failure=self.failure)
+        except Exception as e2:
+            self.log("error", {"phase": "collect", "error": "%s: %s" % (type(e2).__name__, e2)})
 
     def _quiet_error(self, e):
         """One error in the quiet hold is retried on the next tick. An error that lasts QUIET_S releases the

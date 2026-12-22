@@ -673,6 +673,14 @@ class ScenarioRunTests(McpTestCase):
         self.assertIn("... cut:", text)
         self.assertTrue(text.splitlines()[1].startswith("STOP and tell Mentalize: a run is held"), text[:300])
 
+    def test_what_changed_after_the_last_crash_settled_is_in_the_result(self):
+        """The command says it on its way, and those lines aren't in the result."""
+        self.go.set()
+        with mock.patch.object(launcher, "settle_warning", return_value="after run X ended and Steam settled: Changed: a"):
+            _, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertTrue(text.splitlines()[1].startswith("after run X ended and Steam settled"), text)
+        self.assertIn("result set X", text)
+
     def test_one_file_is_enough(self):
         self.go.set()
         self.call("scenario_run", {"file": str(self.file), "wait_s": 10})

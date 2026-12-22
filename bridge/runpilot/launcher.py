@@ -1355,6 +1355,12 @@ def ended_report(paths, run_id=None):
         text += "\nThe later registry snapshot %s. The unattached launch remains unverified." % (
             detail.get(stop["registryAfterSettle"], "could not be verified"))
         ok = False
+    missed = [m for m in stop.get("notCollected") or [] if isinstance(m, dict)]
+    if missed:
+        text += "\nNot collected: " + ", ".join("%s (%s)" % (m.get("what"), m.get("error")) for m in missed)
+    if stop.get("collectError"):
+        text += "\nCollecting the run failed: %s" % stop["collectError"]
+        ok = False
     return text, ok
 
 
@@ -1394,7 +1400,39 @@ def _wait_regwatch(paths, run):
             pass
 
 
-def _crashes(paths, run_dir, since):
+# What gathering a run's files can meet: one that is locked, gone or too big for the disk, or a path that isn't safe.
+_GATHER_ERRORS = (OSError, ValueError, config.UnsafePathError)
+
+
+def _missed(problems, what, e):
+    """Notes something that couldn't be gathered, without the path the error may name."""
+    problems.append({"what": what, "error": getattr(e, "strerror", None) or type(e).__name__})
+
+
+def _gather(problems, what, fn, *args):
+    """fn's answer, or None with the failure in problems: nothing a run left may cost its save check."""
+    try:
+        return fn(*args)
+    except _GATHER_ERRORS as e:
+        _missed(problems, what, e)
+        return None
+
+
+def _copy_log(paths, run_dir, profile):
+    """Copies the profile's LogOutput.log into the run. True when there was one."""
+    if not isinstance(profile, str) or not profile:
+        return False
+    log = profile_dir(paths, profile) / "BepInEx" / "LogOutput.log"
+    if not fsutil.plain_file(log):
+        return False
+    dest = run_dir / "LogOutput.log"
+    config.assert_writable(paths, dest)
+    shutil.copyfile(log, dest)
+    return True
+
+
+def _crashes(paths, run_dir, since, problems):
+    """The names of the crash folders from this run's time, copied into it. One that can't be copied is still named."""
     # An Unreal game writes its crash reports, an ensure's included, under the user folder RunPilot gave this run.
     folder = run_dir / "persist" / "Saved" / "Crashes" if paths.spec.connector == "unreal-native" else paths.crash_dir
     if since is None or not fsutil.plain_dir(folder):
@@ -1406,10 +1444,13 @@ def _crashes(paths, run_dir, since):
                 continue
         except OSError:
             continue
-        dest = run_dir / "crashes" / entry.name
-        config.assert_writable(paths, dest)
-        shutil.copytree(entry, dest, dirs_exist_ok=True)
         found.append(entry.name)
+        dest = run_dir / "crashes" / entry.name
+        try:
+            config.assert_writable(paths, dest)
+            shutil.copytree(entry, dest, dirs_exist_ok=True)
+        except _GATHER_ERRORS as e:
+            _missed(problems, "crashes/%s" % entry.name, e)
     return found
 
 
@@ -1678,8 +1719,9 @@ def _collect_files(paths, run_dir, profile, run, since):
 
 def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     """Gathers what the run left: the exit, the save check, the registry check, Steam's record, crash folders,
-    focus events and logs. Writes stop.json (and keep when anything changed) and returns the same dict. The run's
-    line in boots.jsonl comes last; the watcher, which holds the lab meanwhile, files it itself once it has let go."""
+    focus events and logs. Writes stop.json (and keep when anything changed) and returns the same dict. What can't be
+    gathered is named under notCollected, and the saves are checked all the same. The run's line in boots.jsonl comes
+    last; the watcher, which holds the lab meanwhile, files it itself once it has let go."""
     run_dir = _run_dir(paths, run_id)
     run = _read(run_dir / "run.json") or {}
     since = _parse_iso(run.get("created"))
@@ -1692,18 +1734,13 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     else:
         early = _early_guard_exit(paths, run_id, run.get("profile"), since)
         ended = {"reason": early.get("reason"), "code": early.get("code"), "early": True} if early else "gone"
-    logs = {}
+    logs, problems = {}, []
     profile = run.get("profile")
-    if isinstance(profile, str) and profile:
-        log = profile_dir(paths, profile) / "BepInEx" / "LogOutput.log"
-        if fsutil.plain_file(log):
-            dest = run_dir / "LogOutput.log"
-            config.assert_writable(paths, dest)
-            shutil.copyfile(log, dest)
-            logs["logOutput"] = True
+    if _gather(problems, "LogOutput.log", _copy_log, paths, run_dir, profile):
+        logs["logOutput"] = True
     logs["playerLog"] = fsutil.plain_file(run_dir / "Player.log")
     collected_mod = _collect_files(paths, run_dir, profile, run, since)
-    crashes = _crashes(paths, run_dir, since)
+    crashes = _gather(problems, "crashes", _crashes, paths, run_dir, since, problems)
     try:
         diff = baseline.verify(paths, run_dir)
     except (baseline.BaselineError, OSError, ValueError) as e:
@@ -1712,7 +1749,8 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     logs["watch"] = False                       # true once the watcher's log shows it found the game: an empty
     watch_log = run_dir / "watch.jsonl"         # focus list means "nothing was taken" only when it was watching
     if fsutil.plain_file(watch_log):
-        for line in watch_log.read_text(encoding="utf-8", errors="replace").splitlines():
+        text = _gather(problems, "watch.jsonl", lambda: watch_log.read_text(encoding="utf-8", errors="replace"))
+        for line in (text or "").splitlines():
             try:
                 rec = json.loads(line)
             except ValueError:
@@ -1724,7 +1762,10 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
                 focus.append(rec)
     result = {"runId": run_id, "exit": ended, "diff": diff, "registry": diff.get("registry"),
               "steam": diff.get("steam"), "crashes": crashes, "focus": focus, "logs": logs,
-              "steamRemoved": _steam_removed(paths, since), "collected": _iso(_clock().time(), "milliseconds")}
+              "steamRemoved": _gather(problems, "Steam's process log", _steam_removed, paths, since),
+              "collected": _iso(_clock().time(), "milliseconds")}
+    if problems:
+        result["notCollected"] = problems
     if collected_mod is not None:
         copied, missing, collect_errors = collected_mod
         result["collectedFiles"] = copied
@@ -1761,3 +1802,35 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     if file_start:
         boots.record(paths, run_id)
     return result
+
+
+def collect_failed(paths, run_id, error, failure=None):
+    """What the watcher does when collect itself raised: checks the saves all the same, says in stop.json what went
+    wrong and keeps the run. A stop.json that collect had written by then stays as it is, with the error added."""
+    run_dir = _run_dir(paths, run_id)
+    mark_keep(paths, run_dir)
+    stop = _read(run_dir / "stop.json")
+    if not isinstance(stop, dict):
+        run = _read(run_dir / "run.json") or {}
+        try:
+            _wait_regwatch(paths, run)
+            diff = baseline.verify(paths, run_dir)
+        except Exception as e:                    # whatever it is, a check that wasn't made has to be said
+            diff = {"error": "%s: %s" % (type(e).__name__, e)}
+        exit_json = _read(run_dir / "exit.json")
+        ended = {k: exit_json.get(k) for k in ("reason", "code")} if isinstance(exit_json, dict) else "gone"
+        # nothing else is known: with no watch in logs and no list of crashes, the checks that need them fail
+        stop = {"runId": run_id, "exit": ended, "diff": diff, "registry": diff.get("registry"),
+                "steam": diff.get("steam"), "crashes": None, "focus": [], "logs": {"watch": False},
+                "collected": _iso(_clock().time(), "milliseconds")}
+        if failure:
+            stop["failure"] = failure
+        kept = _read(run_dir / "kept.json")
+        if isinstance(kept, dict) and kept.get("sets"):
+            stop["keptSets"] = list(kept["sets"])
+        patterns = run.get("collect")
+        if isinstance(patterns, list) and patterns:
+            stop["collectedFiles"], stop["collectMissing"] = [], patterns
+    stop["collectError"] = "%s: %s" % (type(error).__name__, error)
+    _write(paths, run_dir / "stop.json", stop)
+    return stop

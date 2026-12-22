@@ -166,6 +166,10 @@ class _Player:
         self.ctx = redact.Context.load(paths)
 
     def play(self):
+        # The first launch takes a fresh baseline, and after that nobody could tell.
+        warning = launcher.settle_warning(self.paths) if self.todo else None
+        if warning is not None:
+            self.say(warning)
         try:
             while self.todo and self.over is None:
                 self._game()

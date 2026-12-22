@@ -699,6 +699,18 @@ class ScenarioExitTests(test_scenario.ScenarioTestCase):
         self.assertIn("nothing was checked for mod-off, so this set is not a pass", text)
         self.assertEqual(code, 1, text)
 
+    def test_a_play_that_ended_for_a_safety_reason_is_not_a_success(self):
+        """Every row can pass and the play still end early: a setting that wouldn't go back, say."""
+        real, why = cli.rounds.play, "Some.cfg [A] leash may still be as the run set it"
+
+        def play(*args, **kw):
+            return real(*args, **kw)[0], why
+        with mock.patch.object(cli.rounds, "play", play):
+            code, text = self.run_cli("scenario", "run", str(self.write(test_scenario.ONE_PHASE)), "--variant", "mod-off")
+        self.assertIn("mod-off: PASS", text)
+        self.assertIn(why, text)
+        self.assertEqual(code, 1, text)
+
     def test_a_variant_left_out_on_purpose_does_not_fail_the_set(self):
         code, text = self.run_cli("scenario", "run", str(self.write(test_scenario.ONE_PHASE)), "--variant", "mod-off")
         self.assertIn("mod-on: SKIP", text)

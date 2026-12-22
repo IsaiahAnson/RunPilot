@@ -943,7 +943,7 @@ class CollectTests(HostTestCase):
         jsonio.write_atomic(run_dir / "run.json", run)
         return run_dir
 
-    def test_collect_waits_for_a_slow_registry_check(self):
+    def assert_waits_for_a_slow_registry_check(self, collect):
         """On a full PC regwatch needs up to 40 s after the game is gone; without it the registry part is missing."""
         run_dir = self.dead_run()
         checker = self.fake.spawn("python.exe", self.P.python_exe)
@@ -965,8 +965,15 @@ class CollectTests(HostTestCase):
         self._patch(FakeHandle, "wait", wait)
         there = []
         self.verify.side_effect = lambda *a, **kw: there.append(checker.alive) or mock.DEFAULT
-        launcher.collect(self.P, run_dir.name)
+        collect(run_dir.name)
         self.assertEqual(there, [False], "the save check came before the registry check was done")
+
+    def test_collect_waits_for_a_slow_registry_check(self):
+        self.assert_waits_for_a_slow_registry_check(lambda run_id: launcher.collect(self.P, run_id))
+
+    def test_the_save_check_after_a_failed_collect_waits_for_it_too(self):
+        self.assert_waits_for_a_slow_registry_check(
+            lambda run_id: launcher.collect_failed(self.P, run_id, RuntimeError("boom")))
 
     def test_stop_when_process_died(self):                  # Review Focus 2
         run_dir = self.dead_run()
@@ -974,6 +981,66 @@ class CollectTests(HostTestCase):
         self.assertEqual(result["exit"], "gone")
         self.assertTrue(self.verify.called)
         self.assertEqual(jsonio.read(run_dir / "stop.json")["exit"], "gone")
+
+    # What a run left can be locked (a virus scanner), gone, or too much for a full disk. That must never cost the save
+    # check: it was skipped without a word when the log couldn't be copied.
+    def left_behind(self):
+        """A dead run with a log in its profile and a crash folder from its time."""
+        run_dir = self.dead_run()
+        log = profile_dir(self.P, "smoke") / "BepInEx" / "LogOutput.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("[Info   : BepInEx] Chainloader started", encoding="utf-8")
+        crash = self.P.crash_dir / "Crash_1"
+        crash.mkdir(parents=True)
+        (crash / "error.log").write_text("access violation", encoding="utf-8")
+        return run_dir
+
+    def assert_saves_checked(self, run_dir):
+        self.assertTrue(self.verify.called, "the saves weren't checked")
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertNotIn("error", stop["diff"])
+        return stop
+
+    def test_a_log_that_cannot_be_copied_does_not_cost_the_save_check(self):
+        run_dir = self.left_behind()
+        with mock.patch.object(launcher.shutil, "copyfile", side_effect=PermissionError(13, "Permission denied")):
+            launcher.collect(self.P, run_dir.name)
+        stop = self.assert_saves_checked(run_dir)
+        self.assertEqual(stop["notCollected"], [{"what": "LogOutput.log", "error": "Permission denied"}])
+        self.assertNotIn("logOutput", stop["logs"])
+        self.assertEqual(stop["crashes"], ["Crash_1"], "the rest is still gathered")
+
+    def test_a_crash_folder_that_cannot_be_copied_is_still_named(self):
+        run_dir = self.left_behind()
+        with mock.patch.object(launcher.shutil, "copytree", side_effect=launcher.shutil.Error([("a", "b", "locked")])):
+            launcher.collect(self.P, run_dir.name)
+        stop = self.assert_saves_checked(run_dir)
+        self.assertEqual(stop["crashes"], ["Crash_1"], "a crash that couldn't be copied reads as no crash")
+        self.assertEqual([n["what"] for n in stop["notCollected"]], ["crashes/Crash_1"])
+
+    def test_a_steam_log_that_cannot_be_read_does_not_cost_the_save_check(self):
+        run_dir = self.left_behind()
+        with mock.patch.object(launcher, "_steam_removed", side_effect=PermissionError(13, "Permission denied")):
+            launcher.collect(self.P, run_dir.name)
+        stop = self.assert_saves_checked(run_dir)
+        self.assertIsNone(stop["steamRemoved"], "not known isn't the same as no")
+        self.assertEqual([n["what"] for n in stop["notCollected"]], ["Steam's process log"])
+
+    def test_a_run_that_was_gathered_whole_names_nothing_missing(self):
+        run_dir = self.left_behind()
+        self.assertNotIn("notCollected", launcher.collect(self.P, run_dir.name))
+
+    def test_ended_report_names_what_was_not_collected(self):
+        run_dir = self.collected_run(notCollected=[{"what": "LogOutput.log", "error": "Permission denied"}])
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertIn("Not collected: LogOutput.log (Permission denied)", text)
+        self.assertTrue(ok, "the saves were checked, and that is what ok is about")
+
+    def test_ended_report_is_not_ok_when_the_collecting_failed(self):
+        run_dir = self.collected_run(collectError="RuntimeError: boom")
+        text, ok = launcher.ended_report(self.P, run_dir.name)
+        self.assertIn("RuntimeError: boom", text)
+        self.assertFalse(ok)
 
     def guard_exit_file(self, at):
         """The guard's record of a kill made before it had claimed the run: it goes into the lab profile."""

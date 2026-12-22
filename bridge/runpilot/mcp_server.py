@@ -652,7 +652,10 @@ class Server:
         argv += [_Flag("--allow-experimental")] * bool(allow_experimental)
 
         def work(job):
+            warning = launcher.settle_warning(self.paths)      # the command says it on its way, which isn't in the reply
             code, lines = self.cli(argv, progress=job.say)
+            if warning is not None:
+                lines.insert(0, warning)
             if code == 3:
                 # first, because a long reply loses its end
                 lines.insert(0, "STOP and tell Mentalize: a run is held, and only his rp stop --yes ends it")

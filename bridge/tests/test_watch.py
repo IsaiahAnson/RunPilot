@@ -863,6 +863,56 @@ class ReviewFixTests(HostTestCase):
         self.assertIn("without an exit record", stop.get("failure") or "", stop)
         self.assert_quiet_hold(run_dir)
 
+    # An error while the run was collected was only logged, and the lab was let go with no save check and no stop.json.
+    CLEAN_REGISTRY = {"changed": [], "added": [], "removed": [], "lastWriteChanged": False, "unityKeyAppeared": False,
+                      "deviceId": "unchanged"}
+
+    def quits(self, script, run_dir):
+        jsonio.write_atomic(run_dir / "registry-check.json", self.CLEAN_REGISTRY)     # the fake host has no regwatch
+        script.exit("quit-requested")
+
+    def test_a_collect_that_fails_still_checks_the_saves(self):
+        with mock.patch.object(launcher, "collect", side_effect=RuntimeError("boom")):
+            stop, run_dir = self.after_exit(self.quits)
+        self.assertIsInstance(stop, dict, "no stop.json: nobody would know the check is missing")
+        self.assertTrue(launcher.unchanged(stop["diff"]), stop)
+        self.assertEqual(stop["collectError"], "RuntimeError: boom")
+        self.assertTrue((run_dir / "keep").exists())
+        self.assertIsNone(lab.lock_info(self.P), "the lab is let go all the same")
+
+    def test_a_save_check_that_fails_with_the_collect_is_said(self):
+        self.verify.side_effect = RuntimeError("no manifest")
+        stop, run_dir = self.after_exit(lambda script, d: script.exit("quit-requested"))
+        self.assertIsInstance(stop, dict)
+        self.assertIn("no manifest", stop["diff"]["error"])
+        self.assertTrue((run_dir / "keep").exists())
+        self.assertFalse(launcher.ended_report(self.P, run_dir.name)[1])
+
+    def test_a_crash_whose_collect_fails_is_checked_again_once_steam_settles(self):
+        def crash(script, run_dir):
+            jsonio.write_atomic(run_dir / "registry-check.json", self.CLEAN_REGISTRY)
+            script.proc.alive, script.proc.code = False, -1073741819
+        with mock.patch.object(launcher, "collect", side_effect=RuntimeError("boom")):
+            stop, run_dir = self.after_exit(crash)
+        self.assertIn("without an exit record", stop.get("failure") or "", stop)
+        self.assert_quiet_hold(run_dir)
+        self.clock.advance(launcher.QUIET_S + 5)
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertTrue(launcher.unchanged(stop["diffAfterSettle"]), stop)
+        self.assertEqual(stop["collectError"], "RuntimeError: boom")
+
+    def test_an_error_after_stop_json_keeps_what_it_says(self):
+        real = launcher.collect
+
+        def late(*args, **kw):
+            real(*args, **kw)
+            raise RuntimeError("boom")
+        with mock.patch.object(launcher, "collect", side_effect=late):
+            stop, run_dir = self.after_exit(lambda script, d: script.exit("quit-requested"))
+        self.assertEqual(stop["exit"]["reason"], "quit-requested")
+        self.assertEqual(stop["collectError"], "RuntimeError: boom")
+        self.assertEqual(self.verify.call_count, 1, "the check that was made counts")
+
     def test_clean_exits_release_the_lock_at_once(self):
         for reason in ("quit-requested", "orphan", "quit-intercepted"):
             with self.subTest(reason=reason):
