@@ -296,6 +296,29 @@ namespace RunPilot.Core.Tests
             unsigned.Add(Rec("info", null, 1, "a"));
             Equal("logs_null_sig_not_merged", 2L, unsigned.Add(Rec("info", null, 1, "b")).Seq);
 
+            // Lines the capture lost (a full queue) leave a gap in the numbers, so a reader's dropped counts them and a
+            // check that needs every line can't pass. They were counted where nothing read it.
+            var lossy = new LogStore(8);
+            lossy.Add(LogLines.Make("info", "Mod", "before", null, false));
+            var notice = lossy.Add(LogLines.Lost(3), 3);
+            var whole = lossy.Read(0, null, null, null, 100);
+            Check("logs_lost_are_dropped", notice.Seq == 5 && whole.Items.Count == 2 && whole.Dropped == 3 && whole.Next == 5,
+                notice.Seq + " items " + whole.Items.Count + " dropped " + whole.Dropped + " next " + whole.Next);
+            Check("logs_lost_count_once", lossy.Read(4, null, null, null, 100).Dropped == 0 && lossy.Read(5, null, null, null, 100).Dropped == 0);
+            Check("logs_lost_are_named", notice.Level == "warning" && notice.Source == "RunPilot" && notice.Text.Contains("3 log lines"), notice.Text);
+            Check("logs_lost_one", LogLines.Lost(1).Text.Contains("1 log line "), LogLines.Lost(1).Text);
+            var twins = new LogStore(8);
+            twins.Add(LogLines.Make("info", "Mod", "same", null, false));
+            Check("logs_lost_never_merge", twins.Add(LogLines.Make("info", "Mod", "same", null, false), 2).Seq == 4);
+            var flooded = new LogStore(4);
+            flooded.Add(LogLines.Make("info", "Mod", "before", null, false));
+            flooded.Add(LogLines.Lost(10), 10);
+            var after = flooded.Read(0, null, null, null, 100);
+            Check("logs_lost_more_than_it_holds", after.Items.Count == 1 && after.Dropped == 11 && after.Next == 12,
+                "items " + after.Items.Count + " dropped " + after.Dropped + " next " + after.Next);
+            string capture = System.IO.File.ReadAllText(System.IO.Path.Combine(MembersTests.Meta("PluginSource"), "RunPilot", "Watch", "LogCapture.cs"));
+            Check("log_capture_hands_its_losses_on", capture.Contains("LogLines.Lost("), "LogCapture counts what it loses and tells nobody");
+
             var small = new LogStore(4);
             for (int i = 0; i < 10; i++) small.Add(Rec("info", "s" + i.ToString(CultureInfo.InvariantCulture), i * 2, "line"));
             var tail = small.Read(0, null, null, null, 100);

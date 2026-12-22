@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Collections.Generic;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -22,6 +23,13 @@ namespace RunPilot.Core
         // the time in front: "[06:39:31.5312345] [Warning:  HarmonyX] text".
         static readonly Regex Header = new Regex("^(?:\\[\\d[\\d:., TZ+/-]*\\] *)?\\[(Fatal|Error|Warning|Message|Info|Debug) *: *(.*?)\\] ?(.*)$",
             RegexOptions.CultureInvariant);
+
+        /// <summary>RunPilot's own line for log lines it lost. LogStore.Add takes the same count with it.</summary>
+        public static LogRecord Lost(long n)
+        {
+            return Make("warning", "RunPilot", "RunPilot lost " + n.ToString(CultureInfo.InvariantCulture) + (n == 1 ? " log line " : " log lines ")
+                + "here: the game logged faster than they could be read, or one couldn't be read", null, false);
+        }
 
         /// <summary>A Unity log message. unityLogType is UnityEngine.LogType's value: Error 0, Assert 1, Warning 2,
         /// Log 3, Exception 4. The condition's first line is the text; its other lines and stackTrace are the stack.</summary>

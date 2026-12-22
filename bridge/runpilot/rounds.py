@@ -1130,7 +1130,7 @@ def _wall(rec):
 
 def _catch_up(runner):
     """Reads on after a run broke off: the reason often came last. A game that is gone or hangs doesn't answer, but each
-    record is in its run folder as well."""
+    record is in its run folder as well. The numbers run on without a gap, so one that is missing there was lost."""
     with contextlib.suppress(steps.StepFailed, steps.Died):
         runner.alive()
         runner.pull()
@@ -1140,7 +1140,11 @@ def _catch_up(runner):
         with contextlib.suppress(OSError):
             new = [r for r in issuewatch._lines(runner.handle.run_dir / (name + ".jsonl")) if r.get("seq", 0) > seen]
         getattr(runner, name).extend(new)
-        setattr(runner, cursor, max([seen] + [r["seq"] for r in new]))
+        numbers = {r["seq"] for r in new}
+        newest = max(numbers, default=seen)
+        lost = name + "_dropped"
+        setattr(runner, lost, getattr(runner, lost) + newest - seen - len(numbers))
+        setattr(runner, cursor, newest)
 
 
 def _watched(run_dir):

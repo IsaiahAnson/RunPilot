@@ -64,13 +64,23 @@ namespace RunPilot.Core
         /// <summary>Stores r and returns it with its Seq set. A line with the last record's signature and text, at most
         /// 1 s after that record began, is merged instead: the last record's Repeat goes up and it is returned. A line
         /// that differs only in a number has the same signature, but its text would be lost, so it stays a record of
-        /// its own. A startup line never merges into a live one, nor a line stamped before the record it would join.</summary>
-        public LogRecord Add(LogRecord r)
+        /// its own. A startup line never merges into a live one, nor a line stamped before the record it would join.
+        /// lost is how many lines before r never got here: their numbers stay empty, Read counts them as dropped, and
+        /// so does whoever reads logs.jsonl.</summary>
+        public LogRecord Add(LogRecord r, long lost = 0)
         {
             if (r == null) throw new ArgumentNullException(nameof(r));
+            if (lost < 0) throw new ArgumentOutOfRangeException(nameof(lost), "a loss can't be negative");
             lock (gate)
             {
                 Count(r);
+                if (lost > 0)
+                {
+                    last = null;
+                    for (long seq = lastSeq + lost, stop = Math.Max(lastSeq, seq - slots.Length); seq > stop; seq--)
+                        slots[(int)((seq - 1) % slots.Length)] = null;
+                    lastSeq += lost;
+                }
                 if (last != null && r.Sig != null && r.Sig == last.Sig && r.Text == last.Text && r.Startup == last.Startup
                     && r.T >= last.T && r.T - last.T <= 1.0)
                 {
@@ -113,6 +123,11 @@ namespace RunPilot.Core
                 {
                     var r = slots[(int)((seq - 1) % slots.Length)];
                     next = seq;
+                    if (r == null)
+                    {
+                        dropped++;
+                        continue;
+                    }
                     if (Rank(r.Level) <= maxRank && (sig == null || r.Sig == sig) && (plugin == null || r.Plugin == plugin)) items.Add(r);
                 }
                 return new ReadResult<LogRecord>(items, next, dropped);

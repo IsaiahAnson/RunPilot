@@ -30,10 +30,7 @@ namespace RunPilot
         static readonly HashSet<string> errorSigs = new HashSet<string>(StringComparer.Ordinal);
         static JsonlWriter file;
         static int queued, installed;
-        static long dropped;
-
-        /// <summary>Lines lost because the queue was full.</summary>
-        public static long Dropped { get { return Interlocked.Read(ref dropped); } }
+        static long dropped;                  // lines lost since the last TellLoss: the queue was full, or one couldn't be read
 
         public static void Install(string runDir)
         {
@@ -109,11 +106,28 @@ namespace RunPilot
         static void Drain()
         {
             lock (workGate)
+            {
+                int since = 0;
                 while (queue.TryDequeue(out var r))
                 {
                     Interlocked.Decrement(ref queued);
                     Process(r);
+                    if (++since % 10000 == 0) TellLoss();      // a storm may never let the queue run empty
                 }
+                TellLoss();
+            }
+        }
+
+        /// <summary>Lines that were lost get their numbers all the same, then a line that says so: a reader's dropped
+        /// counts them, and a check that needs every line can't pass without them.</summary>
+        static void TellLoss()
+        {
+            long lost = Interlocked.Exchange(ref dropped, 0);
+            if (lost == 0) return;
+            var notice = LogLines.Lost(lost);
+            notice.T = Events.T;
+            notice.Frame = Events.Frame;
+            Process(notice, lost);
         }
 
         /// <summary>The run is over: an error the next run logs is new again, whatever this one logged.</summary>
@@ -122,11 +136,11 @@ namespace RunPilot
             lock (workGate) errorSigs.Clear();
         }
 
-        static void Process(LogRecord r)
+        static void Process(LogRecord r, long lost = 0)
         {
             r.Sig = LogSignature.Compute(r.Level, r.Source, r.Text, r.Stack);
             if (r.Stack != null) r.Plugin = Attribution.Pick(Attribution.FrameTypes(r.Stack), GuidFor);
-            var stored = Store.Add(r);
+            var stored = Store.Add(r, lost);
             if (ReferenceEquals(stored, r))
             {
                 var line = new JsonWriter();

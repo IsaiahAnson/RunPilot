@@ -6,9 +6,11 @@ import hashlib
 import io
 import json
 import re
+import tempfile
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from runpilot import checks, cli, client, jsonio, lab, launcher, rounds, scenario, steps
@@ -756,6 +758,25 @@ class SettingTests(RoundsTestCase):
         self.assertNotIn("run.end", self.commands(self.games[0]))
         self.assertIn("held for your decision", self.over)
         self.assertIn("com.some.mod [A] leash", self.over)
+
+
+class LostRecordTests(unittest.TestCase):
+    def test_a_gap_in_the_files_of_a_game_that_is_gone_counts_as_dropped(self):
+        """Each record has the next number, so one that never reached the file (a full disk) leaves a gap. The checks
+        that need every record fail on a dropped one; read from the file, a gap passed for a whole record."""
+        def gone():
+            raise steps.Died("the game ended")
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            for name, seqs in (("events", (2, 3, 4, 7)), ("logs", (1, 2, 3))):
+                for seq in seqs:
+                    jsonio.append_jsonl(run_dir / (name + ".jsonl"), {"seq": seq, "kind": "x"})
+            runner = types.SimpleNamespace(alive=gone, handle=types.SimpleNamespace(run_dir=run_dir), events=[], logs=[],
+                                           event_cursor=2, log_cursor=1, events_dropped=1, logs_dropped=0)
+            rounds._catch_up(runner)
+        self.assertEqual([e["seq"] for e in runner.events], [3, 4, 7])
+        self.assertEqual((runner.events_dropped, runner.event_cursor), (3, 7), "5 and 6 are missing")
+        self.assertEqual((runner.logs_dropped, runner.log_cursor), (0, 3), "nothing is missing here")
 
 
 class SafetyTests(RoundsTestCase):

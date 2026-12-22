@@ -297,7 +297,7 @@ It looks at one thing in the game as it is now. The answer to this one has the b
 ```json
 { "seq": 812, "t": 134.552, "wall": "2026-12-08T23:16:40.101-05:00", "frame": 8051, "gt": 41.3, "kind": "character.death", "data": { } }
 ```
-`t` is realtime since game start, and `gt` is the run stopwatch (null outside a run). The ring holds 8,192 events. If events after `after` were overwritten, `dropped` counts them. Every event is also appended to `runs\<id>\events.jsonl`.
+`t` is realtime since game start, and `gt` is the run stopwatch (null outside a run). The ring holds 8,192 events. If events after `after` were overwritten, `dropped` counts them. Every event is also appended to `runs\<id>\events.jsonl`; one that couldn't be written leaves a gap in `seq` there.
 
 v0.1 kinds:
 - **Run and stage**: `run.start`, `run.end`, `run.gameover`, `stage.start`, `stage.complete`, `scene.changed`, `pause.changed`, `time.scale {value}` (RunPilot set the time scale: the `time.scale` command, or an autopilot round with a `speed`).
@@ -416,6 +416,7 @@ When a run is collected, the bridge adds one line to the lab's `boots.jsonl`, wh
 - **sig**: FNV-1a 32-bit (hex) over level, source, the first line with numbers, hex ids and GUIDs normalized, and the top 3 stack frames without offsets. A line of `stack` that isn't a frame (the second line of a message such as `Parameter name: ...`, `Rethrow as ...`, a listing) is normalized like the first line and takes no frame's place; only the first 3 such lines count. So an error that writes new numbers into its message every frame is one signature. A record without such lines keeps the signature older plugins gave it, so runs still compare.
 - **Limits**: `text` is capped at 2,000 characters and `stack` at 4,000.
 - **repeat**: how many times the line came within 1 s of the record's `t`, with no other line between. Only a line with the same text joins a record; one that differs in a number shares the `sig` but is a record of its own. A reader that waits for a line has to ask for the newest record again (`after` = its `seq` - 1), because a repeat adds no record.
+- **Lost lines**: a line that RunPilot couldn't take in (over 50,000 waiting, or one that couldn't be read) keeps its `seq`, which stays empty. `dropped` counts it like an overwritten record, and a `RunPilot` warning after the gap says how many were lost.
 - **Files**: every record is appended to `runs\<id>\logs.jsonl`. The startup lines logged before RunPilot loaded are read back from `LogOutput.log` and flagged `startup: true`. A time that a logging mod puts in front of a line (`[06:39:31.53] [Info   :   BepInEx] ...`) is left out.
 - **summary**: `{bySig:[{sig, level, plugin, count, first, last, text}], counts:{level:n}}`.
 

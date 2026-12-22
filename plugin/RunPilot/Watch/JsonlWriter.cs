@@ -8,7 +8,8 @@ namespace RunPilot
 {
     /// <summary>Appends JSON lines to one file in the run folder. Callers on any thread only enqueue; a background
     /// thread writes batches about every 200 ms. Flush (LabExit's flusher) drains the queue at once. A write error
-    /// is counted, never thrown at a caller: a full disk must not take the game's hooks down.</summary>
+    /// is counted, never thrown at a caller: a full disk must not take the game's hooks down. Log and event lines carry
+    /// a number each, so a lost one leaves a gap that the bridge counts when it has to read the file.</summary>
     internal sealed class JsonlWriter
     {
         const int BatchMs = 200;
