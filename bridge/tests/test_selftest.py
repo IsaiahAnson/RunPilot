@@ -384,10 +384,11 @@ class FakeGame:
     def hello(self):
         if self.lab.breaks.get(self.name) == "hello":
             raise OSError("no answer")
-        return {"armed": True, "guard": {"blockedRegistryWrites": 3},
-                "pins": {"volume_master": 0, "audio_focused_only": 1, "audio_volume": "0", "vsync_count": "0"},
-                "testProfile": {"name": selftest.lab.TEST_PROFILE_NAME, "fileSystem": "lab"},
-                "safety": {"persistRedirected": True}}
+        pins, test = {"volume_master": 0, "audio_focused_only": 1}, {"name": selftest.lab.TEST_PROFILE_NAME, "fileSystem": "lab"}
+        if self.lab.P.game == "repo":
+            pins, test = {"audio_volume": "0", "vsync_count": "0"}, None
+        return {"armed": True, "guard": {"blockedRegistryWrites": 3}, "pins": pins, "testProfile": test,
+                "safety": {"persistRedirected": True}}         # the plugin says that in every game
 
     def call(self, command, args, **kw):
         if command == "console.run":
@@ -454,8 +455,8 @@ class WholeSelfTest(unittest.TestCase):
         world = self.lab()
         code, said = world.run()
         self.assertEqual((code, self.failed(said), tuple(world.launched)), (0, [], RUNS), said)
-        self.assertTrue(any(self.SAVED in line and "test.xml" in line for line in said), said)
-        self.assertTrue(any(line.startswith(selftest.PASS) and "a run starts and ends" in line for line in said), said)
+        for text in ("only RunPilot Test loads", "a run starts and ends", self.SAVED + " (test.xml)"):
+            self.assertTrue(any(line.startswith(selftest.PASS) and text in line for line in said), (text, said))
 
     SAVED = "3 isolation: the test profile's writes land in the run's cloud copy"
 
@@ -512,6 +513,7 @@ class WholeSelfTest(unittest.TestCase):
                 said = world.run(only="boot")[1]
                 self.assertEqual(self.failed(said), [], said)
                 self.assertFalse(any("a run starts" in line or self.SAVED in line for line in said), said)
+                self.assertTrue(any("persistentDataPath redirected" in line for line in said), said)
                 row = next(line for line in said if "persisted writes" in line)
                 self.assertTrue(row.startswith(status), row)
 
