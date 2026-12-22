@@ -48,6 +48,11 @@ namespace RunPilot.Core.Tests
             string body = update >= 0 && frame > update ? pump.Substring(update, frame - update) : "";
             int check = body.IndexOf("watchdog.AllowsFrame("), guarded = Regex.Match(body, @"\btry\b").Index;
             T.Check("pump_lobby_check_precedes_the_fallible_frame", check >= 0 && check < guarded, "check at " + check + ", try at " + guarded);
+            T.Check("pump_lobby_ends_the_game", check >= 0 && Regex.IsMatch(body.Substring(check, System.Math.Max(0, guarded - check)), @"LabExit\.Now\(""lobby"", 1\)"));
+            // What can't be read is said and handed on, so that HostWatchdog decides, whose rows above hold it to "no".
+            int reads = pump.IndexOf("SessionSafe = () =>");
+            string safe = reads >= 0 && update > reads ? pump.Substring(reads, update - reads) : "";
+            T.Check("pump_unreadable_lobby_is_handed_on", Regex.IsMatch(safe, @"catch \(Exception e\)\s*\{[^}]*\bthrow;\s*\}"));
             T.Check("pump_lobby_check_is_not_in_the_frame", frame >= 0 && !pump.Substring(frame).Contains("LobbyRules."));
         }
     }

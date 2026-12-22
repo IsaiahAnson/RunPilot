@@ -886,7 +886,7 @@ class SafetyTests(RoundsTestCase):
         text = SHORT.replace("    - saves_unchanged: {}\n", "    - saves_unchanged: {}\n    - single_player: {}\n")
         sets = self.play(*[self.job(text) for _ in range(4)])
         self.assertEqual([rs["verdicts"]["mod-on"] for rs in sets], ["PASS", "PASS", "FAIL"])
-        self.assertIn("a lobby appeared", str(sets[2]["rows"]["mod-on"]))
+        self.assertIn("a lobby appeared or couldn't be ruled out", str(sets[2]["rows"]["mod-on"]).replace("\\'", "'"))
         self.assertEqual(len(self.launches), 1)
         self.assertIn("lobby", self.over)
 

@@ -854,7 +854,7 @@ class _Player:
         ended = result.get("exit")
         reason = ended.get("reason") if isinstance(ended, dict) else ended
         if reason == "lobby":
-            last.v["error"] = last.v["error"] or "a lobby appeared, so the game ended itself"
+            last.v["error"] = last.v["error"] or "a lobby appeared or couldn't be ruled out, so the game ended itself"
         owed = False                       # whether the watcher still has to check the saves once more
         if result.get("held"):
             self._end("run %s is held for your decision" % handle.run_id)
@@ -906,7 +906,7 @@ class _Player:
                 finalize_kept(self.paths, handle.run_id, {"sets": game.kept_sets},
                               dict(result, diffAfterSettle=diff), all_starts=all_starts, has_later=True)
         if reason == "lobby":
-            self._end("a lobby appeared in run %s" % handle.run_id)
+            self._end("a lobby appeared or couldn't be ruled out in run %s" % handle.run_id)
         self._ledger(game)
 
     def _write_all(self, game):
@@ -1256,7 +1256,7 @@ def finalize_kept(paths, run_id, kept, stop_result, all_starts=None, has_later=F
             vr["events"] = sorted(base_events + [e for e in watched if mine(e)], key=_wall)
             vr.pop("pending", None)
             if reason == "lobby" and is_last:
-                vr["error"] = vr.get("error") or "a lobby appeared, so the game ended itself"
+                vr["error"] = vr.get("error") or "a lobby appeared or couldn't be ruled out, so the game ended itself"
         _regrade_at_stop(rs, variant, vr, asked_saves=bool(entry.get("asked_saves")))
         with contextlib.suppress(config.UnsafePathError, OSError):
             config.assert_writable(paths, out)

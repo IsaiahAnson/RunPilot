@@ -82,8 +82,8 @@ namespace RunPilot
 
         readonly HostWatchdog watchdog = new HostWatchdog();
 
-        /// <summary>No lobby and no networked run. A state that can't be read isn't known to be single player, so it
-        /// ends the game as well; the log line says which it was.</summary>
+        /// <summary>No lobby and no networked run. A state that can't be read isn't known to be single player, and
+        /// HostWatchdog ends the game over it as well; the log line says which it was.</summary>
         static readonly Func<bool> SessionSafe = () =>
         {
             try
@@ -94,12 +94,13 @@ namespace RunPilot
                 if (!LobbyRules.ShouldExit(lobby, Readiness.Alive(GameReads.RunInstance()), GameReads.ClientActive(), GameReads.SinglePlayer()))
                     return true;
                 RunPilotState.Log?.LogWarning("RunPilot: a lobby or multiplayer session started; ending the lab game");
+                return false;
             }
             catch (Exception e)
             {
                 RunPilotState.Log?.LogError("RunPilot: the lobby state couldn't be read (" + e.GetType().Name + ": " + e.Message + "); ending the lab game");
+                throw;
             }
-            return false;
         };
 
         void Update()
