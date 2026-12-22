@@ -44,6 +44,10 @@ NOT_A_MODS = frozenset(("RoR2", "EntityStates", "HG", "ThreeEyedGames", "Vulture
                         "Tayx", "UnityEngine", "Unity", "TMPro", "Rewired", "BepInEx", "System"))
 LOADING = re.compile(r"Loading \[(.+)\]$")                                   # the loader's line before it starts a plugin
 BY_LOADER = re.compile(r"BepInEx\.Bootstrap\.Chainloader(?:\.|::?)Start\b")      # and its frame while it does
+MISSING = re.compile(r"because it has missing dependencies: (.+)")        # GUIDs, some with " (v1.2.0 or newer)"
+NO_TYPE = "TypeLoadException: Failure has occurred while loading a type."     # all Mono says when a DLL isn't there
+# The top of the stack when Unity couldn't even make a plugin's class, so that none of the mod's code ran.
+NO_CLASS = re.compile(r"(?:Stack trace:)?[ \r\n]*(?:at )?UnityEngine[.]GameObject[.:]AddComponent\b")
 NOT_APPLIED = ("not applied", "was skipped")
 
 
@@ -939,8 +943,25 @@ def _broken_starts(pool):
             yield rec, loading or mod or "a mod", "couldn't start"      # the owner may be a library that the mod called
 
 
+def _lab_has_off(vr, rec, plugin):
+    """The packages that a mod couldn't start without and that the lab itself keeps off, or [] when the error may be the
+    mod's own. The loader names the plugins it misses, and the lab has to have every one of them off. When the plugin's
+    class couldn't be made for a type that the error doesn't name, its package's list of dependencies says it."""
+    off, text = vr.get("kept_off") or [], str(rec.get("text") or "").strip()
+    named = MISSING.search(text) if _same(rec.get("source"), "BepInEx") else None
+    if named:
+        owner = {guid.casefold(): k["package"] for k in off for guid in k["guids"]}
+        needs = [owner.get(need.partition(" (")[0].strip().casefold()) for need in named.group(1).split(", ")]
+        return sorted(set(needs)) if all(needs) else []
+    if text != NO_TYPE or not NO_CLASS.match(str(rec.get("stack") or "")):
+        return []
+    folder = str(plugin.get("file") or "").replace("\\", "/").casefold().split("/")[1:2]
+    return sorted(k["package"] for k in off if folder and folder[0] in map(str.casefold, k["needed_by"]))
+
+
 def _startup_threw(args, vr):
-    """args: expected, the plugins (GUID or name) whose error the scenario counts on."""
+    """args: expected, the plugins (GUID or name) whose error the scenario counts on. A mod that only misses one the lab
+    keeps off isn't broken. It wasn't tested either, so the row is INCONCLUSIVE then."""
     name = "the mods started without errors"
     expect = "every mod loads, and none has an error in its own Awake, Start or OnEnable before the first run"
     known = {str(key).casefold(): p for p in _plugins(vr)
@@ -950,20 +971,25 @@ def _startup_threw(args, vr):
     for rec, mod, did in _broken_starts(pool):
         same = found.setdefault((mod, rec.get("sig") or rec.get("text")), {"rec": rec, "did": did, "count": 0})
         same["count"] += rec.get("repeat") or 1
-    bad, good, came, count = [], [], set(), 0
+    bad, good, untested, came, count = [], [], [], set(), 0
     for (mod, _), hit in found.items():
         p = known.get(mod.casefold()) or {}
-        line = "%s %s: %s" % ("%s %s" % (p["name"], p.get("version")) if p.get("name") else mod, hit["did"],
-                              _log_line(dict(hit["rec"], repeat=hit["count"])))
+        who = "%s %s" % (p["name"], p.get("version")) if p.get("name") else mod
+        said = _log_line(dict(hit["rec"], repeat=hit["count"]))
+        line = "%s %s: %s" % (who, hit["did"], said)
+        off = _lab_has_off(vr, hit["rec"], p)
         names = {str(x).casefold() for x in (mod, mod.rpartition(" ")[0], p.get("guid"), p.get("name")) if x}
         if names & set(expected):
             good.append("expected: %s" % line)
             came |= names
+        elif off:
+            untested.append("%s needs %s, which the lab keeps off, so this run didn't test it: %s" % (
+                who, " and ".join(off), said))
         else:
             bad.append(line)
             count += hit["count"]
     if bad:
-        return Row(name, "FAIL", expect, _first(bad), {"count": count})
+        return Row(name, "FAIL", expect, _first(bad + untested), {"count": count})
     if not vr.get("startup_logs"):
         return _no_data(name, expect, "no startup log records were read")
     dropped = vr.get("logs_dropped") or 0
@@ -972,7 +998,10 @@ def _startup_threw(args, vr):
     missing = [x for key, x in expected.items() if key not in came]
     if missing:                                 # nothing was broken, so a patch that stops the error shows nothing
         return Row(name, "INCONCLUSIVE", expect,
-                   _first(["the scenario expects an error from %s, and none came" % ", ".join(missing)] + good))
+                   _first(["the scenario expects an error from %s, and none came" % ", ".join(missing)]
+                          + untested + good))
+    if untested:
+        return Row(name, "INCONCLUSIVE", expect, _first(untested + good), {"untested": len(untested)})
     if good:
         return Row(name, "PASS", expect, _first(good), {"expected": len(good)})
     return Row(name, "PASS", expect, ["no such error in the %d records of the start" % len(pool)])

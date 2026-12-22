@@ -733,6 +733,24 @@ class TestedTests(ReadyTestCase):
         self.assertEqual(self.run_set(text, variants=["patch-off"])["sideload_md5"], [md5(TWO)], "the drafts' first")
         self.assertEqual(self.run_set(text)["sideload_md5"], [md5(ONE), md5(TWO)], "both were on in patch-on")
 
+    def test_a_set_says_what_the_lab_kept_off(self):
+        """So the start check can tell a broken mod from one that only misses a mod the lab turned off."""
+        self.assertEqual(self.run_set(variants=["patch-on"])["variants"][0]["kept_off"], [])
+        fixtures.add_package(self.src, "aaa-Saver", "1.0.0")
+        fixtures.make_plugin_dll(self.src / "BepInEx" / "plugins" / "aaa-Saver" / "Mod.dll", "aaa.saver", persist=True)
+        fixtures.add_package(self.src, "Owner-Needy", "1.0.0", deps=["aaa-Saver-1.0.0"])
+        left_out = {"text": "Could not load [Needy 1.0.0] because it has missing dependencies: aaa.saver",
+                    "source": "BepInEx", "level": "error", "startup": True}
+        self.setup_game = lambda game, variant: (
+            game.push_log({"text": "applied", "source": "Patch", "startup": True}), game.push_log(left_out))
+        rs = self.run_set(SCENARIO.replace("[IHarbHD-DebugToolkit]", "[IHarbHD-DebugToolkit, Owner-Needy]"),
+                          variants=["patch-on"])
+        self.assertEqual(rs["variants"][0]["kept_off"],
+                         [{"package": "aaa-Saver", "guids": ["aaa.saver"], "needed_by": ["Owner-Needy"]}])
+        self.assertEqual([(r["kind"], r["status"]) for r in rs["rows"]["patch-on"] if r["status"] != "PASS"],
+                         [("startup_threw", "INCONCLUSIVE")])
+        self.assertEqual(rs["verdicts"]["patch-on"], "INCONCLUSIVE")
+
     def test_two_builds_in_one_set_are_not_comparable(self):
         def refresh_by_hand():
             fixtures.put(self.checkout / "plugin" / "out" / "RunPilot.dll", b"MZ a new plugin")

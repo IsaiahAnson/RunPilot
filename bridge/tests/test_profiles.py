@@ -603,6 +603,24 @@ class OutsideWriterTests(ProfilesTestCase):
         self.assertEqual(marker["toggles"]["plugins/zzz-Saver"], "off")
         self.assertEqual(profiles.turned_off_by(self.P, "everything", "zzz-Saver"), {"aaa-Early", "zzz-Between"})
 
+    def test_what_the_lab_keeps_off_and_who_needs_it(self):
+        self.add_dll_package("aaa-Saver", "plugins", "aaa.saver", persist=True)
+        self.add_dll_package("zzz-Saver", "plugins", "zzz.saver", persist=True)                  # stays on
+        self.add_dll_package("Owner-ThunderstoreInterface", "plugins", "owner.tsi")
+        fixtures.add_package(self.src, "Owner-Needy", "1.0.0", deps=["aaa-Saver-1.0.0", "zzz-Saver-1.0.0"])
+        self.mirror()
+        self.assertEqual(profiles.packages_off(self.P, "everything"), [
+            {"package": "aaa-Saver", "guids": ["aaa.saver"], "needed_by": ["Owner-Needy"]},
+            {"package": "Owner-ThunderstoreInterface", "guids": ["owner.tsi"], "needed_by": []}])
+        profiles.toggle(self.P, "everything", "plugins/aaa-Saver", True)                          # on by hand
+        self.assertEqual([k["package"] for k in profiles.packages_off(self.P, "everything")],
+                         ["Owner-ThunderstoreInterface"])
+        profiles.toggle(self.P, "everything", "plugins/aaa-Saver", False)
+        profiles.toggle(self.P, "everything", "plugins/aaa-Saver/Mod.dll", True)                  # only the DLL in it
+        profiles.toggle(self.P, "everything", "plugins/zzz-Saver", False)                         # not the lab's doing
+        self.assertEqual([k["package"] for k in profiles.packages_off(self.P, "everything")],
+                         ["Owner-ThunderstoreInterface"])
+
     def test_before_is_conservative_on_punctuation(self):
         self.add_dll_package("Owner-ComX", "plugins", "com_x.saver", deps=["zz.lib"], persist=True)
         self.add_dll_package("Owner-ZZLib", "plugins", "zz.lib", persist=True)
