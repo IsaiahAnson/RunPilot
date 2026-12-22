@@ -61,6 +61,8 @@ namespace RunPilot
                 shelterCharge != null ? shelterCharge.Follow(body, danger != Danger.None && nova != shelterCharge) :
                 now < coverUntil ? CoverMove.Walk : CoverMove.None;
             bool stay = follow == CoverMove.Stay;
+            // For the step only. A search, the footing check and every report go by the danger that is seen.
+            var felt = NovaShelter.Felt(danger, follow, shelterCharge != null);
             if (now < nextPlan && danger == plannedDanger && stay == staying)
             {
                 // A push between plans can turn a safe strafe into a slide. Refresh only
@@ -102,7 +104,7 @@ namespace RunPilot
                 dist = dist,
                 targetDistance = Vector3.Distance(body.corePosition, enemyAt),
                 style = style,
-                danger = danger,
+                danger = felt,
                 hpFrac = body.healthComponent != null ? body.healthComponent.combinedHealthFraction : 1,
                 now = now,
                 obstructed = local.wasObstructedLastUpdate,
@@ -164,7 +166,7 @@ namespace RunPilot
                 if (refuge.HasValue)
                 {
                     target = refuge.Value;
-                    step = Escape.Shelter(step, danger);
+                    step = Escape.Shelter(step, felt);
                 }
             }
             var motor = body.characterMotor;
@@ -424,6 +426,7 @@ namespace RunPilot
         {
             if (away.sqrMagnitude < 0.0001f) return null;
             var at = body.corePosition;
+            var foot = body.footPosition;
             int mask = LayerIndex.world.mask;
             for (int i = 0; i < 9; i++)
             {
@@ -433,7 +436,12 @@ namespace RunPilot
                 if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f) continue;
                 if (!Physics.Linecast(boss, point, mask, QueryTriggerInteraction.Ignore)) continue;
                 if (Physics.Linecast(at, point, mask, QueryTriggerInteraction.Ignore)) continue;
-                if (!EdgeAhead(body, dir, 10)) return point;
+                if (EdgeAhead(body, dir, 10)) continue;
+                // The way to the point is clear at this height, so the floor is below it, as deep as EdgeAhead allows.
+                double? floor = Physics.Raycast(point, Vector3.down, out var hit, at.y - foot.y + (float)FightMove.EdgeDropM,
+                    mask, QueryTriggerInteraction.Ignore) ? hit.point.y : (double?)null;
+                point.y = (float)NovaShelter.StandY(at.y, foot.y, floor);
+                return point;
             }
             return null;
         }

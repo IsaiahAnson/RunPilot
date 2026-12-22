@@ -36,6 +36,16 @@ namespace RunPilot.Core
         bool hit;
         public bool? Hit => Blasts == 1 ? hit : (bool?)null;
 
+        /// <summary>The Vagrant left the charge without a blast, so none will come from it.</summary>
+        public bool BrokenOff { get; private set; }
+
+        /// <summary>Its state machine took a new state. A stun or a death is neither the charge nor the blast. The
+        /// blast's own state is no reason to drop it: the detonation is recorded while the game enters that one.</summary>
+        public void Enter(bool charge, bool blast)
+        {
+            if (!charge && !blast) BrokenOff = true;
+        }
+
         public void See(double now) { SeenAt ??= now; }
         // Only the adapter knows which charge owns a target. A held button and a
         // positive damage report are independent, including shots already in flight.

@@ -57,8 +57,8 @@ namespace RunPilot
                 bool blocked = NovaShelter.Arrived(metres) && Blocked(Origin, core) &&
                     Blocked(Origin, core + Vector3.up * .5f);
                 var motor = player.characterMotor;
-                return NovaShelter.Follow(now - plannedAt, metres, now - Sample.SeenAt,
-                    motor && motor.isGrounded, otherWarning, blocked);
+                return NovaShelter.Follow(now - plannedAt, Plans[Plans.Count - 1].Metres, metres, now - Sample.SeenAt,
+                    Sample.BrokenOff, motor && motor.isGrounded, otherWarning, blocked);
             }
 
             static bool Blocked(Vector3 from, Vector3 to) =>
@@ -101,7 +101,19 @@ namespace RunPilot
 
         public static void Clear() => charges.Clear();
 
-        public static void Start(EntityStateMachine machine, ChargeMegaNova state)
+        /// <summary>A state machine has entered a new state: a charge starts, or the one it had is over without a blast.
+        /// At a detonation Begin has already taken the charge out, inside the blast state's OnEnter.</summary>
+        public static void Entered(EntityStateMachine machine, EntityStates.EntityState state)
+        {
+            if (charges.TryGetValue(machine, out var tracked))
+            {
+                tracked.Sample.Enter(state is ChargeMegaNova, state is FireMegaNova);
+                if (tracked.Sample.BrokenOff) charges.Remove(machine);
+            }
+            if (state is ChargeMegaNova charge) Start(machine, charge);
+        }
+
+        static void Start(EntityStateMachine machine, ChargeMegaNova state)
         {
             if (VirtualInput.Owner == InputOwner.Autopilot && machine) charges[machine] = new Charge { State = state };
         }

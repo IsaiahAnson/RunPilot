@@ -40,7 +40,7 @@ namespace RunPilot
         bool Supported(NovaMove choice)
         {
             if (choice == NovaMove.Normal) return GroundAhead(foot, away, FightMove.EdgeLookM);
-            if (choice == NovaMove.Hold) return GroundAhead(foot, away, NovaFooting.PushM);
+            if (choice == NovaMove.Hold) return RoomToPush(foot, boss);
             Vector3 direction = Direction(choice);
             Vector3 offset = direction * (float)NovaFooting.StepM;
             // Check both the approach and the radial push from the proposed
@@ -57,14 +57,19 @@ namespace RunPilot
             return RoomToPush(foot + offset + Vector3.up * rise, boss);
         }
 
-        /// <summary>Ground for the whole push from floor, away from a charge at origin.</summary>
+        /// <summary>Ground for the push from floor, away from a charge at origin, as far as no wall stops it.</summary>
         internal static bool RoomToPush(Vector3 floor, Vector3 origin) =>
-            NovaFooting.RoomToPush(new V3(floor.x, floor.y, floor.z), new V3(origin.x, origin.y, origin.z), ground);
+            NovaFooting.RoomToPush(Point(floor), Point(origin), ground, blocked);
 
-        static readonly Func<V3, bool> ground = p => Ground(new Vector3((float)p.X, (float)p.Y, (float)p.Z));
+        static readonly Func<V3, bool> ground = p => Ground(Point(p));
+        static readonly Func<V3, V3, bool> blocked = (from, to) =>
+            Physics.Linecast(Point(from), Point(to), LayerIndex.world.mask, QueryTriggerInteraction.Ignore);
 
-        static bool Ground(Vector3 at) => Physics.Raycast(at + Vector3.up * 3, Vector3.down,
-            3 + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore);
+        static V3 Point(Vector3 v) => new V3(v.x, v.y, v.z);
+        static Vector3 Point(V3 v) => new Vector3((float)v.X, (float)v.Y, (float)v.Z);
+
+        static bool Ground(Vector3 at) => Physics.Raycast(at + Vector3.up * (float)NovaFooting.HeadM, Vector3.down,
+            (float)(NovaFooting.HeadM + FightMove.EdgeDropM), LayerIndex.world.mask, QueryTriggerInteraction.Ignore);
 
         static bool GroundAhead(Vector3 at, Vector3 direction, double distance)
         {

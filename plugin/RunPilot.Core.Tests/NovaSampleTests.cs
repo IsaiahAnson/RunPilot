@@ -50,6 +50,16 @@ namespace RunPilot.Core.Tests
             Check("nova_empty_list_miss", sample.Hit == false && sample.Damage == null);
             sample.Blast(true);
             Check("nova_nested_blast_ambiguous", sample.Hit == null);
+            var charge = new NovaSample();
+            charge.Enter(true, false);
+            Check("nova_charging_goes_on", !charge.BrokenOff);
+            // The detonation is recorded while the game enters the blast's own state.
+            charge.Enter(false, true);
+            Check("nova_the_blast_does_not_break_it_off", !charge.BrokenOff);
+            charge.Enter(false, false);
+            Check("nova_a_stun_or_a_death_breaks_it_off", charge.BrokenOff);
+            charge.Enter(true, false);
+            Check("nova_broken_off_for_good", charge.BrokenOff);
             var next = new NovaSample();
             var observed = new NovaSample();
             observed.See(2);
