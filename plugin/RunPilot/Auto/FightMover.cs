@@ -27,6 +27,8 @@ namespace RunPilot
         float coverUntil;
         bool staying;
         public bool SeekingCover => refuge.HasValue;
+        /// <summary>The last step gave a cover up. The danger it planned by may be old: look again at once.</summary>
+        public bool DroppedCover { get; private set; }
         readonly GroundProbe guard = new GroundProbe();
         readonly NovaProbe novaProbe = new NovaProbe();
         NovaWatch.Charge shelterCharge;
@@ -64,7 +66,7 @@ namespace RunPilot
             // For the step only. A search, the footing check and every report go by the danger that is seen.
             var felt = NovaShelter.Felt(danger, follow, shelterCharge != null);
             // A cover that is given up steers no longer, not even until the next plan is due.
-            bool dropped = shelterCharge != null && refuge.HasValue && follow == CoverMove.None;
+            bool dropped = DroppedCover = shelterCharge != null && refuge.HasValue && follow == CoverMove.None;
             if (!dropped && now < nextPlan && danger == plannedDanger && stay == staying)
             {
                 // A push between plans can turn a safe strafe into a slide. Refresh only

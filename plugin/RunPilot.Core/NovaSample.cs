@@ -1,3 +1,5 @@
+using System;
+
 namespace RunPilot.Core
 {
     /// <summary>One selected shelter point, independent of the actual blast result.</summary>
@@ -9,6 +11,7 @@ namespace RunPilot.Core
         public double? ArrivalS { get; private set; }
         public double? BlockedS { get; private set; }
         double? there;
+        double nearest = double.MaxValue;
         double away;
 
         public NovaRoute(int metres, double now) { Metres = metres; started = now; }
@@ -16,7 +19,9 @@ namespace RunPilot.Core
         /// <summary>NovaShelter.Follow for this point. Asked every frame, it keeps the time when the player was last covered
         /// at the point and how far off it has been since. After a knock of at most NovaShelter.BackM there is one
         /// standard window to walk back, also when back at the point but still in the open. A longer knock ends the
-        /// cover at once. Who only ran past the point in the open has no way back.</summary>
+        /// cover at once. Before the player was covered there, the knock counts from the closest it came: thrown farther
+        /// back than that on the way, or flying past the point, ends it too. Who only ran past the point in the open has
+        /// no way back.</summary>
         public CoverMove Follow(double now, double fromCover, double? sinceSeen, bool over, bool grounded,
             bool otherWarning, bool blocked)
         {
@@ -25,7 +30,12 @@ namespace RunPilot.Core
                 there = now;
                 away = 0;
             }
-            else if (there.HasValue && fromCover > away) away = fromCover;
+            else if (there.HasValue) away = Math.Max(away, fromCover);
+            else
+            {
+                nearest = Math.Min(nearest, fromCover);
+                away = Math.Max(away, fromCover - nearest);
+            }
             if (away > NovaShelter.BackM) return CoverMove.None;
             bool wayBack = !NovaShelter.Arrived(away) && now >= there && now - there < NovaCoverage.WalkSeconds;
             return NovaShelter.Follow(now - started, Metres, fromCover, wayBack, sinceSeen, over, grounded, otherWarning, blocked);

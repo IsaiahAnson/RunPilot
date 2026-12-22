@@ -329,6 +329,19 @@ namespace RunPilot.Core.Tests
             route = new NovaRoute(7, 10);
             Equal("knock_past_an_exposed_point", CoverMove.Walk, At(route, 11, 1));
             Equal("knock_past_an_exposed_point_is_no_way_back", CoverMove.None, At(route, 11.3, 2));
+            // A pilot that was never covered there counts from the closest it came: 7 m back is a knock too far.
+            route = new NovaRoute(10, 10);
+            Equal("halfway_there", CoverMove.Walk, At(route, 10.5, 6));
+            Equal("knock_of_7_m_on_the_way_there", CoverMove.Walk, At(route, 10.7, 13));
+            Equal("knock_past_7_m_on_the_way_there", CoverMove.None, At(route, 10.8, 13.1));
+            route = new NovaRoute(10, 10);
+            Equal("flying_toward_the_point", CoverMove.Walk, At(route, 10.4, 1));
+            Equal("flying_past_the_point", CoverMove.Walk, At(route, 10.7, 8));
+            Equal("flying_7_m_past_the_point", CoverMove.None, At(route, 10.8, 8.1));
+            // Walking straight there from farther than 7 m off is no knock.
+            route = new NovaRoute(10, 10);
+            Equal("start_10_m_off", CoverMove.Walk, At(route, 10, 10));
+            Equal("still_on_the_way", CoverMove.Walk, At(route, 11, 3));
         }
 
         // A stunned or dead Vagrant leaves the charge, and no blast comes from it.

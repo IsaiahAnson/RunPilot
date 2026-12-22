@@ -547,6 +547,7 @@ namespace RunPilot
                             fightAt = sight.EscapeFrom ? sight.EscapeFrom.transform.position : sight.LastThreat;
                         var step = mover.Step(body, fightAt.Value, goal == Goal.Retreat, zone, sight.Style, sight.Danger, sight.Nova,
                             goal == Goal.Fight && sight.AirTarget ? aimEnemy : null);
+                        if (mover.DroppedCover) sight.NextSense = 0f;
                         fire = step.fire && aimEnemy != null;
                         // The game only lets a body sprint the way it looks, so running away looks away.
                         if (step.sprint) { Aim(ref aimed, mover, mover.Ahead, "away"); aimEnemy = null; }
