@@ -249,7 +249,9 @@ class FakeLab:
         self.early = {}                                # run: its first save check
         self.late = {"no plugin": CLEAN}               # run: the check after Steam settled, None when it never comes
         self.breaks = {}                               # run: "hello" or "launch", where its item breaks off
+        self.steam_busy = False                        # Steam never settles, so the watcher never lets the lab go
         self.quit_s, self.windows = 0.02, "at once"    # RunPilot's own time, and how the process ends after it
+        self.quit_reason = "quit-requested"
 
     def begin(self, before_start):
         name = RUNS[len(self.launched)]
@@ -284,7 +286,7 @@ class FakeLab:
             return None
         name, run_dir = self.settling
         self.waits += 1
-        if self.waits % 3:
+        if self.steam_busy or self.waits % 3:
             return {"runId": run_dir.name, "pid": 777, "alive": True}
         self.settling = None
         if self.late[name] is not None:
@@ -294,6 +296,8 @@ class FakeLab:
 
     def start(self, paths, profile, before_start=None, **kw):
         name, run_dir = self.begin(before_start)
+        if self.breaks.get(name) == "launch":
+            raise launcher.LaunchError("the game didn't come up", self.end(name, run_dir, None))
         self.end(name, run_dir, {"throwing patcher": "guard:RoR2 loaded without the guard's patches",
                                  "no plugin": "guard:LoadUserProfiles: not armed"}.get(name, "guard:no session"))
         return SimpleNamespace(run_dir=run_dir, run_id=run_dir.name, close=lambda: None)
@@ -322,7 +326,8 @@ class FakeLab:
                 mock.patch.object(launcher, "stop", self.stop), \
                 mock.patch.object(selftest.lab, "lock_info", self.lock_info), \
                 mock.patch.object(selftest.time, "sleep", lambda s: real_sleep(0)), \
-                mock.patch.object(selftest, "BREAK_WAIT_S", 0.2, create=True):
+                mock.patch.object(selftest, "BREAK_WAIT_S", 0.2), \
+                mock.patch.object(selftest, "UNLOCK_WAIT_S", 0.2 if self.steam_busy else selftest.UNLOCK_WAIT_S):
             code = selftest.run(self.P, "smoke", said.append, only=only)
         return code, said
 
@@ -363,7 +368,7 @@ class FakeGame:
         if self.lab.windows == "no exit record":
             self.end(None)
             return
-        self.end("quit-requested", self.lab.quit_s)
+        self.end(self.lab.quit_reason, self.lab.quit_s)
         self.alive = self.closing = self.lab.windows != "at once"
 
     def wait(self, ms):
@@ -415,6 +420,29 @@ class WholeSelfTest(unittest.TestCase):
             self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
             self.assertTrue(any("after Steam settled" in line for line in self.failed(said)), said)
 
+    def test_a_first_check_that_failed_doesnt_hide_what_the_second_found(self):
+        locked = {"error": "a file was locked"}
+        for first, said_of_it in ((locked, "a file was locked"), (CHANGED, "remote/profile.xml")):
+            world = self.lab()
+            world.early["no plugin"], world.late["no plugin"] = first, dict(CLEAN, added=["remote/new.xml"])
+            code, said = world.run()
+            self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
+            for text in (said_of_it, "remote/new.xml"):
+                self.assertTrue(any(text in line for line in self.failed(said)), said)
+
+    def test_a_clean_second_check_doesnt_make_up_for_a_first_one_that_failed(self):
+        world = self.lab()
+        world.early["no plugin"] = CHANGED
+        code, said = world.run()
+        self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
+
+    def test_a_second_check_still_to_come_is_said(self):
+        world = self.lab()
+        world.steam_busy = True
+        code, said = world.run()
+        self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
+        self.assertTrue(any("still to come" in line and "rp status" in line for line in self.failed(said)), said)
+
     def test_a_game_without_steam_owes_no_second_check(self):
         """Its watcher makes none, so waiting for one would fail every such run."""
         rows = selftest.Rows(lambda line: None)
@@ -444,16 +472,24 @@ class WholeSelfTest(unittest.TestCase):
         self.assertTrue(there and all(there), there)
 
     def test_a_run_that_broke_off_still_has_its_saves_named(self):
-        for where, why in (("hello", "no answer"), ("launch", "the game didn't come up")):
-            for check in ("early", "late"):
-                with self.subTest(where=where, check=check):
-                    world = self.lab()
-                    world.breaks["boot"] = where
-                    getattr(world, check)["boot"] = CHANGED
-                    code, said = world.run()
-                    self.assertEqual((code, world.launched), (1, ["boot"]), said)
-                    self.assertTrue(any(why in line for line in self.failed(said)), said)
-                    self.assertTrue(any("remote/profile.xml" in line for line in self.failed(said)), said)
+        broken = [("boot", "hello", "no answer", "early"), ("boot", "hello", "no answer", "late")]
+        broken += [(name, "launch", "the game didn't come up", "early") for name in RUNS]
+        for name, where, why, check in broken + [("boot", "launch", "the game didn't come up", "late")]:
+            with self.subTest(run=name, where=where, check=check):
+                world = self.lab()
+                world.breaks[name] = where
+                getattr(world, check)[name] = CHANGED
+                code, said = world.run()
+                self.assertEqual((code, tuple(world.launched)), (1, RUNS[:RUNS.index(name) + 1]), said)
+                self.assertTrue(any(why in line for line in self.failed(said)), said)
+                self.assertTrue(any("remote/profile.xml" in line for line in self.failed(said)), said)
+
+    def test_an_edit_that_failed_before_the_game_started_owes_no_save_check(self):
+        world = self.lab()
+        with mock.patch.object(selftest, "_plant_member", mock.Mock(side_effect=OSError("the profile is locked"))):
+            code, said = world.run()
+        self.assertEqual((code, len(self.failed(said))), (1, 1), said)
+        self.assertIn("the profile is locked", self.failed(said)[0])
 
     def test_a_run_that_broke_off_with_clean_saves_says_so_and_still_fails(self):
         world = self.lab()
@@ -478,6 +514,10 @@ class WholeSelfTest(unittest.TestCase):
         for quit_s, windows in ((1.4, "at once"), (1.4, "slowly"), (-5, "at once")):
             row = self.quit_row(quit_s=quit_s, windows=windows)
             self.assertTrue(row.startswith(selftest.FAIL), row)
+
+    def test_the_quit_row_fails_when_the_game_ended_for_another_reason(self):
+        row = self.quit_row(quit_reason="lobby")
+        self.assertTrue(row.startswith(selftest.FAIL) and "lobby" in row, row)
 
     def test_the_quit_row_fails_when_the_game_never_goes(self):
         row = self.quit_row(windows="never")

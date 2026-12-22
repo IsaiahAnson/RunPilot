@@ -37,11 +37,12 @@ class Rows:
         self.unread = None                            # the folder of the run whose save check hasn't been read yet
 
     def begins(self, hook=None):
-        """before_start for a launch, with the item's own hook: from here on this run owes a save check."""
+        """before_start for a launch, with the item's own hook: from here on this run owes a save check. A hook that
+        fails ends the launch before there is a game, so nothing is owed then."""
         def before_start(run_dir):
-            self.unread = Path(run_dir)
             if hook is not None:
                 hook(run_dir)
+            self.unread = Path(run_dir)
         return before_start
 
     def add(self, name, status, detail=""):
@@ -183,16 +184,26 @@ def _check_isolation(rows, label, stop):
 def _check_saves(paths, rows, label, run_dir, stop):
     """Reads every save check of a run, or ends the self-test. A run that ended in a failure, as the one without the
     plugin always does, has two: its watcher keeps the lab until Steam has settled, about five minutes, and checks
-    again. A launch only prints what that one found, so it is waited for and read here."""
-    rows.unread = None
-    _check_isolation(rows, label, stop)
-    if not stop.get("failure") or not paths.spec.has_steam:
-        return
-    rows.say("waiting for the last save check of run %s (about %d minutes after the game ended)"
-             % (Path(run_dir).name, launcher.QUIET_S // 60))
-    _wait_unlocked(paths)
-    settled = launcher._read(Path(run_dir) / "stop.json") or {}
-    _check_isolation(rows, "%s, checked again after Steam settled" % label, {"diff": settled.get("diffAfterSettle")})
+    again. A launch only prints what that one found, so it is waited for and read here, whatever the first said."""
+    rows.unread, first = None, None
+    try:
+        _check_isolation(rows, label, stop)
+    except IsolationFailed as e:
+        first = e
+    if isinstance(stop, dict) and stop.get("failure") and paths.spec.has_steam:
+        if first is not None:
+            rows.add(label, FAIL, str(first))
+        rows.say("waiting for the last save check of run %s (about %d minutes after the game ended)"
+                 % (Path(run_dir).name, launcher.QUIET_S // 60))
+        label = "%s, checked again after Steam settled" % label
+        try:
+            _wait_unlocked(paths)
+        except launcher.LaunchError as e:
+            raise IsolationFailed("%s failed, stopping the self-test. %s. %s" % (label, e, launcher.SETTLE_PENDING))
+        settled = launcher._read(Path(run_dir) / "stop.json") or {}
+        _check_isolation(rows, label, {"diff": settled.get("diffAfterSettle")})
+    if first is not None:
+        raise first
 
 
 def _saves_after_a_break(paths, rows, name):
@@ -743,6 +754,8 @@ def _quit(handle):
     done = launcher._parse_iso(record.get("utc")) if isinstance(record, dict) else None
     if done is None:
         return False, "no exit record; %s" % process
+    if record.get("reason") != "quit-requested":
+        return False, "the game ended for another reason: %s; %s" % (record.get("reason"), process)
     took = done - asked                               # both by this PC's clock; well below 0 it was set back meanwhile
     return gone and -0.1 < took < 1.0, "RunPilot was done after %.2f s, %s" % (took, process)
 
