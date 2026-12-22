@@ -1,10 +1,11 @@
 # Runs RunPilot's offline test suites.
 #   core, members, guard  the C# suites in plugin\RunPilot.Core.Tests, at the same time, for 5 minutes at most
 #   bridge         the Python bridge tests, their files side by side (tools\bridge_tests.py)
-# Usage: tools/run_tests.ps1 [-Only core|members|guard|bridge[,...]] [-Files test_rounds[,...]]
+# Usage: tools/run_tests.ps1 [-Only core|members|guard|bridge[,...]] [-Files test_rounds[,...]] [-NoGame]
 #   -Files         only these files of the bridge suite, and no other suite unless -Only names it
+#   -NoGame        for a PC without the game and BepInEx, such as the GitHub runner: core and bridge only
 # Exits 0 only when every suite it ran passed.
-param([string[]]$Only, [string[]]$Files)
+param([string[]]$Only, [string[]]$Files, [switch]$NoGame)
 
 # Native tools report through exit codes; never let their stderr stop the script.
 $ErrorActionPreference = 'Continue'
@@ -32,6 +33,8 @@ if ($Only) {
     $suites = @(Split-Names $Only | ForEach-Object { $_.ToLowerInvariant() })
 } elseif ($named) {
     $suites = @('bridge')
+} elseif ($NoGame) {
+    $suites = @('core', 'bridge')
 } else {
     $suites = $known
 }
@@ -43,6 +46,11 @@ if ($unknown.Count -gt 0) {
 }
 if ($suites.Count -eq 0) {
     Write-Host ("No test suite named. Known suites: " + ($known -join ', ') + ".")
+    exit 1
+}
+$needGame = @($suites | Where-Object { $NoGame -and @('members', 'guard') -contains $_ })
+if ($needGame.Count -gt 0) {
+    Write-Host ("Needs the game, so -NoGame can't run it: " + ($needGame -join ', ') + ".")
     exit 1
 }
 if ($named -and $suites -notcontains 'bridge') {
@@ -114,8 +122,14 @@ function Close-Suite($Suite) {
 $csharp = @($known | Where-Object { $_ -ne 'bridge' -and $suites -contains $_ })
 if ($csharp.Count -gt 0) {
     $project = Join-Path $root 'plugin\RunPilot.Core.Tests\RunPilot.Core.Tests.csproj'
-    dotnet build $project -c Release -nologo -v quiet
-    if ($LASTEXITCODE -ne 0) {
+    $built = $true
+    if ($suites -contains 'core' -and -not $NoGame) {
+        # The core suite reads the host's DLL. It stays in the project's bin folder, so a round that plays isn't disturbed.
+        dotnet build (Join-Path $root 'plugin\RunPilot.Unity.Host\RunPilot.Unity.Host.csproj') -c Release -nologo -v quiet
+        $built = $LASTEXITCODE -eq 0
+    }
+    dotnet build $project -c Release -nologo -v quiet "-p:NoGame=$($NoGame.ToString().ToLowerInvariant())"
+    if ($LASTEXITCODE -ne 0 -or -not $built) {
         Write-Host "The C# test build failed."
         $failed += $csharp
     } else {

@@ -548,7 +548,7 @@ For intermittent regressions, `issues` shows occurrences and clean streaks acros
 powershell -NoProfile -File tools/run_tests.ps1
 ```
 
-The core, member, guard, and bridge suites finish with `All suites passed` on success. Add `-Files test_scenario,test_rounds` to run just those bridge files. The separate `selftest <profile>` command exercises the safeguards in a real lab session.
+The core, member, guard, and bridge suites finish with `All suites passed` on success. Add `-Files test_scenario,test_rounds` to run just those bridge files. On a PC without the game, `-NoGame` runs the core and bridge suites only, as GitHub does; the member and guard suites read the game's own DLLs. The separate `selftest <profile>` command exercises the safeguards in a real lab session.
 
 Before committing, run `python -B -I tools/redact_check.py --staged` and confirm `0 hits`.
 

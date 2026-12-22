@@ -33,7 +33,16 @@ namespace RunPilot.Core.Tests
                 Path.Combine(pluginRoot, "out", "RunPilot.Unity.Host.dll"),
             };
             string dll = candidates.FirstOrDefault(File.Exists);
-            if (dll == null) return;   // RunPilot.Core.Tests can run before tools/build.ps1 in a clean checkout
+            if (dll == null)
+            {
+                // Where the game's and BepInEx's DLLs are, the host can be built, so there it must exist: these rows were
+                // left out without a word in a checkout that hadn't built it.
+                const string why = "RunPilot.Unity.Host.dll isn't built, so its contract wasn't checked; tools/run_tests.ps1 builds it";
+                if (Directory.Exists(MembersTests.Meta("Managed")) && Directory.Exists(MembersTests.Meta("BepInExCore")))
+                    T.Check("host_built", false, why);
+                else T.Note("host_built", why);
+                return;
+            }
             using (var asm = AssemblyDefinition.ReadAssembly(dll))
             {
                 var refs = asm.MainModule.AssemblyReferences.Select(r => r.Name).ToArray();
