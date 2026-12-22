@@ -31,8 +31,11 @@ namespace RunPilot
             public ProjectileController shot;
             public Vector3 position;
             public V3 offset;
+            /// <summary>Its start and the last look at it, minus infinity before the first.</summary>
             public float start, at;
             public int crossing;
+            /// <summary>It has flown away since that crossing.</summary>
+            public bool left;
         }
 
         const string Source = "autopilot.crossing";
@@ -40,6 +43,7 @@ namespace RunPilot
         const float FollowS = 4f, FollowM = 60f;
 
         readonly List<Flight> flights = new List<Flight>(Most);
+        readonly List<(int id, double lead)> timely = new List<(int id, double lead)>(Most);
         readonly CrossingLog crossings = new CrossingLog();
         CharacterBody survivor;
 
@@ -73,14 +77,6 @@ namespace RunPilot
             catch (Exception e) { EventHooks.Warn(Source, e); }
         }
 
-        /// <summary>The fight stopped, the survivor is still there: nothing new is followed, and the crossings already
-        /// predicted still get their outcome.</summary>
-        public void Pause()
-        {
-            try { PauseNow(); }
-            catch (Exception e) { EventHooks.Warn(Source, e); }
-        }
-
         /// <summary>The survivor, the stage or the run is over: open crossings close with what was seen so far.</summary>
         public void End()
         {
@@ -92,16 +88,10 @@ namespace RunPilot
         void TickNow() { crossings.Tick(Time.time); }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void PauseNow()
+        void EndNow()
         {
             flights.Clear();
             survivor = null;
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void EndNow()
-        {
-            PauseNow();
             crossings.Clear(Time.time);
         }
 
@@ -119,65 +109,77 @@ namespace RunPilot
             crossings.Spawn(shot.gameObject, Time.time);
             for (int i = flights.Count - 1; i >= 0; i--)
                 if (ReferenceEquals(flights[i].shot, shot)) flights.RemoveAt(i);
-            if (!survivor || flights.Count >= Most) return;
-            var f = new Flight { shot = shot, start = Time.time };
-            if (Read(ref f, survivor, f.start)) flights.Add(f);
+            if (!survivor) return;
+            var f = new Flight { shot = shot, start = Time.time, at = float.NegativeInfinity };
+            if (!Live(f, survivor, f.start)) return;
+            // Nothing looks between two fights, so shots that are gone can still hold a place.
+            if (flights.Count >= Most) flights.RemoveAll(old => !Live(old, survivor, Time.time));
+            if (flights.Count >= Most) return;
+            See(ref f, survivor, f.start);
+            flights.Add(f);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void LookNow(CharacterBody body, float now, Stance s)
         {
             survivor = body;
-            int soonest = 0;
-            double lead = 0;
+            timely.Clear();
             for (int i = flights.Count - 1; i >= 0; i--)
             {
                 var f = flights[i];
                 float elapsed = now - f.at;
                 if (elapsed <= .01f) continue;
-                var prior = f.offset;
-                var from = f.position;
-                if (!Read(ref f, body, now))
+                if (!Live(f, body, now))
                 {
                     flights.RemoveAt(i);
                     continue;
                 }
-                if (f.crossing != 0 && elapsed <= .35f) crossings.Visible(f.crossing, now, prior, f.offset);
-                var travel = f.position - from;
-                double due = Incoming.Approach(prior, f.offset, new V3(travel.x, travel.y, travel.z), elapsed);
-                if (Incoming.InTime(due) && !Blocked(f.position, f.position + travel * (float)(due / elapsed)))
+                var prior = f.offset;
+                var from = f.position;
+                if (!See(ref f, body, now)) continue;
+                crossings.Visible(f.crossing, now, prior, f.offset, elapsed);
+                var path = f.position - from;
+                var travel = new V3(path.x, path.y, path.z);
+                if (elapsed <= Incoming.FreshS && Incoming.Leaves(f.offset, travel)) f.left = true;
+                double due = Incoming.Approach(prior, f.offset, travel, elapsed);
+                if (Incoming.InTime(due) && !Blocked(f.position, f.position + path * (float)(due / elapsed)))
                 {
-                    int id = crossings.Predict(f.shot.gameObject, body, now, due);
+                    int id = crossings.Predict(f.shot.gameObject, body, now, due, f.crossing, f.left);
                     if (id != f.crossing)
                     {
                         f.crossing = id;
+                        f.left = false;
                         Crossing(id, EventHooks.Clean(f.shot.name), due);
                     }
-                    if (soonest == 0 || due < lead)
-                    {
-                        soonest = id;
-                        lead = due;
-                    }
+                    timely.Add((id, due));
                 }
                 flights[i] = f;
             }
-            // Asking marks the crossing, so that comes last. A jump the mover asks for by itself makes it busy.
-            if (Incoming.CanJump(lead, s.grounded, s.edge, s.busy, s.danger, s.sinceJump) &&
-                KeepsGround(body, s.drift) && crossings.Chance(soonest))
-                Chance(soonest, lead, s.retreat);
+            // All of them are in time, so the rest of the rule is the same for each: one jump would do for all. Asking marks
+            // the crossing, so that comes last. A jump the mover asks for by itself makes it busy.
+            if (timely.Count == 0 || !Incoming.CanJump(timely[0].lead, s.grounded, s.edge, s.busy, s.danger, s.sinceJump) ||
+                !KeepsGround(body, s.drift)) return;
+            foreach (var (id, lead) in timely)
+                if (crossings.Chance(id)) Chance(id, lead, s.retreat);
         }
 
-        /// <summary>Where the shot is from the survivor. False: gone, too old, too far, a friend's or out of sight.</summary>
-        static bool Read(ref Flight f, CharacterBody body, float now)
+        /// <summary>Whether the shot is worth its place: still there, an enemy's, not too old and not too far. It carries its
+        /// team itself, because the shooter can be dead by now.</summary>
+        static bool Live(Flight f, CharacterBody body, float now)
         {
-            if (!f.shot || !f.shot.gameObject.activeInHierarchy || !f.shot.owner ||
-                !body.teamComponent || now - f.start > FollowS) return false;
-            var owner = f.shot.owner.GetComponent<CharacterBody>();
-            if (!owner || !owner.teamComponent ||
-                !TeamMask.GetEnemyTeams(body.teamComponent.teamIndex).HasTeam(owner.teamComponent.teamIndex)) return false;
+            if (!f.shot || !f.shot.gameObject.activeInHierarchy || !body.teamComponent || now - f.start > FollowS) return false;
+            var team = f.shot.teamFilter;
+            return team && TeamMask.GetEnemyTeams(body.teamComponent.teamIndex).HasTeam(team.teamIndex) &&
+                (f.shot.transform.position - body.corePosition).sqrMagnitude <= FollowM * FollowM;
+        }
+
+        /// <summary>A look at where the shot is from the survivor. False: terrain is in between. That isn't the end of it, so
+        /// the look before stays the last one.</summary>
+        static bool See(ref Flight f, CharacterBody body, float now)
+        {
             Vector3 centre = body.corePosition, position = f.shot.transform.position;
+            if (Blocked(centre, position)) return false;
             var d = position - centre;
-            if (!(d.sqrMagnitude <= FollowM * FollowM) || Blocked(centre, position)) return false;
             f.position = position;
             f.offset = new V3(d.x, d.y, d.z);
             f.at = now;
@@ -225,6 +227,7 @@ namespace RunPilot
                     w.Name("health"); w.Value(Math.Round(r.Health, 3));
                 }
                 w.Name("chance"); w.Value(r.Chance);
+                w.Name("watched"); w.Value(r.Watched);
             });
         }
     }

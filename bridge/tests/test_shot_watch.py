@@ -13,7 +13,7 @@ PLUGIN = REPO / "plugin" / "RunPilot"
 WATCH = "Auto/IncomingShots.cs"
 KINDS = {"autopilot.crossing": {"crossing", "projectile", "lead"},
          "autopilot.evadeChance": {"crossing", "lead", "retreat"},
-         "autopilot.shotOutcome": {"crossing", "outcome", "health", "chance"}}
+         "autopilot.shotOutcome": {"crossing", "outcome", "health", "chance", "watched"}}
 
 # Every place outside the watch itself that touches it, as often as it stands there.
 LOOK = ("shots.Look(body, now, new IncomingShots.Stance { grounded = motor && grounded, edge = LastEdge, "
@@ -24,10 +24,11 @@ USES = {
     "Auto/Autopilot.cs": ["WatchSets.Shots = mover.Shots;", "mover.Shots.Tick();", "WatchSets.Shots = null;",
                           "mover.Shots.End();"],
     "Auto/FightMover.cs": ["readonly IncomingShots shots = new IncomingShots();", "internal IncomingShots Shots => shots;",
-                           "shots.End();", LOOK, "shots.Pause();", "shots.End();"],
+                           "shots.End();", LOOK, "shots.End();"],
     "Watch/EventHooks.cs": ["WatchSets.Shots?.Damage(r);"],
     "Watch/WatchSets.cs": ["internal static IncomingShots Shots;", "Shots = null;", "Shots?.Observe(__instance);"],
 }
+LOOKS = "void LookNow(CharacterBody body, float now, Stance s)"
 JUMP = ("if (!step.airDash && (step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && "
         "!buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }")
 
@@ -40,7 +41,7 @@ def code(name):
 
 def inside(text, opening):
     """What stands in the braces that open right after opening, which has to be there once."""
-    before, found, after = text.partition(opening + " {")
+    _, found, after = text.partition(opening + " {")
     if not found or opening + " {" in after:
         raise AssertionError("not there exactly once: " + opening)
     depth = 1
@@ -74,7 +75,7 @@ class NoReaction(unittest.TestCase):
         shown = shown.replace("internal struct Stance", "", 1)
         methods = re.findall(r"\b(?:public|internal|protected)\b (?:(\w+) )?(\w+)\(([^)]*)\)", shown)
         self.assertEqual({name: kind for kind, name, _ in methods},
-                         {"IncomingShots": "", **dict.fromkeys(("Look", "Observe", "Damage", "Tick", "Pause", "End"), "void")})
+                         {"IncomingShots": "", **dict.fromkeys(("Look", "Observe", "Damage", "Tick", "End"), "void")})
         self.assertEqual(len(re.findall(r"\b(?:public|internal|protected)\b", shown)), len(methods), "and it shows no field")
         for _, name, takes in methods:
             self.assertNotRegex(takes, r"\b(?:ref|out)\b|FightStep|Fight\w+|Navigator", name)
@@ -125,9 +126,17 @@ class ItsEvents(unittest.TestCase):
         self.assertEqual({k: set(catalog.EVENTS.get(k, ())) for k in KINDS}, KINDS)
 
     def test_a_chance_has_the_rules_and_is_told_once(self):
-        """Last in line, because asking marks the crossing."""
-        self.assertRegex(code(WATCH), r"if \(Incoming\.CanJump\(lead, s\.grounded, s\.edge, s\.busy, s\.danger, s\.sinceJump\) && "
-                                      r"KeepsGround\(body, s\.drift\) && crossings\.Chance\(soonest\)\) Chance\(soonest, lead, s\.retreat\);")
+        """One jump answers a whole volley, so every crossing in time at that plan gets its chance, each with its own lead.
+        Asking marks the crossing, so that comes last."""
+        look = inside(code(WATCH), LOOKS)
+        self.assertTrue(look.startswith("survivor = body; timely.Clear(); for ("))
+        self.assertEqual(look.count("timely.Add((id, due));"), 1)
+        self.assertRegex(look, r"Crossing\(id, EventHooks\.Clean\(f\.shot\.name\), due\); \} timely\.Add\(\(id, due\)\); \} "
+                               r"flights\[i\] = f; \} if \(timely\.Count == 0 \|\| ")
+        self.assertTrue(look.endswith(
+            "if (timely.Count == 0 || !Incoming.CanJump(timely[0].lead, s.grounded, s.edge, s.busy, s.danger, s.sinceJump) || "
+            "!KeepsGround(body, s.drift)) return; "
+            "foreach (var (id, lead) in timely) if (crossings.Chance(id)) Chance(id, lead, s.retreat);"))
 
     def test_the_drift_is_the_level_part(self):
         """The mover's own drift has kept its vertical part since the experiment, which looked at the level part."""
@@ -156,31 +165,90 @@ class ItsEnd(unittest.TestCase):
         self.assertIn("if (body == null) { nav.Release(); mover.Release(); }", run)
         mover = code("Auto/FightMover.cs")
         self.assertTrue(inside(mover, "if (body != bound)").startswith("shots.End();"), "another survivor")
-        self.assertTrue(inside(mover, "public void Stop()").startswith("if (!active) return; active = false; shots.Pause();"))
+        self.assertNotIn("shots.", inside(mover, "public void Stop()"), "a moment without a target forgets no shot")
         self.assertTrue(inside(mover, "public void Release()").startswith("Stop(); shots.End();"))
         self.assertIn("Shots = null;", inside(code("Watch/WatchSets.cs"), "public static void Clear()"))
 
     def test_the_end_leaves_nothing_of_the_game_behind(self):
         """The game's objects go first: closing the windows writes events, and that can fail."""
         text = code(WATCH)
-        self.assertEqual(inside(text, "void EndNow()"), "PauseNow(); crossings.Clear(Time.time);")
-        self.assertEqual(inside(text, "void PauseNow()"), "flights.Clear(); survivor = null;")
+        self.assertEqual(inside(text, "void EndNow()"), "flights.Clear(); survivor = null; crossings.Clear(Time.time);")
+        self.assertEqual(text.count("flights.Clear()"), 1, "and nothing else forgets them all")
+        self.assertEqual(text.count("survivor = null;"), 1)
+
+
+class WhatItFollows(unittest.TestCase):
+    """The same shots have to be seen to miss as are seen to hit, or the numbers call the pilot worse than it is."""
+
+    def test_out_of_sight_is_not_gone(self):
+        look = inside(code(WATCH), LOOKS)
+        self.assertEqual(re.findall(r"if \(!Live\(f, body, now\)\) \{ (.*?) \}", look), ["flights.RemoveAt(i); continue;"])
+        self.assertEqual(look.count("flights.Remove"), 1, "only what is gone, too old or too far loses its place")
+        self.assertIn("var prior = f.offset; var from = f.position; if (!See(ref f, body, now)) continue; "
+                      "crossings.Visible(f.crossing, now, prior, f.offset, elapsed);", look)
+        see = inside(code(WATCH), "static bool See(ref Flight f, CharacterBody body, float now)")
+        self.assertEqual(see, "Vector3 centre = body.corePosition, position = f.shot.transform.position; "
+                              "if (Blocked(centre, position)) return false; var d = position - centre; "
+                              "f.position = position; f.offset = new V3(d.x, d.y, d.z); f.at = now; return true;")
+
+    def test_an_enemy_shot_by_its_own_team(self):
+        """The shooter can be dead by the time its shot arrives."""
+        text = code(WATCH)
+        self.assertEqual(inside(text, "static bool Live(Flight f, CharacterBody body, float now)"),
+                         "if (!f.shot || !f.shot.gameObject.activeInHierarchy || !body.teamComponent || now - f.start > FollowS) "
+                         "return false; var team = f.shot.teamFilter; "
+                         "return team && TeamMask.GetEnemyTeams(body.teamComponent.teamIndex).HasTeam(team.teamIndex) && "
+                         "(f.shot.transform.position - body.corePosition).sqrMagnitude <= FollowM * FollowM;")
+        self.assertNotRegex(text, r"\bowner\b")
+
+    def test_one_pass_keeps_its_number(self):
+        look = inside(code(WATCH), LOOKS)
+        self.assertIn("if (elapsed <= Incoming.FreshS && Incoming.Leaves(f.offset, travel)) f.left = true;", look)
+        self.assertIn("int id = crossings.Predict(f.shot.gameObject, body, now, due, f.crossing, f.left); "
+                      "if (id != f.crossing) { f.crossing = id; f.left = false; Crossing(", look)
+        self.assertEqual(look.count("f.left"), 3, "set where it leaves, asked with the prediction, taken back with a new number")
+
+    def test_every_projectile_and_every_hit_reach_it(self):
+        """Before the lists of events.watch and the size of a hit have their say."""
+        self.assertTrue(inside(code("Watch/WatchSets.cs"), "static void ProjectilePostfix(ProjectileController __instance)").startswith(
+            "Shots?.Observe(__instance); if (!anyProjectile) return;"))
+        self.assertIn("if (r.victimBody != player) return; WatchSets.Shots?.Damage(r); taken += amount;", code("Watch/EventHooks.cs"))
+
+    def test_it_counts_the_health_a_hit_took(self):
+        """damageDealt is the whole hit, whether or not it took any health."""
+        self.assertEqual(inside(code(WATCH), "void DamageNow(DamageReport report)"),
+                         "if (report.damageInfo != null) crossings.Damage(report.damageInfo.inflictor, report.victimBody, "
+                         "Time.time, report.effectiveDamageToHealth);")
+
+    def test_one_clock(self):
+        """Looks, hits and windows are compared with each other, and a pause or slow motion must not come between them."""
+        text = code(WATCH)
+        self.assertEqual(set(re.findall(r"\bTime\.\w+", text)), {"Time.time"})
+        self.assertEqual(inside(text, "void TickNow()"), "crossings.Tick(Time.time);")
+        self.assertTrue(inside(code("Auto/FightMover.cs"), "HurtBox flyer)").startswith("float now = Time.time;"))
 
 
 class ItsFailures(unittest.TestCase):
     def test_none_reaches_the_mover_or_the_game(self):
         """The work stands in a method of its own that isn't inlined: a member the game renamed fails where it is called."""
         text = code(WATCH)
-        for name in ("Look", "Observe", "Damage", "Tick", "Pause", "End"):
+        for name in ("Look", "Observe", "Damage", "Tick", "End"):
             with self.subTest(name):
-                body = inside(text, re.search(r"public void %s\([^)]*\)" % name, text)[0])
-                self.assertRegex(body, r"^try \{ %sNow\([^)]*\); \} catch \(Exception e\) \{ EventHooks\.Warn\(Source, e\); \}$" % name)
+                [opening] = re.findall(r"public void %s\([^)]*\)" % name, text)
+                self.assertRegex(inside(text, opening), r"^try \{ %sNow\([^)]*\); \} catch \(Exception e\) \{ EventHooks\.Warn\(Source, e\); \}$" % name)
                 self.assertRegex(text, r"\[MethodImpl\(MethodImplOptions\.NoInlining\)\] void %sNow\(" % name)
 
     def test_a_crowd_has_a_limit(self):
+        """What died in a pause, when nothing looks, gives its place to a new shot."""
         text = code(WATCH)
         [most] = re.findall(r"const int Most = (\d+);", text)
-        self.assertIn("if (!survivor || flights.Count >= Most) return;", text)
+        self.assertTrue(inside(text, "void ObserveNow(ProjectileController shot)").endswith(
+            "if (!survivor) return; "
+            "var f = new Flight { shot = shot, start = Time.time, at = float.NegativeInfinity }; "
+            "if (!Live(f, survivor, f.start)) return; "
+            "if (flights.Count >= Most) flights.RemoveAll(old => !Live(old, survivor, Time.time)); "
+            "if (flights.Count >= Most) return; "
+            "See(ref f, survivor, f.start); flights.Add(f);"))
         self.assertEqual(text.count("flights.Add("), 1)
         self.assertIn("At most %s are followed" % most, (REPO / "docs" / "PROTOCOL.md").read_text(encoding="utf-8"))
 

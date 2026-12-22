@@ -490,7 +490,6 @@ namespace RunPilot
         {
             if (!active) return;
             active = false;
-            shots.Pause();
             refuge = null;
             shelterCharge = null;
             plannedDanger = Danger.None;

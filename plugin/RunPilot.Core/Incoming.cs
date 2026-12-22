@@ -9,6 +9,10 @@ namespace RunPilot.Core
         /// earlier the prediction is a guess.</summary>
         public const double LeadMinS = .14, LeadMaxS = .5;
 
+        /// <summary>The longest wait between two looks at a shot that still tells its way, and the oldest a look may be when
+        /// the shot arrives to say the watch was there.</summary>
+        public const double FreshS = .35;
+
         public static bool InTime(double lead) => lead >= LeadMinS && lead <= LeadMaxS;
 
         /// <summary>Seconds until the closest horizontal approach of something seen twice, dt seconds apart, or 0 when
@@ -16,7 +20,7 @@ namespace RunPilot.Core
         /// the motion of both; travel is its own way through the world between the two looks.</summary>
         public static double Approach(V3 prior, V3 now, V3 travel, double dt)
         {
-            if (!(dt > .01 && dt <= .35)) return 0;
+            if (!(dt > .01 && dt <= FreshS)) return 0;
             // A survivor can run toward a stationary hazard or overtake one moving
             // away. Require actual horizontal motion toward the current survivor too.
             double moved = travel.X * travel.X + travel.Z * travel.Z;
@@ -31,6 +35,11 @@ namespace RunPilot.Core
             double height = now.Y + (now.Y - prior.Y) * lead / dt;
             return dx * dx + dz * dz <= 2.25 && height >= -1.6 && height <= .7 ? lead : 0;
         }
+
+        /// <summary>Whether something is on its way out, more than 2 m off: its pass is over, and if it turns back, that is
+        /// another one. Its own way counts, as above: a survivor that outruns a shot for a moment ends no pass.</summary>
+        public static bool Leaves(V3 now, V3 travel) =>
+            now.X * now.X + now.Z * now.Z > 4 && now.X * travel.X + now.Z * travel.Z > 0;
 
         /// <summary>Whether a jump could have been asked for: in time, from the ground, away from a ledge, with nothing
         /// else on its way, no windup to run from, and long enough after the last jump.</summary>
