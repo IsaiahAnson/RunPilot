@@ -179,6 +179,7 @@ namespace RunPilot
             object aimed = null;
             int aimChanges = 0;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
+            var walkTrace = new WalkTrace();
             string usingId = null;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
             int stage = Stage();
@@ -347,7 +348,7 @@ namespace RunPilot
                     bool fire = false;
                     SceneTargets.Found use = null;
                     Vector3? walkTo = null, fightAt = null;
-                    bool chasing = false;
+                    bool chasing = false, toHiddenBoss = false;
                     HurtBox aimEnemy = null;
                     double within = 2;
                     switch (goal)
@@ -413,6 +414,7 @@ namespace RunPilot
                                     : point == SearchPoint.Boss ? sight.BossAt : sight.Teleporter.transform.position;
                                 within = 3;
                                 chasing = sight.Search.Chase;
+                                toHiddenBoss = point == SearchPoint.Boss;
                             }
                             // On the way back into the zone it still shoots what it can see.
                             if (sight.Enemy != null)
@@ -507,6 +509,7 @@ namespace RunPilot
                     if (walkTo == null) nav.Stop();
                     // Before the walker runs: the two share the sprint button, and the one that lets go last wins.
                     if (fightAt == null || body == null) mover.Stop();
+                    if (!toHiddenBoss) walkTrace.Reset();
 
                     if (walkTo != null && body != null)
                     {
@@ -518,6 +521,8 @@ namespace RunPilot
                             allowSlide: sight.Danger == Danger.None && now - mover.JumpAt >= 2 && now - mover.DodgeAt >= 2,
                             shootOnRoute: shoot, saving: goal == Goal.SaveUp, guardChase: Objectives.GuardChase(chasing, sight.View),
                             freshPath: Objectives.FreshPath(goal, sight.Search.Walking, sight.View));
+                        if (toHiddenBoss && walkTrace.Due(now, nav.LastReachable, nav.WrongFloor, nav.Bold, nav.PathResets, nav.WalkJumpAt))
+                            ReportWalk(nav, body, walkTo.Value, now);
                         if (nav.ShootingOnRoute && res == NavResult.Moving)
                         {
                             fire = true;
@@ -912,6 +917,39 @@ namespace RunPilot
             }
             LastSummary = Summary(run, sight, end == ApEnd.Stopped ? "stopped" : end == ApEnd.RunOver ? "run over" : "done");
             yield return LastSummary;
+        }
+
+        /// <summary>One look at the walk to a boss out of sight: what the walker was told and what it did with it.
+        /// A method of its own, so the row's closure is only made when there is a row.</summary>
+        static void ReportWalk(Navigator nav, CharacterBody body, Vector3 goal, float now)
+        {
+            Vector3 foot = body.footPosition;
+            bool grounded = body.characterMotor && body.characterMotor.isGrounded;
+            Events.Emit("autopilot.walk", w =>
+            {
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("grounded"); w.Value(grounded);
+                w.Name("next"); EventHooks.Vec(w, nav.LastNext);
+                w.Name("goal"); EventHooks.Vec(w, goal);
+                w.Name("dist"); w.Value(Math.Round(Vector3.Distance(foot, goal), 1));
+                w.Name("reachable"); w.Value(nav.LastReachable);
+                w.Name("routed"); w.Value(!nav.Fallback);
+                w.Name("wrongFloor"); w.Value(nav.WrongFloor);
+                w.Name("bold"); w.Value(nav.Bold);
+                w.Name("move"); EventHooks.Vec(w, nav.LastMove);
+                w.Name("correction"); w.Value(nav.Correction.ToString());
+                // As a height, to compare with a step in the ground.
+                w.Name("jumpM"); w.Value(Math.Round(nav.JumpAsked * nav.JumpAsked / (2 * Math.Abs(Physics.gravity.y)), 2));
+                if (nav.WalkJumpAt >= 0)
+                {
+                    w.Name("lastJump"); w.Value(nav.LinkJump ? "link" : "hop");
+                    w.Name("jumpAgoS"); w.Value(Math.Round(now - nav.WalkJumpAt, 2));
+                }
+                w.Name("dropping"); w.Value(nav.PlannedDrop);
+                w.Name("stuckWindows"); w.Value(nav.Stucks);
+                w.Name("pathResets"); w.Value(nav.PathResets);
+                w.Name("resetWhy"); w.Value(nav.LastReset.ToString());
+            });
         }
 
         /// <summary>The last finished run's summary, for autopilot.status and autopilot.stop.</summary>

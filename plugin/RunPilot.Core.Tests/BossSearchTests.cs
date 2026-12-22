@@ -445,6 +445,18 @@ namespace RunPilot.Core.Tests
             Has("wired_row_from_search", pilot, "var searchPoint = s.Search.Note(");
             T.Check("wired_pause_writes_no_row", Regex.Matches(pilot, @"\bsearchPoint = ").Count == 1);
             Has("wired_row_why", pilot, "string ended = searchPoint == SearchPoint.None ? s.Search.Ended : null;");
+            // The rows of the walk itself: on no other walk, and before the search hears how the step went, so the
+            // step that ends a walk is told too.
+            Has("wired_trace_boss_only", pilot, "toHiddenBoss = point == SearchPoint.Boss;");
+            Has("wired_trace_starts_over", pilot, "if (!toHiddenBoss) walkTrace.Reset();");
+            int row = pilot.IndexOf("if (toHiddenBoss && walkTrace.Due(now, nav.LastReachable, nav.WrongFloor, nav.Bold, " +
+                "nav.PathResets, nav.WalkJumpAt)) ReportWalk(nav, body, walkTo.Value, now);");
+            T.Check("wired_trace_after_step", row > pilot.IndexOf("var res = nav.Step(") && row < pilot.IndexOf("sight.Search.Walked("));
+            // Every path thrown away has a reason: nothing else counts one.
+            T.Check("wired_reset_has_reason", Regex.Matches(walker, @"PathResets\+\+").Count == 1 &&
+                walker.Contains("PathResets++; LastReset = why;"));
+            Has("wired_reset_stuck", walker, "if (hasAgent && reachable) Replan(body, PathReset.Stuck); " +
+                "else if (hasAgent && !wrongFloor) { agent.InvalidatePath(); CountReset(PathReset.Stuck); }");
         }
     }
 }

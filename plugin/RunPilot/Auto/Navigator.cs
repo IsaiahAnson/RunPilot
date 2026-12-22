@@ -26,6 +26,8 @@ namespace RunPilot
         bool sprinting, walking;
         public int WalkStops { get; private set; }
         public int PathResets { get; private set; }
+        /// <summary>What threw the last path away, for autopilot.walk.</summary>
+        public PathReset LastReset { get; private set; }
         // With no path the walk is a straight line; the game's local navigator keeps that line off cliffs.
         readonly LocalNavigator local = new LocalNavigator();
         CharacterBody localBody;
@@ -214,11 +216,11 @@ namespace RunPilot
         /// A body that fell off a plateau got a path back up the ramp whose last stretch was the one it had been
         /// walking, so the follower skipped the ramp and pointed at a node 35 m overhead, for 16 minutes.
         /// InvalidatePath asks for a new path and leaves that place as it is; only a new agent forgets it.</summary>
-        void Replan(CharacterBody body)
+        void Replan(CharacterBody body, PathReset why = PathReset.OldPath)
         {
             bool wasBold = bold;
             float since = unreachableSince;
-            Return();
+            Return(why);
             Bind(body);
             unreachableSince = since;
             if (!hasAgent) { bold = false; return; }
@@ -239,7 +241,7 @@ namespace RunPilot
                 w.Name("jumpLimit"); w.Value(Math.Round(limit, 2));
                 w.Name("slope"); w.Value(Math.Round(slope, 2));
             });
-            Replan(body);
+            Replan(body, PathReset.WrongFloor);
             if (hasAgent)
             {
                 agent.currentPosition = foot;
@@ -249,7 +251,7 @@ namespace RunPilot
             MeasureSoon();
         }
 
-        void SetBold(CharacterBody body, bool on)
+        void SetBold(CharacterBody body, bool on, PathReset why = PathReset.Bold)
         {
             if (bold == on) return;
             bold = on;
@@ -257,7 +259,13 @@ namespace RunPilot
             if (!hasAgent) return;
             agent.maxJumpHeight = on ? Mathf.Max(body.maxJumpHeight, BoldJumpM) : body.maxJumpHeight;
             agent.InvalidatePath();
+            CountReset(why);
+        }
+
+        void CountReset(PathReset why)
+        {
             PathResets++;
+            LastReset = why;
         }
 
         /// <summary>How many times the walk has been stuck since it last moved on.</summary>
@@ -269,16 +277,20 @@ namespace RunPilot
         public float LastHeightGap { get; private set; }
         /// <summary>Where the last step headed: the agent's next waypoint, or the goal when it gave none.</summary>
         public Vector3 LastNext { get; private set; }
+        /// <summary>For autopilot.walk: whether the last step refused the waypoint as another floor's, and the jump
+        /// speed the agent asked for (0: none).</summary>
+        public bool WrongFloor { get; private set; }
+        public float JumpAsked { get; private set; }
 
         /// <summary>Gives the agent back, so the next step asks for a new one and plans from where the body is.
         /// After a give-up nothing the old agent held is kept (see Replan for what it holds). The falls are:
         /// they are about the map, not the agent.</summary>
-        public void Refresh()
+        public void Refresh(PathReset why = PathReset.Other)
         {
             // A bold jump or a drop that is in the air now may still end below the map: that fall is counted.
             if ((bold || dropping) && !lastGrounded) { fallWatchUntil = Time.time + FallWatchS; fallGoal = lastGoal; }
             flight.Reset();
-            Return();
+            Return(why);
             noAgentFor = null;
             stuck.Reset();
             dropping = false;
@@ -318,7 +330,7 @@ namespace RunPilot
                 contour.Reset();
                 nextGuard = 0;
                 lastGoal = goal;
-                SetBold(body, false);
+                SetBold(body, false, PathReset.GoalMoved);
                 // The path left was measured to the old goal. A stale 5 m to a pickup, read as the way to the
                 // teleporter, could never be beaten (rounds 24 to 26, one false stuck event each).
                 MeasureSoon();
@@ -417,6 +429,8 @@ namespace RunPilot
             }
             LastReachable = reachable;
             LastNext = next;
+            WrongFloor = wrongFloor;
+            JumpAsked = jump;
             bool ended = pathEnd.Note(new V3(goal.x, goal.y, goal.z), new V3(next.x, next.y, next.z));
             // An enemy overhead with the path run out is as near as walking gets: it stands under it. Hopping
             // there would read as stuck, a give-up every six seconds. An enemy on a ledge still has path left. The
@@ -560,8 +574,8 @@ namespace RunPilot
             if (stuck.Update(foot.x, foot.y, foot.z, now))
             {
                 // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
-                if (hasAgent && reachable) Replan(body);
-                else if (hasAgent && !wrongFloor) { agent.InvalidatePath(); PathResets++; }
+                if (hasAgent && reachable) Replan(body, PathReset.Stuck);
+                else if (hasAgent && !wrongFloor) { agent.InvalidatePath(); CountReset(PathReset.Stuck); }
                 if (!wrongFloor && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
                 {
                     if (guard.CanUnstick(body, check, Correction, dir))
@@ -589,7 +603,7 @@ namespace RunPilot
                 else if (stuck.InARow >= GiveUpAfter)
                 {
                     // The next try starts with a new agent: the same one would do the same thing again.
-                    Refresh();
+                    Refresh(PathReset.GaveUp);
                     return reachable ? NavResult.Stuck : NavResult.NoPath;
                 }
             }
@@ -733,10 +747,10 @@ namespace RunPilot
             }
         }
 
-        void Return()
+        void Return(PathReset why = PathReset.Other)
         {
             if (!hasAgent) return;
-            PathResets++;
+            CountReset(why);
             hasAgent = false;
             agentBody = null;
             try { BaseAI.nodeGraphNavigationSystem.ReturnAgent(ref agent); } catch (Exception) { }
