@@ -802,7 +802,10 @@ def _saves_unchanged(args, vr):
         evidence.append("the game found bad profile files in the lab: %s" % ", ".join(map(str, b.get("files") or [])))
     if evidence:
         return Row(name, "FAIL", expect, evidence, data)
-    return Row(name, "PASS", expect, ["the save, registry and Steam cloud checks found no change"]
+    found = "the save, registry and Steam cloud checks found no change"
+    if reg.get("notApplicable") is True:
+        found = "the save and Steam cloud checks found no change; the game names no registry key, so none was compared"
+    return Row(name, "PASS", expect, [found]
                + (["%d blocked call%s (nothing was written)" % (len(blocked), "" if len(blocked) == 1 else "s")]
                   if blocked else []), data)
 

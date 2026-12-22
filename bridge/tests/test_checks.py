@@ -547,7 +547,9 @@ class BuiltInTests(unittest.TestCase):
     def test_a_game_without_a_registry_key_can_have_unchanged_saves(self):
         run = V()
         run["stop"]["diff"]["registry"] = {"notApplicable": True}
-        self.assertEqual(ev("saves_unchanged", run).status, "PASS")
+        row = ev("saves_unchanged", run)
+        self.assertEqual((row.status, row.evidence[0]), ("PASS", "the save and Steam cloud checks found no change; the "
+                                                         "game names no registry key, so none was compared"))
         run["stop"]["diff"]["changed"] = ["locallow/slot1"]
         self.assertEqual(ev("saves_unchanged", run).evidence, ["changed: locallow/slot1"])
 
