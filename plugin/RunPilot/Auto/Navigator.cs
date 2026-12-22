@@ -41,6 +41,7 @@ namespace RunPilot
         bool bold;
         readonly BoldFalls falls = new BoldFalls();
         float unreachableSince = -1f, boostAt = -1f, lastStep = -1f;
+        int lastFrame = -1;
         Vector3 lastGoal, lastFoot, lastDir;
         CharacterBody aheadBody;
         float waitSince = -1f;
@@ -69,6 +70,7 @@ namespace RunPilot
 
         readonly GroundProbe guard = new GroundProbe();
         WaypointHeight height;
+        PathEnd pathEnd;
         readonly ShelfProbe contour = new ShelfProbe();
         float nextGuard;
         Vector3 checkedDir, checkedVelocity;
@@ -287,10 +289,12 @@ namespace RunPilot
         }
 
         /// <summary>One frame of walking toward goal. Arrived within withinM metres (level distance, and no more than
-        /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.</summary>
+        /// a jump apart in height) stops the body. Stuck and NoPath come after four stuck windows in a row.
+        /// guardChase: check the ground of a moving goal too, from where the path to it runs out, and never go bold.
+        /// freshPath: after a pause walk on a new path, not on the one from before it.</summary>
         public NavResult Step(CharacterBody body, Vector3 goal, double withinM, bool fixedGoal = true,
             bool idleTeleporter = false, bool autopilot = false, bool allowSlide = false, bool shootOnRoute = false,
-            bool saving = false)
+            bool saving = false, bool guardChase = false, bool freshPath = false)
         {
             ShootingOnRoute = false;
             if (body == null) { Release(); return NavResult.Moving; }
@@ -307,7 +311,7 @@ namespace RunPilot
 
             Bind(body);
             float now = Time.time;
-            if ((goal - lastGoal).sqrMagnitude > 25f)
+            if ((goal - lastGoal).sqrMagnitude > 25f || (guardChase && bold))
             {
                 // Somewhere new: plan it the careful way first.
                 height = default;
@@ -323,6 +327,12 @@ namespace RunPilot
                 unreachableSince = -1f;
                 boostAt = -1f;
             }
+            if (PathEnd.Old(freshPath, Time.frameCount - lastFrame, now - lastStep, (foot - lastFoot).magnitude))
+            {
+                Replan(body);
+                // The pause is no time without a path. Counted as such, it could step off a ledge at once.
+                unreachableSince = -1f;
+            }
             // A bold jump that fell short ends below the map, and the game puts the body back somewhere else.
             if ((bold || dropping || now < fallWatchUntil) && lastStep > 0f && now - lastStep < 0.5f && (foot - lastFoot).magnitude > TeleportM)
             {
@@ -333,6 +343,7 @@ namespace RunPilot
                 if (!falls.Allowed(goal.x, goal.y, goal.z)) SetBold(body, false);
             }
             lastStep = now;
+            lastFrame = Time.frameCount;
             lastFoot = foot;
             Vector3 next = goal;
             var motor = body.characterMotor;
@@ -406,6 +417,7 @@ namespace RunPilot
             }
             LastReachable = reachable;
             LastNext = next;
+            bool ended = pathEnd.Note(new V3(goal.x, goal.y, goal.z), new V3(next.x, next.y, next.z));
             // An enemy overhead with the path run out is as near as walking gets: it stands under it. Hopping
             // there would read as stuck, a give-up every six seconds. An enemy on a ledge still has path left. The
             // agent's goal is a tick old, so a moving enemy is a little off it: within 2 m is the goal.
@@ -419,7 +431,8 @@ namespace RunPilot
             if (hasAgent && !reachable)
             {
                 if (unreachableSince < 0f) unreachableSince = now;
-                else if (!bold && falls.Allowed(goal.x, goal.y, goal.z) && now - unreachableSince > BoldAfterS)
+                // A guarded walk was measured on the careful route. Without one it ends, as "no path".
+                else if (!guardChase && !bold && falls.Allowed(goal.x, goal.y, goal.z) && now - unreachableSince > BoldAfterS)
                 {
                     SetBold(body, true);
                     unreachableSince = -1f;
@@ -451,7 +464,9 @@ namespace RunPilot
                 dir = side;
             else if (hasAgent && !reachable) dir = SafeLine(body, goal, dropping);
             Requested = dir;
-            bool check = autopilot && LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping);
+            bool onPath = routed && !ended;
+            bool check = autopilot && (LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping) ||
+                LedgeGuard.CheckChaseEnd(guardChase, onPath, grounded, jump, dropping));
             bool approach = autopilot && RouteGuard.Check(fixedGoal, idleTeleporter, routed, grounded, jump,
                 dropping, saving ? foot.y - next.y : 0);
             if (check || approach)

@@ -80,6 +80,19 @@ namespace RunPilot.Core.Tests
             z = inZone; z.zoneFrac = 0.6; z.returning = true; z.hpFrac = 0.1;
             Eq("ap_zone_retreat_comes_first", Goal.Retreat, z);
             Eq("ap_zone_nobody_measured_goes_by_in_zone", Goal.Fight, inZone);
+            // Issue 120: at a full meter the game waits only for the boss, so the zone no longer holds a fight back.
+            var full = new WorldView { hpFrac = 1, tpState = TpState.Charging, meterFull = true, zoneFrac = 1.3, enemiesInRange = 1 };
+            Eq("ap_full_meter_fights_outside", Goal.Fight, full);
+            z = full; z.returning = true;
+            Eq("ap_full_meter_fights_while_returning", Goal.Fight, z);
+            z = full; z.inZone = true; z.zoneFrac = 0.95;
+            Eq("ap_full_meter_fights_past_the_edge", Goal.Fight, z);
+            z = full; z.enemiesInRange = 0;
+            Eq("ap_full_meter_nothing_to_fight_holds", Goal.HoldZone, z);
+            z = full; z.meterFull = false;
+            Eq("ap_filling_meter_outside_still_walks_back", Goal.HoldZone, z);
+            z = full; z.hpFrac = 0.1;
+            Eq("ap_full_meter_retreat_comes_first", Goal.Retreat, z);
 
             // The walk back is its own state, not "the goal is HoldZone": with nothing to fight the goal is
             // HoldZone too, and a lull of one look at 0.6 must not cost the fight that follows.

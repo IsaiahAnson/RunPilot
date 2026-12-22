@@ -141,6 +141,19 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual(9.88, s["first_search_to_sight_s"])
         self.assertEqual(252.19, s["full_to_boss_s"])
 
+    def test_walk_to_the_boss_counts_as_a_search(self):
+        # Issue 120: the walk along the route to an unseen boss is a search like the other two points.
+        events = [event("stage.start", 0, scene="foggyswamp"),
+                  event("teleporter.state", 5, state="charging"),
+                  event("autopilot.where", 60, charge=1),
+                  event("autopilot.search", 65, point="Boss"),
+                  event("autopilot.combat", 70, bossVisible=True),
+                  event("autopilot.search", 70.5, point="None"),
+                  event("boss.defeated", 90), event("teleporter.state", 90.1, state="charged")]
+        s = report.stage(events, True)
+        self.assertEqual((1, 1), (s["boss_searches"], s["boss_reacquisitions"]))
+        self.assertEqual(5, s["first_search_to_sight_s"])
+
     def test_search_cutoffs_and_missing_sight(self):
         events = [event("stage.start", 0, scene="golemplains"),
                   event("autopilot.search", 1, point="Center"),
@@ -208,6 +221,47 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("no progress timeout", s["flags"])
         self.assertIn(120, s["issues"])
         self.assertIsNone(s["charge"])
+
+    def test_stall_in_a_fight_at_a_full_meter_keeps_its_issue(self):
+        # At a full meter the pilot fights outside the zone too, so the last goal can be Fight (issue 120).
+        # That is the issue only while the boss is out of sight, and the last 10 s of rows have to say so.
+        def issues(*rows, goal="Fight"):
+            raw = self.stall()
+            raw["variants"][0]["events"][-1:-1] = [event("autopilot.goal", 400, goal=goal), *rows]
+            s = report.measure(asdict(self.case), raw)["stages"][0]
+            self.assertIn("no progress timeout", s["flags"])
+            return s["issues"]
+        def rows(first, last, **data):
+            return [event("autopilot.combat", t, **data) for t in range(first, last+1, 2)]
+        unseen, seen = rows(428, 438, bossVisible=False), rows(402, 426, bossVisible=True)
+        self.assertIn(120, issues(*unseen))
+        self.assertIn(120, issues(*seen, *unseen))
+        self.assertNotIn(120, issues(*seen))
+        self.assertNotIn(120, issues(*unseen, event("autopilot.combat", 439, bossVisible=True)))
+        # A boss in sight all the time and out of it in the last row is one it couldn't beat. So are 8 s.
+        self.assertNotIn(120, issues(*seen, event("autopilot.combat", 427, bossVisible=False)))
+        self.assertNotIn(120, issues(*seen, *unseen[1:]))
+        # Out of sight before, and back in between: the 10 s start over.
+        self.assertNotIn(120, issues(*rows(402, 414, bossVisible=False), *rows(416, 432, bossVisible=True),
+                                     *rows(434, 438, bossVisible=False)))
+        # The sample's own last row, at 66 s, is from before the meter was full. It says nothing about the stall.
+        self.assertNotIn(120, issues())
+        self.assertNotIn(120, issues(*rows(428, 438)))
+        self.assertNotIn(120, issues(*rows(428, 438, bossVisible=None)))
+        self.assertNotIn(120, issues(*unseen[:3], event("autopilot.combat", 433), *unseen[3:]))
+        self.assertNotIn(120, issues(*rows(428, 438, bossVisible=0)))
+        # In the zone the tag needs no such rows, as before.
+        self.assertIn(120, issues(goal="HoldZone"))
+        self.assertIn(120, issues(*seen, goal="HoldZone"))
+
+    def test_rows_before_the_full_meter_say_nothing_about_a_stall(self):
+        raw = self.stall()
+        raw["variants"][0]["events"][-1:-1] = [event("autopilot.combat", 142, bossVisible=False),
+                                               event("autopilot.goal", 400, goal="Fight")]
+        events = raw["variants"][0]["events"]
+        full = next(i for i, e in enumerate(events) if e["kind"] == "autopilot.where" and e["data"].get("charge") == 1)
+        events[full:full] = [event("autopilot.combat", t, bossVisible=False) for t in (120, 130)]
+        self.assertNotIn(120, report.measure(asdict(self.case), raw)["stages"][0]["issues"])
 
     def test_no_progress_never_rescues_incomplete_or_contradictory_evidence(self):
         for key, value in (("error", "timeout"), ("pending", True), ("events_dropped", 1),
