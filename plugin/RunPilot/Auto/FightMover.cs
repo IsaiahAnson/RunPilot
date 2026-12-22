@@ -28,6 +28,7 @@ namespace RunPilot
         public bool SeekingCover => refuge.HasValue;
         readonly GroundProbe guard = new GroundProbe();
         readonly NovaProbe novaProbe = new NovaProbe();
+        readonly IncomingShots shots = new IncomingShots();
         NovaWatch.Charge shelterCharge;
         Danger plannedDanger;
         NovaMove lastFooting;
@@ -36,6 +37,8 @@ namespace RunPilot
         public EdgeAction Correction { get; private set; }
         public Vector3 Requested { get; private set; }
         public bool Redirected => Correction != EdgeAction.Clear;
+        /// <summary>The watch for incoming shots, for the hooks that feed it and the run that ends it. It only measures.</summary>
+        internal IncomingShots Shots => shots;
 
         /// <summary>One frame of fight movement against an enemy at enemyAt. Returns the step being played, so
         /// the caller knows whether to hold fire.</summary>
@@ -44,6 +47,7 @@ namespace RunPilot
             float now = Time.time;
             if (body != bound)
             {
+                shots.End();
                 assaultMachine = null;
                 bound = body;
                 local.SetBody(body);
@@ -209,6 +213,18 @@ namespace RunPilot
                 if (step.sprint) buttons.Hold(Btn.Sprint); else buttons.Release(Btn.Sprint);
                 sprinting = step.sprint;
             }
+            // Issue 148, measured and never acted on: the watch gets copies and hands nothing back.
+            shots.Look(body, now, new IncomingShots.Stance
+            {
+                grounded = motor && grounded,
+                edge = LastEdge,
+                busy = SeekingCover || step.jump || step.dodge || buttons.Pending(Btn.Jump) || buttons.Pending(Btn.Utility) ||
+                    local.jumpSpeed > 0f || (DodgeAt >= 0 && now - DodgeAt < FightMove.DodgeEveryS),
+                danger = danger,
+                sinceJump = JumpAt < 0 ? double.PositiveInfinity : now - JumpAt,
+                drift = drift,
+                retreat = retreat,
+            });
             if (!step.airDash && (step.jump || (local.jumpSpeed > 0f && !LastEdge && !SeekingCover)) && grounded && !buttons.Pending(Btn.Jump)) { buttons.Tap(Btn.Jump); JumpAt = now; }
             if (step.dodge)
             {
@@ -474,6 +490,7 @@ namespace RunPilot
         {
             if (!active) return;
             active = false;
+            shots.Pause();
             refuge = null;
             shelterCharge = null;
             plannedDanger = Danger.None;
@@ -487,6 +504,7 @@ namespace RunPilot
         public void Release()
         {
             Stop();
+            shots.End();
             bound = null;
             local.SetBody(null);
         }

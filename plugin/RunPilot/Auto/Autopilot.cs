@@ -180,6 +180,7 @@ namespace RunPilot
             VirtualInput.Hold();
             try
             {
+                WatchSets.Shots = mover.Shots;
                 Events.Emit("autopilot.begin", w =>
                 {
                     w.Name("stage"); w.Value(stage);
@@ -198,6 +199,7 @@ namespace RunPilot
                 long cursor = Events.Ring.LastSeq;
                 while (true)
                 {
+                    mover.Shots.Tick();
                     string lastEvent = null;
                     foreach (var e in Events.Ring.Read(cursor, null, 256).Items)
                     {
@@ -870,6 +872,9 @@ namespace RunPilot
             }
             finally
             {
+                // Whoever has the input now: the hooks must not keep this run's watch.
+                WatchSets.Shots = null;
+                mover.Shots.End();
                 NovaWatch.Clear();
                 run.End();
                 nav.Release(letGo: VirtualInput.Owner != InputOwner.Claude);

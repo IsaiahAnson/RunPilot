@@ -12,9 +12,9 @@ using UnityEngine;
 namespace RunPilot
 {
     /// <summary>events.watch (PROTOCOL section 5): the projectile prefabs and entity states a caller watches, and the
-    /// two postfixes that report them as projectile.spawned and state.entered. With nothing watched each postfix
-    /// returns after one bool read and allocates nothing. The sets change only on the main thread, where the
-    /// postfixes run, and are swapped whole.</summary>
+    /// two postfixes that report them as projectile.spawned and state.entered. With nothing watched and no autopilot
+    /// running each postfix returns after a read or two and allocates nothing. The sets change only on the main thread,
+    /// where the postfixes run, and are swapped whole.</summary>
     internal static class WatchSets
     {
         sealed class ProjectileSet
@@ -105,6 +105,7 @@ namespace RunPilot
             projectiles = ProjectileSet.Empty;
             states = new HashSet<Type>();
             LastProjectile = null;
+            Shots = null;
         }
 
         static ProjectileSet ResolveProjectiles(string[] names)
@@ -216,8 +217,12 @@ namespace RunPilot
 
         // --- the postfixes ---
 
+        /// <summary>The running autopilot's watch for incoming shots, null when none runs. It guards itself.</summary>
+        internal static IncomingShots Shots;
+
         static void ProjectilePostfix(ProjectileController __instance)
         {
+            Shots?.Observe(__instance);
             if (!anyProjectile) return;
             try { Projectile(__instance); }
             catch (Exception e) { EventHooks.Warn("projectile.spawned", e); }
