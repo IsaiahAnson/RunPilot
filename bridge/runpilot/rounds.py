@@ -215,7 +215,8 @@ class _Player:
             toggles = scenario._ensure_profile(self.paths, first.job.sc, first.variant)
             toggled = scenario._toggled_plugins(self.paths, first.job.sc.profile["name"], toggles)
             extra = {"allow_experimental": True} if self.allow_experimental else {}
-            handle = scenario._launch_when_free(self.paths, first.job.sc, first.variant, allowed, collect, **extra)
+            handle = scenario._launch_when_free(self.paths, first.job.sc, first.variant, allowed, collect,
+                                                 say=self.say, **extra)
         except LAUNCH_ERRORS as e:
             self._no_game(first, e, before)
             return
@@ -513,7 +514,7 @@ class _Player:
                 extra = {"allow_experimental": True} if self.allow_experimental else {}
                 s = launcher.start(self.paths, first.job.sc.profile["name"], label=first.variant,
                                    reason="scenario %s variant %s" % (first.job.sc.name, first.variant),
-                                   scenario=scenario.launch_info(first.job.sc, allowed, collect), **extra)
+                                   scenario=scenario.launch_info(first.job.sc, allowed, collect), say=self.say, **extra)
                 if s.watcher is not None:
                     s.watcher.close()
                 launcher.write_kept(self.paths, s.run_id, {
@@ -536,7 +537,7 @@ class _Player:
             extra = {"allow_experimental": True} if self.allow_experimental else {}
             s = launcher.start(self.paths, sc.profile["name"], label=last.variant,
                                reason="prelaunch after %s %s" % (sc.name, last.variant),
-                               scenario=scenario.launch_info(sc, game.allowed, game.collect), **extra)
+                               scenario=scenario.launch_info(sc, game.allowed, game.collect), say=self.say, **extra)
             if s.watcher is not None:
                 s.watcher.close()
             launcher.write_kept(self.paths, s.run_id, {
@@ -681,6 +682,7 @@ class _Player:
         plugin setting is, or may be, still as the run set it."""
         v, runner, started = run.v, run.runner, time.monotonic()
         logs, events = len(runner.logs), len(runner.events)
+        logs_lost, events_lost = runner.logs_dropped, runner.events_dropped
         why, r = None, {}
         end_cmd = "run.end" if run.job.sc.session_command == "run.start" else "session.end"
         try:
@@ -697,6 +699,8 @@ class _Player:
         # What the game and the mods wrote while the run was torn down belongs to this run, not to the next.
         v["after"] = {"logs": runner.logs[logs:], "events": runner.events[events:],
                       "settings": r.get("settingsRestored") or []}
+        v["logs_dropped"] += runner.logs_dropped - logs_lost
+        v["events_dropped"] += runner.events_dropped - events_lost
         self._write(run.job)
         if why is not None:
             self._left(run, why)
@@ -842,9 +846,8 @@ class _Player:
             _catch_up(runner)              # it ended on the way back or after the last read
             into["logs"] += runner.logs[logs:]
             into["events"] += runner.events[events:]
-            if into is last.v:
-                last.v["logs_dropped"] += runner.logs_dropped - logs_lost
-                last.v["events_dropped"] += runner.events_dropped - events_lost
+            last.v["logs_dropped"] += runner.logs_dropped - logs_lost
+            last.v["events_dropped"] += runner.events_dropped - events_lost
             handle.close(release=False)
             result = launcher.collect(self.paths, handle.run_id)
             last.v["error"] = last.v["error"] or "the game ended during the run"
@@ -854,7 +857,7 @@ class _Player:
         ended = result.get("exit")
         reason = ended.get("reason") if isinstance(ended, dict) else ended
         if reason == "lobby":
-            last.v["error"] = last.v["error"] or "a lobby appeared, so the game ended itself"
+            last.v["error"] = last.v["error"] or "a lobby appeared or couldn't be ruled out, so the game ended itself"
         owed = False                       # whether the watcher still has to check the saves once more
         if result.get("held"):
             self._end("run %s is held for your decision" % handle.run_id)
@@ -906,7 +909,7 @@ class _Player:
                 finalize_kept(self.paths, handle.run_id, {"sets": game.kept_sets},
                               dict(result, diffAfterSettle=diff), all_starts=all_starts, has_later=True)
         if reason == "lobby":
-            self._end("a lobby appeared in run %s" % handle.run_id)
+            self._end("a lobby appeared or couldn't be ruled out in run %s" % handle.run_id)
         self._ledger(game)
 
     def _write_all(self, game):
@@ -1130,7 +1133,7 @@ def _wall(rec):
 
 def _catch_up(runner):
     """Reads on after a run broke off: the reason often came last. A game that is gone or hangs doesn't answer, but each
-    record is in its run folder as well."""
+    record is in its run folder as well. The numbers run on without a gap, so one that is missing there was lost."""
     with contextlib.suppress(steps.StepFailed, steps.Died):
         runner.alive()
         runner.pull()
@@ -1140,7 +1143,11 @@ def _catch_up(runner):
         with contextlib.suppress(OSError):
             new = [r for r in issuewatch._lines(runner.handle.run_dir / (name + ".jsonl")) if r.get("seq", 0) > seen]
         getattr(runner, name).extend(new)
-        setattr(runner, cursor, max([seen] + [r["seq"] for r in new]))
+        numbers = {r["seq"] for r in new}
+        newest = max(numbers, default=seen)
+        lost = name + "_dropped"
+        setattr(runner, lost, getattr(runner, lost) + newest - seen - len(numbers))
+        setattr(runner, cursor, newest)
 
 
 def _watched(run_dir):
@@ -1256,7 +1263,7 @@ def finalize_kept(paths, run_id, kept, stop_result, all_starts=None, has_later=F
             vr["events"] = sorted(base_events + [e for e in watched if mine(e)], key=_wall)
             vr.pop("pending", None)
             if reason == "lobby" and is_last:
-                vr["error"] = vr.get("error") or "a lobby appeared, so the game ended itself"
+                vr["error"] = vr.get("error") or "a lobby appeared or couldn't be ruled out, so the game ended itself"
         _regrade_at_stop(rs, variant, vr, asked_saves=bool(entry.get("asked_saves")))
         with contextlib.suppress(config.UnsafePathError, OSError):
             config.assert_writable(paths, out)

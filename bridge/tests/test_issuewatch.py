@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 import re
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -35,6 +36,16 @@ def begin(gt=2.0, **over):
 
 def scale(gt, value):
     return ev("time.scale", gt, value=value)
+
+
+class LinesTests(unittest.TestCase):
+    def test_only_a_line_feed_ends_a_record(self):
+        """The game leaves U+0085 in a text as it is. Cut there, the record was gone and counted as dropped."""
+        text = "a%sb" % chr(0x85)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "logs.jsonl"
+            path.write_bytes(('{"seq": 1, "text": "%s"}\r\n{"seq": 2}\n{"seq": 3, "te' % text).encode("utf-8"))
+            self.assertEqual(issuewatch._lines(path), [{"seq": 1, "text": text}, {"seq": 2}])
 
 
 def row(run="r1", **over):

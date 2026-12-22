@@ -7,10 +7,11 @@ using UnityEngine.SceneManagement;
 
 namespace RunPilot
 {
-    /// <summary>The main-thread heartbeat on its own GameObject("RunPilot"). Each frame: the frame counter and
+    /// <summary>The main-thread heartbeat on its own GameObject("RunPilot"). First of all, once a second: the lobby
+    /// check, on its own, so that nothing else that throws can keep it from running. Each frame: the frame counter and
     /// times, the FrameSnapshot swap (only on a change), the run stopwatch, the lease-lapse check, the window keeper
     /// every 0.5 s, then the jobs within 2 ms. It also runs virtual input's dead-man timer, and its tick handler
-    /// moves the virtual buttons on. Each second: the lobby watchdog, readiness and the job sweep. The tick
+    /// moves the virtual buttons on. Each second: readiness and the job sweep. The tick
     /// clock counts RoR2Application.onFixedUpdate. Nothing here allocates while idle.</summary>
     public sealed class Pump : MonoBehaviour
     {
@@ -79,8 +80,39 @@ namespace RunPilot
             scene = to.name ?? "";
         }
 
+        readonly HostWatchdog watchdog = new HostWatchdog();
+
+        /// <summary>No lobby and no networked run. A state that can't be read isn't known to be single player, and
+        /// HostWatchdog ends the game over it as well; the log line says which it was.</summary>
+        static readonly Func<bool> SessionSafe = () =>
+        {
+            try
+            {
+                object manager = GameReads.LobbyManager();
+                bool lobby = Readiness.Alive(manager) && GameReads.IsInLobby(manager);
+                inLobby = lobby;
+                if (!LobbyRules.ShouldExit(lobby, Readiness.Alive(GameReads.RunInstance()), GameReads.ClientActive(), GameReads.SinglePlayer()))
+                    return true;
+                RunPilotState.Log?.LogWarning("RunPilot: a lobby or multiplayer session started; ending the lab game");
+                return false;
+            }
+            catch (Exception e)
+            {
+                RunPilotState.Log?.LogError("RunPilot: the lobby state couldn't be read (" + e.GetType().Name + ": " + e.Message + "); ending the lab game");
+                throw;
+            }
+        };
+
         void Update()
         {
+            // Apart from the frame, whose errors are caught and skipped.
+            if (LabExit.Exiting) return;
+            if (!watchdog.AllowsFrame(Clock.Ms, SessionSafe))
+            {
+                LabExit.Now("lobby", 1);
+                return;
+            }
+
             try
             {
                 Frame();
@@ -130,29 +162,20 @@ namespace RunPilot
                 FrameSnapshot.Fps = frames;
                 frames = 0;
                 secondMs = now;
-                Second(run);
+                Second();
             }
 
             JobRunner.Step();
         }
 
-        static void Second(object run)
+        static void Second()
         {
             JobRunner.Sweep();
             if (LabExit.Exiting) return;
             EventHooks.Second();
 
             object manager = GameReads.LobbyManager();
-            bool hasManager = Readiness.Alive(manager);
-            bool lobby = hasManager && GameReads.IsInLobby(manager);
-            inLobby = lobby;
-            string managerName = hasManager ? LobbyName(manager.GetType()) : null;
-            if (LobbyRules.ShouldExit(lobby, Readiness.Alive(run), GameReads.ClientActive(), GameReads.SinglePlayer()))
-            {
-                RunPilotState.Log?.LogWarning("RunPilot: a lobby or multiplayer session started; ending the lab game");
-                LabExit.Now("lobby", 1);
-                return;
-            }
+            string managerName = Readiness.Alive(manager) ? LobbyName(manager.GetType()) : null;
 
             bool ready = Readiness.Evaluate(out string stage, out string why);
             bool turnedReady = ready && !RunPilotState.Ready;

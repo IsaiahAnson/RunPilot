@@ -271,7 +271,7 @@ class CrashTests(UnrealCase):
         since = 1_800_000_000
         os.utime(old, (since - 3600, since - 3600))
         os.utime(new, (since + 30, since + 30))
-        self.assertEqual(launcher._crashes(P, run_dir, since), ["UECC-Windows-new"])
+        self.assertEqual(launcher._crashes(P, run_dir, since, []), ["UECC-Windows-new"])
         self.assertEqual((run_dir / "crashes" / "UECC-Windows-new" / "CrashContext.runtime-xml").read_bytes(), b"new")
         self.assertFalse((run_dir / "crashes" / "UECC-Windows-old").exists())
 
@@ -279,7 +279,7 @@ class CrashTests(UnrealCase):
         P = self.load()
         run_dir = P.lab_root / "runs" / "20261217-010000-lab"
         run_dir.mkdir(parents=True)
-        self.assertEqual(launcher._crashes(P, run_dir, 1_800_000_000), [])
+        self.assertEqual(launcher._crashes(P, run_dir, 1_800_000_000, []), [])
 
 
 if __name__ == "__main__":

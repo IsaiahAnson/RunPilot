@@ -9,7 +9,6 @@
     <BepInExCore Condition="'$(BepInExCore)' == '' and Exists('$(APPDATA)\Thunderstore Mod Manager\DataFolder\RiskOfRain2\cache\bbepis-BepInExPack\5.4.2122\BepInExPack\BepInEx\core\BepInEx.dll')">$(APPDATA)\Thunderstore Mod Manager\DataFolder\RiskOfRain2\cache\bbepis-BepInExPack\5.4.2122\BepInExPack\BepInEx\core</BepInExCore>
     <BepInExCore Condition="'$(BepInExCore)' == '' and Exists('$(APPDATA)\Thunderstore Mod Manager\DataFolder\RiskOfRain2\profiles\Default\BepInEx\core\BepInEx.dll')">$(APPDATA)\Thunderstore Mod Manager\DataFolder\RiskOfRain2\profiles\Default\BepInEx\core</BepInExCore>
     <BepInExCore Condition="'$(BepInExCore)' == ''">$(APPDATA)\Thunderstore Mod Manager\DataFolder\RiskOfRain2\cache\bbepis-BepInExPack\5.4.2122\BepInExPack\BepInEx\core</BepInExCore>
-    <CecilDll Condition="'$(CecilDll)' == ''">$(USERPROFILE)\.nuget\packages\mono.cecil\0.11.4\lib\netstandard2.0\Mono.Cecil.dll</CecilDll>
   </PropertyGroup>
 
   <PropertyGroup>

@@ -104,6 +104,14 @@ def kind_of(e):
     return "internal", "%s: %s" % (type(e).__name__, e)
 
 
+def with_late(late, e):
+    """e as the tool answers it, with what the launch said about the last crash before it: it isn't said again."""
+    if not late or not isinstance(e, Exception):
+        return e
+    kind, message = kind_of(e)
+    return ToolFail(kind, ". ".join(late + [message]))
+
+
 class Job:
     def __init__(self, job_id, kind):
         self.id, self.kind, self.started = job_id, kind, time.monotonic()
@@ -411,15 +419,16 @@ class Server:
                 raise ToolFail("busy", "run %s is live; quit it first" % live.run_id)
 
         def work(job):
+            late = []                          # what changed after the last crash: a failed launch has to say it too
             try:
-                warning = launcher.settle_warning(self.paths)
                 extra = {"allow_experimental": True} if allow_experimental else {}
-                handle = launcher.launch(self.paths, profile, label=label, reason=reason.strip(), **extra)
-            except BaseException:
+                handle = launcher.launch(self.paths, profile, label=label, reason=reason.strip(),
+                                         say=late.append, **extra)
+            except BaseException as e:
                 back()
-                raise
+                raise with_late(late, e)
             self.keep(handle)
-            return self.reply([warning] * bool(warning) + ["run %s is ready (game pid %d)" % (handle.run_id, handle.pid)])
+            return self.reply(late + ["run %s is ready (game pid %d)" % (handle.run_id, handle.pid)])
         return self.start("launch", work, wait_s)
 
     def quit(self, wait_s=60):
@@ -652,7 +661,17 @@ class Server:
         argv += [_Flag("--allow-experimental")] * bool(allow_experimental)
 
         def work(job):
-            code, lines = self.cli(argv, progress=job.say)
+            late = []                          # said on the way, but the reply has to have it
+
+            def progress(line):
+                if launcher.LATE_CHANGE in line:
+                    late.append(line)
+                job.say(line)
+            try:
+                code, lines = self.cli(argv, progress=progress)
+            except Exception as e:
+                raise with_late(late, e)
+            lines = late + lines
             if code == 3:
                 # first, because a long reply loses its end
                 lines.insert(0, "STOP and tell Mentalize: a run is held, and only his rp stop --yes ends it")
