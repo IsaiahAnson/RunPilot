@@ -816,7 +816,7 @@ def _single_player(args, vr):
     if reason is None:
         return _no_data(name, expect, "the run has no exit reason")
     if reason == "lobby":
-        return Row(name, "FAIL", expect, ["the game ended itself because a lobby appeared"])
+        return Row(name, "FAIL", expect, ["the game ended itself because a lobby appeared or couldn't be ruled out"])
     return Row(name, "PASS", expect, ["run.start made a single-player run; the game ended: %s" % reason])
 
 
