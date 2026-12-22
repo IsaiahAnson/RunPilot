@@ -2,10 +2,10 @@ r"""rp selftest <profile>: design section 14, items 1-6 (plan Task 15). It launc
 the given lab profile, so it runs live only (LIVE A, Task 16). Each check prints PASS, FAIL or NOT PROVEN, and
 the last line is RESULT selftest pass=N fail=M unproven=K.
 
-Launches: boot (items 1, 3 and 6 in one run; in Risk of Rain 2 a stage is started and left in it, because the game
-saves nothing on its title), five fail-dead cases (item 2), three exit paths (item 4) and his PC (item 5).
-Everything it changes in the lab profile for a case (extra-members.txt, the throwing patcher, RunPilot.dll renamed
-away) is put back in a finally once that case's game has exited.
+Launches: boot (items 1, 3 and 6 in one run; in Risk of Rain 2 it starts a stage and leaves it, so that the game
+saves), five fail-dead cases (item 2), three exit paths (item 4) and his PC (item 5). Everything it changes in the
+lab profile for a case (extra-members.txt, the throwing patcher, RunPilot.dll renamed away) is put back in a finally
+once that case's game has exited.
 """
 
 import collections
@@ -351,7 +351,7 @@ def boot(paths, profile, rows):
             rows.check(label, bool(wrote), wrote[0].name if wrote else
                        "no profile was saved there within %d s of leaving a run" % SAVE_WAIT_S)
         else:
-            rows.add(label, UNPROVEN, "the game saves when a run is left, and none was")
+            rows.add(label, UNPROVEN, "the game saves when a run is left, and that didn't finish")
     elif spec.safety.save_mode == "persist-redirect":
         wrote = _written(handle.run_dir, "persist/**/*")
         if wrote:
