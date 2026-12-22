@@ -436,7 +436,7 @@ namespace RunPilot.Core.Tests
             Has("wired_guard_used", walker, "LedgeGuard.CheckWalk(fixedGoal, routed, grounded, jump, dropping) || LedgeGuard.CheckChaseEnd(guardChase, onPath, grounded, jump, dropping)");
             Has("wired_walk_end", pilot, "if (sight.Search.Walked(goal, now, res == NavResult.Arrived, gaveUpWhy)) sight.NextSense = 0f;");
             // The rows that follow the walk. The agent still says reachable when its path has run out, so the row tells
-            // that apart. A step that arrives hasn't asked the agent: its row would show an earlier step's answer.
+            // that apart. A step that arrives has stopped the walker: its row would show reset or older values.
             Has("wired_row_path_end", walker, "Fallback = !routed; OnPath = onPath;");
             Has("wired_row_path_end_told", pilot, @"w.Name(""onPath""); w.Value(nav.OnPath);");
             T.Check("wired_row_path_end_cleared", Regex.Matches(walker, "Fallback = PlannedDrop = OnPath = false;").Count == 2);

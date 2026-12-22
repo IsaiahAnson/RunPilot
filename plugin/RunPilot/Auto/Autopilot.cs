@@ -521,7 +521,7 @@ namespace RunPilot
                             allowSlide: sight.Danger == Danger.None && now - mover.JumpAt >= 2 && now - mover.DodgeAt >= 2,
                             shootOnRoute: shoot, saving: goal == Goal.SaveUp, guardChase: Objectives.GuardChase(chasing, sight.View),
                             freshPath: Objectives.FreshPath(goal, sight.Search.Walking, sight.View));
-                        // A step that arrives returns before it asks the agent: no row, or it would show an older answer.
+                        // A step that arrives has stopped the walker: no row, or it would show reset or older values.
                         if (toHiddenBoss && res != NavResult.Arrived &&
                             walkTrace.Due(now, nav.LastReachable, nav.WrongFloor, nav.Bold, nav.PathResets, nav.WalkJumpAt))
                             ReportWalk(nav, body, walkTo.Value, now);
