@@ -5,11 +5,16 @@ using System.Reflection;
 
 namespace RunPilot.Core.Tests
 {
-    /// <summary>Runs the suites "core", "members" and "guard"; --only picks one, otherwise all run.
+    /// <summary>Runs the suites "core", "members" and "guard"; --only picks one, otherwise all run. A build without the
+    /// game knows "core" only, so that a suite it can't run is refused and never passes with no rows.
     /// Exits 1 if any row failed.</summary>
     public static class Program
     {
+#if NO_GAME
+        static readonly string[] Suites = { "core" };
+#else
         static readonly string[] Suites = { "core", "members", "guard" };
+#endif
 
         public static int Main(string[] args)
         {
@@ -17,6 +22,7 @@ namespace RunPilot.Core.Tests
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
+#if !NO_GAME
                 else if (args[i] == "--verify-manifest" && i + 2 < args.Length)
                 {
                     string manifestPath = args[++i];
@@ -29,6 +35,7 @@ namespace RunPilot.Core.Tests
                     });
                     return errs > 0 ? 1 : 0;
                 }
+#endif
                 else { Console.WriteLine("unknown argument: " + args[i]); return 1; }
             }
             if (only != null && !Suites.Contains(only))

@@ -215,7 +215,7 @@ def _probe_call(paths):
 def boot(paths, profile, rows):
     _wait_unlocked(paths)
     handle = launcher.launch(paths, profile, label="selftest-boot", reason="selftest: boot and exit", selftest=True,
-                             allow_experimental=True)
+                             allow_experimental=True, say=rows.say)
     stop = None
     spec = paths.spec
     try:
@@ -638,7 +638,8 @@ def fail_dead(paths, profile, rows):
         try:
             started = launcher.start(paths, profile, label="selftest-dead", reason="selftest: fail dead %s" % name,
                                      selftest=True, expect="lab", allow_experimental=True,
-                                     before_start=(lambda d, h=hook: h(d, undo)) if hook else None, **kw)
+                                     before_start=(lambda d, h=hook: h(d, undo)) if hook else None,
+                                     say=rows.say, **kw)
             stop = _wait_stop(started.run_dir)
             started.close()
         finally:
@@ -655,7 +656,7 @@ def fail_dead(paths, profile, rows):
 
     try:
         started = launcher.start(paths, profile, label="selftest-unarmed", reason="selftest: %s missing" % plugin_dll,
-                                 selftest=True, allow_experimental=True, before_start=rename)
+                                 selftest=True, allow_experimental=True, before_start=rename, say=rows.say)
         stop = _wait_stop(started.run_dir)
         started.close()
     finally:
@@ -683,9 +684,10 @@ def _cursor_free():
 
 # ---- item 4: exit paths ------------------------------------------------------------------------------------
 
-def _launch(paths, profile, label, reason, **kw):
+def _launch(paths, profile, label, reason, say, **kw):
     _wait_unlocked(paths)
-    return launcher.launch(paths, profile, label=label, reason=reason, selftest=True, allow_experimental=True, **kw)
+    return launcher.launch(paths, profile, label=label, reason=reason, selftest=True, allow_experimental=True, say=say,
+                           **kw)
 
 
 def exit_paths(paths, profile, rows):
@@ -693,7 +695,7 @@ def exit_paths(paths, profile, rows):
         rows.add("4 exit: no in-process API for external-watch", UNPROVEN,
                  "Tier 0 external-watch has no in-process hang/orphan/AppQuit path")
         return
-    handle = _launch(paths, profile, "selftest-quit", "selftest: quit during a hang")
+    handle = _launch(paths, profile, "selftest-quit", "selftest: quit during a hang", say=rows.say)
     try:
         _start_hang(handle, 30)
         time.sleep(2)
@@ -708,7 +710,8 @@ def exit_paths(paths, profile, rows):
     rows.check("4 exit: /v1/quit during a hang exits in under 1 s", exited and took < 1.0, "%.2f s" % took)
     _check_isolation(rows, "4 exit: quit during a hang leaves the saves unchanged", stop)
 
-    handle = _launch(paths, profile, "selftest-orphan", "selftest: orphan exit during a hang", orphan_minutes=0.25)
+    handle = _launch(paths, profile, "selftest-orphan", "selftest: orphan exit during a hang", say=rows.say,
+                     orphan_minutes=0.25)
     try:
         _start_hang(handle, 60)
         handle.keeper.stop(release=False)
@@ -724,7 +727,7 @@ def exit_paths(paths, profile, rows):
                "%s" % reason)
     _check_isolation(rows, "4 exit: orphan exit leaves the saves unchanged", stop)
 
-    handle = _launch(paths, profile, "selftest-appquit", "selftest: Application.Quit")
+    handle = _launch(paths, profile, "selftest-appquit", "selftest: Application.Quit", say=rows.say)
     try:
         try:
             handle.client.call("debug.app_quit", {}, lease_id=handle.keeper.lease_id, timeout_ms=5000, wait_ms=5000)
@@ -796,7 +799,7 @@ def his_pc(paths, profile, rows):
     sampler.start()
     handle = stop = watcher_pid = None
     try:
-        handle = _launch(paths, profile, "selftest-pc", "selftest: his PC")
+        handle = _launch(paths, profile, "selftest-pc", "selftest: his PC", say=rows.say)
         # The lock names the watcher only while the run lives; after the stop it is gone.
         info = lab.lock_info(paths)
         if isinstance(info, dict) and info.get("runId") == handle.run_id:

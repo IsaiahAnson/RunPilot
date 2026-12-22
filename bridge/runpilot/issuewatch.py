@@ -377,7 +377,8 @@ def _lines(path):
     except FileNotFoundError:
         return []
     out = []
-    for line in raw.decode("utf-8-sig", "replace").splitlines():
+    # not splitlines(): that also cuts at U+0085, which the game leaves in a text as it is
+    for line in raw.decode("utf-8-sig", "replace").split("\n"):
         try:
             obj = json.loads(line)
         except ValueError:

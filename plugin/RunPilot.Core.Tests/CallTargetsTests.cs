@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using static RunPilot.Core.Tests.T;
@@ -155,9 +156,9 @@ namespace RunPilot.Core.Tests
             var m = CallTargets.Find(new CallTarget { As = "x", Type = "RoR2.SaveSystem", Method = "Save" }, new Assembly[0], OffLimits.Why, out string why);
             Check("calls_off_limits_by_name", m == null && why.Contains("save") && !why.Contains("no type"), why);
 
-            var twins = new[] { typeof(Json).Assembly, guardAssembly };
+            var twins = new[] { typeof(Json).Assembly, Twin() };
             m = CallTargets.Find(new CallTarget { As = "x", Type = "RunPilot.Core.Json", Method = "Parse" }, twins, (name, t) => null, out why);
-            Check("calls_two_types_of_one_name", m == null && why.Contains("RunPilot.Core") && why.Contains("RunPilot.Guard"), why);
+            Check("calls_two_types_of_one_name", m == null && why.Contains("RunPilot.Core") && why.Contains("RunPilot.Twin"), why);
 
             // An assembly that only forwards to where a type lives now answers for it too: the game's Assembly-CSharp does
             // that for every type of RoR2.dll. It is one type.
@@ -167,7 +168,13 @@ namespace RunPilot.Core.Tests
             Check("calls_a_forwarded_type_is_one_type", forwards != lives && t == typeof(System.Text.StringBuilder), why);
         }
 
-        static readonly Assembly guardAssembly = Assembly.Load("RunPilot.Guard");
+        /// <summary>An assembly with a RunPilot.Core.Json of its own, as the guard is one: it compiles Json.cs in.</summary>
+        static Assembly Twin()
+        {
+            var twin = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("RunPilot.Twin"), AssemblyBuilderAccess.Run);
+            twin.DefineDynamicModule("RunPilot.Twin").DefineType("RunPilot.Core.Json", TypeAttributes.Public).CreateType();
+            return twin;
+        }
 
         static void InlineRows()
         {
