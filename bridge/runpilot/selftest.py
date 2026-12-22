@@ -115,6 +115,20 @@ def _wait_unlocked(paths):
         time.sleep(2)
 
 
+def _wait_settled(paths, run_dir):
+    """The stop record once the run's watcher let the lab go, which it does after it wrote the check after Steam settled;
+    None when that is still to come. Another run may have the lab by then."""
+    run_dir = Path(run_dir)
+    deadline = time.monotonic() + UNLOCK_WAIT_S
+    while True:
+        info = lab.lock_info(paths) or {}
+        if not info.get("alive") or info.get("runId") not in (None, run_dir.name):     # None: it can't be read just now
+            return launcher._read(run_dir / "stop.json") or {}
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(2)
+
+
 def _wait_stop(run_dir, timeout_s=DEAD_WAIT_S):
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -192,16 +206,17 @@ def _check_saves(paths, rows, label, run_dir, stop):
         first = e
     if isinstance(stop, dict) and stop.get("failure") and paths.spec.has_steam:
         if first is not None:
-            rows.add(label, FAIL, str(first))
+            rows.say("the first save check of run %s failed: %s" % (Path(run_dir).name, _diff_detail(stop)))
         rows.say("waiting for the last save check of run %s (about %d minutes after the game ended)"
                  % (Path(run_dir).name, launcher.QUIET_S // 60))
         label = "%s, checked again after Steam settled" % label
+        settled = _wait_settled(paths, run_dir)
         try:
-            _wait_unlocked(paths)
-        except launcher.LaunchError as e:
-            raise IsolationFailed("%s failed, stopping the self-test. %s. %s" % (label, e, launcher.SETTLE_PENDING))
-        settled = launcher._read(Path(run_dir) / "stop.json") or {}
-        _check_isolation(rows, label, {"diff": settled.get("diffAfterSettle")})
+            if settled is None:
+                raise IsolationFailed("%s failed, stopping the self-test. %s" % (label, launcher.SETTLE_PENDING))
+            _check_isolation(rows, label, {"diff": settled.get("diffAfterSettle")})
+        except IsolationFailed as e:
+            raise e if first is None else IsolationFailed("%s; %s" % (first, e))
     if first is not None:
         raise first
 

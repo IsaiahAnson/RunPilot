@@ -250,6 +250,7 @@ class FakeLab:
         self.late = {"no plugin": CLEAN}               # run: the check after Steam settled, None when it never comes
         self.breaks = {}                               # run: "hello" or "launch", where its item breaks off
         self.steam_busy = False                        # Steam never settles, so the watcher never lets the lab go
+        self.holder = self.next_holder = None          # another run that takes the lab as soon as it is free
         self.quit_s, self.windows = 0.02, "at once"    # RunPilot's own time, and how the process ends after it
         self.quit_reason = "quit-requested"
 
@@ -283,16 +284,16 @@ class FakeLab:
     def lock_info(self, paths):
         """After a failure the watcher keeps the lab until Steam has settled and writes its last check then."""
         if self.settling is None:
-            return None
+            return self.holder
         name, run_dir = self.settling
         self.waits += 1
         if self.steam_busy or self.waits % 3:
             return {"runId": run_dir.name, "pid": 777, "alive": True}
-        self.settling = None
+        self.settling, self.holder = None, self.next_holder
         if self.late[name] is not None:
             stop = json.loads((run_dir / "stop.json").read_bytes())
             fixtures.put(run_dir / "stop.json", json.dumps(dict(stop, diffAfterSettle=self.late[name])).encode())
-        return None
+        return self.holder
 
     def start(self, paths, profile, before_start=None, **kw):
         name, run_dir = self.begin(before_start)
@@ -318,6 +319,7 @@ class FakeLab:
 
     def run(self, only=None):
         said, real_sleep = [], time.sleep
+        unlock_s = 0.2 if self.steam_busy or self.next_holder else selftest.UNLOCK_WAIT_S
         screen = (0, 0, 2560, 1440)
         fake_procs = mock.Mock(idle_ms=lambda: 10 ** 6, virtual_screen=lambda: screen, clip_rect=lambda: screen,
                                foreground_pid=lambda: 1, ProcError=selftest.procs.ProcError)
@@ -327,7 +329,7 @@ class FakeLab:
                 mock.patch.object(selftest.lab, "lock_info", self.lock_info), \
                 mock.patch.object(selftest.time, "sleep", lambda s: real_sleep(0)), \
                 mock.patch.object(selftest, "BREAK_WAIT_S", 0.2), \
-                mock.patch.object(selftest, "UNLOCK_WAIT_S", 0.2 if self.steam_busy else selftest.UNLOCK_WAIT_S):
+                mock.patch.object(selftest, "UNLOCK_WAIT_S", unlock_s):
             code = selftest.run(self.P, "smoke", said.append, only=only)
         return code, said
 
@@ -434,7 +436,26 @@ class WholeSelfTest(unittest.TestCase):
         world = self.lab()
         world.early["no plugin"] = CHANGED
         code, said = world.run()
-        self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
+        self.assertEqual((code, tuple(world.launched), len(self.failed(said))), (1, RUNS[:6], 1), said)
+        named = next(i for i, line in enumerate(said) if "remote/profile.xml" in line)
+        waited = next(i for i, line in enumerate(said) if line.startswith("waiting for the last save check"))
+        self.assertLess(named, waited, "a changed save is said before the wait")
+
+    def test_a_second_check_is_read_though_another_run_has_the_lab_by_then(self):
+        for late, status, text in ((CHANGED, selftest.FAIL, "remote/profile.xml"), (CLEAN, selftest.PASS, "")):
+            world = self.lab()
+            world.late["no plugin"], world.next_holder = late, {"runId": "another-run", "pid": 778, "alive": True}
+            code, said = world.run()
+            self.assertEqual((code, tuple(world.launched)), (1, RUNS[:6]), said)
+            self.assertTrue(any(line.startswith(status) and "after Steam settled" in line and text in line
+                                for line in said), said)
+
+    def test_a_lock_that_cant_be_read_for_a_moment_doesnt_end_the_wait(self):
+        world, half_written = self.lab(), [{"unreadable": True, "alive": True}]
+        settled = world.lock_info
+        world.lock_info = lambda paths: half_written.pop() if world.settling and half_written else settled(paths)
+        code, said = world.run()
+        self.assertEqual((code, self.failed(said)), (0, []), said)
 
     def test_a_second_check_still_to_come_is_said(self):
         world = self.lab()
