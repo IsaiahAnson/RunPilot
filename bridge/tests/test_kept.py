@@ -591,8 +591,7 @@ class KeptCliAndMcpTests(test_rounds.RoundsTestCase):
     def test_cli_launch_no_wait_starts_and_writes_kept_starting(self):
         started = launcher.Started(self.P, "20261213-101500-demo", self.P.lab_root / "runs" / "20261213-101500-demo", None)
         started.run_dir.mkdir(parents=True, exist_ok=True)
-        with mock.patch.object(launcher, "start", return_value=started) as m_start, \
-                mock.patch.object(launcher, "settle_warning", return_value=None):
+        with mock.patch.object(launcher, "start", return_value=started) as m_start:
             code, text = self.run_cli("launch", "demo", "--reason", "warm up", "--no-wait")
         self.assertEqual(code, 0, text)
         m_start.assert_called_once()

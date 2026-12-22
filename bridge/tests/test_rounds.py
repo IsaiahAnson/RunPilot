@@ -780,6 +780,17 @@ class SafetyTests(RoundsTestCase):
                 self.assertEqual(rs["verdicts"]["mod-off"], "FAIL")
                 self.assertTrue(all("save check" in r["evidence"][0] for r in rs["rows"]["mod-on"]), rs["rows"])
 
+    def test_what_a_launch_says_about_the_last_crash_is_said(self):
+        """Only rp launch said that a save had changed after a crash: a scenario, a gate or a benchmark never did."""
+        real = self.fake_launch
+
+        def launch(paths, profile, **kw):
+            kw["say"]("after run X ended and Steam settled: Changed: remote/a")
+            return real(paths, profile, **kw)
+        with mock.patch.object(scenario.launcher, "launch", launch):
+            self.play(self.job())
+        self.assertEqual(sum("Steam settled" in s for s in self.said), 1, self.said)
+
     def test_a_game_that_is_still_closing_ends_everything(self):
         self.stop_answers[FIRST] = {"runId": FIRST, "closing": True, "diff": None, "exit": {"reason": "quit-requested"}}
         self.play(self.job(), self.job(variants=("mod-off",)))
@@ -1526,6 +1537,12 @@ class CliTests(RoundsTestCase):
         self.assertEqual(code, 1)
         self.assertIn("isn't clean", said)
         self.assertNotIn("the rest", said)
+
+    def test_what_was_not_collected_is_said_with_the_saves(self):
+        self.stop_answers[FIRST] = {"runId": FIRST, "exit": {"reason": "quit-requested"}, "diff": dict(self.CLEAN),
+                                    "notCollected": [{"what": "LogOutput.log", "error": "Permission denied"}]}
+        code, said = self.run_cli("scenario", "run", str(self.write(SHORT)), "--variant", "mod-on")
+        self.assertIn("mod-on: Not collected: LogOutput.log (Permission denied)", said)
 
     def test_a_game_that_could_not_be_stopped_is_said(self):
         self.stop_answers[FIRST] = {"runId": FIRST, "running": True}

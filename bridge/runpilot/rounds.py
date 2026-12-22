@@ -215,7 +215,8 @@ class _Player:
             toggles = scenario._ensure_profile(self.paths, first.job.sc, first.variant)
             toggled = scenario._toggled_plugins(self.paths, first.job.sc.profile["name"], toggles)
             extra = {"allow_experimental": True} if self.allow_experimental else {}
-            handle = scenario._launch_when_free(self.paths, first.job.sc, first.variant, allowed, collect, **extra)
+            handle = scenario._launch_when_free(self.paths, first.job.sc, first.variant, allowed, collect,
+                                                 say=self.say, **extra)
         except LAUNCH_ERRORS as e:
             self._no_game(first, e, before)
             return
@@ -513,7 +514,7 @@ class _Player:
                 extra = {"allow_experimental": True} if self.allow_experimental else {}
                 s = launcher.start(self.paths, first.job.sc.profile["name"], label=first.variant,
                                    reason="scenario %s variant %s" % (first.job.sc.name, first.variant),
-                                   scenario=scenario.launch_info(first.job.sc, allowed, collect), **extra)
+                                   scenario=scenario.launch_info(first.job.sc, allowed, collect), say=self.say, **extra)
                 if s.watcher is not None:
                     s.watcher.close()
                 launcher.write_kept(self.paths, s.run_id, {
@@ -536,7 +537,7 @@ class _Player:
             extra = {"allow_experimental": True} if self.allow_experimental else {}
             s = launcher.start(self.paths, sc.profile["name"], label=last.variant,
                                reason="prelaunch after %s %s" % (sc.name, last.variant),
-                               scenario=scenario.launch_info(sc, game.allowed, game.collect), **extra)
+                               scenario=scenario.launch_info(sc, game.allowed, game.collect), say=self.say, **extra)
             if s.watcher is not None:
                 s.watcher.close()
             launcher.write_kept(self.paths, s.run_id, {

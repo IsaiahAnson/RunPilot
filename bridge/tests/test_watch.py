@@ -863,6 +863,71 @@ class ReviewFixTests(HostTestCase):
         self.assertIn("without an exit record", stop.get("failure") or "", stop)
         self.assert_quiet_hold(run_dir)
 
+    # An error while the run was collected was only logged, and the lab was let go with no save check and no stop.json.
+    CLEAN_REGISTRY = {"changed": [], "added": [], "removed": [], "lastWriteChanged": False, "unityKeyAppeared": False,
+                      "deviceId": "unchanged"}
+
+    def quits(self, script, run_dir):
+        jsonio.write_atomic(run_dir / "registry-check.json", self.CLEAN_REGISTRY)     # the fake host has no regwatch
+        script.exit("quit-requested")
+
+    def test_a_collect_that_fails_still_checks_the_saves(self):
+        with mock.patch.object(launcher, "collect", side_effect=RuntimeError("boom")):
+            stop, run_dir = self.after_exit(self.quits)
+        self.assertIsInstance(stop, dict, "no stop.json: nobody would know the check is missing")
+        self.assertTrue(launcher.unchanged(stop["diff"]), stop)
+        self.assertEqual(stop["collectError"], "RuntimeError")
+        self.assertTrue((run_dir / "keep").exists())
+        self.assertIsNone(lab.lock_info(self.P), "the lab is let go all the same")
+
+    def test_a_game_the_watcher_ended_is_no_crash_after_a_failed_collect_either(self):
+        self.script.guard_at = None
+        with mock.patch.object(launcher, "collect", side_effect=RuntimeError("boom")), \
+                self.assertRaises(launcher.LaunchError):
+            self.launch()
+        self.assertEqual(jsonio.read(self.run_dirs()[-1] / "stop.json")["exit"], "terminated")
+
+    def test_a_launch_error_from_the_collect_is_no_reason_to_try_for_ever(self):
+        """A step that raises one ends the game; here the game is gone, and the step came round again without end."""
+        with mock.patch.object(launcher, "collect", side_effect=launcher.LaunchError("boom")) as collect:
+            stop, _ = self.after_exit(self.quits)
+        self.assertEqual(collect.call_count, 1)
+        self.assertTrue(launcher.unchanged(stop["diff"]), stop)
+        self.assertIsNone(lab.lock_info(self.P))
+
+    def test_a_save_check_that_fails_with_the_collect_is_said(self):
+        self.verify.side_effect = baseline.BaselineError("no manifest")
+        stop, run_dir = self.after_exit(lambda script, d: script.exit("quit-requested"))
+        self.assertIsInstance(stop, dict)
+        self.assertIn("no manifest", stop["diff"]["error"])
+        self.assertTrue((run_dir / "keep").exists())
+        self.assertFalse(launcher.ended_report(self.P, run_dir.name)[1])
+
+    def test_a_crash_whose_collect_fails_is_checked_again_once_steam_settles(self):
+        def crash(script, run_dir):
+            jsonio.write_atomic(run_dir / "registry-check.json", self.CLEAN_REGISTRY)
+            script.proc.alive, script.proc.code = False, -1073741819
+        with mock.patch.object(launcher, "collect", side_effect=RuntimeError("boom")):
+            stop, run_dir = self.after_exit(crash)
+        self.assertIn("without an exit record", stop.get("failure") or "", stop)
+        self.assert_quiet_hold(run_dir)
+        self.clock.advance(launcher.QUIET_S + 5)
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertTrue(launcher.unchanged(stop["diffAfterSettle"]), stop)
+        self.assertEqual(stop["collectError"], "RuntimeError")
+
+    def test_an_error_after_stop_json_keeps_what_it_says(self):
+        real = launcher.collect
+
+        def late(*args, **kw):
+            real(*args, **kw)
+            raise RuntimeError("boom")
+        with mock.patch.object(launcher, "collect", side_effect=late):
+            stop, run_dir = self.after_exit(lambda script, d: script.exit("quit-requested"))
+        self.assertEqual(stop["exit"]["reason"], "quit-requested")
+        self.assertEqual(stop["collectError"], "RuntimeError")
+        self.assertEqual(self.verify.call_count, 1, "the check that was made counts")
+
     def test_clean_exits_release_the_lock_at_once(self):
         for reason in ("quit-requested", "orphan", "quit-intercepted"):
             with self.subTest(reason=reason):
@@ -915,17 +980,41 @@ class ReviewFixTests(HostTestCase):
         self.assertEqual(self.verify.call_count, verifies + 1, "the settle check still ran")
         self.assertIn("diffAfterSettle", jsonio.read(run_dir / "stop.json"))
 
+    def test_a_file_steam_keeps_open_only_delays_the_settle_check(self):
+        """Giving the check up over that let the next launch take its baseline over whatever Steam had changed."""
+        self.script.guard_at = None
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        run_dir, verifies = self.run_dirs()[-1], self.verify.call_count
+        with mock.patch.object(launcher, "state_flags", side_effect=launcher.SteamFileLocked("Steam has it locked")):
+            self.clock.advance(launcher.QUIET_S + 30)
+            self.assertIsNotNone(lab.lock_info(self.P), "the check was given up")
+            self.clock.advance(launcher.QUIET_MAX_S)
+        self.assertIsNone(lab.lock_info(self.P), "the hold has no upper bound")
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertEqual(self.verify.call_count, verifies + 1)
+        self.assertNotIn("error", stop["diffAfterSettle"])
+        self.assertIs(stop["settleTimedOut"], True)
+
+    lasting_error = PermissionError("appmanifest locked")
+
+    def test_quiet_hold_gives_up_on_a_lasting_launch_error_too(self):
+        self.lasting_error = launcher.LaunchError("no such run")
+        self.test_quiet_hold_gives_up_on_a_lasting_error_but_keeps_the_run()
+
     def test_quiet_hold_gives_up_on_a_lasting_error_but_keeps_the_run(self):   # review #10
         self.script.guard_at = None
         with self.assertRaises(launcher.LaunchError):
             self.launch()
         run_dir = self.run_dirs()[-1]
-        with mock.patch.object(launcher, "state_flags", side_effect=PermissionError("appmanifest locked")):
+        with mock.patch.object(launcher, "state_flags", side_effect=self.lasting_error):
             self.clock.advance(launcher.QUIET_S + 30)
         self.assertIsNone(lab.lock_info(self.P))
         settle = jsonio.read(run_dir / "stop.json")["diffAfterSettle"]
         self.assertIn("the settle check didn't run", settle["error"])
         self.assertTrue((run_dir / "keep").exists())
+        self.assertIn("the settle check didn't run", launcher.settle_warning(self.P) or "",
+                      "the next launch hides what it would have found")
 
     # M2 review (pc-processes-quiet-hold-endless): Steam that never settles must not hold the lab, or keep the
     # PC awake, for ever.

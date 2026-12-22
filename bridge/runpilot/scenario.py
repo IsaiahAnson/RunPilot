@@ -395,7 +395,7 @@ def launch_info(sc, allow, collect=None):
     return scenario_info
 
 
-def _launch_when_free(paths, sc, variant, allow, collect=None, allow_experimental=False):
+def _launch_when_free(paths, sc, variant, allow, collect=None, allow_experimental=False, say=None):
     """launcher.launch, asked again while the only thing in the way is a full-screen app in front. The check
     itself is the launcher's and isn't relaxed: the scenario just waits for him to be done."""
     started = time.monotonic()
@@ -404,7 +404,7 @@ def _launch_when_free(paths, sc, variant, allow, collect=None, allow_experimenta
         try:
             return launcher.launch(paths, sc.profile["name"], label=variant,
                                    reason="scenario %s variant %s" % (sc.name, variant),
-                                   scenario=scenario_info, allow_experimental=allow_experimental)
+                                   scenario=scenario_info, allow_experimental=allow_experimental, say=say)
         except launcher.LaunchError as e:
             if launcher.BUSY_PROBLEM not in str(e) or e.stop is not None:       # a game it ended has to be read first
                 raise
