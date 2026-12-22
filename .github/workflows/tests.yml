@@ -1,5 +1,6 @@
 # Runs the offline Python bridge tests and the core C# tests on Windows. The members and guard suites read the game's
-# and BepInEx's DLLs, so they run only where the game is installed: tools/run_tests.ps1.
+# and BepInEx's DLLs, so they run only where the game is installed: tools/run_tests.ps1. So do the core rows that read
+# the built Unity host and the R.E.P.O. adapter; here each of the two leaves a NOTE line instead.
 # Needs no Risk of Rain 2 install and no API key.
 # Named "Tests" so claude-ci-fix.yml picks up failures on pull requests.
 name: Tests

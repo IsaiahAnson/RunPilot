@@ -22,7 +22,8 @@ namespace RunPilot.Core.Tests
             if (dll == null)
             {
                 // tools/build.ps1 builds the adapter only where R.E.P.O. is installed; there it must exist.
-                T.Check("repo_adapter_built", string.IsNullOrEmpty(repoManaged) || !Directory.Exists(repoManaged));
+                if (!string.IsNullOrEmpty(repoManaged) && Directory.Exists(repoManaged)) T.Check("repo_adapter_built", false);
+                else T.Note("repo_adapter_built", "R.E.P.O. isn't installed, so its adapter wasn't built or checked");
                 return;
             }
             using (var asm = AssemblyDefinition.ReadAssembly(dll))
