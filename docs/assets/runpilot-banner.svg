@@ -84,7 +84,7 @@
 }
 #readout {animation:scope 4s ease-in-out infinite, readout 8s linear infinite}
 }
-</style>
+</style><clipPath id="corners"><rect width="4096" height="1024" rx="78"/></clipPath><g clip-path="url(#corners)">
 <defs>
   <path id="pulseLine" pathLength="1000" d="M173 322 C348 255 558 309 706 465 C840 608 889 637 1057 704"/>
   <path id="circuitLine" pathLength="1000" d="M568 492 L612 480 653 385 634 343"/>
@@ -215,4 +215,4 @@
   </g>
 </g>
 </g>
-</svg>
+</g></svg>
