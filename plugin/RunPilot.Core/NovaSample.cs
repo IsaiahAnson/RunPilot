@@ -13,22 +13,21 @@ namespace RunPilot.Core
 
         public NovaRoute(int metres, double now) { Metres = metres; started = now; }
 
-        /// <summary>NovaShelter.Follow for this point. Asked every frame, it keeps the time when the player was last at
-        /// the point and how far off it has been since. After a knock that gives the time for the way back. Back at the
-        /// point but still in the open, the player is on that way until terrain covers it.</summary>
+        /// <summary>NovaShelter.Follow for this point. Asked every frame, it keeps the time when the player was last covered
+        /// at the point and how far off it has been since. After a knock of at most NovaShelter.BackM there is one
+        /// standard window to walk back, also when back at the point but still in the open. A longer knock ends the
+        /// cover at once. Who only ran past the point in the open has no way back.</summary>
         public CoverMove Follow(double now, double fromCover, double? sinceSeen, bool over, bool grounded,
             bool otherWarning, bool blocked)
         {
-            if (!NovaShelter.Arrived(fromCover))
-            {
-                if (there.HasValue && fromCover > away) away = fromCover;
-            }
-            else if (away == 0 || blocked)
+            if (blocked && NovaShelter.Arrived(fromCover))
             {
                 there = now;
                 away = 0;
             }
-            bool wayBack = away > 0 && NovaShelter.WayBack(now - there.Value, away);
+            else if (there.HasValue && fromCover > away) away = fromCover;
+            if (away > NovaShelter.BackM) return CoverMove.None;
+            bool wayBack = !NovaShelter.Arrived(away) && now >= there && now - there < NovaCoverage.WalkSeconds;
             return NovaShelter.Follow(now - started, Metres, fromCover, wayBack, sinceSeen, over, grounded, otherWarning, blocked);
         }
 

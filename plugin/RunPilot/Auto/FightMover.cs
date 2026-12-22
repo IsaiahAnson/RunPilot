@@ -63,7 +63,9 @@ namespace RunPilot
             bool stay = follow == CoverMove.Stay;
             // For the step only. A search, the footing check and every report go by the danger that is seen.
             var felt = NovaShelter.Felt(danger, follow, shelterCharge != null);
-            if (now < nextPlan && danger == plannedDanger && stay == staying)
+            // A cover that is given up steers no longer, not even until the next plan is due.
+            bool dropped = shelterCharge != null && refuge.HasValue && follow == CoverMove.None;
+            if (!dropped && now < nextPlan && danger == plannedDanger && stay == staying)
             {
                 // A push between plans can turn a safe strafe into a slide. Refresh only
                 // the ground decision, never repeat a jump, roll or attack.
@@ -156,7 +158,7 @@ namespace RunPilot
                 {
                     int metres = 10;
                     if (warning && nova != null) refuge = SurveyNova(body, enemyAt, dir, nova, out metres);
-                    if (!refuge.HasValue) refuge = Cover(body, enemyAt, dir);
+                    if (!refuge.HasValue) refuge = Cover(body, enemyAt, dir, warning ? nova : null);
                     shelterCharge = warning && refuge.HasValue ? nova : null;
                     nova?.Search(enemyAt, refuge, metres);
                     shelterCharge?.Observe(body.corePosition);
@@ -422,7 +424,8 @@ namespace RunPilot
                 point => NovaProbe.RoomBehindCover(point - at + foot, charge.Origin), out selected);
         }
 
-        static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away)
+        /// <summary>The standard 10 m search. charge is the tracked Nova it is for, or null for any other danger.</summary>
+        static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away, NovaWatch.Charge charge)
         {
             if (away.sqrMagnitude < 0.0001f) return null;
             var at = body.corePosition;
@@ -440,8 +443,11 @@ namespace RunPilot
                 point.y = (float)NovaShelter.StandY(at.y, foot.y, floor);
                 return (boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f ? (Vector3?)null : point;
             }
+            // As in SurveyNova: a chosen cover switches the footing check off.
+            Func<Vector3, bool> room = null;
+            if (charge != null) room = point => NovaProbe.RoomBehindCover(point - at + foot, charge.Origin);
             return NovaShelter.Fallback<Vector3>(Standing, point => Physics.Linecast(boss, point, mask, ignore),
-                degrees => EdgeAhead(body, Way(degrees), 10));
+                degrees => EdgeAhead(body, Way(degrees), 10), room);
         }
 
         /// <summary>Whether the ground drops away within FightMove.EdgeLookM of the body along dir: no ground

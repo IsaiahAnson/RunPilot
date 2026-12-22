@@ -18,13 +18,11 @@ namespace RunPilot.Core
 
         /// <summary>How long the walk to a point this far off may take: the standard window, or the whole way at 7 m/s
         /// when that is longer. The 8.5 m of a 10 m route up to its arrival edge take 1.21 s without a sprint.</summary>
-        public static double WalkS(double metres) => Math.Max(NovaCoverage.WalkSeconds, metres / 7);
+        public static double WalkS(int metres) => Math.Max(NovaCoverage.WalkSeconds, metres / 7.0);
 
-        /// <summary>Whether a player knocked off the point may still be on the way back: as long as a walk of that length
-        /// takes, from when it was last there. No knock counts for more than the blast's own push: who falls has no
-        /// way back.</summary>
-        public static bool WayBack(double sinceThere, double metres) =>
-            sinceThere >= 0 && sinceThere < WalkS(Math.Min(metres, NovaFooting.PushM));
+        /// <summary>A knock farther from the point than the longest short step leaves no way back: a cover switches the
+        /// footing check off, and that walk would lead through the open.</summary>
+        public const double BackM = 7;
 
         /// <summary>The height of a cover point: the body's centre when it stands on the floor there. Arrival is a 3D
         /// distance, so a point left at the pilot's own height is never reached on a slope. Without a floor: that
@@ -69,15 +67,17 @@ namespace RunPilot.Core
 
         /// <summary>The 10 m search, for a Nova without a safe short step and for a laser: the first of eight ways, from the
         /// retreat outward, whose point is hidden and whose way crosses no edge. standing gives the point as the pilot
-        /// will stand there (none: null), and that very point is the one that has to be hidden. edge costs the most rays,
-        /// so it is asked last.</summary>
-        public static T? Fallback<T>(Func<double, T?> standing, Func<T, bool> hidden, Func<double, bool> edge) where T : struct
+        /// will stand there (none: null), and that very point is the one that has to be hidden. roomToPush is null
+        /// unless a tracked Nova is the danger. It costs the most rays, so it is asked last.</summary>
+        public static T? Fallback<T>(Func<double, T?> standing, Func<T, bool> hidden, Func<double, bool> edge,
+            Func<T, bool> roomToPush) where T : struct
         {
             for (int i = 0; i < 9; i++)
             {
                 double degrees = Turn(i, 8);
                 T? point = standing(degrees);
-                if (point.HasValue && hidden(point.Value) && !edge(degrees)) return point;
+                if (point.HasValue && hidden(point.Value) && !edge(degrees) &&
+                    (roomToPush == null || roomToPush(point.Value))) return point;
             }
             return null;
         }

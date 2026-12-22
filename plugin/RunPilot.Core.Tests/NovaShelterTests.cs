@@ -198,6 +198,8 @@ namespace RunPilot.Core.Tests
             Check("push_a_low_rock_and_an_overhang_close_behind_are_no_wall", !Behind((way, side, up) => way <= 9 && up <= 0 ||
                 way >= 3.2 && way <= 3.7 && up <= 1.5 || way >= 4.6 && way <= 7 && up >= 2.5));
             Check("push_a_low_rock_and_an_overhang_on_open_ground", Behind((way, side, up) => up <= 0 || RockAndRoof(way, up)));
+            // The lines see the cliff from 1.5 m off, but the ground ends before it.
+            Check("push_a_narrow_drop_right_before_a_cliff", !Behind(Land(way => way <= 3.5 ? 0 : way < 4.5 ? (double?)null : 12)));
             // 70 degrees, and a cliff that runs 30 degrees off square: both stop the body.
             Check("push_a_leaning_cliff_stops_the_body", Behind(Land(way => way <= 4.5 ? 0 : way < 9 ? 2.75 * (way - 4.5) : (double?)null)));
             Check("push_a_slanting_cliff_stops_the_body", Behind((way, side, up) =>
@@ -294,17 +296,18 @@ namespace RunPilot.Core.Tests
             Equal("knock_no_way_back_walk", CoverMove.Walk, At(route, 13.65, 4));
             Equal("knock_no_way_back_ends_with_its_time", CoverMove.None, At(route, 13.75, 4));
 
-            // 10.5 m at 7 m/s take 1.5 s, also once most of the way is done.
+            // The longest short step is 7 m. A pilot thrown farther is in the open: drop the cover at once, on the
+            // ground or in the air, and don't take it up again on the way.
             route = Waiting();
-            Equal("knock_far_away", CoverMove.Walk, At(route, 12.9, 10.5));
-            Equal("knock_far_away_time_for_all_the_way", CoverMove.Walk, At(route, 13.95, 3));
-            Equal("knock_far_away_ends_too", CoverMove.None, At(route, 14.05, 2));
-
-            // Falling faster than it could walk back buys no more time than the longest push.
+            Equal("knock_as_far_as_a_short_step", CoverMove.Walk, At(route, 12.9, 7));
+            Equal("knock_as_far_as_a_short_step_gets_no_more_time", CoverMove.None, At(route, 13.75, 2));
+            Equal("knock_farther_than_a_short_step", CoverMove.None, At(Waiting(), 12.9, 7.1));
             route = Waiting();
-            At(route, 13, 8);
-            At(route, 14, 60);
-            Equal("knock_a_fall_ends_too", CoverMove.None, At(route, 14.3, 90));
+            Equal("knock_farther_than_a_short_step_in_the_air", CoverMove.None, At(route, 12.9, 7.1, grounded: false));
+            Equal("knock_too_far_stays_dropped", CoverMove.None, At(route, 13.1, 5));
+            route = new NovaRoute(7, 10);
+            Equal("knock_early_arrival", CoverMove.Stay, At(route, 10.7, 1, blocked: true));
+            Equal("knock_too_far_within_the_first_walk", CoverMove.None, At(route, 11, 7.1));
 
             Equal("knock_away_another_warning_ends_it", CoverMove.None, At(Waiting(), 12.6, 3, other: true));
             Equal("knock_away_a_charge_that_is_over_ends_it", CoverMove.None, At(Waiting(), 12.6, 3, over: true));
@@ -322,6 +325,10 @@ namespace RunPilot.Core.Tests
             route = new NovaRoute(7, 10);
             At(route, 10.5, 4);
             Equal("knock_before_the_arrival_is_no_way_back", CoverMove.None, At(route, 11.3, 2));
+            // Nor has one that ran past the point while the charge saw it there.
+            route = new NovaRoute(7, 10);
+            Equal("knock_past_an_exposed_point", CoverMove.Walk, At(route, 11, 1));
+            Equal("knock_past_an_exposed_point_is_no_way_back", CoverMove.None, At(route, 11.3, 2));
         }
 
         // A stunned or dead Vagrant leaves the charge, and no blast comes from it.
@@ -366,8 +373,9 @@ namespace RunPilot.Core.Tests
         // The 10 m search: hidden is asked about the very point that is taken, as it lies on the floor.
         static void TenMetres()
         {
-            string Seek(Func<double, (double, double)?> standing, Func<(double, double), bool> hidden, Func<double, bool> edge = null) =>
-                NovaShelter.Fallback(standing, hidden, edge ?? (_ => false))?.ToString() ?? "none";
+            string Seek(Func<double, (double, double)?> standing, Func<(double, double), bool> hidden, Func<double, bool> edge = null,
+                Func<(double, double), bool> room = null) =>
+                NovaShelter.Fallback(standing, hidden, edge ?? (_ => false), room)?.ToString() ?? "none";
             var asked = new List<double>();
             Equal("ten_metres_nothing_hidden", "none", Seek(d => (d, 0), p => { asked.Add(p.Item1); return false; }));
             Equal("ten_metres_ways", "0 -45 45 -90 90 -135 135 -180 180", string.Join(" ", asked));
@@ -377,6 +385,9 @@ namespace RunPilot.Core.Tests
             var ways = new List<double>();
             Equal("ten_metres_not_over_an_edge", "(90, 0)", Seek(d => (d, 0), p => Math.Abs(p.Item1) == 90, d => { ways.Add(d); return d < 0; }));
             Equal("ten_metres_edge_asked_for_hidden_points_only", "-90 90", string.Join(" ", ways));
+            // For a tracked Nova the point needs room for the push too, as a short step does.
+            Equal("ten_metres_next_way_without_room_to_push", "(45, 0)", Seek(d => (d, 0), p => true, room: p => p.Item1 > 0));
+            Equal("ten_metres_no_way_with_room_to_push", "none", Seek(d => (d, 0), p => true, room: p => false));
         }
 
         // On the way to cover the Vagrant goes out of sight, and the charge goes on.
@@ -421,10 +432,22 @@ namespace RunPilot.Core.Tests
             // Only a spot behind cover counts on a wall. In the open the blast does push.
             Has("wired_push_in_the_open_needs_ground", probe, "bool RoomToPush(Vector3 floor, Vector3 origin) => NovaFooting.RoomToPush(Point(floor), Point(origin), ground);");
             Has("wired_push_behind_cover_sees_walls", probe, "bool RoomBehindCover(Vector3 floor, Vector3 origin) => NovaFooting.RoomBehindCover(Point(floor), Point(origin), floorAt, terrain);");
-            Equal("wired_push_behind_cover_for_cover_only", "FightMover 1 NovaProbe 2",
+            // What the rays hit, and where they start and end. A miss is no floor and no wall.
+            const string terrainOnly = "LayerIndex.world.mask, QueryTriggerInteraction.Ignore)";
+            Has("wired_down_ray", probe, "static bool Ground(Vector3 at, out RaycastHit floor) => Physics.Raycast(at + Vector3.up * (float)NovaFooting.HeadM, " +
+                "Vector3.down, out floor, (float)(NovaFooting.HeadM + FightMove.EdgeDropM), " + terrainOnly + ";");
+            Has("wired_ground", probe, "Func<V3, bool> ground = p => Ground(Point(p), out _);");
+            Has("wired_floor_height", probe, "Func<V3, double?> floorAt = p => Ground(Point(p), out var hit) ? hit.point.y : (double?)null;");
+            Has("wired_wall_distance", probe, "Func<V3, V3, double?> terrain = (from, to) => Physics.Linecast(Point(from), Point(to), out var hit, " +
+                terrainOnly + " ? hit.distance : (double?)null;");
+            Equal("wired_push_behind_cover_for_cover_only", "FightMover 2 NovaProbe 2",
                 "FightMover " + Regex.Matches(mover, @"RoomBehindCover\(").Count + " NovaProbe " + Regex.Matches(probe, @"RoomBehindCover\(").Count);
             Has("wired_cover_point_on_the_floor", mover, "point.y = (float)NovaShelter.StandY(at.y, foot.y, floor); return ");
-            Has("wired_cover_point_hidden_where_it_lies", mover, "return NovaShelter.Fallback<Vector3>(Standing, point => Physics.Linecast(boss, point, mask, ignore), degrees => EdgeAhead(body, Way(degrees), 10));");
+            Has("wired_cover_point_hidden_where_it_lies", mover, "return NovaShelter.Fallback<Vector3>(Standing, point => Physics.Linecast(boss, point, mask, ignore), degrees => EdgeAhead(body, Way(degrees), 10), room);");
+            // A chosen cover switches the footing check off, so the 10 m point needs room for the push as well. A laser
+            // pushes nobody, and without a tracked charge nothing says where the push comes from.
+            Has("wired_ten_metres_room_to_push", mover, "Func<Vector3, bool> room = null; if (charge != null) room = point => NovaProbe.RoomBehindCover(point - at + foot, charge.Origin);");
+            Has("wired_ten_metres_room_for_a_tracked_nova_only", mover, "if (!refuge.HasValue) refuge = Cover(body, enemyAt, dir, warning ? nova : null);");
             Has("wired_hidden_walk", mover, "var felt = NovaShelter.Felt(danger, follow, shelterCharge != null);");
             Has("wired_hidden_walk_in_the_step", mover, "danger = felt,");
             Has("wired_hidden_walk_in_the_shelter", mover, "step = Escape.Shelter(step, felt);");
@@ -443,6 +466,8 @@ namespace RunPilot.Core.Tests
             Has("wired_follow", mover, "shelterCharge.Follow(body, danger != Danger.None && nova != shelterCharge)");
             Has("wired_arrival_does_not_wait_for_a_plan", mover, "danger == plannedDanger && stay == staying)");
             Has("wired_drop_cover", mover, "if (follow == CoverMove.None) refuge = null;");
+            // A cover that is given up steers no longer, not even until the next plan is due.
+            Has("wired_drop_cover_at_once", mover, "bool dropped = shelterCharge != null && refuge.HasValue && follow == CoverMove.None; if (!dropped && now < nextPlan &&");
             Has("wired_stay_no_step", mover, "step = stay ? default : move.Next(view);");
             Has("wired_stay_no_move", mover, "Vector3 mv = stay ? Vector3.zero :");
             Has("wired_blast_ends_the_stay", watch, "if (tracked) charge.Detonated = true;");
