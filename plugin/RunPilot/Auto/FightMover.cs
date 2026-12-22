@@ -45,6 +45,7 @@ namespace RunPilot
         public FightStep Step(CharacterBody body, Vector3 enemyAt, bool retreat, HoldoutZoneController zone, CombatStyle style, Danger danger, NovaWatch.Charge nova, HurtBox flyer)
         {
             float now = Time.time;
+            DroppedCover = false;
             if (body != bound)
             {
                 assaultMachine = null;
@@ -66,7 +67,7 @@ namespace RunPilot
             // For the step only. A search, the footing check and every report go by the danger that is seen.
             var felt = NovaShelter.Felt(danger, follow, shelterCharge != null);
             // A cover that is given up steers no longer, not even until the next plan is due.
-            bool dropped = DroppedCover = shelterCharge != null && refuge.HasValue && follow == CoverMove.None;
+            bool dropped = shelterCharge != null && refuge.HasValue && follow == CoverMove.None;
             if (!dropped && now < nextPlan && danger == plannedDanger && stay == staying)
             {
                 // A push between plans can turn a safe strafe into a slide. Refresh only
@@ -145,6 +146,7 @@ namespace RunPilot
             step = stay ? default : move.Next(view);
 
             if (follow == CoverMove.None) refuge = null;
+            DroppedCover = dropped;
             Vector3 target;
             if (stay) target = at;
             else if (step.toZone && zone != null) target = zone.transform.position;

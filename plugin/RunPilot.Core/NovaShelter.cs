@@ -21,7 +21,8 @@ namespace RunPilot.Core
         public static double WalkS(int metres) => Math.Max(NovaCoverage.WalkSeconds, metres / 7.0);
 
         /// <summary>A knock farther from the point than the longest short step leaves no way back: a cover switches the
-        /// footing check off, and that walk would lead through the open.</summary>
+        /// footing check off, and that walk would lead through the open. Before the player was covered there it counts from
+        /// the closest it came to the point.</summary>
         public const double BackM = 7;
 
         /// <summary>The height of a cover point: the body's centre when it stands on the floor there. Arrival is a 3D

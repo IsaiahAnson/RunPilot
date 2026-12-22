@@ -481,6 +481,10 @@ namespace RunPilot.Core.Tests
             Has("wired_drop_cover", mover, "if (follow == CoverMove.None) refuge = null;");
             // A cover that is given up steers no longer, not even until the next plan is due.
             Has("wired_drop_cover_at_once", mover, "bool dropped = shelterCharge != null && refuge.HasValue && follow == CoverMove.None; if (!dropped && now < nextPlan &&");
+            // The danger the new plan goes by may be a whole look old.
+            Has("wired_drop_is_told", mover, "float now = Time.time; DroppedCover = false;");
+            Has("wired_drop_is_told_once", mover, "DroppedCover = dropped;");
+            Has("wired_drop_looks_again", pilot, "if (mover.DroppedCover) sight.NextSense = 0f;");
             Has("wired_stay_no_step", mover, "step = stay ? default : move.Next(view);");
             Has("wired_stay_no_move", mover, "Vector3 mv = stay ? Vector3.zero :");
             Has("wired_blast_ends_the_stay", watch, "if (tracked) charge.Detonated = true;");
