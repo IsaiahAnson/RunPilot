@@ -519,7 +519,8 @@ class BuiltInTests(unittest.TestCase):
         steam["stop"]["diff"]["steam"] = ["remote/x"]
         self.assertEqual(ev("saves_unchanged", steam).status, "FAIL")
         reg = V()
-        reg["stop"]["diff"]["registry"] = dict(REG, changed=["Screenmanager Fullscreen mode"])
+        reg["stop"]["diff"]["registry"] = dict(
+            REG, changed=[{"name": "Screenmanager Fullscreen mode", "type": "dword", "before": 1, "after": 3}])
         row = ev("saves_unchanged", reg)
         self.assertEqual(row.status, "FAIL")
         self.assertIn("registry changed: Screenmanager Fullscreen mode", row.evidence)
@@ -530,6 +531,25 @@ class BuiltInTests(unittest.TestCase):
         self.assertEqual(row.status, "FAIL")
         self.assertIn("no data", row.evidence[0])
         self.assertEqual(ev("saves_unchanged", V(stop={"diff": {"error": "can't read the baseline"}})).status, "FAIL")
+
+    def test_a_registry_value_is_named_and_its_data_never_shown(self):
+        """It can be a sign-in token, and this evidence is what a report shows."""
+        reg = V()
+        reg["stop"]["diff"]["registry"] = dict(
+            REG, changed=[{"name": "one_h1", "type": "string", "before": "secret-1", "after": "secret-2"}],
+            added=[{"name": "two_h2", "type": "string", "data": "secret-3"}],
+            removed=[{"name": "three_h3", "type": "binary", "data": "secret-4"}, {"name": "four_h4", "type": "dword",
+                                                                                 "data": 5}])
+        row = ev("saves_unchanged", reg)
+        self.assertEqual((row.status, row.evidence), ("FAIL", [
+            "registry changed: one_h1", "registry added: two_h2", "registry removed: three_h3, four_h4"]))
+
+    def test_a_game_without_a_registry_key_can_have_unchanged_saves(self):
+        run = V()
+        run["stop"]["diff"]["registry"] = {"notApplicable": True}
+        self.assertEqual(ev("saves_unchanged", run).status, "PASS")
+        run["stop"]["diff"]["changed"] = ["locallow/slot1"]
+        self.assertEqual(ev("saves_unchanged", run).evidence, ["changed: locallow/slot1"])
 
     def test_a_game_still_closing_isnt_called_a_change(self):
         row = ev("saves_unchanged", V(stop={"closing": True, "diff": None}))

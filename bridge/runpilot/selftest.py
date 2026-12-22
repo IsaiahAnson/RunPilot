@@ -165,7 +165,8 @@ def _registry_row(rows, label, registry):
     if isinstance(registry, dict) and registry.get("notApplicable") is True:
         rows.add(label, UNPROVEN, "the game names no registry key, so nothing was compared")
     else:
-        rows.check(label, baseline.registry_unchanged(registry), "%s" % registry)
+        same = baseline.registry_unchanged(registry)
+        rows.check(label, same, "" if same else "; ".join(baseline.registry_lines(registry)))
 
 
 def _unarmed_ended(stop):
