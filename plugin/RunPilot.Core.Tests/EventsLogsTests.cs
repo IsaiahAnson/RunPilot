@@ -296,6 +296,63 @@ namespace RunPilot.Core.Tests
             unsigned.Add(Rec("info", null, 1, "a"));
             Equal("logs_null_sig_not_merged", 2L, unsigned.Add(Rec("info", null, 1, "b")).Seq);
 
+            // Lines the capture lost (a full queue) leave a gap in the numbers, so a reader's dropped counts them and a
+            // check that needs every line can't pass. They were counted where nothing read it.
+            var lossy = new LogStore(8);
+            lossy.Add(LogLines.Make("info", "Mod", "before", null, false));
+            var notice = lossy.Add(LogLines.Lost(3), 3);
+            var whole = lossy.Read(0, null, null, null, 100);
+            Check("logs_lost_are_dropped", notice.Seq == 5 && whole.Items.Count == 2 && whole.Dropped == 3 && whole.Next == 5,
+                notice.Seq + " items " + whole.Items.Count + " dropped " + whole.Dropped + " next " + whole.Next);
+            Check("logs_lost_count_once", lossy.Read(4, null, null, null, 100).Dropped == 0 && lossy.Read(5, null, null, null, 100).Dropped == 0);
+            Check("logs_lost_are_named", notice.Level == "warning" && notice.Source == "RunPilot" && notice.Text.Contains("3 log lines"), notice.Text);
+            Check("logs_lost_one", LogLines.Lost(1).Text.Contains("1 log line "), LogLines.Lost(1).Text);
+            var twins = new LogStore(8);
+            twins.Add(LogLines.Make("info", "Mod", "same", null, false));
+            Check("logs_lost_never_merge", twins.Add(LogLines.Make("info", "Mod", "same", null, false), 2).Seq == 4);
+            var flooded = new LogStore(4);
+            flooded.Add(LogLines.Make("info", "Mod", "before", null, false));
+            flooded.Add(LogLines.Lost(10), 10);
+            var after = flooded.Read(0, null, null, null, 100);
+            Check("logs_lost_more_than_it_holds", after.Items.Count == 1 && after.Dropped == 11 && after.Next == 12,
+                "items " + after.Items.Count + " dropped " + after.Dropped + " next " + after.Next);
+            // The queue in front of the store: whatever it loses shows in the store, once.
+            var told = new List<string>();
+            var full = new LogStore(100);
+            var intake = new LogIntake(full, 2, r => null, r => r.T = 7, (r, isNew) => told.Add(r.Text + (isNew ? "" : " again")));
+            LogRecord Line(string text, string stack = null) { return LogLines.Make("error", "Mod", text, stack, false); }
+            Check("intake_takes_what_fits", intake.Offer(Line("a")) && intake.Offer(Line("b")) && !intake.Offer(Line("c")) && !intake.Offer(Line("d")));
+            intake.Drain();
+            var seen = full.Read(0, null, null, null, 100);
+            Check("intake_full_queue_is_dropped", seen.Items.Count == 3 && seen.Dropped == 2 && seen.Items[2].Text.Contains("2 log lines") && seen.Items[2].T == 7,
+                "items " + seen.Items.Count + " dropped " + seen.Dropped);
+            intake.Drain();
+            Check("intake_tells_a_loss_once", full.Read(seen.Next, null, null, null, 100).Items.Count == 0);
+            Check("intake_has_room_again", intake.Offer(Line("e")) && intake.Offer(Line("e")));
+            intake.Lose();
+            intake.Drain();
+            seen = full.Read(seen.Next, null, null, null, 100);
+            Check("intake_unreadable_line_is_dropped", seen.Dropped == 1 && seen.Items.Count == 2 && seen.Items[0].Repeat == 2, "dropped " + seen.Dropped);
+            Check("intake_says_what_is_new", string.Join(",", told.Where(t => t.Length < 10)) == "a,b,e,e again", string.Join(",", told));
+
+            // While plugins load, looking up who logged a line can throw. The line went missing then, and nothing said so.
+            var kept = new LogStore(100);
+            intake = new LogIntake(kept, 100, r => throw new InvalidOperationException("the list changed"), r => { }, (r, isNew) => throw new InvalidOperationException());
+            intake.Offer(Line("with a stack", "at A.B ()"));
+            intake.Offer(Line("next"));
+            intake.Drain();
+            seen = kept.Read(0, null, null, null, 100);
+            Check("intake_keeps_a_line_nobody_owns", seen.Items.Count == 2 && seen.Dropped == 0 && seen.Items[0].Plugin == null, "items " + seen.Items.Count);
+
+            // A storm may never let the queue run empty, so a loss is told on the way as well.
+            var storm = new LogStore(30000);
+            intake = new LogIntake(storm, 30000, r => null, r => { }, (r, isNew) => { });
+            for (int i = 0; i < 25000; i++) intake.Offer(Line("line " + i));
+            intake.Lose();
+            intake.Drain();
+            var notice1 = storm.Read(0, null, null, null, 30000).Items.First(r => r.Source == "RunPilot");
+            Check("intake_tells_a_loss_during_a_storm", notice1.Seq < 20000, "told at " + notice1.Seq);
+
             var small = new LogStore(4);
             for (int i = 0; i < 10; i++) small.Add(Rec("info", "s" + i.ToString(CultureInfo.InvariantCulture), i * 2, "line"));
             var tail = small.Read(0, null, null, null, 100);

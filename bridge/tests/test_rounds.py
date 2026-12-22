@@ -6,9 +6,11 @@ import hashlib
 import io
 import json
 import re
+import tempfile
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from runpilot import checks, cli, client, jsonio, lab, launcher, rounds, scenario, steps
@@ -758,6 +760,25 @@ class SettingTests(RoundsTestCase):
         self.assertIn("com.some.mod [A] leash", self.over)
 
 
+class LostRecordTests(unittest.TestCase):
+    def test_a_gap_in_the_files_of_a_game_that_is_gone_counts_as_dropped(self):
+        """Each record has the next number, so one that never reached the file (a failed write) leaves a gap. The checks
+        that need every record fail on a dropped one; read from the file, a gap passed for a whole record."""
+        def gone():
+            raise steps.Died("the game ended")
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            for name, seqs in (("events", (2, 3, 4, 7)), ("logs", (1, 2, 3))):
+                for seq in seqs:
+                    jsonio.append_jsonl(run_dir / (name + ".jsonl"), {"seq": seq, "kind": "x"})
+            runner = types.SimpleNamespace(alive=gone, handle=types.SimpleNamespace(run_dir=run_dir), events=[], logs=[],
+                                           event_cursor=2, log_cursor=1, events_dropped=1, logs_dropped=0)
+            rounds._catch_up(runner)
+        self.assertEqual([e["seq"] for e in runner.events], [3, 4, 7])
+        self.assertEqual((runner.events_dropped, runner.event_cursor), (3, 7), "5 and 6 are missing")
+        self.assertEqual((runner.logs_dropped, runner.log_cursor), (0, 3), "nothing is missing here")
+
+
 class SafetyTests(RoundsTestCase):
     def test_a_held_game_holds_every_set_it_played(self):
         self.stop_answers[FIRST] = {"steam_changed": ["x"], "paused": True, "held": True}
@@ -1201,6 +1222,33 @@ class RecordTests(RoundsTestCase):
         self.assertEqual(len(self.launches), 1)
         self.assertGreater(first["events_dropped"], 0)
         self.assertEqual(second["events_dropped"], 0)
+
+    def losing_end(self, then=lambda game: None):
+        """run.end of the first run: the game logs three lines and keeps only the last one."""
+        def end(n, game, args):
+            if n == 1:
+                game.log_ring = game.event_ring = 1
+                for i in range(3):
+                    game.push_log({"text": "late %d" % i})
+                    game.push_event("late", {"i": i})
+                game.log_ring = game.event_ring = 8192
+                then(game)
+        self.each_run("run.end", end)
+
+    def test_what_is_lost_on_the_way_back_counts_for_the_run_it_belongs_to(self):
+        """The game tells a loss with the next line it can store, so one from the end of a run shows only then."""
+        self.losing_end()
+        first, second = [rs["variants"][0] for rs in self.play(self.job(), self.job())]
+        self.assertEqual(len(self.launches), 1)
+        self.assertGreater(first["logs_dropped"], 0)
+        self.assertGreater(first["events_dropped"], 0)
+        self.assertEqual((second["logs_dropped"], second["events_dropped"]), (0, 0))
+
+    def test_what_is_lost_when_the_game_ends_on_the_way_back_counts_too(self):
+        self.losing_end(then=self.dies)
+        first = self.play(self.job(), self.job())[0]["variants"][0]
+        self.assertGreater(first["logs_dropped"], 0)
+        self.assertGreater(first["events_dropped"], 0)
 
     def broken_start(self, start=lambda n, game, args: game.push_event("run.start", {})):
         """Every game's log has a mod whose Start threw while the game loaded, then a run.start event per run."""

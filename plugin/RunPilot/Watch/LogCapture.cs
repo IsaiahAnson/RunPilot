@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -22,18 +21,14 @@ namespace RunPilot
 
         public static readonly LogStore Store = new LogStore(20000);
 
-        static readonly ConcurrentQueue<LogRecord> queue = new ConcurrentQueue<LogRecord>();
+        static readonly LogIntake intake = new LogIntake(Store, MaxQueued, PluginOf, Stamp, Stored);
         static readonly AutoResetEvent wake = new AutoResetEvent(false);
         static readonly object workGate = new object();
         static readonly RateDetector loops = new RateDetector(20, 5.0);
         static readonly RateDetector storm = new RateDetector(500, 5.0);
         static readonly HashSet<string> errorSigs = new HashSet<string>(StringComparer.Ordinal);
         static JsonlWriter file;
-        static int queued, installed;
-        static long dropped;
-
-        /// <summary>Lines lost because the queue was full.</summary>
-        public static long Dropped { get { return Interlocked.Read(ref dropped); } }
+        static int installed;
 
         public static void Install(string runDir)
         {
@@ -53,13 +48,13 @@ namespace RunPilot
         {
             lock (workGate)
                 foreach (var r in records)
-                    Process(r);
+                    intake.Take(r);
         }
 
         static void OnUnity(string condition, string stackTrace, LogType type)
         {
             try { Enqueue(LogLines.FromUnity(condition, stackTrace, (int)type)); }
-            catch (Exception) { Interlocked.Increment(ref dropped); }
+            catch (Exception) { intake.Lose(); }
         }
 
         sealed class Listener : ILogListener
@@ -72,7 +67,7 @@ namespace RunPilot
                     if (source == UnitySourceName) return;
                     Enqueue(LogLines.FromBepInEx(e.Level.ToString(), source, e.Data?.ToString()));
                 }
-                catch (Exception) { Interlocked.Increment(ref dropped); }
+                catch (Exception) { intake.Lose(); }
             }
 
             public void Dispose() { }
@@ -80,16 +75,14 @@ namespace RunPilot
 
         static void Enqueue(LogRecord r)
         {
+            Stamp(r);
+            if (intake.Offer(r)) wake.Set();
+        }
+
+        static void Stamp(LogRecord r)
+        {
             r.T = Events.T;
             r.Frame = Events.Frame;
-            if (Interlocked.Increment(ref queued) > MaxQueued)
-            {
-                Interlocked.Decrement(ref queued);
-                Interlocked.Increment(ref dropped);
-                return;
-            }
-            queue.Enqueue(r);
-            wake.Set();
         }
 
         /// <summary>The startup lines go first, so sequence numbers follow time; live lines wait in the queue.</summary>
@@ -105,15 +98,10 @@ namespace RunPilot
             }
         }
 
-        /// <summary>Processes everything queued; LabExit's flusher calls it too.</summary>
+        /// <summary>Stores everything queued, and what was lost; LabExit's flusher calls it too.</summary>
         static void Drain()
         {
-            lock (workGate)
-                while (queue.TryDequeue(out var r))
-                {
-                    Interlocked.Decrement(ref queued);
-                    Process(r);
-                }
+            lock (workGate) intake.Drain();
         }
 
         /// <summary>The run is over: an error the next run logs is new again, whatever this one logged.</summary>
@@ -122,12 +110,12 @@ namespace RunPilot
             lock (workGate) errorSigs.Clear();
         }
 
-        static void Process(LogRecord r)
+        static string PluginOf(LogRecord r) { return Attribution.Pick(Attribution.FrameTypes(r.Stack), GuidFor); }
+
+        /// <summary>A line is in the store: the file gets a new record, and the detectors every line.</summary>
+        static void Stored(LogRecord r, bool isNew)
         {
-            r.Sig = LogSignature.Compute(r.Level, r.Source, r.Text, r.Stack);
-            if (r.Stack != null) r.Plugin = Attribution.Pick(Attribution.FrameTypes(r.Stack), GuidFor);
-            var stored = Store.Add(r);
-            if (ReferenceEquals(stored, r))
+            if (isNew)
             {
                 var line = new JsonWriter();
                 r.Write(line);
