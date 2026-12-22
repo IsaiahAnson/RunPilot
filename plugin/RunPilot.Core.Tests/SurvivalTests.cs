@@ -103,6 +103,9 @@ namespace RunPilot.Core.Tests
             T.Check("laser_warning_through_fire", adapter.Contains("is EntityStates.TitanMonster.ChargeMegaLaser") &&
                 adapter.Contains("is EntityStates.TitanMonster.FireMegaLaser"));
             T.Check("seek_nova_cover", Escape.SeekCover(true, Danger.Nova));
+            // The warning can be a quarter of a second old, and its charge over since.
+            T.Check("seek_no_cover_from_a_nova_that_is_over", !Escape.SeekCover(true, Danger.Nova, true));
+            T.Check("seek_laser_cover_whatever_the_nova_did", Escape.SeekCover(true, Danger.Laser, true));
             T.Check("assault_same_heading", AssaultHeading.Aligned(-.9, -.45, -.89, -.45));
             T.Check("assault_steered_by_navigator", AssaultHeading.Aligned(-.95, .32, -.89, -.45));
             T.Check("assault_reversed", !AssaultHeading.Aligned(-.9, -.45, .89, .45));

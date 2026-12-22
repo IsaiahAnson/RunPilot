@@ -18,7 +18,13 @@ namespace RunPilot.Core
 
         /// <summary>How long the walk to a point this far off may take: the standard window, or the whole way at 7 m/s
         /// when that is longer. The 8.5 m of a 10 m route up to its arrival edge take 1.21 s without a sprint.</summary>
-        public static double WalkS(int metres) => Math.Max(NovaCoverage.WalkSeconds, metres / 7.0);
+        public static double WalkS(double metres) => Math.Max(NovaCoverage.WalkSeconds, metres / 7);
+
+        /// <summary>Whether a player knocked off the point may still be on the way back: as long as a walk of that length
+        /// takes, from when it was last there. No knock counts for more than the blast's own push: who falls has no
+        /// way back.</summary>
+        public static bool WayBack(double sinceThere, double metres) =>
+            sinceThere >= 0 && sinceThere < WalkS(Math.Min(metres, NovaFooting.PushM));
 
         /// <summary>The height of a cover point: the body's centre when it stands on the floor there. Arrival is a 3D
         /// distance, so a point left at the pilot's own height is never reached on a slope. Without a floor: that
@@ -61,18 +67,39 @@ namespace RunPilot.Core
             return chosen;
         }
 
+        /// <summary>The 10 m search, for a Nova without a safe short step and for a laser: the first of eight ways, from the
+        /// retreat outward, whose point is hidden and whose way crosses no edge. standing gives the point as the pilot
+        /// will stand there (none: null), and that very point is the one that has to be hidden. edge costs the most rays,
+        /// so it is asked last.</summary>
+        public static T? Fallback<T>(Func<double, T?> standing, Func<T, bool> hidden, Func<double, bool> edge) where T : struct
+        {
+            for (int i = 0; i < 9; i++)
+            {
+                double degrees = Turn(i, 8);
+                T? point = standing(degrees);
+                if (point.HasValue && hidden(point.Value) && !edge(degrees)) return point;
+            }
+            return null;
+        }
+
+        /// <summary>Whether no blast can come from a charge any more: it went off, it was broken off, or its state machine
+        /// is gone. A Vagrant that is taken out of the game enters no other state first.</summary>
+        public static bool Over(bool detonated, bool brokenOff, bool machine) => detonated || brokenOff || !machine;
+
         /// <summary>Stay needs all of it: at the point, on the ground, terrain between it and the charge, a charge that was
         /// seen and can still go off, and no other warning. When only the ground is missing, as after a knock, keep the
         /// cover at any time: walk to the point until the landing. Otherwise walk on until the plan's window ends, also
         /// when close but still in the open: in 13 of 32 recorded arrivals the terrain came between them up to
-        /// 0.2 s later. A charge that was broken off ends it at once.</summary>
-        public static CoverMove Follow(double planAge, int metres, double fromCover, double? sinceSeen, bool brokenOff,
+        /// 0.2 s later. After that window only a knock away from the point leaves something to walk for: wayBack says
+        /// whether there is still time for it, and it needs the same live charge as a stay. A charge that is over ends
+        /// it all at once.</summary>
+        public static CoverMove Follow(double planAge, int metres, double fromCover, bool wayBack, double? sinceSeen, bool over,
             bool grounded, bool otherWarning, bool blocked)
         {
-            if (brokenOff) return CoverMove.None;
-            if (Arrived(fromCover) && blocked && !otherWarning && sinceSeen >= 0 && sinceSeen < ChargeS)
-                return grounded ? CoverMove.Stay : CoverMove.Walk;
-            return planAge >= 0 && planAge < WalkS(metres) ? CoverMove.Walk : CoverMove.None;
+            if (over) return CoverMove.None;
+            bool live = !otherWarning && sinceSeen >= 0 && sinceSeen < ChargeS;
+            if (Arrived(fromCover) && blocked && live) return grounded ? CoverMove.Stay : CoverMove.Walk;
+            return planAge >= 0 && planAge < WalkS(metres) || wayBack && live ? CoverMove.Walk : CoverMove.None;
         }
     }
 }

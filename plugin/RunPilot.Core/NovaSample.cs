@@ -8,8 +8,29 @@ namespace RunPilot.Core
         public int Samples { get; private set; }
         public double? ArrivalS { get; private set; }
         public double? BlockedS { get; private set; }
+        double? there;
+        double away;
 
         public NovaRoute(int metres, double now) { Metres = metres; started = now; }
+
+        /// <summary>NovaShelter.Follow for this point. Asked every frame, it keeps the time when the player was last at
+        /// the point and how far off it has been since. After a knock that gives the time for the way back. Back at the
+        /// point but still in the open, the player is on that way until terrain covers it.</summary>
+        public CoverMove Follow(double now, double fromCover, double? sinceSeen, bool over, bool grounded,
+            bool otherWarning, bool blocked)
+        {
+            if (!NovaShelter.Arrived(fromCover))
+            {
+                if (there.HasValue && fromCover > away) away = fromCover;
+            }
+            else if (away == 0 || blocked)
+            {
+                there = now;
+                away = 0;
+            }
+            bool wayBack = away > 0 && NovaShelter.WayBack(now - there.Value, away);
+            return NovaShelter.Follow(now - started, Metres, fromCover, wayBack, sinceSeen, over, grounded, otherWarning, blocked);
+        }
 
         public void Observe(double now, double distance, bool blocked)
         {

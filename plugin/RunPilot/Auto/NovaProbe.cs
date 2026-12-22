@@ -57,24 +57,30 @@ namespace RunPilot
             return RoomToPush(foot + offset + Vector3.up * rise, boss);
         }
 
-        /// <summary>Ground for the push from floor, away from a charge at origin, as far as no wall stops it.</summary>
-        internal static bool RoomToPush(Vector3 floor, Vector3 origin) =>
-            NovaFooting.RoomToPush(Point(floor), Point(origin), ground, blocked);
+        /// <summary>Ground for the whole push from floor in the open, away from a charge at origin.</summary>
+        static bool RoomToPush(Vector3 floor, Vector3 origin) =>
+            NovaFooting.RoomToPush(Point(floor), Point(origin), ground);
 
-        static readonly Func<V3, bool> ground = p => Ground(Point(p));
-        static readonly Func<V3, V3, bool> blocked = (from, to) =>
-            Physics.Linecast(Point(from), Point(to), LayerIndex.world.mask, QueryTriggerInteraction.Ignore);
+        /// <summary>The same for a spot behind cover, as far as no steep face stops the push.</summary>
+        internal static bool RoomBehindCover(Vector3 floor, Vector3 origin) =>
+            NovaFooting.RoomBehindCover(Point(floor), Point(origin), floorAt, terrain);
+
+        static readonly Func<V3, bool> ground = p => Ground(Point(p), out _);
+        static readonly Func<V3, double?> floorAt = p => Ground(Point(p), out var hit) ? hit.point.y : (double?)null;
+        static readonly Func<V3, V3, double?> terrain = (from, to) => Physics.Linecast(Point(from), Point(to), out var hit,
+            LayerIndex.world.mask, QueryTriggerInteraction.Ignore) ? hit.distance : (double?)null;
 
         static V3 Point(Vector3 v) => new V3(v.x, v.y, v.z);
         static Vector3 Point(V3 v) => new Vector3((float)v.X, (float)v.Y, (float)v.Z);
 
-        static bool Ground(Vector3 at) => Physics.Raycast(at + Vector3.up * (float)NovaFooting.HeadM, Vector3.down,
-            (float)(NovaFooting.HeadM + FightMove.EdgeDropM), LayerIndex.world.mask, QueryTriggerInteraction.Ignore);
+        static bool Ground(Vector3 at, out RaycastHit floor) => Physics.Raycast(at + Vector3.up * (float)NovaFooting.HeadM,
+            Vector3.down, out floor, (float)(NovaFooting.HeadM + FightMove.EdgeDropM), LayerIndex.world.mask,
+            QueryTriggerInteraction.Ignore);
 
         static bool GroundAhead(Vector3 at, Vector3 direction, double distance)
         {
             for (int m = 1; m <= distance; ++m)
-                if (!Ground(at + direction * m)) return false;
+                if (!Ground(at + direction * m, out _)) return false;
             return true;
         }
     }

@@ -53,8 +53,9 @@ namespace RunPilot.Core
         public static bool Brake(double speed, bool driftingOff, bool grounded) => grounded && speed > 1 && driftingOff;
         public static bool CounterDash(CombatStyle style, double metres, Danger danger, bool clear) =>
             clear && danger == Danger.None && style.Melee && metres > 0 && metres <= style.Far;
-        public static bool SeekCover(bool retreat, Danger danger) =>
-            retreat && (danger == Danger.Nova || danger == Danger.Laser);
+        // The warning can be older than the end of its charge. over: that Nova will not go off any more.
+        public static bool SeekCover(bool retreat, Danger danger, bool over = false) =>
+            retreat && (danger == Danger.Nova && !over || danger == Danger.Laser);
 
         // Ordinary shelter changes the route, not the attack decision. During a
         // warning turn toward the refuge to sprint. A dash could overshoot either.

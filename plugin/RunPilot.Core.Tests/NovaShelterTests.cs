@@ -16,10 +16,15 @@ namespace RunPilot.Core.Tests
             Choice();
             Push();
             PushIntoTerrain();
+            PushPastARise();
+            PushPastSomethingNarrow();
+            PushInTheOpen();
             Arrival();
+            KnockedAway();
             BrokenOff();
             WalkTime();
             OnTheFloor();
+            TenMetres();
             HiddenWalk();
             Wiring();
         }
@@ -79,32 +84,57 @@ namespace RunPilot.Core.Tests
             var spot4 = new V3(4, 2, 0);
             var asked = new List<V3>();
             bool Flat(V3 p) { asked.Add(p); return true; }
-            Check("push_flat_ground", NovaFooting.RoomToPush(spot4, new V3(0, 30, 0), Flat, Open));
+            Check("push_flat_ground", NovaFooting.RoomToPush(spot4, new V3(0, 30, 0), Flat));
             Check("push_every_metre_away_from_the_charge", asked.Count == 12 &&
                 asked.Select((p, i) => Math.Abs(p.X - 5 - i) < 1e-9 && p.Y == 2 && p.Z == 0).All(ok => ok), asked.Count.ToString());
-            Check("push_drop_at_the_last_metre", !NovaFooting.RoomToPush(spot4, new V3(0, 30, 0), p => p.X < 15.5, Open));
-            Check("push_gap_on_the_way", !NovaFooting.RoomToPush(spot4, new V3(0, 30, 0), p => Math.Abs(p.X - 8) > .1, Open));
-            Check("push_drop_toward_the_charge_is_no_matter", NovaFooting.RoomToPush(spot4, new V3(0, 30, 0), p => p.X > 4, Open));
-            Check("push_way_unknown_right_below_the_charge", !NovaFooting.RoomToPush(spot4, new V3(4, 30, 0), _ => true, Open));
-            Check("push_way_unknown_without_an_origin", !NovaFooting.RoomToPush(spot4, new V3(double.NaN, 0, 0), _ => true, Open));
+            Check("push_drop_at_the_last_metre", !NovaFooting.RoomToPush(spot4, new V3(0, 30, 0), p => p.X < 15.5));
+            Check("push_gap_on_the_way", !NovaFooting.RoomToPush(spot4, new V3(0, 30, 0), p => Math.Abs(p.X - 8) > .1));
+            Check("push_drop_toward_the_charge_is_no_matter", NovaFooting.RoomToPush(spot4, new V3(0, 30, 0), p => p.X > 4));
+            Check("push_way_unknown_right_below_the_charge", !NovaFooting.RoomToPush(spot4, new V3(4, 30, 0), _ => true));
+            Check("push_way_unknown_without_an_origin", !NovaFooting.RoomToPush(spot4, new V3(double.NaN, 0, 0), _ => true));
         }
 
-        static bool Open(V3 from, V3 to) => false;
+        static int rays;
 
-        // The push along x from a spot at x 4 whose floor is at height 2, over ground given by its height at x (none:
-        // null). The rays behave as the game's do: a down ray starts at head height, reaches 6 m below the floor and
-        // finds nothing when it starts inside the ground.
-        static bool PushOver(Func<double, double?> height)
+        // The push from a spot over ground where rock(way, side, up) says what is solid: way metres behind the spot,
+        // side metres beside that line, up metres above its floor. The push goes toward degrees. The rays behave as the
+        // game's do: each gives the first rock it enters, not one that it starts in, and a down ray starts at head
+        // height and ends 6 m below the point it is asked for.
+        static bool Behind(Func<double, double, double, bool> rock, double degrees = 0, bool cover = true, double aside = 0)
         {
-            bool Ground(V3 p) => height(p.X) is double y && y < p.Y + NovaFooting.HeadM && y >= p.Y - FightMove.EdgeDropM;
-            bool Blocked(V3 from, V3 to)
+            double x = Math.Cos(degrees * Math.PI / 180), z = Math.Sin(degrees * Math.PI / 180);
+            double? First(V3 from, double dx, double dy, double dz, double length)
             {
-                for (int i = 0; i <= 200; i++)          // up to and including the far end
-                    if (height(from.X + (to.X - from.X) * i / 200) >= from.Y) return true;
-                return false;
+                rays++;
+                int steps = (int)Math.Round(length * 100);
+                bool inside = true;
+                for (int i = 0; i <= steps; i++)
+                {
+                    double d = i / 100.0, px = from.X + dx * d, pz = from.Z + dz * d;
+                    bool solid = rock(px * x + pz * z, pz * x - px * z, from.Y + dy * d);
+                    if (solid && !inside) return d;
+                    inside = solid;
+                }
+                return null;
             }
-            return NovaFooting.RoomToPush(new V3(4, 2, 0), new V3(0, 30, 0), Ground, Blocked);
+            double? Floor(V3 p) => p.Y + NovaFooting.HeadM -
+                First(new V3(p.X, p.Y + NovaFooting.HeadM, p.Z), 0, -1, 0, NovaFooting.HeadM + FightMove.EdgeDropM);
+            double? Hit(V3 a, V3 b)
+            {
+                double length = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Z - a.Z) * (b.Z - a.Z));
+                return First(a, (b.X - a.X) / length, 0, (b.Z - a.Z) / length, length);
+            }
+            rays = 0;
+            V3 spot = new V3(-aside * z, 0, aside * x), charge = new V3(-25 * x, 28, -25 * z);
+            return cover ? NovaFooting.RoomBehindCover(spot, charge, Floor, Hit)
+                : NovaFooting.RoomToPush(spot, charge, p => Floor(p).HasValue);
         }
+
+        // Ground as wide as the push, by its height at each metre behind the spot (none: null).
+        static Func<double, double, double, bool> Land(Func<double, double?> height) => (way, side, up) => up <= height(way);
+
+        // The same for a spot at x 4 whose floor is at height 2.
+        static bool PushOver(Func<double, double?> height) => Behind(Land(way => height(way + 4) - 2));
 
         static void PushIntoTerrain()
         {
@@ -117,13 +147,84 @@ namespace RunPilot.Core.Tests
             Check("push_a_drop_before_a_cliff", !PushOver(x => x > 7.5 && x < 8.5 ? (double?)null : x < 10 ? 2 : 14));
             Check("push_a_drop_past_the_hilltop", !PushOver(x => x < 12 ? 2 + Math.Max(0, x - 4) * .32 : (double?)null));
             // A branch or a roof's edge: the body passes below it.
-            Check("push_something_overhead_does_not_hide_a_drop", !NovaFooting.RoomToPush(new V3(4, 2, 0), new V3(0, 30, 0),
-                p => p.X < 13, (from, to) => from.Y > 4));
+            Check("push_something_overhead_does_not_hide_a_drop", !Behind((way, side, up) =>
+                way < 9 && up <= 0 || way > 2.4 && way < 3.6 && up > 2.5));
+            Check("push_behind_cover_way_unknown_right_below_the_charge", !NovaFooting.RoomBehindCover(new V3(4, 2, 0),
+                new V3(4, 30, 0), p => p.Y, (from, to) => null));
+            Check("push_behind_cover_unknown_height_is_no_ground", !NovaFooting.RoomBehindCover(new V3(4, 2, 0),
+                new V3(0, 30, 0), p => double.NaN, (from, to) => null));
+        }
+
+        // Ground one can walk up does not stop a body, however high it gets.
+        static void PushPastARise()
+        {
+            Check("push_a_drop_past_a_walkable_rise", !Behind(Land(way => way <= 8 ? .4 * way : (double?)null)));
+            Check("push_a_drop_past_a_steep_rise", !Behind(Land(way => way <= 4 ? 0 : way <= 9 ? 1.2 * (way - 4) : (double?)null)));
+            // 56 degrees: knee and head line both end on it within 2 m, but 1.3 m apart.
+            Check("push_a_drop_past_a_slope_that_meets_both_lines", !Behind(Land(way => way <= 4 ? 0 : way <= 9 ? 1.5 * (way - 4) : (double?)null)));
+            Check("push_a_walkable_rise_to_the_end", Behind(Land(way => .4 * way)));
+            Check("push_the_steepest_walk_to_the_end", Behind(Land(way => way)));
+            Check("push_level_ground_past_a_rise", Behind(Land(way => Math.Min(3.2, .4 * way))));
+            Check("push_down_again_past_a_rise", Behind(Land(way => way <= 6 ? .4 * way : 4.8 - .4 * way)));
+            // Only 4 m below the spot, but 7.2 m below the crest.
+            Check("push_a_fall_counts_from_the_crest", !Behind(Land(way => way <= 8 ? .4 * way : -4)));
+            Check("push_a_step_down_is_no_drop", Behind(Land(way => way <= 8 ? 0 : -4)));
+            // A body thrown over a pit passes the top of its far side.
+            Check("push_the_side_of_a_pit_is_no_wall", !Behind(Land(way => way <= 3 ? 0 : way < 5 ? -3 : way <= 8 ? .5 : (double?)null)));
+        }
+
+        // A face counts only where knee and head, the middle and both sides of the body meet it together.
+        static void PushPastSomethingNarrow()
+        {
+            foreach (double degrees in new[] { 0.0, 90, 215 })
+            {
+                string at = "_toward_" + degrees;
+                bool Ends(double way, double up) => way <= 5 && up <= 0;
+                Check("push_a_thin_pillar_stops_nothing" + at, !Behind((way, side, up) => Ends(way, up) ||
+                    way >= 4 && way <= 4.3 && Math.Abs(side) <= .15, degrees));
+                Check("push_a_thin_pillar_between_two_rays_stops_nothing" + at, !Behind((way, side, up) => Ends(way, up) ||
+                    way >= 4.4 && way <= 4.7 && Math.Abs(side) <= .15, degrees));
+                Check("push_past_the_end_of_a_wall_on_one_side" + at, !Behind((way, side, up) => Ends(way, up) ||
+                    way >= 4.4 && way <= 4.9 && side >= -.3, degrees));
+                Check("push_past_the_end_of_a_wall_on_the_other_side" + at, !Behind((way, side, up) => Ends(way, up) ||
+                    way >= 4.4 && way <= 4.9 && side <= .3, degrees));
+                Check("push_a_wall_as_wide_as_the_body" + at, Behind((way, side, up) => Ends(way, up) ||
+                    way >= 4.4 && way <= 4.9 && Math.Abs(side) <= .6, degrees));
+            }
+            Check("push_a_thin_pillar_on_open_ground", Behind((way, side, up) => up <= 0 ||
+                way >= 4.4 && way <= 4.7 && Math.Abs(side) <= .15));
+            bool RockAndRoof(double way, double up) => way >= 3.2 && way <= 3.7 && up <= 1.5 || way >= 5.5 && way <= 7 && up >= 2.5;
+            Check("push_a_low_rock_and_an_overhang_are_no_wall", !Behind((way, side, up) => way <= 9 && up <= 0 || RockAndRoof(way, up)));
+            Check("push_a_low_rock_and_an_overhang_close_behind_are_no_wall", !Behind((way, side, up) => way <= 9 && up <= 0 ||
+                way >= 3.2 && way <= 3.7 && up <= 1.5 || way >= 4.6 && way <= 7 && up >= 2.5));
+            Check("push_a_low_rock_and_an_overhang_on_open_ground", Behind((way, side, up) => up <= 0 || RockAndRoof(way, up)));
+            // 70 degrees, and a cliff that runs 30 degrees off square: both stop the body.
+            Check("push_a_leaning_cliff_stops_the_body", Behind(Land(way => way <= 4.5 ? 0 : way < 9 ? 2.75 * (way - 4.5) : (double?)null)));
+            Check("push_a_slanting_cliff_stops_the_body", Behind((way, side, up) =>
+                way <= 6 && up <= 0 || way >= 4.5 + .577 * side && way <= 5.5 + .577 * side));
+            // A distance a hair over the metre, as rounding gives it, while the down ray there already starts in the wall.
+            Check("push_a_wall_right_at_a_metre_mark", NovaFooting.RoomBehindCover(new V3(4, 2, 0), new V3(0, 30, 0),
+                p => p.X < 7.5 ? 2 : (double?)null, (from, to) => to.X >= 8 ? 8.0000001 - from.X : (double?)null));
+            Behind(Land(way => 0));
+            Equal("push_two_rays_a_metre_on_level_ground", 24, rays);
+        }
+
+        // Without cover the blast does push, and nothing but ground all the way is counted on. Here a spur 3 m behind
+        // the pilot has a drop on its far side, and the way back is clear 1.5 m to the left.
+        static void PushInTheOpen()
+        {
+            bool Spur(double way, double side, double up) => up <= 0 && (way <= 3 || side >= 1) ||
+                way >= 3 && way <= 4 && Math.Abs(side) <= .8 && up <= 9;
+            Check("push_a_spur_behind_cover_stops_the_body", Behind(Spur));
+            Check("push_a_spur_in_the_open_is_no_ground", !Behind(Spur, cover: false));
+            var choice = NovaFooting.Pick(Danger.Nova, true, true, false, 25, move => Behind(Spur, cover: false,
+                aside: move == NovaMove.Left ? NovaFooting.StepM : move == NovaMove.Right ? -NovaFooting.StepM : 0));
+            Equal("push_in_the_open_step_aside_from_a_spur", NovaMove.Left, choice);
         }
 
         static CoverMove Follow(double planAge = .5, double fromCover = 1, double? sinceSeen = 1.5, bool grounded = true,
-            bool other = false, bool blocked = true, int metres = 7, bool brokenOff = false) =>
-            NovaShelter.Follow(planAge, metres, fromCover, sinceSeen, brokenOff, grounded, other, blocked);
+            bool other = false, bool blocked = true, int metres = 7, bool over = false) =>
+            NovaShelter.Follow(planAge, metres, fromCover, false, sinceSeen, over, grounded, other, blocked);
 
         static void Arrival()
         {
@@ -156,12 +257,84 @@ namespace RunPilot.Core.Tests
             Equal("cover_no_walk_at_an_unknown_time", CoverMove.None, Follow(planAge: double.NaN, fromCover: 3));
         }
 
+        // A 7 m route chosen at 10 s for a charge first seen then. The pilot arrives and waits until 12.5 s.
+        static NovaRoute Waiting()
+        {
+            var route = new NovaRoute(7, 10);
+            Equal("knock_on_the_way", CoverMove.Walk, At(route, 10.5, 4));
+            Equal("knock_waiting", CoverMove.Stay, At(route, 10.9, 1.4, blocked: true));
+            Equal("knock_still_waiting", CoverMove.Stay, At(route, 12.5, .3, blocked: true));
+            return route;
+        }
+
+        static CoverMove At(NovaRoute route, double now, double metres, bool blocked = false, bool grounded = true,
+            bool other = false, bool over = false) =>
+            route.Follow(now, metres, now - 10, over, grounded, other, blocked);
+
+        // A hit throws the pilot off the point after the walk's own time is long over.
+        static void KnockedAway()
+        {
+            var route = Waiting();
+            Equal("knock_away_walk_back", CoverMove.Walk, At(route, 12.6, 3, grounded: false));
+            Equal("knock_away_still_on_the_way_back", CoverMove.Walk, At(route, 13.2, 2));
+            Equal("knock_away_wait_again", CoverMove.Stay, At(route, 13.4, 1.2, blocked: true));
+            Equal("knock_away_again_a_new_walk", CoverMove.Walk, At(route, 14.3, 2.5));
+
+            // The last metre back often leads into the shadow of the rock too.
+            route = Waiting();
+            At(route, 12.6, 3);
+            Equal("knock_back_but_still_exposed", CoverMove.Walk, At(route, 13.2, 1.3));
+            Equal("knock_back_in_the_shadow", CoverMove.Stay, At(route, 13.3, .8, blocked: true));
+            route = Waiting();
+            At(route, 12.6, 3);
+            At(route, 13.2, 1.3);
+            Equal("knock_back_and_exposed_ends_with_its_time", CoverMove.None, At(route, 13.75, 1));
+
+            route = Waiting();
+            Equal("knock_no_way_back_walk", CoverMove.Walk, At(route, 13.65, 4));
+            Equal("knock_no_way_back_ends_with_its_time", CoverMove.None, At(route, 13.75, 4));
+
+            // 10.5 m at 7 m/s take 1.5 s, also once most of the way is done.
+            route = Waiting();
+            Equal("knock_far_away", CoverMove.Walk, At(route, 12.9, 10.5));
+            Equal("knock_far_away_time_for_all_the_way", CoverMove.Walk, At(route, 13.95, 3));
+            Equal("knock_far_away_ends_too", CoverMove.None, At(route, 14.05, 2));
+
+            // Falling faster than it could walk back buys no more time than the longest push.
+            route = Waiting();
+            At(route, 13, 8);
+            At(route, 14, 60);
+            Equal("knock_a_fall_ends_too", CoverMove.None, At(route, 14.3, 90));
+
+            Equal("knock_away_another_warning_ends_it", CoverMove.None, At(Waiting(), 12.6, 3, other: true));
+            Equal("knock_away_a_charge_that_is_over_ends_it", CoverMove.None, At(Waiting(), 12.6, 3, over: true));
+            Equal("knock_away_on_a_stale_clock", CoverMove.None, At(Waiting(), 12.4, 3));
+            Equal("knock_away_an_open_line_at_the_point_ends_it", CoverMove.None, At(Waiting(), 12.6, 1));
+
+            // Knock after knock: the charge's own 4.5 s end it.
+            route = Waiting();
+            double last = 0;
+            for (int i = 126; i < 200; i++)
+                if (At(route, i / 10.0, i % 4 == 0 ? 1 : 2, blocked: i % 4 == 0) != CoverMove.None) last = i / 10.0;
+            Equal("knock_after_knock_ends_with_the_charge", 14.4, last);
+
+            // A pilot that never got there has no way back.
+            route = new NovaRoute(7, 10);
+            At(route, 10.5, 4);
+            Equal("knock_before_the_arrival_is_no_way_back", CoverMove.None, At(route, 11.3, 2));
+        }
+
         // A stunned or dead Vagrant leaves the charge, and no blast comes from it.
         static void BrokenOff()
         {
-            Equal("cover_no_stay_for_a_broken_off_charge", CoverMove.None, Follow(planAge: 2, brokenOff: true));
-            Equal("cover_no_walk_for_a_broken_off_charge", CoverMove.None, Follow(fromCover: 3, brokenOff: true));
-            Equal("cover_not_held_in_the_air_for_a_broken_off_charge", CoverMove.None, Follow(planAge: 2, grounded: false, brokenOff: true));
+            Equal("cover_no_stay_for_a_broken_off_charge", CoverMove.None, Follow(planAge: 2, over: true));
+            Equal("cover_no_walk_for_a_broken_off_charge", CoverMove.None, Follow(fromCover: 3, over: true));
+            Equal("cover_not_held_in_the_air_for_a_broken_off_charge", CoverMove.None, Follow(planAge: 2, grounded: false, over: true));
+            Check("charge_goes_on", !NovaShelter.Over(false, false, true));
+            Check("charge_over_after_the_blast", NovaShelter.Over(true, false, true));
+            Check("charge_over_when_broken_off", NovaShelter.Over(false, true, true));
+            // Taken out of the game, the Vagrant enters no other state first.
+            Check("charge_over_without_its_vagrant", NovaShelter.Over(false, false, false));
         }
 
         static void WalkTime()
@@ -188,6 +361,22 @@ namespace RunPilot.Core.Tests
                     NovaShelter.Arrived(Math.Abs(point - standing)) && Math.Abs(point - standing) < 1e-9, point + " " + standing);
             }
             Equal("cover_point_without_a_floor_stays", core, NovaShelter.StandY(core, foot, null));
+        }
+
+        // The 10 m search: hidden is asked about the very point that is taken, as it lies on the floor.
+        static void TenMetres()
+        {
+            string Seek(Func<double, (double, double)?> standing, Func<(double, double), bool> hidden, Func<double, bool> edge = null) =>
+                NovaShelter.Fallback(standing, hidden, edge ?? (_ => false))?.ToString() ?? "none";
+            var asked = new List<double>();
+            Equal("ten_metres_nothing_hidden", "none", Seek(d => (d, 0), p => { asked.Add(p.Item1); return false; }));
+            Equal("ten_metres_ways", "0 -45 45 -90 90 -135 135 -180 180", string.Join(" ", asked));
+            // Downhill straight back: the boss sees the floor there, over the rock that hides the pilot's own height.
+            Equal("ten_metres_next_way_when_the_floor_is_seen", "(-45, 0)", Seek(d => (d, d == 0 ? -4 : 0), p => p.Item2 == 0));
+            Equal("ten_metres_no_point_that_way", "(45, 0)", Seek(d => d <= 0 ? ((double, double)?)null : (d, 0), p => true));
+            var ways = new List<double>();
+            Equal("ten_metres_not_over_an_edge", "(90, 0)", Seek(d => (d, 0), p => Math.Abs(p.Item1) == 90, d => { ways.Add(d); return d < 0; }));
+            Equal("ten_metres_edge_asked_for_hidden_points_only", "-90 90", string.Join(" ", ways));
         }
 
         // On the way to cover the Vagrant goes out of sight, and the charge goes on.
@@ -226,28 +415,38 @@ namespace RunPilot.Core.Tests
                 probe = Source("Auto", "NovaProbe.cs"), watch = Source("Watch", "NovaWatch.cs"),
                 sets = Source("Watch", "WatchSets.cs");
             void Has(string name, string source, string part) => Check(name, source.Contains(part));
-            Has("wired_choice", mover, "return NovaShelter.Choose<Vector3>(speed, Passes, point => NovaProbe.RoomToPush(point - at + foot, charge.Origin), out selected);");
-            Has("wired_push_for_a_sidestep", probe, "return RoomToPush(foot + offset + Vector3.up * rise, boss);");
+            Has("wired_choice", mover, "return NovaShelter.Choose<Vector3>(speed, Passes, point => NovaProbe.RoomBehindCover(point - at + foot, charge.Origin), out selected);");
+            Has("wired_push_for_a_sidestep", probe, "return RoomToPush(foot + offset + Vector3.up * rise, boss); }");
             Has("wired_push_from_where_it_stands", probe, "if (choice == NovaMove.Hold) return RoomToPush(foot, boss);");
-            Has("wired_push_sees_walls", probe, "NovaFooting.RoomToPush(Point(floor), Point(origin), ground, blocked);");
-            Has("wired_cover_point_on_the_floor", mover, "point.y = (float)NovaShelter.StandY(at.y, foot.y, floor); return point;");
+            // Only a spot behind cover counts on a wall. In the open the blast does push.
+            Has("wired_push_in_the_open_needs_ground", probe, "bool RoomToPush(Vector3 floor, Vector3 origin) => NovaFooting.RoomToPush(Point(floor), Point(origin), ground);");
+            Has("wired_push_behind_cover_sees_walls", probe, "bool RoomBehindCover(Vector3 floor, Vector3 origin) => NovaFooting.RoomBehindCover(Point(floor), Point(origin), floorAt, terrain);");
+            Equal("wired_push_behind_cover_for_cover_only", "FightMover 1 NovaProbe 2",
+                "FightMover " + Regex.Matches(mover, @"RoomBehindCover\(").Count + " NovaProbe " + Regex.Matches(probe, @"RoomBehindCover\(").Count);
+            Has("wired_cover_point_on_the_floor", mover, "point.y = (float)NovaShelter.StandY(at.y, foot.y, floor); return ");
+            Has("wired_cover_point_hidden_where_it_lies", mover, "return NovaShelter.Fallback<Vector3>(Standing, point => Physics.Linecast(boss, point, mask, ignore), degrees => EdgeAhead(body, Way(degrees), 10));");
             Has("wired_hidden_walk", mover, "var felt = NovaShelter.Felt(danger, follow, shelterCharge != null);");
             Has("wired_hidden_walk_in_the_step", mover, "danger = felt,");
             Has("wired_hidden_walk_in_the_shelter", mover, "step = Escape.Shelter(step, felt);");
             // What is reported or starts a search goes by the visible danger only.
             Has("wired_hidden_charge_is_no_new_warning", mover, "bool warning = retreat && danger == Danger.Nova;");
-            Has("wired_hidden_charge_starts_no_search", mover, "Escape.SeekCover(retreat, danger)");
+            Has("wired_hidden_charge_starts_no_search", mover, "Escape.SeekCover(retreat, danger, ");
+            // Without a tracked charge the warning alone is reason enough.
+            Has("wired_a_charge_that_is_over_starts_no_search", mover, "if (!refuge.HasValue && Escape.SeekCover(retreat, danger, nova != null && nova.Over))");
             Has("wired_cover_event_says_what_is_seen", pilot, "w.Name(\"danger\"); w.Value(sight.Danger.ToString());");
-            Has("wired_every_new_state", sets, "NovaWatch.Entered(__instance, __0);");
+            // Also when no scenario watches any state.
+            Has("wired_every_new_state", sets, "EntityState __0) { try { NovaWatch.Entered(__instance, __0); if (anyState) State(__instance, __0); }");
+            Has("wired_every_new_charge", watch, "if (tracked.Sample.BrokenOff) charges.Remove(machine); } if (state is ChargeMegaNova charge) Start(machine, charge); }");
             Has("wired_charge_broken_off", watch, "tracked.Sample.Enter(state is ChargeMegaNova, state is FireMegaNova);");
-            Has("wired_follow_knows_the_route_and_the_end", watch, "NovaShelter.Follow(now - plannedAt, Plans[Plans.Count - 1].Metres, metres, now - Sample.SeenAt, Sample.BrokenOff,");
+            Has("wired_follow_knows_the_route_and_the_end", watch, "Plans[Plans.Count - 1].Follow(now, metres, now - Sample.SeenAt, Over, motor && motor.isGrounded, otherWarning, blocked);");
+            Has("wired_charge_over_without_its_vagrant", watch, "public bool Over => NovaShelter.Over(Detonated, Sample.BrokenOff, State.outer);");
             Has("wired_follow", mover, "shelterCharge.Follow(body, danger != Danger.None && nova != shelterCharge)");
             Has("wired_arrival_does_not_wait_for_a_plan", mover, "danger == plannedDanger && stay == staying)");
             Has("wired_drop_cover", mover, "if (follow == CoverMove.None) refuge = null;");
             Has("wired_stay_no_step", mover, "step = stay ? default : move.Next(view);");
             Has("wired_stay_no_move", mover, "Vector3 mv = stay ? Vector3.zero :");
             Has("wired_blast_ends_the_stay", watch, "if (tracked) charge.Detonated = true;");
-            Has("wired_no_follow_after_the_blast", watch, "if (Detonated || !destination.HasValue || !player) return CoverMove.None;");
+            Has("wired_no_follow_without_a_point", watch, "if (!destination.HasValue || !player) return CoverMove.None;");
             Has("wired_head_behind_cover_too", watch, "Blocked(Origin, core) && Blocked(Origin, core + Vector3.up * .5f)");
             Has("wired_same_body_only", pilot, "var priorNova = s.Body == body ? s.Nova : null;");
             Has("wired_charge_kept_out_of_sight", pilot, "s.Danger == Danger.None && priorNova != null && priorNova.Follow(body, false) != CoverMove.None; if (sheltered) s.Nova = priorNova;");

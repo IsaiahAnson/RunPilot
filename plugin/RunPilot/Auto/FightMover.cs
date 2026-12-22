@@ -152,7 +152,7 @@ namespace RunPilot
                 Vector3 side = Vector3.Cross(Vector3.up, ahead);
                 Vector3 dir = side * step.strafe + ahead * step.radial;
                 target = dir.sqrMagnitude > 0.0001f ? at + dir.normalized * AheadM : at;
-                if (!refuge.HasValue && Escape.SeekCover(retreat, danger))
+                if (!refuge.HasValue && Escape.SeekCover(retreat, danger, nova != null && nova.Over))
                 {
                     int metres = 10;
                     if (warning && nova != null) refuge = SurveyNova(body, enemyAt, dir, nova, out metres);
@@ -419,7 +419,7 @@ namespace RunPilot
             }
             // A chosen cover switches the footing check off, so its own floor is checked for the push first.
             return NovaShelter.Choose<Vector3>(speed, Passes,
-                point => NovaProbe.RoomToPush(point - at + foot, charge.Origin), out selected);
+                point => NovaProbe.RoomBehindCover(point - at + foot, charge.Origin), out selected);
         }
 
         static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away)
@@ -428,22 +428,20 @@ namespace RunPilot
             var at = body.corePosition;
             var foot = body.footPosition;
             int mask = LayerIndex.world.mask;
-            for (int i = 0; i < 9; i++)
+            const QueryTriggerInteraction ignore = QueryTriggerInteraction.Ignore;
+            Vector3 Way(double degrees) => Quaternion.Euler(0, (float)degrees, 0) * away.normalized;
+            Vector3? Standing(double degrees)
             {
-                int degrees = ((i + 1) / 2) * (i % 2 == 0 ? 45 : -45);
-                var dir = Quaternion.Euler(0, degrees, 0) * away.normalized;
-                var point = at + dir * 10;
-                if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f) continue;
-                if (!Physics.Linecast(boss, point, mask, QueryTriggerInteraction.Ignore)) continue;
-                if (Physics.Linecast(at, point, mask, QueryTriggerInteraction.Ignore)) continue;
-                if (EdgeAhead(body, dir, 10)) continue;
+                var point = at + Way(degrees) * 10;
+                if (Physics.Linecast(at, point, mask, ignore)) return null;
                 // The way to the point is clear at this height, so the floor is below it, as deep as EdgeAhead allows.
                 double? floor = Physics.Raycast(point, Vector3.down, out var hit, at.y - foot.y + (float)FightMove.EdgeDropM,
-                    mask, QueryTriggerInteraction.Ignore) ? hit.point.y : (double?)null;
+                    mask, ignore) ? hit.point.y : (double?)null;
                 point.y = (float)NovaShelter.StandY(at.y, foot.y, floor);
-                return point;
+                return (boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f ? (Vector3?)null : point;
             }
-            return null;
+            return NovaShelter.Fallback<Vector3>(Standing, point => Physics.Linecast(boss, point, mask, ignore),
+                degrees => EdgeAhead(body, Way(degrees), 10));
         }
 
         /// <summary>Whether the ground drops away within FightMove.EdgeLookM of the body along dir: no ground

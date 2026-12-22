@@ -19,11 +19,12 @@ namespace RunPilot
             public readonly List<NovaRoute> Plans = new List<NovaRoute>();
             public Vector3? PlannedFrom;
             Vector3? destination;
-            float plannedAt;
             public bool Detonated;
             /// <summary>Where the charge was last seen. It never follows a Vagrant that is out of sight.</summary>
             public Vector3 Origin;
             public ChargeMegaNova State;
+            /// <summary>No blast will come from it any more. Its machine is gone with a Vagrant that was removed.</summary>
+            public bool Over => NovaShelter.Over(Detonated, Sample.BrokenOff, State.outer);
 
             public bool Matches(CharacterBody body) => body && State.outer &&
                 State.outer.state == State && State.outer.gameObject == body.gameObject;
@@ -33,7 +34,6 @@ namespace RunPilot
                 Sample.Search(target.HasValue);
                 destination = target;
                 if (!target.HasValue) return;
-                plannedAt = Time.time;
                 PlannedFrom = origin;
                 Plans.Add(new NovaRoute(metres, Time.time));
             }
@@ -50,15 +50,15 @@ namespace RunPilot
             /// Vagrant usually ends behind cover, before the blast does.</summary>
             public CoverMove Follow(CharacterBody player, bool otherWarning)
             {
-                if (Detonated || !destination.HasValue || !player) return CoverMove.None;
+                if (!destination.HasValue || !player) return CoverMove.None;
                 var core = player.corePosition;
                 float metres = Vector3.Distance(core, destination.Value), now = Time.time;
                 // The head too: a body half behind a rock can still be hit.
                 bool blocked = NovaShelter.Arrived(metres) && Blocked(Origin, core) &&
                     Blocked(Origin, core + Vector3.up * .5f);
                 var motor = player.characterMotor;
-                return NovaShelter.Follow(now - plannedAt, Plans[Plans.Count - 1].Metres, metres, now - Sample.SeenAt,
-                    Sample.BrokenOff, motor && motor.isGrounded, otherWarning, blocked);
+                return Plans[Plans.Count - 1].Follow(now, metres, now - Sample.SeenAt, Over,
+                    motor && motor.isGrounded, otherWarning, blocked);
             }
 
             static bool Blocked(Vector3 from, Vector3 to) =>
