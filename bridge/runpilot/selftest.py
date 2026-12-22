@@ -2,9 +2,10 @@ r"""rp selftest <profile>: design section 14, items 1-6 (plan Task 15). It launc
 the given lab profile, so it runs live only (LIVE A, Task 16). Each check prints PASS, FAIL or NOT PROVEN, and
 the last line is RESULT selftest pass=N fail=M unproven=K.
 
-Launches: boot (items 1, 3 and 6 in one run), five fail-dead cases (item 2), three exit paths (item 4) and
-his PC (item 5). Everything it changes in the lab profile for a case (extra-members.txt, the throwing patcher,
-RunPilot.dll renamed away) is put back in a finally once that case's game has exited.
+Launches: boot (items 1, 3 and 6 in one run; Risk of Rain 2 goes on into a stage in it, because its title saves
+nothing), five fail-dead cases (item 2), three exit paths (item 4) and his PC (item 5). Everything it changes in
+the lab profile for a case (extra-members.txt, the throwing patcher, RunPilot.dll renamed away) is put back in a
+finally once that case's game has exited.
 """
 
 import collections
@@ -19,7 +20,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from . import baseline, catalog, config, games, jsonio, lab, launcher, procs
+from . import baseline, catalog, config, games, jsonio, lab, launcher, procs, scenario, steps
 
 PASS, FAIL, UNPROVEN = "PASS", "FAIL", "NOT PROVEN"
 IDLE_NEEDED_MS = 200_000
@@ -27,6 +28,9 @@ IDLE_WAIT_S = 600
 UNLOCK_WAIT_S = launcher.QUIET_S + 120
 DEAD_WAIT_S = launcher.HOOKGEN_LIMIT_S + 60
 BREAK_WAIT_S = 120             # the stop record of a run whose item broke off gets this long
+SAVE_WAIT_S = 30               # the game saves a new loadout within a second or so; a full PC takes longer
+SAVING_RUN = {"survivor": "CommandoBody", "seed": 4242, "stage": "golemplains", "pod": False, "difficulty": "Easy",
+              "level": "L1", "god": "master"}
 MISSING_MEMBER = "method|UnityEngine.CoreModule.dll|UnityEngine.Application|RunPilotSelfTestMissingMember|"
 STEAMWORKS_LINE = "Facepunch.Steamworks"
 
@@ -287,7 +291,7 @@ def boot(paths, profile, rows):
     _wait_unlocked(paths)
     handle = launcher.launch(paths, profile, label="selftest-boot", reason="selftest: boot and exit", selftest=True,
                              allow_experimental=True, before_start=rows.begins(), say=rows.say)
-    stop = None
+    stop, ran = None, False
     spec = paths.spec
     try:
         args = handle.proc.cmdline() or ""
@@ -325,6 +329,8 @@ def boot(paths, profile, rows):
                 rows.check("3 isolation: persistentDataPath redirected to run persist folder",
                            safety.get("persistRedirected") is True, "%s" % safety)
             api(paths, handle, rows)
+            if spec.safety.save_mode == "cloud-redirect":
+                ran = _run_that_saves(handle, rows)
         stop = launcher.stop(paths, handle)
     finally:
         try:
@@ -338,25 +344,52 @@ def boot(paths, profile, rows):
     _registry_row(rows, "1 boot: %s matches from outside, LastWriteTime included" % key_label, stop.get("registry"))
     if not _is_external(paths):
         rows.check("3 isolation: no guard kill fired", not str(_exit_reason(stop)).startswith("guard:"))
-    run = launcher._read(handle.run_dir / "run.json") or {}
-    since = launcher._parse_iso(run.get("created")) or 0
     if spec.safety.save_mode == "cloud-redirect":
-        ups = handle.run_dir / "cloud" / "UserProfiles"
-        wrote = [p for p in (ups.iterdir() if ups.is_dir() else []) if p.stat().st_mtime > since]
-        if wrote:
-            rows.add("3 isolation: the test profile's writes land in the run's cloud copy", PASS, wrote[0].name)
+        label = "3 isolation: the test profile's writes land in the run's cloud copy"
+        wrote = _written(handle.run_dir, "cloud")
+        if wrote or ran:
+            rows.check(label, bool(wrote), wrote[0].name if wrote else
+                       "nothing was saved there within %d s of a run with another skill" % SAVE_WAIT_S)
         else:
-            rows.add("3 isolation: the test profile's writes land in the run's cloud copy", UNPROVEN,
-                     "the game saved nothing during this run")
+            rows.add(label, UNPROVEN, "no run started, and the title saves nothing")
     elif spec.safety.save_mode == "persist-redirect":
-        pdir = handle.run_dir / "persist"
-        wrote = [p for p in (pdir.rglob("*") if pdir.is_dir() else []) if p.is_file() and p.stat().st_mtime > since]
+        wrote = _written(handle.run_dir, "persist")
         if wrote:
             rows.add("3 isolation: persisted writes land in the run's persist folder", PASS,
                      "%d files (%s)" % (len(wrote), wrote[0].name))
         else:
             rows.add("3 isolation: persisted writes land in the run's persist folder", UNPROVEN,
                      "the game persisted nothing during this run")
+
+
+def _written(run_dir, folder):
+    """The files in this folder of the run that were written after it began, so not what the lab had copied there. When
+    the run doesn't say when it began, nothing counts."""
+    since = launcher._parse_iso((launcher._read(run_dir / "run.json") or {}).get("created"))
+    if since is None or not (run_dir / folder).is_dir():
+        return []
+    return [p for p in (run_dir / folder).rglob("*") if p.is_file() and p.stat().st_mtime > since]
+
+
+def _run_that_saves(handle, rows):
+    """Starts a run that makes the game save, and gives it time to. The game saves a loadout only when it changed, and
+    the test profile is a copy of a real one: so this takes the one of Commando's two specials it doesn't have. It
+    never opens the file while it waits, because the game wants it for itself. Returns whether the run started."""
+    grenade = b'skillFamily="CommandoBodySpecialFamily">ThrowGrenade<'
+    has = any(grenade in p.read_bytes() for p in (handle.run_dir / "cloud" / "UserProfiles").glob("*.xml"))
+    special = "CommandoBodyBarrage" if has else "ThrowGrenade"
+    label = "3 isolation: a run with another skill starts"
+    try:
+        steps.Runner(handle).call("run.start", dict(SAVING_RUN, loadout={"special": special}),
+                                  timeout_s=scenario.RUN_START_S)
+    except (steps.StepFailed, steps.Died) as e:
+        rows.add(label, FAIL, str(e))
+        return False
+    rows.add(label, PASS, special)
+    deadline = time.monotonic() + SAVE_WAIT_S
+    while not _written(handle.run_dir, "cloud") and time.monotonic() < deadline:
+        time.sleep(0.25)
+    return True
 
 
 def _request(port, token, method, path, body=None, headers=None, host=None):
