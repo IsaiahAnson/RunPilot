@@ -1064,6 +1064,7 @@ namespace RunPilot
                 s.View = v;
                 return;
             }
+            var priorNova = s.Body == body ? s.Nova : null;
             if (s.Body != body)
             {
                 s.Body = body;
@@ -1121,7 +1122,12 @@ namespace RunPilot
                 s.Nova = nova;
             }
 
-            v.recovering = s.Recovery.Note(now, v.hpFrac, s.Enemy != null, s.Danger, s.Style);
+            // On the way to cover and behind it the Vagrant is out of sight while it still charges. The retreat goes on
+            // until the blast, and so does the wait before going back to the zone. The visible danger stays None.
+            bool sheltered = s.Danger == Danger.None && priorNova != null && priorNova.Follow(body, false) != CoverMove.None;
+            if (sheltered) s.Nova = priorNova;
+            var felt = sheltered ? Danger.Nova : s.Danger;
+            v.recovering = s.Recovery.Note(now, v.hpFrac, sheltered || s.Enemy != null, felt, s.Style);
             if (threat) s.Enemy = threat;
             else if (Objectives.PreferBoss(group != null, s.Boss != null, v.nearestEnemyDist, v.hpFrac, v.recovering))
                 s.Enemy = s.Boss;
@@ -1178,7 +1184,7 @@ namespace RunPilot
                 s.SearchPoint = searchPoint;
                 Events.Emit("autopilot.search", w => { w.Name("point"); w.Value(searchPoint.ToString()); });
             }
-            s.Rejoin = s.Recovery.Rejoin(v, s.Danger);
+            s.Rejoin = s.Recovery.Rejoin(v, felt);
             if (v.tpState == TpState.Charging) NoteCombat(s, v, now);
             survey.Begin(tp);
             items.Begin();

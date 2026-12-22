@@ -14,6 +14,13 @@ namespace RunPilot.Core.Tests
             route.Observe(4, .5, true);
             Check("nova_arrival_and_line_independent", route.Metres == 4 && route.Samples == 4
                 && route.ArrivalS == .75 && route.BlockedS == .25);
+            var edge = new NovaRoute(4, 0);
+            edge.Observe(.1, double.NaN, false);
+            edge.Observe(.2, -1, false);
+            edge.Observe(.3, NovaShelter.ArriveM + .01, false);
+            Check("nova_not_there_yet", edge.Samples == 3 && edge.ArrivalS == null);
+            edge.Observe(.4, NovaShelter.ArriveM, false);
+            Check("nova_there_at_the_arrival_distance", edge.ArrivalS == .4);
             var late = new NovaRoute(10, 1);
             late.Observe(2.25, 0, true);
             Check("nova_expired_plan_unknown", late.Samples == 0 && !late.ArrivalS.HasValue && !late.BlockedS.HasValue);

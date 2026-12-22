@@ -5,6 +5,7 @@ The running list for the `ror2-runpilot` skill. Each entry gives the symptom, th
 ## Autopilot benchmarks
 
 - **A Nova warning can outlast the blast.** On build 27247517 the Vagrant detonates on entry to FireMegaNova. Its animation continues after the hit. A line to the previously visible target can differ from the game's ray to a hurt box at detonation. Use the blast list in `autopilot.novaImpact` to check contact, including lethal hits.
+- Cover from a Nova ends the warning too: behind terrain the Vagrant drops out of the visible enemy search, often seconds before the blast. A pilot that only reacts to visible danger then walks back out. Keep the charge it hid from until the detonation, by its last seen place, and never read where the hidden Vagrant is now. In 104 recorded charges the blast came at most 4.01 s after the first sighting.
 - A body name alone can give the wrong range after a skill swap. Check `autopilot.style` for the active band and its source. A melee secondary on a ranged survivor should wait for a close target without changing the primary's spacing.
 - Huntress can temporarily replace her primary while aiming. Replacing a skill definition does not always change the attack type. Preserve her 16–28 m spacing through same-role overrides.
 - Loadouts use the skill family's variant name. Bandit's long-range primary is `Bandit2Blast` in a scenario even though the equipped skill reports `Bandit2Rifle`.

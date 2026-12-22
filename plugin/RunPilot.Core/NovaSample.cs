@@ -16,7 +16,7 @@ namespace RunPilot.Core
             double elapsed = now - started;
             if (elapsed < 0 || elapsed > NovaCoverage.WalkSeconds) return;
             Samples++;
-            if (distance <= 1.5) ArrivalS ??= elapsed;
+            if (NovaShelter.Arrived(distance)) ArrivalS ??= elapsed;
             if (blocked) BlockedS ??= elapsed;
         }
     }

@@ -18,6 +18,17 @@ namespace RunPilot.Core
             nextY >= .5 ? Math.Abs(rise) <= 1 :
             currentY >= .35 && nextY >= currentY && Math.Abs(rise) <= .5;
 
+        /// <summary>Whether there is ground at every metre of the push from at, straight away from the charge. A point
+        /// right below the charge, or a charge at an unknown place, has no known way: no.</summary>
+        public static bool RoomToPush(V3 at, V3 origin, Func<V3, bool> ground)
+        {
+            double x = at.X - origin.X, z = at.Z - origin.Z, length = Math.Sqrt(x * x + z * z);
+            if (!(length >= .1)) return false;
+            for (int m = 1; m <= PushM; m++)
+                if (!ground(new V3(at.X + x / length * m, at.Y, at.Z + z / length * m))) return false;
+            return true;
+        }
+
         public static NovaMove Pick(Danger danger, bool retreat, bool grounded, bool cover,
             double distance, Func<NovaMove, bool> supported)
         {

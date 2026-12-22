@@ -450,6 +450,7 @@ def cover_plan_table(rows):
                    "Arrival (s)", "First obstruction (s)", "Core blocked at blast",
                    "Surface blocked at blast", "Blast hit"], plans) +
             "<small>Arrival and obstruction are seconds since the route was selected. "
+            "Arrival means within 1.5 m of the selected point. "
             "The last three columns describe the shared detonation for each route in the same warning. "
             "A dash means the event did not establish a value.</small>")
 

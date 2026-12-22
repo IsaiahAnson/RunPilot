@@ -25,6 +25,7 @@ namespace RunPilot
         V3 lastMove;
         Vector3? refuge;
         float coverUntil;
+        bool staying;
         public bool SeekingCover => refuge.HasValue;
         readonly GroundProbe guard = new GroundProbe();
         readonly NovaProbe novaProbe = new NovaProbe();
@@ -54,7 +55,13 @@ namespace RunPilot
             if (refuge.HasValue && now < coverUntil) shelterCharge?.Observe(body.corePosition);
             if (!active) { active = true; nextPlan = 0f; lastPlan = now - PlanEveryS; }
             bool warning = retreat && danger == Danger.Nova;
-            if (now < nextPlan && danger == plannedDanger)
+            // The charge this cover was chosen for says when to stop there. Look every frame: a run covers 1.5 m
+            // in one plan interval, and that is as close as the point counts.
+            var follow = !retreat || !refuge.HasValue ? CoverMove.None :
+                shelterCharge != null ? shelterCharge.Follow(body, danger != Danger.None && nova != shelterCharge) :
+                now < coverUntil ? CoverMove.Walk : CoverMove.None;
+            bool stay = follow == CoverMove.Stay;
+            if (now < nextPlan && danger == plannedDanger && stay == staying)
             {
                 // A push between plans can turn a safe strafe into a slide. Refresh only
                 // the ground decision, never repeat a jump, roll or attack.
@@ -127,11 +134,14 @@ namespace RunPilot
                 view.zoneRadius = zone.currentRadius;
                 view.zoneDist = toZone.magnitude;
             }
-            step = move.Next(view);
+            staying = stay;
+            // Standing still behind cover also holds fire: some attacks move the body.
+            step = stay ? default : move.Next(view);
 
-            if (!retreat || now >= coverUntil) refuge = null;
+            if (follow == CoverMove.None) refuge = null;
             Vector3 target;
-            if (step.toZone && zone != null) target = zone.transform.position;
+            if (stay) target = at;
+            else if (step.toZone && zone != null) target = zone.transform.position;
             else
             {
                 Vector3 ahead = dist > 0.01f ? to / dist : body.transform.forward;
@@ -172,8 +182,9 @@ namespace RunPilot
             local.targetPosition = target;
             local.allowWalkOffCliff = false;
             local.Update(dt);
-            // Only the tested direction has verified ground for the push.
-            Vector3 mv = positioning ? adjustment : local.moveVector;
+            // Only the tested direction has verified ground for the push. Behind cover send no move at all, but
+            // let the drift check below brake a slide toward a rim.
+            Vector3 mv = stay ? Vector3.zero : positioning ? adjustment : local.moveVector;
             mv.y = 0f;
             // NaN comes back when the target is the body's own position.
             if (float.IsNaN(mv.x) || float.IsNaN(mv.z)) mv = Vector3.zero;
@@ -184,7 +195,7 @@ namespace RunPilot
             checkedTarget = target;
             checkedDrift = drift;
             Correction = guard.Check(body, target - body.footPosition, drift, grounded, ref mv);
-            if (positioning && Correction == EdgeAction.Turn)
+            if ((positioning || stay) && Correction == EdgeAction.Turn)
             {
                 mv = Vector3.zero;
                 Correction = EdgeAction.Stop;
@@ -379,7 +390,6 @@ namespace RunPilot
         static Vector3? SurveyNova(CharacterBody body, Vector3 boss, Vector3 away, NovaWatch.Charge charge, out int selected)
         {
             selected = 10;
-            Vector3? shortWalk = null;
             if (away.sqrMagnitude < .0001f) return null;
             var at = body.corePosition;
             var foot = body.footPosition;
@@ -387,33 +397,27 @@ namespace RunPilot
             float speed = body.moveSpeed, now = Time.time;
             int mask = LayerIndex.world.mask;
             const QueryTriggerInteraction ignore = QueryTriggerInteraction.Ignore;
-            for (int metres = 4; metres <= 10; metres += 3)
+            Vector3? Passes(int metres, double degrees)
             {
-                int count = NovaCoverage.Samples(metres);
-                for (int i = 0; i < count; i++)
-                {
-                    var dir = Quaternion.Euler(0, 360f * i / count, 0) * away.normalized;
-                    var point = at + dir * metres;
-                    coverage.Probe(point.x, point.y, point.z);
-                    if (!Physics.Raycast(foot + dir * metres + Vector3.up * 3, Vector3.down,
-                        out var floor, 6, mask, ignore)) continue;
-                    float rise = floor.point.y - foot.y;
-                    if (!NovaCoverage.Walkable(rise, floor.normal.y)) continue;
-                    point.y += rise;
-                    if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f ||
-                        !Physics.Linecast(boss, point, mask, ignore) ||
-                        !Physics.Linecast(charge.Origin, point, mask, ignore) ||
-                        Physics.Linecast(at, point, mask, ignore) ||
-                        EdgeAhead(body, dir, 10)) continue;
-                    coverage.Pass(point.x, point.y, point.z, now, speed, metres);
-                    if (!shortWalk.HasValue && NovaCoverage.ShortWalk(metres, speed))
-                    {
-                        shortWalk = point;
-                        selected = metres;
-                    }
-                }
+                var dir = Quaternion.Euler(0, (float)degrees, 0) * away.normalized;
+                var point = at + dir * metres;
+                coverage.Probe(point.x, point.y, point.z);
+                if (!Physics.Raycast(foot + dir * metres + Vector3.up * 3, Vector3.down,
+                    out var floor, 6, mask, ignore)) return null;
+                float rise = floor.point.y - foot.y;
+                if (!NovaCoverage.Walkable(rise, floor.normal.y)) return null;
+                point.y += rise;
+                if ((boss - point).sqrMagnitude < (boss - at).sqrMagnitude * .65f ||
+                    !Physics.Linecast(boss, point, mask, ignore) ||
+                    !Physics.Linecast(charge.Origin, point, mask, ignore) ||
+                    Physics.Linecast(at, point, mask, ignore) ||
+                    EdgeAhead(body, dir, 10)) return null;
+                coverage.Pass(point.x, point.y, point.z, now, speed, metres);
+                return point;
             }
-            return shortWalk;
+            // A chosen cover switches the footing check off, so its own floor is checked for the push first.
+            return NovaShelter.Choose<Vector3>(speed, Passes,
+                point => NovaProbe.RoomToPush(point - at + foot, charge.Origin), out selected);
         }
 
         static Vector3? Cover(CharacterBody body, Vector3 boss, Vector3 away)
@@ -484,6 +488,7 @@ namespace RunPilot
             active = false;
             refuge = null;
             shelterCharge = null;
+            staying = false;
             plannedDanger = Danger.None;
             lastFooting = NovaMove.Normal;
             Correction = EdgeAction.Clear;

@@ -54,16 +54,22 @@ namespace RunPilot
                     LayerIndex.world.mask, QueryTriggerInteraction.Ignore)) return false;
             float rise = hit.point.y - start.point.y;
             if (!NovaFooting.StepSupported(start.normal.y, hit.normal.y, rise)) return false;
-            Vector3 push = foot + offset - boss;
-            return GroundAhead(foot + offset + Vector3.up * rise, push.normalized, NovaFooting.PushM);
+            return RoomToPush(foot + offset + Vector3.up * rise, boss);
         }
+
+        /// <summary>Ground for the whole push from floor, away from a charge at origin.</summary>
+        internal static bool RoomToPush(Vector3 floor, Vector3 origin) =>
+            NovaFooting.RoomToPush(new V3(floor.x, floor.y, floor.z), new V3(origin.x, origin.y, origin.z), ground);
+
+        static readonly Func<V3, bool> ground = p => Ground(new Vector3((float)p.X, (float)p.Y, (float)p.Z));
+
+        static bool Ground(Vector3 at) => Physics.Raycast(at + Vector3.up * 3, Vector3.down,
+            3 + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore);
 
         static bool GroundAhead(Vector3 at, Vector3 direction, double distance)
         {
             for (int m = 1; m <= distance; ++m)
-                if (!Physics.Raycast(at + direction * m + Vector3.up * 3, Vector3.down,
-                    3 + (float)FightMove.EdgeDropM, LayerIndex.world.mask, QueryTriggerInteraction.Ignore))
-                    return false;
+                if (!Ground(at + direction * m)) return false;
             return true;
         }
     }

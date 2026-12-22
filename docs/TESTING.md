@@ -483,7 +483,7 @@ python -B -I bridge/rp.py scenario run scenarios/autopilot-bandit-close.yaml sce
 ```
 
 A heavy hit, low health or a recognized attack can start a retreat. The pilot tries to cross the Stone
-Titan's beam and move away from the Wandering Vagrant's nova. A brief loss of sight no longer cancels an
+Titan's beam and move away from the Wandering Vagrant's nova. Behind terrain it waits for the blast. A brief loss of sight no longer cancels an
 escape. Movement checks the proposed direction for a drop before committing a step. Inside a charging
 zone the pilot can wait in place. A recently bought chest gets a short pickup window when safe.
 At an idle teleporter a full-loot pilot below level 3 with no visible gear, or one low on health,

@@ -18,7 +18,10 @@ namespace RunPilot
             public readonly NovaCoverage Coverage = new NovaCoverage();
             public readonly List<NovaRoute> Plans = new List<NovaRoute>();
             public Vector3? PlannedFrom;
-            Vector3 destination;
+            Vector3? destination;
+            float plannedAt;
+            public bool Detonated;
+            /// <summary>Where the charge was last seen. It never follows a Vagrant that is out of sight.</summary>
             public Vector3 Origin;
             public ChargeMegaNova State;
 
@@ -28,8 +31,9 @@ namespace RunPilot
             public void Search(Vector3 origin, Vector3? target, int metres)
             {
                 Sample.Search(target.HasValue);
+                destination = target;
                 if (!target.HasValue) return;
-                destination = target.Value;
+                plannedAt = Time.time;
                 PlannedFrom = origin;
                 Plans.Add(new NovaRoute(metres, Time.time));
             }
@@ -37,10 +41,28 @@ namespace RunPilot
             // Use the threat point that selected this route even after sight is lost.
             public void Observe(Vector3 core)
             {
-                if (Plans.Count == 0 || !PlannedFrom.HasValue) return;
-                Plans[Plans.Count - 1].Observe(Time.time, Vector3.Distance(core, destination),
-                    Physics.Linecast(PlannedFrom.Value, core, LayerIndex.world.mask, QueryTriggerInteraction.Ignore));
+                if (Plans.Count == 0 || !PlannedFrom.HasValue || !destination.HasValue) return;
+                Plans[Plans.Count - 1].Observe(Time.time, Vector3.Distance(core, destination.Value),
+                    Blocked(PlannedFrom.Value, core));
             }
+
+            /// <summary>Whether to go on to the cover chosen for this charge, stay behind it or drop it. Sight of the
+            /// Vagrant usually ends behind cover, before the blast does.</summary>
+            public CoverMove Follow(CharacterBody player, bool otherWarning)
+            {
+                if (Detonated || !destination.HasValue || !player) return CoverMove.None;
+                var core = player.corePosition;
+                float metres = Vector3.Distance(core, destination.Value), now = Time.time;
+                // The head too: a body half behind a rock can still be hit.
+                bool blocked = NovaShelter.Arrived(metres) && Blocked(Origin, core) &&
+                    Blocked(Origin, core + Vector3.up * .5f);
+                var motor = player.characterMotor;
+                return NovaShelter.Follow(now - plannedAt, metres, now - Sample.SeenAt,
+                    motor && motor.isGrounded, otherWarning, blocked);
+            }
+
+            static bool Blocked(Vector3 from, Vector3 to) =>
+                Physics.Linecast(from, to, LayerIndex.world.mask, QueryTriggerInteraction.Ignore);
         }
 
         sealed class Impact
@@ -101,6 +123,7 @@ namespace RunPilot
                 var machine = __instance.outer;
                 bool tracked = charges.TryGetValue(machine, out var charge);
                 charges.Remove(machine);
+                if (tracked) charge.Detonated = true;
                 var player = GameReads.PlayerBody();
                 if (!player || !player.healthComponent || !player.healthComponent.alive) return;
                 var origin = machine.transform.position;
