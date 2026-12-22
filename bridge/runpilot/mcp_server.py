@@ -104,6 +104,14 @@ def kind_of(e):
     return "internal", "%s: %s" % (type(e).__name__, e)
 
 
+def with_late(late, e):
+    """e as the tool answers it, with what the launch said about the last crash before it: it isn't said again."""
+    if not late or not isinstance(e, Exception):
+        return e
+    kind, message = kind_of(e)
+    return ToolFail(kind, ". ".join(late + [message]))
+
+
 class Job:
     def __init__(self, job_id, kind):
         self.id, self.kind, self.started = job_id, kind, time.monotonic()
@@ -418,9 +426,7 @@ class Server:
                                          say=late.append, **extra)
             except BaseException as e:
                 back()
-                if late and isinstance(e, launcher.LaunchError):
-                    raise launcher.LaunchError(". ".join(late + [str(e)]), e.stop) from None
-                raise
+                raise with_late(late, e)
             self.keep(handle)
             return self.reply(late + ["run %s is ready (game pid %d)" % (handle.run_id, handle.pid)])
         return self.start("launch", work, wait_s)
@@ -663,8 +669,8 @@ class Server:
                 job.say(line)
             try:
                 code, lines = self.cli(argv, progress=progress)
-            except ToolFail as e:
-                raise ToolFail(e.kind, ". ".join(late + [e.message])) from None
+            except Exception as e:
+                raise with_late(late, e)
             lines = late + lines
             if code == 3:
                 # first, because a long reply loses its end

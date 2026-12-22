@@ -669,6 +669,16 @@ class AttachStopTests(HostTestCase):
         # the watcher reads this to tell a game rp stop is ending from a crash (M2 review)
         self.assertEqual(jsonio.read(handle.run_dir / "stopping.json"), {"by": "rp stop"})
 
+    def test_stop_hands_back_what_the_watcher_added_before_it_let_go(self):
+        """stop.json is there before the collect is over, and what fails after it is added to the file."""
+        def let_go(paths, run_id):
+            path = handle.run_dir / "stop.json"
+            jsonio.write_atomic(path, dict(jsonio.read(path), collectError="RuntimeError"))
+        handle = self.launch()
+        with mock.patch.object(launcher, "_wait_let_go", let_go):
+            result = launcher.stop(self.P, handle)
+        self.assertEqual(result.get("collectError"), "RuntimeError")
+
     def let_go_after(self, seconds):
         """The watcher lets go of the lab this long after it wrote stop.json (None: never). Live it takes about
         50 ms; the fake one does both in one step."""
@@ -1128,6 +1138,23 @@ class CollectTests(HostTestCase):
         self.assertEqual((stop["keptSets"], stop["keptWhenEnded"]["state"]), (kept["sets"], "title"))
         self.assertEqual(stop["heldWhenEnded"], {"steamChanged": ["remote/a"]})
         self.assertFalse((run_dir / "kept.json").exists() or (run_dir / "held.json").exists())
+
+    def test_a_kept_record_that_cannot_be_removed_leaves_no_result_set_open(self):
+        run_dir = self.left_behind()
+        kept = {"state": "title", "sets": [{"set_id": "s", "variant": "default"}], "runs": 1}
+        jsonio.write_atomic(run_dir / "kept.json", kept)
+        with mock.patch.object(launcher.fsutil, "unlink", side_effect=PermissionError(13, "Permission denied")), \
+                mock.patch("runpilot.rounds.finalize_kept") as finalize, self.assertRaises(PermissionError):
+            launcher.collect(self.P, run_dir.name)
+        self.assertEqual(finalize.call_args.args[1:3], (run_dir.name, kept))
+
+    def test_result_sets_that_could_not_be_finished_get_a_second_try(self):
+        """collect had written stop.json by then, and nothing looks at a kept run again once that is there."""
+        kept = {"state": "title", "sets": [{"set_id": "s", "variant": "default"}], "runs": 1}
+        with mock.patch("runpilot.rounds.finalize_kept") as finalize:
+            run_dir, stop = self.failed(files={"stop": {"diff": dict(self.CLEAN), "keptSets": kept["sets"]}})
+        self.assertEqual(finalize.call_args.args[1:3], (run_dir.name, {"sets": kept["sets"]}))
+        self.assertEqual(finalize.call_args.args[3]["collectError"], "RuntimeError")
 
     def test_what_the_run_was_asked_to_collect_is_missing_after_a_failed_collect(self):
         run_dir = self.left_behind()

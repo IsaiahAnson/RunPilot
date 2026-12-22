@@ -1279,6 +1279,8 @@ def stop(paths, handle, yes=False, say=None):
                          if there else None)
     if not result.get("failure"):
         _wait_let_go(paths, run_id)
+        now = _read(stop_path)                    # what failed after stop.json was written is added to it
+        result = now if isinstance(now, dict) else result
     kept = kept_info(paths, run_id)
     if kept is not None and not result.get("running") and not result.get("closing"):
         clear_kept(paths, run_id)
@@ -1382,15 +1384,15 @@ LATE_CHANGE = "ended and Steam settled:"            # how the MCP server knows a
 
 
 def settle_warning(paths):
-    """Text when the newest collected run's check after Steam settled found a change, else None. The next launch
-    takes a fresh baseline, so without this line that change would pass unseen."""
+    """Text when the newest collected run's check after Steam settled found a change or couldn't be made, else None.
+    The next launch takes a fresh baseline, so without this line that would pass unseen."""
     run_id = _last_collected(paths)
     if run_id is None:
         return None
     settle = (_read(_run_dir(paths, run_id) / "stop.json") or {}).get("diffAfterSettle")
-    if not isinstance(settle, dict) or "error" in settle or unchanged(settle):
+    if not isinstance(settle, dict) or unchanged(settle):
         return None
-    return "after run %s %s %s" % (run_id, LATE_CHANGE, baseline.describe(settle, run_id))
+    return "after run %s %s %s" % (run_id, LATE_CHANGE, settle.get("error") or baseline.describe(settle, run_id))
 
 
 def mark_keep(paths, run_dir):
@@ -1422,7 +1424,7 @@ def _missed(problems, what, e):
     problems.append({"what": what, "error": getattr(e, "strerror", None) or type(e).__name__})
 
 
-def _kind_of(e):
+def kind_of(e):
     """An error for stop.json: its type and what Windows says, or our own words, but no text that may name a path."""
     said = str(e) if isinstance(e, (LaunchError, baseline.BaselineError)) else getattr(e, "strerror", None)
     return "%s: %s" % (type(e).__name__, said) if said else type(e).__name__
@@ -1822,18 +1824,18 @@ def _file_stop(paths, run_id, result):
         if kept.get("sets"):
             result["keptSets"] = list(kept["sets"])
     _write(paths, run_dir / "stop.json", result)
-    if os.path.lexists(held_path):
-        config.assert_writable(paths, held_path)
-        fsutil.unlink(held_path)
-    if os.path.lexists(kept_path):
-        config.assert_writable(paths, kept_path)
-        fsutil.unlink(kept_path)
-    if isinstance(kept, dict) and kept.get("sets"):
-        from . import rounds
-        rounds.finalize_kept(paths, run_id, kept, result)
+    try:
+        for path in (held_path, kept_path):
+            if os.path.lexists(path):
+                config.assert_writable(paths, path)
+                fsutil.unlink(path)
+    finally:                                      # with stop.json there, nobody looks at a kept run's sets again
+        if isinstance(kept, dict) and kept.get("sets"):
+            from . import rounds
+            rounds.finalize_kept(paths, run_id, kept, result)
 
 
-def collect_failed(paths, run_id, error, failure=None):
+def collect_failed(paths, run_id, error, failure=None, terminated=False):
     """What the watcher does when collect itself raised: checks the saves all the same, says in stop.json what went
     wrong and keeps the run. A stop.json that collect had written by then keeps what it says."""
     run_dir = _run_dir(paths, run_id)
@@ -1841,10 +1843,13 @@ def collect_failed(paths, run_id, error, failure=None):
     _gather(problems, "the keep mark", mark_keep, paths, run_dir)
     stop = _read(run_dir / "stop.json")
     if isinstance(stop, dict):
-        stop["collectError"] = _kind_of(error)
+        stop["collectError"] = kind_of(error)
         if failure:
             stop.setdefault("failure", failure)
         _write(paths, run_dir / "stop.json", stop)
+        if stop.get("keptSets"):                  # finishing them may be what failed
+            from . import rounds
+            rounds.finalize_kept(paths, run_id, {"sets": stop["keptSets"]}, stop)
         return
     run = _read(run_dir / "run.json")
     run = run if isinstance(run, dict) else {}
@@ -1854,15 +1859,15 @@ def collect_failed(paths, run_id, error, failure=None):
     try:
         diff = baseline.verify(paths, run_dir)
     except Exception as e:                        # a check that wasn't made has to be said
-        diff = {"error": _kind_of(e)}
+        diff = {"error": kind_of(e)}
     try:
-        ended = _how_it_ended(paths, run_id, run, _parse_iso(run.get("created")))
+        ended = _how_it_ended(paths, run_id, run, _parse_iso(run.get("created")), terminated)
     except Exception:
         ended = "gone"
     # nothing else is known: with no watch in logs and no list of crashes, the checks that need them fail
     stop = {"runId": run_id, "exit": ended, "diff": diff, "registry": diff.get("registry"), "steam": diff.get("steam"),
             "crashes": None, "focus": [], "logs": {"watch": False}, "collected": _iso(_clock().time(), "milliseconds"),
-            "collectError": _kind_of(error)}
+            "collectError": kind_of(error)}
     if problems:
         stop["notCollected"] = problems
     if failure:

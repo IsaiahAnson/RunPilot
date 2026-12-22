@@ -880,6 +880,13 @@ class ReviewFixTests(HostTestCase):
         self.assertTrue((run_dir / "keep").exists())
         self.assertIsNone(lab.lock_info(self.P), "the lab is let go all the same")
 
+    def test_a_game_the_watcher_ended_is_no_crash_after_a_failed_collect_either(self):
+        self.script.guard_at = None
+        with mock.patch.object(launcher, "collect", side_effect=RuntimeError("boom")), \
+                self.assertRaises(launcher.LaunchError):
+            self.launch()
+        self.assertEqual(jsonio.read(self.run_dirs()[-1] / "stop.json")["exit"], "terminated")
+
     def test_a_launch_error_from_the_collect_is_no_reason_to_try_for_ever(self):
         """A step that raises one ends the game; here the game is gone, and the step came round again without end."""
         with mock.patch.object(launcher, "collect", side_effect=launcher.LaunchError("boom")) as collect:
@@ -973,6 +980,22 @@ class ReviewFixTests(HostTestCase):
         self.assertEqual(self.verify.call_count, verifies + 1, "the settle check still ran")
         self.assertIn("diffAfterSettle", jsonio.read(run_dir / "stop.json"))
 
+    def test_a_file_steam_keeps_open_only_delays_the_settle_check(self):
+        """Giving the check up over that let the next launch take its baseline over whatever Steam had changed."""
+        self.script.guard_at = None
+        with self.assertRaises(launcher.LaunchError):
+            self.launch()
+        run_dir, verifies = self.run_dirs()[-1], self.verify.call_count
+        with mock.patch.object(launcher, "state_flags", side_effect=launcher.SteamFileLocked("Steam has it locked")):
+            self.clock.advance(launcher.QUIET_S + 30)
+            self.assertIsNotNone(lab.lock_info(self.P), "the check was given up")
+            self.clock.advance(launcher.QUIET_MAX_S)
+        self.assertIsNone(lab.lock_info(self.P), "the hold has no upper bound")
+        stop = jsonio.read(run_dir / "stop.json")
+        self.assertEqual(self.verify.call_count, verifies + 1)
+        self.assertNotIn("error", stop["diffAfterSettle"])
+        self.assertIs(stop["settleTimedOut"], True)
+
     lasting_error = PermissionError("appmanifest locked")
 
     def test_quiet_hold_gives_up_on_a_lasting_launch_error_too(self):
@@ -990,6 +1013,8 @@ class ReviewFixTests(HostTestCase):
         settle = jsonio.read(run_dir / "stop.json")["diffAfterSettle"]
         self.assertIn("the settle check didn't run", settle["error"])
         self.assertTrue((run_dir / "keep").exists())
+        self.assertIn("the settle check didn't run", launcher.settle_warning(self.P) or "",
+                      "the next launch hides what it would have found")
 
     # M2 review (pc-processes-quiet-hold-endless): Steam that never settles must not hold the lab, or keep the
     # PC awake, for ever.

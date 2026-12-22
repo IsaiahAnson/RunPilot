@@ -643,7 +643,7 @@ class Run:
     def _collect_error(self, e):
         """The lab is let go after this, so the save check collect didn't get to is made here, or its absence said."""
         try:
-            launcher.collect_failed(self.paths, self.run_id, e, failure=self.failure)
+            launcher.collect_failed(self.paths, self.run_id, e, failure=self.failure, terminated=self._ended_by_us())
         except Exception as e2:
             self.log("error", {"phase": "collect", "error": "%s: %s" % (type(e2).__name__, e2)})
 
@@ -657,7 +657,7 @@ class Run:
             return
         try:
             stop = self._read("stop.json") or {}
-            stop["diffAfterSettle"] = {"error": "the settle check didn't run: %s: %s" % (type(e).__name__, e)}
+            stop["diffAfterSettle"] = {"error": "the settle check didn't run: %s" % launcher.kind_of(e)}
             path = self.run_dir / "stop.json"
             config.assert_writable(self.paths, path)
             jsonio.write_atomic(path, stop)
@@ -954,11 +954,14 @@ class Run:
         self._collect()
 
     def _collect(self):
-        w = self.watcher
-        terminated = bool(w is not None and w.game is not None and w.game.by_us)
-        launcher.collect(self.paths, self.run_id, terminated=terminated, failure=self.failure, file_start=False)
+        launcher.collect(self.paths, self.run_id, terminated=self._ended_by_us(), failure=self.failure,
+                         file_start=False)
         self._after_collect()
         boots.record(self.paths, self.run_id)      # last: whoever waited for stop.json wants the lab now
+
+    def _ended_by_us(self):
+        w = self.watcher
+        return bool(w is not None and w.game is not None and w.game.by_us)
 
     def _after_collect(self):
         held = self.run_dir / "held.json"
@@ -986,7 +989,7 @@ class Run:
         # Steam that never settles (an update that hangs, a manifest that never reads 4, a game that keeps
         # starting) doesn't hold the lab for ever: after QUIET_MAX_S the check runs anyway and says so.
         timed_out = now - self.quiet_mono >= launcher.QUIET_MAX_S
-        if not timed_out and (launcher.state_flags(self.paths) != "4" or now - last < launcher.QUIET_S):
+        if not timed_out and (not self._steam_settled() or now - last < launcher.QUIET_S):
             return
         diff = baseline.verify(self.paths, self.run_dir)
         stop = self._read("stop.json") or {}
@@ -997,7 +1000,7 @@ class Run:
             if not timed_out:
                 status = baseline.registry_after_settle(self.paths, self.run_dir)
                 w.tick()
-                if (w.last_start or 0) > last or launcher.state_flags(self.paths) != "4":
+                if (w.last_start or 0) > last or not self._steam_settled():
                     return
                 stop["registryAfterSettle"] = status
             diff["registry"] = None
@@ -1014,6 +1017,13 @@ class Run:
         if timed_out or not launcher.unchanged(diff):
             launcher.mark_keep(self.paths, self.run_dir)
         self._release()
+
+    def _steam_settled(self):
+        """A file Steam still has open is Steam at work, not an error: the check waits for it, up to QUIET_MAX_S."""
+        try:
+            return launcher.state_flags(self.paths) == "4"
+        except launcher.SteamFileLocked:
+            return False
 
     def _release(self):
         if self.lock is not None:

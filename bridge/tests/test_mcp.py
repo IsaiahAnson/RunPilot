@@ -435,8 +435,20 @@ class JobTests(McpTestCase):
             self.assertEqual((is_error, text), (True, "launch: %s. Steam isn't running" % late))
             fail = False
             is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "x", "wait_s": 10})
-        self.assertFalse(is_error, text)
-        self.assertIn(late, text)
+            self.assertFalse(is_error, text)
+            self.assertIn(late, text)
+
+    def test_launch_hands_it_on_whatever_ends_the_launch(self):
+        self.attach_error = "no run is live"
+        late = "after run X %s Changed: a" % launcher.LATE_CHANGE
+
+        def launch(paths, profile, say=None, **kw):
+            say(late)
+            raise PermissionError(13, "Permission denied")
+        with mock.patch.object(launcher, "launch", launch):
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "x", "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertEqual(text, "internal: %s. PermissionError: [Errno 13] Permission denied" % late)
 
     def test_long_work_returns_a_job_id_and_status_polls_it(self):
         gate = threading.Event()
@@ -660,7 +672,7 @@ class ScenarioRunTests(McpTestCase):
                              "variants: {mod-off: {toggle: {a: off}}, mod-on: {toggle: {a: on}}}\nrun: {survivor: CommandoBody, seed: 1, stage: golemplains}\n"
                              "phases:\n  grab:\n    - tap: jump\n  throw:\n    - tap: jump\n", encoding="utf-8")
         self.argv, self.go, self.said = None, threading.Event(), threading.Event()
-        self.more, self.code, self.late = "", 0, None
+        self.more, self.code, self.late, self.raises = "", 0, None, None
         self.addCleanup(self.go.set)
 
         def main(argv, out=None, progress=None, **kw):
@@ -671,6 +683,8 @@ class ScenarioRunTests(McpTestCase):
                 progress(self.late)
             self.said.set()
             self.go.wait(60)
+            if self.raises:
+                raise self.raises
             out.write("1:02:03 AM result set X\n" + self.more)
             return self.code
         patcher = mock.patch.object(mcp_server.cli, "main", main)
@@ -706,6 +720,11 @@ class ScenarioRunTests(McpTestCase):
         self.assertTrue(is_error)
         self.assertIn("failed: %s" % self.late, text)
         self.assertIn("no such profile", text)
+        self.raises = PermissionError(13, "Permission denied")
+        is_error, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertTrue(is_error)
+        self.assertIn("internal: %s" % self.late, text)
+        self.assertIn("Permission denied", text)
 
     def test_one_file_is_enough(self):
         self.go.set()
