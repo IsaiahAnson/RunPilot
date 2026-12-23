@@ -309,20 +309,24 @@ python -B -I bridge/rp.py benchmark --fights $study --dry-run
 python -B -I bridge/rp.py benchmark --fights $study --limit 4
 ```
 
-Give several IDs to gather more fights. Every scored round adds one for each teleporter it started, won or lost. A
-round adds none when it never got that far, or when an older plugin left out what the player picked up.
+Give several IDs to gather more fights. Every scored round adds one for each teleporter it started, won or lost. It
+adds none from the point where its events no longer show what the player had, such as a pickup that an older plugin
+recorded without a name. A fight brings its own survivor, seed, map and stage. You can choose `--repeat` and `--speed`,
+which is the recorded one by default.
+
 A trial starts the same seed, goes to that stage, gives the pilot the recorded level, items, equipment and clock,
 puts it at the teleporter and starts it. From there the pilot plays to the next stage under the usual rules. Its time
-counts from the start of the charge. Only `--speed` and `--repeat` go with `--fights`. The speed defaults to the
-recorded one.
+counts from the start of the charge.
 
 A trial counts only when the game shows that it began as recorded: the same stages, level, items and equipment, and a
 charge within 15 seconds of the recorded clock. Otherwise it stays incomplete.
 
-A fight isn't the whole round. The enemies that were on the map when the recorded charge began aren't copied, and the
-pilot starts it at full health. Nothing here tests looting or the way to the teleporter. Use it to find out quickly
-whether a change is worth more time, then confirm the change in whole rounds. To compare two builds, replay the saved
-`plan.json` on the second one. A fight is never paired with a whole round.
+A fight isn't the whole round. The enemies that were on the map when the recorded charge began aren't copied, nor are
+the money, the progress to the next level or the health an Infusion had collected. The pilot starts at full health.
+Nothing here tests looting or the way to the teleporter.
+
+Use it to find out quickly whether a change is worth more time, then confirm the change in whole rounds. To compare two
+builds, replay the saved `plan.json` on the second one. A fight is never paired with a whole round.
 
 ### Design a study
 

@@ -13,7 +13,8 @@ from .scenario import ScenarioError
 
 PRESS_S = 3.0           # from the button to the charge; 2.9 to 3.0 s in 411 recorded rounds
 CLOCK_S = 15            # a charge further from the recorded clock than this wasn't set up as planned
-GAME_GIVES = {"DrizzlePlayerHelper"}        # on Easy, in every run: it isn't loot
+GAME_GIVES = {"DrizzlePlayerHelper", "CaptainDefenseMatrix"}        # on Easy and to every Captain: they aren't loot
+RENEWED = re.compile(r"\w*(Consumed|Cooldown|RageMode)|CloverVoid")        # the game may change these between stages
 NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,95}")
 SOURCE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}")
 
@@ -91,15 +92,18 @@ def charging(event):
 def read(events, source):
     """(stage, fight) for every teleporter that a recorded whole round started, as long as it says what the player had."""
     found, scenes = {}, []
-    arrived, level, equipment, items = 0, 1, None, Counter()
+    arrived, level, equipment, items, unsure = 0, 1, None, Counter(), False
     for e in events:
         kind, data = e["kind"], e.get("data") or {}
         if kind == "stage.start":
             scenes.append(data["scene"])
             arrived = e["gt"]
+            # A change that the game makes while the player has no body is only told with the next one.
+            unsure = any(n > 0 and RENEWED.fullmatch(item) for item, n in items.items())
         elif kind == "player.levelup":
             level = data["level"]
         elif kind == "inventory.changed":
+            unsure = False
             for change in data["changes"]:
                 items[change["item"]] += change["delta"]
         elif kind == "item.pickup" and data.get("player") is True:
@@ -109,8 +113,9 @@ def read(events, source):
                 equipment = data["item"].partition(".")[2]
         elif charging(e) and len(scenes) not in found:
             kept = tuple((item, n) for item, n in items.items() if n > 0 and item not in GAME_GIVES)
-            found[len(scenes)] = Fight(round(e["gt"], 2), level, kept, source, equipment, tuple(scenes[1:]), round(arrived, 2))
-    return list(found.items())
+            found[len(scenes)] = not unsure and Fight(
+                round(e["gt"], 2), level, kept, source, equipment, tuple(scenes[1:]), round(arrived, 2))
+    return [(stage, fight) for stage, fight in found.items() if fight]
 
 
 def confirmed(case, variant, events, starts):
@@ -124,6 +129,8 @@ def confirmed(case, variant, events, starts):
     begun = False
     for e in events[starts[stage-1]:]:
         begun = begun or e["kind"] == "autopilot.begin"
+        if e["kind"] == "character.death" and e["data"].get("player") is True:
+            return False
         if charging(e):
             return begun and clock(e.get("gt")) and abs(e["gt"] - fight.at) <= CLOCK_S
     return False

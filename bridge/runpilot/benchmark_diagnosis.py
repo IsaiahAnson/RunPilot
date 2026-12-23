@@ -9,7 +9,7 @@ def number(n):
 WARNINGS = ("Nova", "Laser")
 
 
-def warning_windows(events, charge, charged, end, death):
+def warning_windows(events, start, charge, charged, end, death):
     """Describe sampled telegraphs. A warning is neither a hit nor proof of shelter."""
     if charge is None or end is None:
         return []
@@ -53,7 +53,7 @@ def warning_windows(events, charge, charged, end, death):
 
         survived = False if death is not None and death <= t + 5 else True if end >= t + 5 else None
         boss = d.get("bossHp") if d.get("bossVisible") is True else None
-        windows.append(dict(kind=kind, at_s=round(t - events[0]["gt"], 2),
+        windows.append(dict(kind=kind, at_s=round(t - start, 2),
                             hp=d.get("hp") if number(d.get("hp")) else None,
                             boss_hp=boss if number(boss) else None, cover_requested=requested,
                             samples=len(samples), boss_damage=total("bossDealt"), taken=total("taken"),
@@ -79,7 +79,7 @@ def nova_plans(plans, routes):
     return result
 
 
-def nova_impacts(events, goals, end):
+def nova_impacts(events, start, goals, end):
     """Detonations can be lethal or unseen. Keep them independent of sampled warning windows."""
     impacts = []
     for e in events:
@@ -136,7 +136,7 @@ def nova_impacts(events, goals, end):
                 and (outgoing or amount == 0)):
             contact = dict(primary=primary, reports=outgoing, damage=amount)
         blasts, reports = count("blasts"), count("reports")
-        impacts.append(dict(at_s=round(t - events[0]["gt"], 2), distance=value("distance"), radius=value("radius"),
+        impacts.append(dict(at_s=round(t - start, 2), distance=value("distance"), radius=value("radius"),
                             core_blocked=flag("coreBlocked"), surface_blocked=flag("surfaceBlocked"),
                             planned_blocked=flag("plannedBlocked"), tracked=tracked,
                             lead_s=lead, contact=contact, searches=searches,
@@ -276,7 +276,7 @@ def rewards(events):
     return paid, matched
 
 
-def explain(events, stage_number, charge, charged, end, death, flags):
+def explain(events, stage_number, start, charge, charged, end, death, flags):
     """Limit advice to the observed stage, and stop at death even if the run keeps logging."""
     before = [e for e in events if end is None or e["gt"] <= end]
     goals = [e for e in before if e["kind"] == "autopilot.goal"]
@@ -335,5 +335,5 @@ def explain(events, stage_number, charge, charged, end, death, flags):
     return dict(switch_bursts=bursts, last_goal=last, final_retreat_s=retreat, fall_near_death=recent, cover_attempts=cover,
                 boss_fire_s=fire, boss_damage=damage, last_boss_hp=hp, paid_chests=paid,
                 matched_rewards=matched, issues=list(suggestions), follow_up=advice,
-                warnings=warning_windows(before, charge, charged, end, death),
-                nova_impacts=nova_impacts(before, goals, end), **boss_search(before, charge, charged))
+                warnings=warning_windows(before, start, charge, charged, end, death),
+                nova_impacts=nova_impacts(before, start, goals, end), **boss_search(before, charge, charged))

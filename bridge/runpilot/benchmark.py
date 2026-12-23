@@ -318,7 +318,7 @@ def archive(paths, ident, query=None, fights=False):
 def gather(paths, ns, out):
     """The boss fights that the recorded rounds of these benchmarks reached, each as a trial of its own."""
     need(not (ns.cross or any(x is not None for x in (ns.seed, ns.seeds, ns.maps, ns.stages, ns.survivors))),
-         "a recorded fight brings its survivor, seed, map and stage. Only --speed and --repeat go with --fights")
+         "a recorded fight brings its own survivor, seed, map and stage, so leave those settings out")
     repeat = repeats(ns)
     reached, trials = {}, {}        # a continued study holds the results of the one before it again
     for ident in ns.fights:

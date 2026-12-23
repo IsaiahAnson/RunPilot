@@ -89,6 +89,15 @@ def fought(case, loss=False):
     return rs
 
 
+def warned(case):
+    """A won fight in which the boss charged a Nova 20 s in and let it go 3 s later."""
+    rs = fought(case)
+    began = case.fight.at + .1
+    rs["variants"][0]["events"][-4:-4] = [event("autopilot.combat", began + 20, danger="Nova", hp=1),
+                                          event("autopilot.novaImpact", began + 23, plans=[], routes=0)]
+    return rs
+
+
 class ReadTests(unittest.TestCase):
     """Which start a recorded round gives."""
 
@@ -136,6 +145,37 @@ class ReadTests(unittest.TestCase):
         self.assertEqual([], self.read(unnamed(True, "teleporter.state")))
         self.assertEqual(1, len(self.read(unnamed(False, "teleporter.state"))))         # an ally's
         self.assertEqual([1], [stage for stage, _ in self.read(unnamed(True, "stage.complete"), TWO)])
+
+    def test_what_the_game_hands_out_itself_is_not_loot(self):
+        def helped(events):
+            return [event("inventory.changed", 1, **looted(("CaptainDefenseMatrix", 1)))] + events
+        self.assertEqual(self.read(), self.read(helped))
+
+    def test_an_item_the_game_may_change_between_stages_needs_a_record_on_the_new_one(self):
+        """It turns used-up items back while the player has no body. The event for that comes with the next change."""
+        def held(item, seen):
+            def change(events):
+                kept = [e for e in events if seen or e["kind"] != "inventory.changed" or e["gt"] < 400]
+                return [event("inventory.changed", 1, **looted((item, 1)))] + kept
+            return [stage for stage, _ in self.read(change, TWO)]
+        for item in ("TeleportOnLowHealthConsumed", "PageDieCooldown", "VengefulSpiritRageMode", "CloverVoid"):
+            self.assertEqual([1], held(item, False), item)
+            self.assertEqual([1, 2], held(item, True), item)
+        self.assertEqual([1, 2], held("HealingPotion", False))
+
+    def test_a_used_up_item_that_came_back_in_time_raises_no_doubt(self):
+        def back(events):
+            lost, won = (event("inventory.changed", t, **looted(("PageDieCooldown", n))) for t, n in ((1, 1), (2, -1)))
+            return [lost, won] + [e for e in events if e["kind"] != "inventory.changed" or e["gt"] < 400]
+        self.assertEqual([1, 2], [stage for stage, _ in self.read(back, TWO)])
+
+    def test_a_stage_in_doubt_gives_no_later_start_either(self):
+        def twice(events):
+            kept = [e for e in events if e["kind"] != "inventory.changed" or e["gt"] < 400]
+            i = next(i for i, e in enumerate(kept) if e["gt"] == 465.2)
+            again = [event("inventory.changed", 470, **looted(("Medkit", 1))), event("teleporter.state", 471, state="charging")]
+            return [event("inventory.changed", 1, **looted(("CloverVoid", 1)))] + kept[:i+1] + again + kept[i+1:]
+        self.assertEqual([1], [stage for stage, _ in self.read(twice, TWO)])
 
     def test_a_round_that_never_started_its_teleporter_has_no_fight(self):
         self.assertEqual([], self.read(lambda events: [e for e in events if e["kind"] != "teleporter.state"]))
@@ -268,7 +308,7 @@ class CommandTests(Lab):
 
     def test_what_a_fight_brings_itself_cannot_be_asked_for(self):
         self.save(self.old, (ONE, recorded(ONE)))
-        own, many = "Only --speed and --repeat go with --fights", "choose 1 to 1000 repeats"
+        own, many = "a recorded fight brings its own survivor, seed, map and stage", "choose 1 to 1000 repeats"
         for args, why in ((["--seed", "1"], own), (["--seeds", "2"], own), (["--survivors", "core"], own),
                           (["--maps", "golemplains"], own), (["--stages", "1"], own), (["--cross"], own),
                           (["--repeat", "0"], many), (["--repeat", "1001"], many)):
@@ -430,12 +470,17 @@ class GradeTests(unittest.TestCase):
             i = next(i for i, e in enumerate(v["events"]) if e["kind"] == "autopilot.begin")
             v["events"].insert(i + 1, v["events"].pop(i))
 
+        def dead_first(v):
+            i = next(i for i, e in enumerate(v["events"]) if e["data"].get("state") == "charging")
+            v["events"].insert(i, event("character.death", v["events"][i]["gt"] - 1, player=True))
+
         def early_charge(v):
             i = next(i for i, e in enumerate(v["events"]) if e["data"].get("state") == "charging")
             v["events"][1:i+1] = v["events"][3:i+1] + v["events"][1:3]
 
         spoiled = {
             "a charge on the stage before": early_charge,
+            "a death before the charge": dead_first,
             "no answers": lambda v: v.pop("results"),
             "answers that are no answers": lambda v: v.update(results="ok"),
             "another level": lambda v: v["results"]["level"].update(level=2),
@@ -459,6 +504,19 @@ class GradeTests(unittest.TestCase):
                     rs = fought(case, loss)
                     spoil(rs["variants"][0])
                     self.assertEqual("incomplete", self.grade(case, rs)["status"])
+
+    def test_an_enemy_that_dies_before_the_charge_changes_nothing(self):
+        rs = fought(self.second)
+        events = rs["variants"][0]["events"]
+        i = next(i for i, e in enumerate(events) if e["data"].get("state") == "charging")
+        events.insert(i, event("character.death", events[i]["gt"] - 1, player=False))
+        self.assertEqual("pass", self.grade(self.second, rs)["status"])
+
+    def test_warnings_and_blasts_count_from_the_charge_too(self):
+        for case in (self.first, self.second):
+            stage, = self.grade(case, warned(case))["stages"]
+            self.assertEqual([20.0], [w["at_s"] for w in stage["warnings"]])
+            self.assertEqual([23.0], [i["at_s"] for i in stage["nova_impacts"]])
 
     def test_a_fight_that_got_nowhere_is_a_loss_only_after_five_minutes_of_play(self):
         why = ("nothing moved forward for 300 game seconds: no chest, item, level, boss or charge, "
@@ -506,6 +564,18 @@ class PageTests(Lab):
             self.assertIn("[masked]", text, name)
             self.assertNotIn("Hoof", text, name)
 
+    def test_warning_times_are_headed_by_what_they_count_from(self):
+        case, = fights_of(ONE)
+        for trial, rs, yes, no in ((case, warned(case), "Fight s", "Stage s"),
+                                   (ONE, example(ONE), "Stage s", "Fight s")):
+            if trial is ONE:
+                rs["variants"][0]["events"][-4:-4] = [event("autopilot.combat", 67, danger="Nova", hp=1),
+                                                      event("autopilot.novaImpact", 69, plans=[], routes=0)]
+            report.write(self.root, [trial], [report.measure(asdict(trial), rs)], None, str)
+            page = (self.root / "index.html").read_text(encoding="utf-8")
+            self.assertEqual(2, page.count(">%s<" % yes))
+            self.assertNotIn(">%s<" % no, page)
+
     def test_a_whole_rounds_page_is_as_before(self):
         rows = [report.measure(asdict(ONE), example(ONE))]
         report.write(self.root, [ONE], rows, None, str)
@@ -551,6 +621,11 @@ class CompareTests(Lab):
         a, b = jsonio.read(dest / "comparison.json")["pairs"]
         self.assertEqual(("unchanged", "improved"), (a["change"], b["change"]))
         self.assertEqual({"duration": 7.0, "charge": 7.0, "boss": 7.0}, a["first_clear_deltas"])
+        with (dest / "comparison.csv").open(encoding="utf-8-sig", newline="") as f:
+            one, two = csv.DictReader(f)
+        self.assertEqual(("blackbeach", "1", "7.0"), (one["scene"], one["fight_stage"], one["fight_delta_s"]))
+        self.assertEqual(("goolake", "2", ""), (two["scene"], two["fight_stage"], two["fight_delta_s"]))
+        self.assertFalse({"stages", "first_stage_delta_s", "to_charge_delta_s"} & set(one))
         page = (dest / "index.html").read_text(encoding="utf-8")
         self.assertIn("Fights won", page)
         self.assertIn("goolake · seed 40 · 1x · stage 2 fight", page)

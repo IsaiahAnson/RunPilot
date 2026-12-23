@@ -128,7 +128,7 @@ def stage(events, next_scene, stage_number=1, from_charge=False):
         if visible >= 20 and target < visible / 2:
             flags.add("boss seldom targeted")
     deaths = events_of(events, "character.death", player=True)
-    details.update(benchmark_diagnosis.explain(events, stage_number, charge, charged, end, death, flags))
+    details.update(benchmark_diagnosis.explain(events, stage_number, start, charge, charged, end, death, flags))
     return dict(scene=scene, cleared=cleared, died=death is not None, duration=seconds(end, start), styles=styles(events),
                 fight_before_charge=round(fight, 1) if charge is not None and not from_charge else None,
                 killer=deaths[0]["data"].get("killer") if deaths else None,
@@ -421,6 +421,11 @@ filterTrials();
 </script>"""
 
 
+def clock(rows):
+    """What the times of these runs count from: the start of the stage, or of a fight's charge."""
+    return "Fight s" if any("fight" in row for _, row in rows) else "Stage s"
+
+
 def shelter_table(rows):
     counts = []
     for name, row in rows:
@@ -434,7 +439,7 @@ def shelter_table(rows):
     if not counts:
         return ""
     return ("<h3>Nova shelter options</h3>" +
-            table(["Run", "Scene", "Stage s", "Probes", "Cells checked", "Passed", "Shelter cells",
+            table(["Run", "Scene", clock(rows), "Probes", "Cells checked", "Passed", "Shelter cells",
                    "4 or 7 m", "10 m", "Within 1.2 s", "Also before blast", "Speed unknown", "Blast hit"], counts) +
             "<small>One-metre cells per detonation. The short and long rings can share cells. "
             "Timing estimates use horizontal distance and current speed. They cannot establish arrival or protection. "
@@ -450,7 +455,7 @@ def impact_table(rows):
     if not impacts:
         return ""
     return ("<h3>Nova impacts</h3>" +
-            table(["Run", "Scene", "Stage s", "Warning lead (s)", "Searches", "Routes", "Distance (m)",
+            table(["Run", "Scene", clock(rows), "Warning lead (s)", "Searches", "Routes", "Distance (m)",
                    "Radius (m)", "Plan blocked", "Core blocked", "Surface blocked", "Blast hit",
                    "Blast damage", "Retreat after (s)", "Requested primary", "Outgoing reports", "Damage to Vagrant"], impacts) +
             "<small>Lines use the last selected origin, the live origin to the player centre and the live origin "
@@ -468,7 +473,7 @@ def cover_plan_table(rows):
     if not plans:
         return ""
     return ("<h3>Selected Nova cover routes</h3>" +
-            table(["Run", "Scene", "Blast stage s", "Route", "Ring (m)", "Samples",
+            table(["Run", "Scene", "Blast " + clock(rows).lower(), "Route", "Ring (m)", "Samples",
                    "Arrival (s)", "First obstruction (s)", "Core blocked at blast",
                    "Surface blocked at blast", "Blast hit"], plans) +
             "<small>Arrival and obstruction are seconds since the route was selected. "
@@ -483,7 +488,7 @@ def warning_table(rows):
                for name, row in rows for s in row["stages"] for w in s.get("warnings", [])]
     if not samples:
         return impacts
-    return (table(["Run", "Scene", "Warning", "Stage s", "HP fraction", "Boss HP fraction", "Sought cover",
+    return (table(["Run", "Scene", "Warning", clock(rows), "HP fraction", "Boss HP fraction", "Sought cover",
                    "Samples", "Boss damage", "Taken", "Survived 5 s"], samples)
             + "<small>Damage summaries end more than 1 and up to 4 game seconds after the sample. "
               "A dash means unknown. Seeking cover does not confirm shelter.</small>" + impacts)

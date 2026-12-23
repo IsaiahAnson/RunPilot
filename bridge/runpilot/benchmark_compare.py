@@ -175,22 +175,25 @@ def dashboard(data):
     return "\n".join(parts) + "</body></html>"
 
 
-def records(pairs):
+def records(pairs, times):
     for p in pairs:
         c, a, b = p["case"], p["before"], p["after"]
-        yield [c["survivor"], c["seed"], c["scene"], c["stages"], c["speed"], p["occurrence"],
+        yield [c["survivor"], c["seed"], arena(c), c["stages"], c["speed"], p["occurrence"],
                p["change"], a["status"], b["status"], clears(a), clears(b),
-               *(p["first_clear_deltas"].get(k) for k in ("duration", "to_charge", "charge", "boss")),
+               *(p["first_clear_deltas"].get(k) for k in times),
                ", ".join(p["flags_added"]), ", ".join(p["flags_removed"]), a["result"], b["result"]]
 
 
 def write(dest, result, clean):
     data = cleaned(result, clean)
     jsonio.write_atomic(dest / "comparison.json", data)
+    fights = "fight" in data["pairs"][0]["case"]
     write_csv(dest / "comparison.csv",
-              ["survivor", "seed", "scene", "stages", "speed", "repeat", "change", "before", "after",
-               "clears_before", "clears_after", "first_stage_delta_s", "to_charge_delta_s", "charge_delta_s",
-               "boss_delta_s", "flags_added", "flags_removed", "result_before", "result_after"], records(data["pairs"]))
+              ["survivor", "seed", "scene", "fight_stage" if fights else "stages", "speed", "repeat", "change", "before",
+               "after", "clears_before", "clears_after", *(["fight_delta_s"] if fights else
+                                                           ["first_stage_delta_s", "to_charge_delta_s"]),
+               "charge_delta_s", "boss_delta_s", "flags_added", "flags_removed", "result_before", "result_after"],
+              records(data["pairs"], ("duration", *(() if fights else ("to_charge",)), "charge", "boss")))
     regressions = [p["case"] for p in data["pairs"] if p["change"] == "regressed"]
     if regressions:
         jsonio.write_atomic(dest / "regressions.json", regressions)

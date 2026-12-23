@@ -700,7 +700,9 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(["regressed", "improved", "unchanged"], [p["change"] for p in data["pairs"]])
         self.assertEqual([asdict(self.a)], jsonio.read(report_dir / "regressions.json"))
         with (report_dir / "comparison.csv").open(encoding="utf-8-sig", newline="") as f:
-            self.assertEqual(3, len(list(csv.DictReader(f))))
+            rows = list(csv.DictReader(f))
+        self.assertEqual(3, len(rows))
+        self.assertLessEqual({"scene", "stages", "first_stage_delta_s", "to_charge_delta_s"}, set(rows[0]))
         self.assertIn("HuntressBody", (report_dir / "index.html").read_text(encoding="utf8"))
 
     def test_warning_comparison_keeps_one_sided_exposure_and_all_losses(self):
