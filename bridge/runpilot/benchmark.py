@@ -8,7 +8,8 @@ import uuid
 
 import yaml
 
-from . import benchmark_compare, benchmark_fights, benchmark_report, config, jsonio, report, rounds, scenario
+from . import (benchmark_compare, benchmark_fights, benchmark_report, config, jsonio, launcher, report, rounds,
+               scenario)
 from .benchmark_fights import Fight, need
 from .fsutil import plain_dir, plain_file
 
@@ -443,6 +444,10 @@ def run(ns, out, clean):
             what = case.label if "fight" in row else "%s %s seed %s" % (case.survivor, case.scene, case.seed)
             out.say("%s %s: %s" % (position, what, row["status"]))
         if held or over or any(rows[i]["status"] == "incomplete" for i in group):
+            other = None if held else launcher.held_run(paths)     # it kept a game from starting, so no trial shows it
+            if other is not None:
+                held = True
+                out.say(launcher.held_text(other))
             stopped = "held" if held else "incomplete"
             if over:
                 out.say(over)

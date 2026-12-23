@@ -205,6 +205,7 @@ class _Gate:
         except NO_LAUNCH as e:
             if self.result["word"] is None and not self.mine:
                 raise
+            held = isinstance(e, launcher.HeldRun)
             self._stopped(str(e))
         return self.result, HELD if held else CODES[self.result["word"]]
 
@@ -520,12 +521,13 @@ class _Gate:
             self.budget -= 1
         job, pack = rounds.Job(sc), gate.pack_of(marker)
         _, over = rounds.play(self.paths, [job], fresh=True, say=self.say)
+        held = launcher.held_run(self.paths)           # this run, or another command's that kept it from starting
         if job.rs is None:
-            raise _Over(job.refused or over)
-        vr, held = job.rs["variants"][-1], job.rs["held"]
-        if held:
-            over = ("Steam's cloud copy changed during the run, so run %s is held for your decision; rp stop %s --yes ends "
-                    "it" % (held["run_id"], held["run_id"]))
+            raise _Over(launcher.held_text(held) if held else job.refused or over, held=bool(held))
+        vr = job.rs["variants"][-1]
+        if job.rs["held"]:
+            held = job.rs["held"]["run_id"]
+            over = "Steam's cloud copy changed during the run, so " + launcher.held_text(held)
         elif over is None and vr.get("launch_stop"):
             over = rounds.settle(self.paths, vr["launch_stop"]["runId"], self.say)
         marker = profiles.marker_of(self.paths, PROFILE)               # what was played: play can build the profile again

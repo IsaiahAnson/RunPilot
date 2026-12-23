@@ -660,6 +660,20 @@ class EndToEndCLITests(test_scenario.ScenarioTestCase):
         self.assertEqual(code, 3, text)
         self.assertIn("rp stop 20261209-101500-check-standaloneancientscepter --yes", text)
 
+    def test_a_hold_that_is_not_its_own_runs_exits_3_too(self):
+        """It can come from the stop of a game that an earlier command kept, or have the lab (#247)."""
+        run_id, mod = "20261209-090000-other", "amogus_lovers-StandaloneAncientScepter"
+        held = self.P.lab_root / "runs" / run_id / "held.json"
+        held.parent.mkdir(parents=True)
+        jsonio.write_atomic(held, {"steamChanged": ["a"]})
+        over, locked = "run %s is held for your decision" % run_id, lab.LabError("the lab is locked by run %s" % run_id)
+        for patched in (mock.patch.object(rounds, "play", lambda paths, jobs, **kw: ([], over)),
+                        mock.patch.object(ready.lab.Lock, "acquire", side_effect=locked)):
+            with patched:
+                code, text = self.run_check(mod)
+            self.assertEqual(code, 3, text)
+            self.assertIn("rp stop %s --yes ends it" % run_id, text)
+
     def test_source_drift_rebuilds_profile_automatically(self):
         self.loaded_plugins = [
             {"guid": fixtures.SCEPTER_GUID, "name": "StandaloneAncientScepter", "version": "1.1.38",

@@ -406,8 +406,8 @@ def _launch_when_free(paths, sc, variant, allow, collect=None, allow_experimenta
                                    reason="scenario %s variant %s" % (sc.name, variant),
                                    scenario=scenario_info, allow_experimental=allow_experimental, say=say)
         except launcher.LaunchError as e:
-            if launcher.BUSY_PROBLEM not in str(e) or e.stop is not None:       # a game it ended has to be read first
-                raise
+            if launcher.BUSY_PROBLEM not in str(e) or e.stop is not None or isinstance(e, launcher.HeldRun):
+                raise                      # another reason too, or a game it ended, whose stop has to be read first
             waited = time.monotonic() - started
             if waited >= BUSY_WAIT_S:
                 raise launcher.LaunchError("%s (waited %d s for the screen to be free)" % (e, waited)) from None

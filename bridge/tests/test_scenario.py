@@ -201,7 +201,10 @@ class ScenarioTestCase(unittest.TestCase):
 
     def fake_stop(self, paths, handle, yes=False, say=None):
         self.stops.append(handle.run_id)
-        return self.stop_answers.get(handle.run_id) or {
+        answer = self.stop_answers.get(handle.run_id) or {}
+        if answer.get("held"):                  # as the real one: this file is what holds it
+            jsonio.write_atomic(handle.run_dir / "held.json", {"steamChanged": answer.get("steam_changed")})
+        return answer or {
             "runId": handle.run_id, "exit": {"reason": "quit-requested", "code": 0}, "diff": dict(self.CLEAN),
             "registry": None, "steam": None, "focus": []}
 
@@ -1345,6 +1348,14 @@ class BusyTests(ScenarioTestCase):
             rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
         self.assertEqual(len(self.launches), 1)
         self.assertIn("was stale", rs["variants"][0]["error"])
+
+    def test_a_held_run_is_not_waited_past(self):
+        """The screen may come free, and the launch would be refused all the same."""
+        held, start = launcher.HeldRun("%s; run x is held" % launcher.BUSY_PROBLEM), self.clock.monotonic()
+        with mock.patch.object(scenario.launcher, "launch", side_effect=held):
+            rs = scenario.run(self.P, self.load(ONE_PHASE), variants=["mod-off"])
+        self.assertIn("run x is held", rs["variants"][0]["error"])
+        self.assertEqual(self.clock.monotonic(), start)
 
     def test_launch_gives_up_after_the_wait(self):
         self.refuse(10 ** 6)

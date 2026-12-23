@@ -423,7 +423,7 @@ class JobTests(McpTestCase):
     def test_launch_hands_on_what_changed_after_the_last_crash(self):
         """Once the launch has its new baseline nobody can tell any more, so one that then fails says it as well."""
         self.attach_error = "no run is live"
-        late, fail, handle = "after run X %s Changed: a" % launcher.LATE_CHANGE, True, self.make_handle()
+        late, fail, handle = "%sX ended. Changed: a" % launcher.LAST_RUN, True, self.make_handle()
 
         def launch(paths, profile, say=None, **kw):
             say(late)
@@ -438,9 +438,32 @@ class JobTests(McpTestCase):
             self.assertFalse(is_error, text)
             self.assertIn(late, text)
 
+    def test_a_launch_that_a_held_run_refuses_is_a_held_error(self):
+        """The kind that means "STOP and tell Mentalize", as for the other tools (#247)."""
+        self.attach_error = "no run is live"
+        with mock.patch.object(launcher, "launch", side_effect=launcher.HeldRun(launcher.held_text(RUN))):
+            is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "x", "wait_s": 10})
+        self.assertEqual((is_error, text), (True, "held: " + launcher.held_text(RUN)))
+
+    def test_nothing_launches_while_a_held_game_is_open(self):
+        """"Quit it first" is no way out of a hold (#247)."""
+        def attach(paths, run_id=None, lease=True):
+            if lease:
+                raise launcher.HeldRun(launcher.held_text(RUN))
+            return self.make_handle(lease)
+        with mock.patch.object(launcher, "attach", attach), mock.patch.object(launcher, "launch") as launch, \
+                mock.patch.object(self.server, "cli") as cli_:
+            for name, args in (("launch", {"profile": "smoke", "reason": "x"}), ("scenario_run", {"file": "x.yaml"})):
+                with self.subTest(name=name):
+                    is_error, text, _ = self.call(name, args)
+                    self.assertTrue(is_error)
+                    self.assertRegex(text, r"^held: .*rp stop %s --yes" % RUN)
+        launch.assert_not_called()
+        cli_.assert_not_called()
+
     def test_launch_hands_it_on_whatever_ends_the_launch(self):
         self.attach_error = "no run is live"
-        late = "after run X %s Changed: a" % launcher.LATE_CHANGE
+        late = "%sX ended. Changed: a" % launcher.LAST_RUN
 
         def launch(paths, profile, say=None, **kw):
             say(late)
@@ -707,10 +730,16 @@ class ScenarioRunTests(McpTestCase):
         self.assertIn("... cut:", text)
         self.assertTrue(text.splitlines()[1].startswith("STOP and tell Mentalize: a run is held"), text[:300])
 
+    def test_a_command_that_failed_on_a_held_run_is_a_held_error(self):
+        self.go.set()
+        self.code, self.more = 3, "1:02:04 AM failed: %s\n" % launcher.held_text(RUN)
+        is_error, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
+        self.assertEqual((is_error, text), (True, "held: " + launcher.held_text(RUN)))
+
     def test_what_changed_after_the_last_crash_settled_is_in_the_result(self):
         """The command says it on its way, and the lines about that aren't in the result."""
         self.go.set()
-        self.late = "after run X %s Changed: a" % launcher.LATE_CHANGE
+        self.late = "%sX ended. Changed: a" % launcher.LAST_RUN
         _, text, _ = self.call("scenario_run", {"file": str(self.file), "wait_s": 10})
         self.assertEqual(text.splitlines()[1], self.late)
         self.assertIn("result set X", text)

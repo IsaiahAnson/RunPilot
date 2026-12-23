@@ -55,8 +55,8 @@ class KeptWarmReuseTests(test_rounds.RoundsTestCase):
         handle = next((h for h in reversed(self.handles) if run_id is None or h.run_id == run_id), None)
         if handle is None:
             raise launcher.LaunchError("no run is live")
-        if lease and launcher.is_held(handle.run_dir):
-            raise launcher.LaunchError("run %s is held for your decision" % handle.run_id)
+        if lease:
+            launcher.refuse_held(handle.run_id, handle.run_dir)
         if handle.proc.wait(0):
             raise launcher.LaunchError("run %s's game isn't running" % handle.run_id)
         handle.closed = False
@@ -247,6 +247,62 @@ class KeptWarmReuseTests(test_rounds.RoundsTestCase):
         self.assertEqual(len(self.launches), 1)
         self.assertIn("held for your decision", self.over)
         self.assertIsNotNone(self.written(rs1)["held"])
+
+    # On exit code 3 alone the MCP server puts "STOP and tell Mentalize" first (#247).
+    def scenario_run(self):
+        out = io.StringIO()
+        with mock.patch.object(cli.config, "load", lambda env=None: self.P):
+            code = cli.main(["scenario", "run", str(self.write(SHORT)), "--variant", "mod-on"], out=out)
+        return code, out.getvalue()
+
+    def test_a_kept_game_whose_stop_is_held_gives_the_next_command_exit_code_3(self):
+        """No result set of that command shows it, because none of its games started."""
+        [rs1] = self.play(self.job(), keep=True)
+        run1 = rs1["variants"][0]["run_id"]
+        self.steam_changed = ["remote/UserProfiles/x.xml"]
+        self.stop_answers[run1] = {"held": True, "steam_changed": self.steam_changed, "paused": True}
+        code, text = self.scenario_run()
+        self.assertEqual((code, len(self.launches)), (3, 1), text)
+        self.assertIn("rp stop %s --yes ends it" % run1, text)
+
+    def test_a_kept_game_that_was_held_meanwhile_gives_exit_code_3_too(self):
+        [rs1] = self.play(self.job(), keep=True)
+        jsonio.write_atomic(self.handles[0].run_dir / "held.json", {"steamChanged": ["a"]})
+        code, text = self.scenario_run()
+        self.assertEqual((code, len(self.launches)), (3, 1), text)
+        self.assertIn("rp stop %s --yes ends it" % rs1["variants"][0]["run_id"], text)
+
+    def test_a_starting_game_that_was_held_meanwhile_ends_the_play_and_stays_as_it_is(self):
+        """Taken over, waited for or in the way: the run is his to decide on (#247)."""
+        self.play(self.job(), prelaunch=True)
+        run2 = self.started_runs[0]["run_id"]
+        with mock.patch.object(launcher, "await_ready", side_effect=launcher.InUse("somebody else drives run %s" % run2)):
+            self.assertEqual(self.play(self.job()), [])
+        self.assertEqual((self.over, len(self.launches)), ("somebody else drives run %s" % run2, 1))
+        self.assertEqual(launcher.kept_info(self.P, run2)["state"], "starting")
+        held = launcher.HeldRun(launcher.held_text(run2))
+        jsonio.write_atomic(self.P.lab_root / "runs" / run2 / "held.json", {"steamChanged": ["a"]})
+        for variants in (("mod-on",), ("mod-off",)):         # the kept game fits the first, and is in the second's way
+            with self.subTest(variants=variants), mock.patch.object(launcher, "await_ready", side_effect=held), \
+                    mock.patch.object(launcher, "attach", side_effect=held):
+                self.assertEqual(self.play(self.job(variants=variants)), [])
+                self.assertEqual(self.over, launcher.held_text(run2))
+                self.assertEqual(len(self.launches), 1)
+                self.assertEqual(launcher.kept_info(self.P, run2)["state"], "starting")
+
+    def test_a_prestarted_game_that_was_held_or_taken_meanwhile_ends_the_play(self):
+        for kind in (launcher.HeldRun, launcher.InUse):
+            with self.subTest(kind=kind.__name__):
+                def gone(paths, run_id):
+                    raise kind(launcher.held_text(run_id))
+                launches, starts = len(self.launches), len(self.started_runs)
+                with mock.patch.object(launcher, "await_ready", gone):
+                    self.play(self.job(variants=None), prelaunch=True)
+                run2 = self.started_runs[-1]["run_id"]
+                self.assertEqual((self.over, len(self.launches), len(self.started_runs)),
+                                 (launcher.held_text(run2), launches + 1, starts + 1))
+                self.assertEqual(launcher.kept_info(self.P, run2)["state"], "starting")
+                launcher.clear_kept(self.P, run2)
 
     def test_dirty_save_when_stopping_warm_game_refuses_next_launch(self):
         [rs1] = self.play(self.job(variants=("mod-on",)), keep=True)
@@ -512,6 +568,188 @@ class KeptLauncherAndWatchTests(fake_host.HostTestCase):
         result = launcher.stop(self.P, handle)
         self.assertTrue(launcher.unchanged(result["diff"]), result["diff"])
 
+    # A run from rp launch --no-wait stays "starting" until a scenario takes it, also once its game is at the title. Nothing
+    # but rp stop --yes may end it while it is held (#247).
+    def rp(self, *argv):
+        out = io.StringIO()
+        with mock.patch.object(cli.config, "load", lambda *a, **kw: self.P):
+            code = cli.main(list(argv), out=out)
+        return code, out.getvalue()
+
+    def held_while_starting(self):
+        handle = self.launch()
+        launcher.write_kept(self.P, handle.run_id, {"state": "starting", "runId": handle.run_id, "profile": self.profile})
+        handle.close(release=True)
+        self._patch(baseline, "steam_check", lambda paths, run_dir: ["remote/x"])
+        code, text = self.rp("stop", handle.run_id)
+        self.assertEqual(code, 3, text)
+        return handle
+
+    def assert_still_held(self, handle):
+        self.clock.sleep(5)                              # its watcher sees whatever was asked of it
+        self.assertTrue(self.fake.table[handle.pid].alive, "the held game was ended")
+        self.assertEqual(self.fake.terminated, [])
+        left = {p.name for p in handle.run_dir.iterdir()}
+        self.assertIn("held.json", left)
+        self.assertEqual(left & {"failed.json", "stopping.json", "stop.json"}, set())
+
+    def test_a_second_rp_stop_leaves_a_held_starting_game_alone(self):
+        handle = self.held_while_starting()
+        for argv in (["stop"], ["stop", handle.run_id]):
+            with self.subTest(argv=argv):
+                code, text = self.rp(*argv)
+                self.assertEqual(code, 3, text)
+                self.assertIn(launcher.held_text(handle.run_id), text)
+                self.assertNotIn("stopping", text)
+                self.assert_still_held(handle)
+        code, text = self.rp("stop", handle.run_id, "--yes")
+        self.assertEqual(code, 0, text)
+        self.assertFalse(self.fake.table[handle.pid].alive)
+
+    def test_stop_starting_leaves_a_held_game_alone(self):
+        handle = self.held_while_starting()
+        with self.assertRaises(launcher.HeldRun):
+            launcher.stop_starting(self.P, handle.run_id)
+        self.assert_still_held(handle)
+
+    def yes_ends_it_unanswered(self, watched, listener):
+        self._patch(baseline, "verify", lambda *a, **kw: dict(test_scenario.ScenarioTestCase.CLEAN))
+        handle = self.held_while_starting()
+        if not watched:
+            self.clock.remove(self.watchers[-1].step)
+            self.watchers[-1].lock.release()
+        asked = len(self.api.calls)
+        with mock.patch.object(self.fake, "listener_pid", lambda port: listener):
+            code, text = self.rp("stop", handle.run_id)
+            self.assertEqual(code, 3, text)
+            self.assertTrue(self.fake.table[handle.pid].alive)
+            code, text = self.rp("stop", handle.run_id, "--yes")
+        self.assertEqual(code, 0, text)
+        self.assertIn("the game ended: terminated", text)
+        self.assertEqual(self.fake.terminated, [handle.pid])
+        self.assertEqual(len(self.api.calls), asked, "whoever listens there isn't given the token")
+        self.assertTrue((handle.run_dir / "stop.json").exists())
+        self.assertFalse((handle.run_dir / "held.json").exists())
+
+    # Nothing else may end a held game, so his yes has to, also when its API gives no answer (#247).
+    def test_yes_ends_a_held_game_that_does_not_answer(self):
+        self.yes_ends_it_unanswered(watched=True, listener=None)
+
+    def test_yes_ends_a_held_game_whose_watcher_is_gone_too(self):
+        self.yes_ends_it_unanswered(watched=False, listener=None)
+
+    def test_yes_ends_a_held_game_whose_port_another_program_has(self):
+        self.yes_ends_it_unanswered(watched=False, listener=4711)
+
+    def test_yes_on_a_run_nobody_held_does_not_end_it_unasked(self):
+        handle = self.launch()
+        handle.close(release=True)
+        with mock.patch.object(self.fake, "listener_pid", lambda port: None):
+            code, text = self.rp("stop", handle.run_id, "--yes")
+        self.assertEqual(code, 1, text)
+        self.assertIn("doesn't listen", text)
+        self.assertTrue(self.fake.table[handle.pid].alive, "it had no look at Steam's file")
+
+    def test_a_yes_that_reaches_nothing_leaves_the_run_held(self):
+        handle = self.held_while_starting()
+        with mock.patch.object(launcher, "_open_game", side_effect=launcher.LaunchError("access is denied")):
+            code, text = self.rp("stop", handle.run_id, "--yes")
+        self.assertEqual(code, 3, text)
+        self.assertIn("failed: access is denied; " + launcher.held_text(handle.run_id), text)
+        self.assert_still_held(handle)
+
+    def yes_cannot_end_it(self, watched):
+        handle = self.held_while_starting()
+        if not watched:
+            self.clock.remove(self.watchers[-1].step)
+            self.watchers[-1].lock.release()
+        with mock.patch.object(self.fake, "listener_pid", lambda port: None), \
+                mock.patch.object(fake_host.FakeHandle, "terminate", side_effect=procs.ProcError("access is denied")):
+            code, text = self.rp("stop", handle.run_id, "--yes")
+        self.assertEqual(code, 3, text)
+        self.assertIn(launcher.held_text(handle.run_id), text)
+        self.assertTrue(self.fake.table[handle.pid].alive and launcher.is_held(handle.run_dir))
+        self.assertFalse((handle.run_dir / "stop.json").exists(), "its saves can't be checked while it runs")
+
+    def test_a_held_game_that_yes_cannot_end_is_still_held(self):
+        self.yes_cannot_end_it(watched=True)
+
+    def test_a_held_game_that_yes_cannot_end_is_still_held_without_its_watcher(self):
+        self.yes_cannot_end_it(watched=False)
+
+    def test_a_play_says_that_a_game_with_an_answered_hold_is_closing(self):
+        handle = self.launch()
+        self._patch(baseline, "steam_check", lambda paths, run_dir: ["remote/x"])
+        self.script.close_s = 3000
+        for code in (3, 1):                              # held from another window, and answered there
+            self.assertEqual(self.rp("stop", handle.run_id, "--yes")[0], code)
+            self.api.lapse()                             # the play was busy, so the watcher has the lease
+            self.clock.sleep(5)
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((result.get("held"), result.get("closing")), (None, True))
+
+    def test_a_hold_whose_record_cannot_be_read_ends_on_the_second_yes(self):
+        """The first one writes a good record, with what Steam's file is like now (#247)."""
+        handle = self.held_while_starting()
+        fixtures.put(handle.run_dir / "held.json", b"{")
+        self.assertEqual(self.rp("stop", handle.run_id, "--yes")[0], 3)
+        self.assertEqual(jsonio.read(handle.run_dir / "held.json")["steamChanged"], ["remote/x"])
+        code, text = self.rp("stop", handle.run_id, "--yes")
+        self.assertFalse(self.fake.table[handle.pid].alive, text)
+        self.assertFalse(launcher.is_held(handle.run_dir), text)
+
+    def test_an_answered_hold_does_not_ask_again_while_the_game_closes(self):
+        handle = self.held_while_starting()
+        self.script.close_s = 3000                       # a full PC: the process stays for minutes
+        code, text = self.rp("stop", handle.run_id, "--yes")
+        self.assertEqual(code, 1, text)
+        self.fake.listener.clear()                       # its listener went with the exit
+        for argv in (["stop", handle.run_id, "--yes"], ["stop", handle.run_id], ["stop"]):
+            with self.subTest(argv=argv):
+                code, text = self.rp(*argv)
+                self.assertEqual(code, 1, text)
+                self.assertIn("still closing", text)
+                self.assertNotRegex(text, "your decision|through its process")
+
+    def test_a_starting_game_that_somebody_drives_is_not_ended(self):
+        """It is up, so its end needs the Steam check first, and the one who drives it isn't asked (#247)."""
+        self._patch(launcher, "LEASE_WAIT_S", 0.2)
+        handle = self.launch()
+        launcher.write_kept(self.P, handle.run_id, {"state": "starting", "runId": handle.run_id, "profile": self.profile})
+        handle.close(release=True)
+        handle.client.lease("acquire", "mcp")
+        code, text = self.rp("stop", handle.run_id)
+        self.assertEqual(code, 1, text)
+        self.assertIn("couldn't take run %s's lease" % handle.run_id, text)
+        with self.assertRaisesRegex(launcher.InUse, "couldn't take run.*its game goes on.*rp stop %s" % handle.run_id):
+            launcher.await_ready(self.P, handle.run_id)
+        self.clock.sleep(5)
+        self.assertTrue(self.fake.table[handle.pid].alive, "ended without a look at Steam's file")
+        self.assertEqual(self.fake.terminated, [])
+        self.assertFalse((handle.run_dir / "failed.json").exists() or (handle.run_dir / "stop.json").exists())
+
+    def test_waiting_for_a_held_game_leaves_it_alone(self):
+        handle = self.held_while_starting()
+        with self.assertRaises(launcher.HeldRun) as cm:
+            launcher.await_ready(self.P, handle.run_id)
+        self.assertEqual(str(cm.exception), launcher.held_text(handle.run_id), "said once")
+        self.assert_still_held(handle)
+        slow = launcher.LaunchError("the wait for the title screen took longer than 600 s")
+        with mock.patch.object(launcher, "_await_ready", side_effect=slow), self.assertRaises(launcher.HeldRun) as cm:
+            launcher.await_ready(self.P, handle.run_id)              # it was held while this waited
+        self.assertEqual(str(cm.exception), "%s; %s" % (slow, launcher.held_text(handle.run_id)), "both are news")
+        self.assert_still_held(handle)
+
+    def test_a_launch_whose_game_was_held_while_it_waited_leaves_it_alone(self):
+        def wait(paths, s):
+            self.clock.sleep(5)
+            jsonio.write_atomic(s.run_dir / "held.json", {"steamChanged": ["a"], "since": "t"})
+            raise launcher.LaunchError("the wait for the title screen took longer than 600 s")
+        with mock.patch.object(launcher, "_await_ready", wait), self.assertRaises(launcher.HeldRun):
+            self.launch()
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue(self.fake.table[self.game_pid()].alive)
+
     def test_stop_starting_stops_run_before_hello(self):
         self.script.hello_s = None
         started = launcher.start(self.P, self.profile, reason="stop early")
@@ -587,6 +825,27 @@ class KeptCliAndMcpTests(test_rounds.RoundsTestCase):
         self.assertEqual(code, 1, text)
         self.assertEqual(self.stops, [])
         self.assertIn("left open after a failed step", text)
+
+    def test_a_held_run_that_keeps_the_games_from_starting_gives_exit_code_3(self):
+        """It can be another command's, whose result sets this one never sees (#247)."""
+        run_id, path = "20261209-090000-other", str(self.write(SHORT))
+        held = self.P.lab_root / "runs" / run_id / "held.json"
+        held.parent.mkdir(parents=True)
+
+        def run():
+            return self.run_cli("scenario", "run", path, "--variant", "mod-on", "--fresh")
+        self.fail_launch = {"mod-on"}
+        self.assertEqual(run()[0], 1)
+        jsonio.write_atomic(held, {"steamChanged": ["a"]})
+        code, text = run()
+        self.assertEqual(code, 3, text)
+        self.assertIn("rp stop %s --yes ends it" % run_id, text)
+        with mock.patch.object(ready, "make", side_effect=profiles.ProfileError("the lab is locked by run %s" % run_id)):
+            code, text = run()
+        self.assertEqual(code, 3, text)
+        self.assertIn("rp stop %s --yes ends it" % run_id, text)
+        self.fail_launch = set()
+        self.assertEqual(run()[0], 0, "a command that played all it was asked to has nothing to stop for")
 
     def test_cli_launch_no_wait_starts_and_writes_kept_starting(self):
         started = launcher.Started(self.P, "20261213-101500-demo", self.P.lab_root / "runs" / "20261213-101500-demo", None)
