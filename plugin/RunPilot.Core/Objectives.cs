@@ -230,7 +230,8 @@ namespace RunPilot.Core
         /// <summary>Tell it every step of a walk. Off the path the walker heads straight for the boss, and pacing
         /// along a wall or a rim is not being stuck. True: the walk to the boss got no metre nearer in NoNearerS
         /// off the path and should end. Not in the air, where it still needs steering. After a detour on the path
-        /// it measures from where that ended.</summary>
+        /// it measures from where that ended. A new route starts with a frame that has none, so time off the path
+        /// wears a detour down, and a second of it undoes one.</summary>
         public bool NoNearer(double seconds, double metres, bool grounded, bool onPath = false)
         {
             if (Walking != SearchPoint.Boss) return false;
@@ -240,8 +241,9 @@ namespace RunPilot.Core
                 // Nearer than ever still starts the count over; only then forget how near that was.
                 offPath.Spend("boss", 0, metres);
                 offPath.Rebase("boss", metres);
+                onPathS = 0;
             }
-            onPathS = 0;
+            else onPathS = Math.Max(0, onPathS - seconds * DetourS);
             return offPath.Spend("boss", seconds, metres) && grounded;
         }
 

@@ -414,6 +414,28 @@ namespace RunPilot.Core.Tests
             }
             T.Check("no_nearer_measures_from_a_detour", Left(15) < 0);
             T.Check("no_nearer_a_moment_on_the_path_is_none", Left(1) > 0 && Left(1) <= 3);
+            // A new route starts with a frame that has none. The detour is still one.
+            double Broken(double gap, int parts)
+            {
+                s = Unseen(60);
+                Look(s, 5);
+                s.NoNearer(8, 24, true);
+                for (int p = 0; p < parts; p++)
+                {
+                    if (p > 0 && s.NoNearer(gap, 45, true)) return 0;
+                    for (double t = 0; t < 8.0 / parts; t += .5) s.NoNearer(.5, 45, true, onPath: true);
+                }
+                for (int i = 1; i <= 20; i++)
+                    if (s.NoNearer(.5, 45 - i * 2, true)) return i * .5;
+                return -1;
+            }
+            T.Check("no_nearer_detour_outlasts_a_new_route", Broken(.05, 2) < 0);
+            // On and off the path in turns is pacing, not a detour.
+            s = Unseen(60);
+            Look(s, 5);
+            bool paced = false;
+            for (int i = 0; i < 60; i++) paced |= s.NoNearer(.5, 45, true, onPath: i % 2 == 0);
+            T.Check("no_nearer_in_turns_is_pacing", paced);
             // A detour that ends nearer than ever is a gain like any other.
             s = Unseen(60);
             Look(s, 5);
@@ -497,6 +519,8 @@ namespace RunPilot.Core.Tests
             Has("wired_chase_floor_kept", walker, "if (!guardChase) height = default;");
             Has("wired_chase_floor_ends_with_it", walker, "if (guardChase != guarded) { guarded = guardChase; height = default; }");
             Has("wired_chase_hop", walker, "if ((!wrongFloor || guardChase) && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))");
+            Has("wired_falls_at_a_walk_off_route", walker, "bool blindFall = guarded && !grounded && !routed;");
+            Has("wired_no_sprint_in_a_blind_fall", walker, "!check && !blindFall &&");
             Has("wired_no_nearer", pilot, "if (res == NavResult.Moving && sight.Search.NoNearer(Time.deltaTime, " +
                 "Vector3.Distance(body.footPosition, walkTo.Value), body.characterMotor && body.characterMotor.isGrounded, nav.OnPath)) gaveUpWhy = \"no nearer\";");
             // Before the walker notes this step's time and place, and before it reads the agent's answer. The time
