@@ -446,6 +446,31 @@ class MissingDataTests(GateTestCase):
         self.assertEqual((code, len(self.taken)), (3, 1), text)
         self.assertIn("rp stop 20261209-101500-gate --yes", text)
 
+    def test_a_held_run_that_is_not_the_gates_ends_it_too(self):
+        """It refuses the gate's launch, or has the lab when the gate wants to build in it (#247)."""
+        run_id = "20261209-090000-other"
+        held = self.P.lab_root / "runs" / run_id / "held.json"
+        held.parent.mkdir(parents=True)
+        jsonio.write_atomic(held, {"steamChanged": ["a"]})
+        with mock.patch.object(ready.lab.Lock, "acquire", side_effect=lab.LabError("the lab is locked by run %s" % run_id)):
+            code, text = self.gate("run")
+        self.assertEqual((code, len(self.taken)), (3, 0), text)
+        self.assertIn("rp stop %s --yes ends it" % run_id, text)
+        self.fails = lambda taken: launcher.HeldRun(launcher.held_text(run_id))
+        code, text = self.gate("run")
+        self.assertEqual((code, len(self.taken), self.result()["word"]), (3, 1, "not tested"), text)
+        self.assertIn("rp stop %s --yes ends it" % run_id, text)
+        make = ready.make
+
+        def held_by_then(paths, sc, say, *prepare):
+            if prepare:                                 # only a play passes it: the gate's own builds came before
+                raise launcher.HeldRun(launcher.held_text(run_id))
+            return make(paths, sc, say)
+        with mock.patch.object(ready, "make", held_by_then):
+            code, text = self.gate("run")
+        self.assertEqual((code, len(self.taken), self.result()["word"]), (3, 1, "not tested"), text)
+        self.assertIn("rp stop %s --yes ends it" % run_id, text)
+
     def test_a_hold_stays_one_when_a_search_run_is_held(self):
         """What broke is known by then. Which of the two it was isn't."""
         run_id = "20261209-101504-gate"
@@ -913,14 +938,17 @@ class NeverFalselyClearTests(GateTestCase):
         def busy(*a, **kw):
             calls.append(a)
             if len(calls) == 5:                         # two to see what the lab has off, one for each side
-                raise profiles.ProfileError("the lab is locked by another run")
+                raise error
             return make(*a, **kw)
         self.patch(ready, "make", busy)
-        code, text = self.gate("run")
-        r = self.result()
-        self.assertEqual((code, r["word"], len(self.taken), r["stopped"]), (1, "hold", 4, "the lab is locked by another run"),
-                         text)
-        self.assertIn("  hold", text)
+        for error, exit_code in ((profiles.ProfileError("the lab is locked by another run"), 1),
+                                 (launcher.HeldRun("run x is held"), 3)):
+            with self.subTest(error=error):
+                calls.clear()
+                code, text = self.gate("run")
+                r = self.result()
+                self.assertEqual((code, r["word"], len(self.taken), r["stopped"]), (exit_code, "hold", 4, str(error)), text)
+                self.assertIn("  hold", text)
 
     def test_an_update_that_goes_with_one_the_lab_turns_off_is_taken_out_too(self):
         entries = yaml.safe_load((self.next / "mods.yml").read_text("utf-8"))

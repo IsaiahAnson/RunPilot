@@ -990,6 +990,18 @@ class SafetyTests(RoundsTestCase):
                 self.assertTrue(any(want in s for s in self.said), self.said)
                 self.assertEqual(bool(self.written(job.rs)["held"]), "held" in answer)
 
+    def test_a_play_that_breaks_off_before_its_first_run_says_what_the_stop_found(self):
+        """No result set has a place for it."""
+        for answer, want in (({"steam_changed": ["x"], "paused": True, "held": True}, launcher.held_text(FIRST)),
+                             ({"runId": FIRST, "exit": None, "diff": dict(self.CLEAN, changed=["a.xml"])}, "a.xml")):
+            with self.subTest(want=want):
+                self.handles.clear(), self.games.clear(), self.said.clear()
+                self.stop_answers[FIRST] = answer
+                with mock.patch.object(rounds._Player, "_begin", side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    self.play(self.job())
+                self.assertTrue(any(want in line for line in self.said), self.said)
+
     def test_ctrl_c_after_a_crash_waits_for_nothing(self):
         def tap(runner, *args):
             self.handles[0].proc.dead = True
@@ -1073,6 +1085,25 @@ class SafetyTests(RoundsTestCase):
         errors = [rs["variants"][0]["error"] for rs in sets]
         self.assertEqual(["the launch failed" in e for e in errors[:2]], [True, True])
         self.assertEqual(["not tried" in e and "Steam isn't running" in e for e in errors[2:]], [True, True])
+
+    def test_an_own_launch_that_was_held_or_taken_ends_the_play_at_once(self):
+        """Its watcher keeps the lab until he decides, so there is no last save check to wait for (#247)."""
+        self.P.lab_root.mkdir(parents=True, exist_ok=True)
+        for kind in (launcher.HeldRun, launcher.InUse):
+            with self.subTest(kind=kind.__name__):
+                lock, launches, t0 = lab.Lock(self.P, FIRST), [], self.clock.monotonic()
+
+                def launch(*a, **kw):
+                    launches.append(kw)
+                    if len(launches) == 1:
+                        lock.acquire()
+                    raise kind(launcher.held_text(FIRST))
+                with mock.patch.object(scenario.launcher, "launch", launch):
+                    [rs] = self.play(self.job(variants=None))
+                lock.release()
+                self.assertEqual((len(launches), self.over), (1, launcher.held_text(FIRST)))
+                self.assertLess(self.clock.monotonic() - t0, 30)
+                self.assertIn("the launch failed: " + launcher.held_text(FIRST), rs["variants"][0]["error"])
 
     def test_failed_launches_count_only_in_a_row(self):
         bad = {1, 3}

@@ -170,7 +170,7 @@ class DoTests(HostTestCase):
     def test_a_held_run_is_left_alone(self):
         jsonio.write_atomic(self.handle.run_dir / "held.json", {"runId": self.handle.run_id})
         code, lines = self.do([LOOK])
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 3)
         self.assertIn("is held for your decision", lines[-1])
         self.assertEqual(self.ran, [])
 

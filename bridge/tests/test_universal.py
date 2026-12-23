@@ -445,6 +445,20 @@ class SessionCommandGeneralizationTests(unittest.TestCase):
         selftest._registry_row(rows, "1 boot: the registry key matches", {"notApplicable": True})
         self.assertEqual((rows.count(selftest.UNPROVEN), rows.count(selftest.PASS)), (1, 0))
 
+    def test_selftest_registry_row_names_what_changed_and_shows_no_text_value(self):
+        def value(name, before, after):
+            return [{"name": name, "type": "string", "before": before, "after": after}]
+        rows = selftest.Rows(lambda _line: None)
+        clean = {"changed": [], "added": [], "removed": [], "lastWriteChanged": False}
+        check = dict(clean, deviceId="unchanged", early=dict(clean, changed=value("a_h1", "secret-1", "x")))
+        selftest._registry_row(rows, "passes", check)
+        selftest._registry_row(rows, "fails", dict(check, changed=value("b_h2", "secret-2", "secret-3")))
+        selftest._registry_row(rows, "missing", None)
+        self.assertEqual([row[1] for row in rows.rows], [selftest.PASS, selftest.FAIL, selftest.FAIL])
+        self.assertNotIn("secret", str(rows.rows))
+        self.assertIn("b_h2 changed", rows.rows[1][2])
+        self.assertIn("missing", rows.rows[2][2])
+
     def test_selftest_unarmed_row_takes_only_a_fail_dead_end(self):
         ended = selftest._unarmed_ended
         self.assertTrue(ended({"exit": {"reason": "guard:SaveSlot: not armed"}})[0])

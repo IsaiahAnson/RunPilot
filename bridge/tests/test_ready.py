@@ -537,6 +537,18 @@ class MakeTests(ReadyTestCase):
             fake_host.set_manifest(self.P)
             self.assertEqual(self.make(), [], "with nothing to do it is the launch that refuses")
 
+    def test_a_lab_that_a_held_run_has_is_refused_for_that_run(self):
+        """Waiting doesn't free it: Mentalize has to decide (#247)."""
+        run_id = "20261213-101500-demo-patch-on"
+        self.make()
+        self.source(TWO)
+        with lab.Lock(self.P, run_id):
+            (self.P.lab_root / "runs" / run_id).mkdir(parents=True)
+            jsonio.write_atomic(self.P.lab_root / "runs" / run_id / "held.json", {"steamChanged": ["a"]})
+            with self.assertRaises(launcher.HeldRun) as cm:
+                self.make()
+        self.assertIn(launcher.held_text(run_id), str(cm.exception))
+
     def test_the_lab_is_held_while_it_changes(self):
         """Nobody can start a game from a profile that is half way."""
         locks, real = [], profiles.create

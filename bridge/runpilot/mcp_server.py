@@ -48,8 +48,9 @@ SETUP = frozenset(("items.give", "items.remove", "equipment.give", "money.set", 
                    "state.sample", "skills.ready"))
 HELD_TEXT = "held for your decision"
 OWNING_JOBS = ("launch", "scenario_run")       # jobs that start games themselves
-KINDS = ((launcher.LaunchError, "launch"), (profiles.ProfileError, "profile"), (lab.LabError, "lab"),
-         (baseline.BaselineError, "baseline"), (config.ConfigError, "config"), (config.UnsafePathError, "config"),
+KINDS = ((launcher.HeldRun, "held"), (launcher.LaunchError, "launch"), (profiles.ProfileError, "profile"),
+         (lab.LabError, "lab"), (baseline.BaselineError, "baseline"), (config.ConfigError, "config"),
+         (config.UnsafePathError, "config"),
          (scenario.ScenarioError, "scenario"), (steps.Died, "game_ended"), (steps.StepFailed, "step"),
          (steps.StepError, "step"), (steps.Inconclusive, "step"), (procs.ProcError, "process"),
          (FileNotFoundError, "invalid_request"), (ValueError, "invalid_request"))
@@ -191,9 +192,12 @@ class Server:
                     handle, held = launcher.attach(self.paths, lease=False), True
                 self.keep(handle, held)
             if lease and self.held:
-                raise ToolFail("held", "run %s is %s; rp stop %s --yes ends it, and that is Mentalize's call"
-                               % (self.handle.run_id, HELD_TEXT, self.handle.run_id))
+                raise self.held_error()
             return self.handle
+
+    def held_error(self):
+        return ToolFail("held", "run %s is %s; rp stop %s --yes ends it, and that is Mentalize's call"
+                        % (self.handle.run_id, HELD_TEXT, self.handle.run_id))
 
     def owner(self):
         """The running job that launches games itself, if there is one: nothing else may attach meanwhile."""
@@ -330,7 +334,7 @@ class Server:
         lines = [_STAMP.sub("", line) for line in out.getvalue().splitlines()]
         for line in lines:
             if line.startswith("failed: "):
-                raise ToolFail("failed", line[len("failed: "):])
+                raise ToolFail("held" if code == 3 else "failed", line[len("failed: "):])
         if code == 2 and not lines:
             raise ToolFail("invalid_request", "the arguments were refused")
         return code, lines
@@ -415,8 +419,9 @@ class Server:
             except launcher.LaunchError:
                 live = None
             if live is not None:
+                refused = self.held_error() if self.held else ToolFail("busy", "run %s is live; quit it first" % live.run_id)
                 back()
-                raise ToolFail("busy", "run %s is live; quit it first" % live.run_id)
+                raise refused
 
         def work(job):
             late = []                          # what changed after the last crash: a failed launch has to say it too
@@ -640,8 +645,10 @@ class Server:
         except launcher.LaunchError:
             live = None
         if live is not None:
+            if self.held:
+                raise self.held_error()
             kept = launcher.kept_info(self.paths, live.run_id)
-            if kept is not None and kept.get("state") in ("title", "starting") and not self.held:
+            if kept is not None and kept.get("state") in ("title", "starting"):
                 self.drop(release=True)          # let scenario_run reuse or stop and replace the warm game
             else:
                 raise ToolFail("busy", "run %s is live; quit it first, because a scenario launches its own games" % live.run_id)
@@ -664,7 +671,7 @@ class Server:
             late = []                          # said on the way, but the reply has to have it
 
             def progress(line):
-                if launcher.LATE_CHANGE in line:
+                if launcher.LAST_RUN in line:
                     late.append(line)
                 job.say(line)
             try:

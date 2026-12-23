@@ -319,6 +319,22 @@ class BenchmarkTests(unittest.TestCase):
                 play.assert_called_once()
                 self.assertIn("held for your decision" if held else "setup failed", output)
 
+    def test_a_hold_that_no_trial_shows_ends_it_as_held_too(self):
+        """It can come from the stop of a game that an earlier command kept, or refuse a launch (#247)."""
+        run_id = "20261209-101500-kept"
+        held = self.paths.lab_root / "runs" / run_id / "held.json"
+        held.parent.mkdir(parents=True)
+        jsonio.write_atomic(held, {"steamChanged": ["a"]})
+        for over in ("run %s is held for your decision" % run_id, None):
+            with self.subTest(over=over), \
+                    mock.patch.object(bench.rounds, "play", side_effect=lambda paths, jobs, say: ([], over)) as play:
+                code, output = self.command("--seeds", "2")
+                self.assertEqual(3, code, output)
+                play.assert_called_once()
+                self.assertIn("rp stop %s --yes ends it" % run_id, output)
+                newest = max((self.paths.lab_root / "benchmarks").iterdir(), key=lambda p: p.stat().st_mtime_ns)
+                self.assertEqual("held", jsonio.read(newest / "results.json")["stopped"])
+
     def test_all_without_catalog_is_refused(self):
         with self.assertRaises(scenario.ScenarioError):
             bench.expand([self.case], [])

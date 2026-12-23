@@ -355,12 +355,19 @@ def registry_restore(paths, run_dir, dry_run=False, key=None):
 
 # --- describe --------------------------------------------------------------------------------------------------------
 
-def _registry_lines(chk, run):
+def registry_lines(chk, run=None):
+    """A plain line for each thing a registry check found."""
     if chk is None:
         return ["The registry check is missing, so registry changes are unknown"]
     if "error" in chk:
         return ["The registry check failed: %s" % chk["error"]]
-    lines = ["Registry value %s changed: %r -> %r" % (c["name"], c["before"], c["after"]) for c in chk["changed"]]
+    if chk.get("notApplicable") is True:
+        return []
+    lines = []
+    for c in chk["changed"]:                          # only numbers are shown: a text can be an id or a sign-in token
+        numbers = type(c["before"]) is int and type(c["after"]) is int
+        shown = ": %d -> %d" % (c["before"], c["after"]) if numbers else " (not a number, so not shown)"
+        lines.append("Registry value %s changed%s" % (c["name"], shown))
     lines += ["Registry value %s was added" % a["name"] for a in chk["added"]]
     lines += ["Registry value %s was removed" % r["name"] for r in chk["removed"]]
     if chk.get("lastWriteChanged") and not lines:
@@ -385,11 +392,11 @@ def describe(diff, run=None):
     found = diff["changed"] or diff["added"] or diff["removed"] or diff["steam"] or guard
     if not found and (registry is None or "error" in registry):
         return "Your saves and settings couldn't be fully checked:\n" + "\n".join(
-            "- " + line for line in _registry_lines(registry, run) + ["No other change was found"])
+            "- " + line for line in registry_lines(registry, run) + ["No other change was found"])
     lines = ["the guard failed: BepInEx's preloader crashed and wrote %s in the game folder" % g for g in sorted(guard)]
     lines += ["Changed: %s" % x for x in diff["changed"]]
     lines += ["Added: %s" % x for x in diff["added"] if not (x.startswith("game_root/") and x[10:] in guard)]
     lines += ["Removed: %s" % x for x in diff["removed"]]
     lines += ["Steam cloud file changed: %s" % x for x in diff["steam"]]
-    lines += _registry_lines(registry, run)
+    lines += registry_lines(registry, run)
     return "Your saves and settings changed:\n" + "\n".join("- " + line for line in lines)
