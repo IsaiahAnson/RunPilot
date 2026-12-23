@@ -864,7 +864,7 @@ def format_report(summary):
         run_id = summary["held"].get("run_id")
         return [
             "Steam's cloud copy changed during the run, so the check stops here",
-            "run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id),
+            launcher.held_text(run_id),
         ]
     lines = ["quick check: %s (profile %s)" % (summary["target"], summary["profile"])]
     loaded = summary["loaded"]
@@ -906,7 +906,11 @@ def run(paths, mod, source=DEFAULT_SOURCE, profile=None, extra_deps=(), base=DEF
     _refresh_if_drifted(paths, target, sc, say)
     job = rounds.Job(sc, extra_rows=lambda vr, rs: _mod_rows(target, vr, rs))
     _, over = rounds.play(paths, [job], fresh=True, say=say, prepare=True)
-    if job.refused:
+    summary = None if job.refused else summarize(paths, target, job.rs, base_profile=base, over=over)
+    if summary is None or summary["exit_code"] == 1:
+        held = launcher.held_run(paths)      # not this check's own run, which the summary shows: it kept the game away
+        if held is not None:
+            raise launcher.HeldRun(launcher.held_text(held))
+    if summary is None:
         raise profiles.ProfileError(job.refused)
-    summary = summarize(paths, target, job.rs, base_profile=base, over=over)
     return summary, summary["exit_code"]

@@ -753,6 +753,19 @@ class ReviewFixTests(HostTestCase):
         self.assertGreater(len([c for c in self.api.calls if c["path"] == "/v1/lease"
                                 and c["body"].get("op") == "renew"]), renews, "the hold keeps renewing")
 
+    def test_his_own_game_next_to_a_held_one_does_not_cost_it_its_lease(self):
+        """The watcher takes a second game for a fault on every look, and the lease is kept all the same (#247)."""
+        def renews():
+            return len([c for c in self.api.calls if c["path"] == "/v1/lease" and c["body"].get("op") == "renew"])
+        handle = self.hold()
+        self.add_game(4321, [])
+        self.clock.advance(2)
+        self.assertIn("held_error", self.kinds(handle.run_dir), "the second game is a fault")
+        before = renews()
+        self.clock.advance(20)
+        self.assertGreaterEqual(renews() - before, 8)
+        self.assertTrue(self.fake.table[handle.pid].alive and self.fake.table[4321].alive)
+
     def test_a_held_run_gets_a_new_lease_when_its_own_lapsed(self):
         """Nobody can renew a lapsed lease, and the orphan exit counts from there: the game would end itself, and Steam
         would upload the changed file without his answer."""
@@ -1013,7 +1026,7 @@ class ReviewFixTests(HostTestCase):
         settle = jsonio.read(run_dir / "stop.json")["diffAfterSettle"]
         self.assertIn("the settle check didn't run", settle["error"])
         self.assertTrue((run_dir / "keep").exists())
-        self.assertIn("the settle check didn't run", launcher.settle_warning(self.P) or "",
+        self.assertIn("the settle check didn't run", launcher.last_run_warning(self.P) or "",
                       "the next launch hides what it would have found")
 
     # M2 review (pc-processes-quiet-hold-endless): Steam that never settles must not hold the lab, or keep the

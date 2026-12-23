@@ -373,6 +373,9 @@ class _Player:
             started, before = time.monotonic(), lab.lock_info(self.paths)
             try:
                 handle = launcher.await_ready(self.paths, kept_id)
+            except (launcher.HeldRun, launcher.InUse) as e:
+                self._end(str(e))
+                return None
             except LAUNCH_ERRORS as e:
                 launcher.clear_kept(self.paths, kept_id)
                 self._no_game(first, e, before)
@@ -445,6 +448,9 @@ class _Player:
         if handle is None:
             try:
                 handle = launcher.attach(self.paths, kept_id)
+            except launcher.HeldRun as e:
+                self._end(str(e))
+                return False
             except launcher.LaunchError as e:
                 stop_rec = jsonio.read(self.paths.lab_root / "runs" / kept_id / "stop.json")
                 if isinstance(stop_rec, dict):
@@ -487,6 +493,9 @@ class _Player:
         before = lab.lock_info(self.paths)
         try:
             handle = launcher.await_ready(self.paths, run_id)
+        except (launcher.HeldRun, launcher.InUse) as e:
+            self._end(str(e))
+            return None, first
         except LAUNCH_ERRORS as e:
             launcher.clear_kept(self.paths, run_id)
             self._no_game(first, e, before)
@@ -559,7 +568,9 @@ class _Player:
         """Stops a game whose play broke off. What its stop finds goes into the sets and is said, as at any other stop."""
         game.played = [run for run in game.played if run.v is not None]
         if not game.played:
-            launcher.stop(self.paths, game.handle, say=self.say)
+            run_id, result = game.handle.run_id, launcher.stop(self.paths, game.handle, say=self.say)
+            self.say(launcher.held_text(run_id) if result.get("held") else launcher.failure_text(
+                result.get("failure") or "run %s is collected" % run_id, result, run_id))
             return
         last = game.played[-1]
         if not last.done and not last.v["error"]:
@@ -951,7 +962,9 @@ class _Player:
         self.say(text)
         tried = self.failed[run.kind] = self.failed.get(run.kind, 0) + 1
         info, stop = lab.lock_info(self.paths), getattr(e, "stop", None)
-        if isinstance(stop, dict) and not (launcher.unchanged(stop.get("diff"))
+        if isinstance(e, (launcher.HeldRun, launcher.InUse)):
+            self._end(str(e))                               # its watcher has the lab for as long as that goes on
+        elif isinstance(stop, dict) and not (launcher.unchanged(stop.get("diff"))
                                            and launcher.unchanged(stop.get("diffAfterSettle", stop.get("diff")))):
             self._end("the save check of run %s isn't clean" % stop.get("runId"))
         elif isinstance(info, dict) and info.get("alive") and "locked by run" not in str(e) \

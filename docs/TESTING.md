@@ -520,7 +520,7 @@ python -B -I bridge/rp.py stop
 
 The [plugin](../plugin/RunPilot) runs only in a lab game and accepts authenticated requests on loopback. The lab redirects cloud storage and checks real saves, settings, run history, and mod manager profiles before and after play. The game may briefly take focus at launch.
 
-**Wait for `Your saves and settings didn't change`.** If a check fails or the game crashes, wait for the follow-up checks and investigate before launching again. A held run requires a decision. Inspect the run and the reported changes before explicitly ending it with `stop <run> --yes`. See [troubleshooting](gotchas.md) for known issues.
+**Wait for `Your saves and settings didn't change`.** If a check fails or the game crashes, wait for the follow-up checks and investigate before launching again. A launch starts with a line about the run before it when one of that run's save checks found a change, failed or never ran. A held run requires a decision. Inspect the run and the reported changes before explicitly ending it with `stop <run> --yes`. See [troubleshooting](gotchas.md) for known issues.
 
 ## Read a failure report
 
@@ -542,7 +542,7 @@ Find these files under `%USERPROFILE%\RoR2TestLab\`.
 | `runs\<run-id>\calls.jsonl` | Caller, command, argument names, duration, and outcome |
 | `runs\<run-id>\frames\` | Screenshots requested during the run |
 
-For intermittent regressions, `issues` shows occurrences and clean streaks across rounds. Use `boots` to compare startup timings across launches. The CLI returns `0` for success, `1` for failure or a result other than pass, `2` for invalid input, and `3` for a held run. `gate` adds `4` for a result that is `not tested`.
+For intermittent regressions, `issues` shows occurrences and clean streaks across rounds. Use `boots` to compare startup timings across launches. The CLI returns `0` for success, `1` for failure or a result other than pass, `2` for invalid input, and `3` when a run is held, whether the command held it or a held run got in its way. `gate` adds `4` for a result that is `not tested`.
 
 ## Run the offline tests
 
