@@ -460,16 +460,15 @@ class MissingDataTests(GateTestCase):
         code, text = self.gate("run")
         self.assertEqual((code, len(self.taken), self.result()["word"]), (3, 1, "not tested"), text)
         self.assertIn("rp stop %s --yes ends it" % run_id, text)
-        make, calls = ready.make, []
+        make = ready.make
 
-        def locked_for_the_game(*a, **kw):
-            calls.append(a)
-            if len(calls) == 2:                         # the first builds the pack, the second is the play's own
-                raise profiles.ProfileError("the lab is locked by run %s" % run_id)
-            return make(*a, **kw)
-        with mock.patch.object(ready, "make", locked_for_the_game):
+        def held_by_then(paths, sc, say, *prepare):
+            if prepare:                                 # only a play passes it: the gate's own builds came before
+                raise launcher.HeldRun(launcher.held_text(run_id))
+            return make(paths, sc, say)
+        with mock.patch.object(ready, "make", held_by_then):
             code, text = self.gate("run")
-        self.assertEqual((code, len(self.taken), len(calls)), (3, 1, 2), text)
+        self.assertEqual((code, len(self.taken), self.result()["word"]), (3, 1, "not tested"), text)
         self.assertIn("rp stop %s --yes ends it" % run_id, text)
 
     def test_a_hold_stays_one_when_a_search_run_is_held(self):

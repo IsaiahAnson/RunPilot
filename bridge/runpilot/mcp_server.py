@@ -192,9 +192,12 @@ class Server:
                     handle, held = launcher.attach(self.paths, lease=False), True
                 self.keep(handle, held)
             if lease and self.held:
-                raise ToolFail("held", "run %s is %s; rp stop %s --yes ends it, and that is Mentalize's call"
-                               % (self.handle.run_id, HELD_TEXT, self.handle.run_id))
+                raise self.held_error()
             return self.handle
+
+    def held_error(self):
+        return ToolFail("held", "run %s is %s; rp stop %s --yes ends it, and that is Mentalize's call"
+                        % (self.handle.run_id, HELD_TEXT, self.handle.run_id))
 
     def owner(self):
         """The running job that launches games itself, if there is one: nothing else may attach meanwhile."""
@@ -416,8 +419,9 @@ class Server:
             except launcher.LaunchError:
                 live = None
             if live is not None:
+                refused = self.held_error() if self.held else ToolFail("busy", "run %s is live; quit it first" % live.run_id)
                 back()
-                raise ToolFail("busy", "run %s is live; quit it first" % live.run_id)
+                raise refused
 
         def work(job):
             late = []                          # what changed after the last crash: a failed launch has to say it too
@@ -641,8 +645,10 @@ class Server:
         except launcher.LaunchError:
             live = None
         if live is not None:
+            if self.held:
+                raise self.held_error()
             kept = launcher.kept_info(self.paths, live.run_id)
-            if kept is not None and kept.get("state") in ("title", "starting") and not self.held:
+            if kept is not None and kept.get("state") in ("title", "starting"):
                 self.drop(release=True)          # let scenario_run reuse or stop and replace the warm game
             else:
                 raise ToolFail("busy", "run %s is live; quit it first, because a scenario launches its own games" % live.run_id)

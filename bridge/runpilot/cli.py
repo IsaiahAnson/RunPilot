@@ -609,10 +609,11 @@ def cmd_stop(ns, out, stdin):
     paths = _load_paths(ns)
     try:
         handle = launcher.attach(paths, ns.run, lease=not ns.yes)
-    except launcher.LaunchError:
+    except launcher.LaunchError as e:
         run_id = ns.run or launcher.live_run(paths)
-        kept = launcher.kept_info(paths, run_id) if run_id else None
-        if run_id is not None and kept is not None and kept.get("state") == "starting" and launcher._watcher_alive(paths, run_id):
+        held = isinstance(e, launcher.HeldRun) or run_id is not None and launcher.run_is_held(paths, run_id)
+        kept = launcher.kept_info(paths, run_id) if run_id is not None and not held else None
+        if kept is not None and kept.get("state") == "starting" and launcher._watcher_alive(paths, run_id):
             out.say("stopping starting run %s" % run_id)
             result = launcher.stop_starting(paths, run_id)
             out.say(launcher.exit_text(result))
@@ -624,6 +625,8 @@ def cmd_stop(ns, out, stdin):
             # the newest ended run's.
             report = launcher.ended_report(paths, run_id)
             if report is None:
+                if held and not isinstance(e, launcher.HeldRun):          # his yes didn't get through to the game
+                    raise launcher.HeldRun("%s; %s" % (e, launcher.held_text(run_id))) from None
                 raise
             out.say(report[0])
             return 0 if report[1] else 1

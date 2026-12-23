@@ -373,6 +373,9 @@ class _Player:
             started, before = time.monotonic(), lab.lock_info(self.paths)
             try:
                 handle = launcher.await_ready(self.paths, kept_id)
+            except launcher.HeldRun as e:
+                self._end(str(e))
+                return None
             except LAUNCH_ERRORS as e:
                 launcher.clear_kept(self.paths, kept_id)
                 self._no_game(first, e, before)
@@ -445,6 +448,9 @@ class _Player:
         if handle is None:
             try:
                 handle = launcher.attach(self.paths, kept_id)
+            except launcher.HeldRun as e:
+                self._end(str(e))
+                return False
             except launcher.LaunchError as e:
                 stop_rec = jsonio.read(self.paths.lab_root / "runs" / kept_id / "stop.json")
                 if isinstance(stop_rec, dict):
@@ -487,6 +493,9 @@ class _Player:
         before = lab.lock_info(self.paths)
         try:
             handle = launcher.await_ready(self.paths, run_id)
+        except launcher.HeldRun as e:
+            self._end(str(e))
+            return None, first
         except LAUNCH_ERRORS as e:
             launcher.clear_kept(self.paths, run_id)
             self._no_game(first, e, before)

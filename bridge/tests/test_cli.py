@@ -477,10 +477,9 @@ class MembersTests(unittest.TestCase):
 class StopTests(unittest.TestCase):
     def setUp(self):
         self.P = test_redact.make(self)[-1]
-        for name, value in (("load", lambda env=None: None),):
-            patcher = mock.patch.object(config, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(config, "load", lambda env=None: self.P)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.handle = mock.Mock(run_id="20261209-101500-smoke")
 
     def stop_with(self, result=None, attach_error=None, orphaned=False, collected=None, report=None, argv=None):

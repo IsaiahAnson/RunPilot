@@ -115,6 +115,9 @@ def _wait_unlocked(paths):
         info = lab.lock_info(paths)
         if info is None or not info.get("alive"):
             return
+        held = launcher.held_run(paths)
+        if held is not None:                          # its watcher has the lab until he decides
+            raise launcher.HeldRun(launcher.held_text(held))
         if time.monotonic() >= deadline:
             raise launcher.LaunchError("the lab stayed locked by run %s" % info.get("runId"))
         time.sleep(2)

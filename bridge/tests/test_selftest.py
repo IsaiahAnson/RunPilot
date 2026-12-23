@@ -5,6 +5,7 @@ fail-dead row needs evidence that the case ran before it reads PASS."""
 import dataclasses
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -14,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from runpilot import client, launcher, lint, selftest
+from runpilot import client, lab, launcher, lint, selftest
 from tests import fixtures
 
 # The items are stand-ins here, so the self-test needs only the verified game they run on.
@@ -179,6 +180,20 @@ class RunTests(unittest.TestCase):
                             (selftest.IsolationFailed("a save changed"), 1)):
             with self.subTest(error=error), mock.patch.object(selftest, "ITEMS", (boot,)):
                 self.assertEqual(selftest.run(VERIFIED, "smoke", [].append), code)
+
+    def test_a_hold_is_not_waited_for(self):
+        """Its watcher has the lab until he decides (#247)."""
+        tmp = tempfile.mkdtemp(prefix="rp-selftest-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        paths, run_id, lines = fixtures.make_world(Path(tmp)), "20261209-120000-other", []
+        fixtures.put(paths.lab_root / "runs" / run_id / "held.json", b'{"steamChanged": ["a"]}')
+        lock = lab.Lock(paths, run_id)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        with mock.patch.object(selftest, "UNLOCK_WAIT_S", 0), mock.patch.object(launcher, "launch") as launch:
+            self.assertEqual(selftest.run(paths, "smoke", lines.append, only="boot"), 3, lines)
+        launch.assert_not_called()
+        self.assertTrue(any(launcher.held_text(run_id) in line for line in lines), lines)
 
     def test_a_held_run_stops_the_selftest(self):
         ran, lines = [], []

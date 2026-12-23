@@ -445,6 +445,22 @@ class JobTests(McpTestCase):
             is_error, text, _ = self.call("launch", {"profile": "smoke", "reason": "x", "wait_s": 10})
         self.assertEqual((is_error, text), (True, "held: " + launcher.held_text(RUN)))
 
+    def test_nothing_launches_while_a_held_game_is_open(self):
+        """"Quit it first" is no way out of a hold (#247)."""
+        def attach(paths, run_id=None, lease=True):
+            if lease:
+                raise launcher.HeldRun(launcher.held_text(RUN))
+            return self.make_handle(lease)
+        with mock.patch.object(launcher, "attach", attach), mock.patch.object(launcher, "launch") as launch, \
+                mock.patch.object(self.server, "cli") as cli_:
+            for name, args in (("launch", {"profile": "smoke", "reason": "x"}), ("scenario_run", {"file": "x.yaml"})):
+                with self.subTest(name=name):
+                    is_error, text, _ = self.call(name, args)
+                    self.assertTrue(is_error)
+                    self.assertRegex(text, r"^held: .*rp stop %s --yes" % RUN)
+        launch.assert_not_called()
+        cli_.assert_not_called()
+
     def test_launch_hands_it_on_whatever_ends_the_launch(self):
         self.attach_error = "no run is live"
         late = "%sX ended. Changed: a" % launcher.LAST_RUN

@@ -4,6 +4,7 @@ with the fake game's API on a real 127.0.0.1 port."""
 import _winapi
 import contextlib
 import ast
+import io
 import json
 import os
 import socket
@@ -14,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, client, games, jsonio, lab, launcher, procs, profiles, redact, scenario, watch
+from runpilot import baseline, cli, client, config, games, jsonio, lab, launcher, procs, profiles, redact, scenario, watch
 from tests import fixtures, test_scenario
 from tests.fake_game import GameError
 from tests.fake_host import (BUILD_ID, FakeHandle, FakeProc, FakeProcs, HostTestCase, STEAM_PID, filetime, game_cmdline,
@@ -629,6 +630,17 @@ class PreflightTests(HostTestCase):
         self.api.stop()
         self.assertIn("run %s is live" % run_dir.name, launcher.preflight(self.P, "smoke", end_stale=False))
         self.assertEqual(self.fake.terminated, [])
+
+    def test_a_held_game_is_never_ended_as_a_stale_one(self):
+        """Only rp stop --yes ends it, also when its watcher is gone and its API gives no answer (#247)."""
+        run_dir, game = self.earlier_run()
+        self.api.stop()
+        jsonio.write_atomic(run_dir / "held.json", {"leaseId": "L1", "steamChanged": ["a"], "since": "t"})
+        problems = launcher.preflight(self.P, "smoke")
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue(game.alive and (run_dir / "held.json").exists())
+        self.assertIn(launcher.held_text(run_dir.name), problems)
+        self.assertIn("run %s is live" % run_dir.name, problems)
 
     def test_stale_rule_refuses_a_mismatched_game(self):
         run_dir, game = self.earlier_run()
@@ -1384,9 +1396,63 @@ class CollectTests(HostTestCase):
         run_dir = self.dead_run()
         self.assertTrue(launcher.orphaned_run(self.P, run_dir.name))
         self.assert_warns(run_dir, "never ran", "rp stop %s" % run_dir.name)
-        with mock.patch.object(baseline, "verify", return_value=dict(self.CLEAN)):
-            launcher.collect(self.P, run_dir.name)
-        self.assertIsNone(launcher.last_run_warning(self.P))
+        out = io.StringIO()
+        with mock.patch.object(baseline, "verify", return_value=dict(self.CLEAN)), \
+                mock.patch.object(config, "load", lambda *a, **kw: self.P):
+            self.assertEqual(cli.main(["stop", run_dir.name], out=out), 0, out.getvalue())
+        text = self.assert_warns(run_dir, "The check after Steam settles never ran")
+        self.assertNotIn("rp stop", text, "that check is made now, and nobody can make the later one any more")
+
+    def test_a_crash_that_no_watcher_saw_is_named_as_one(self):
+        """Nobody makes its later save check, and only the failure says that there should have been one (#247)."""
+        for name, left, failure in ((None, None, "the game ended without an exit record (a crash or a kill)"),
+                                    ("exit.json", {"reason": "lobby", "code": 1}, "the game ended itself: lobby"),
+                                    ("exit.json", {"reason": "orphan", "code": 0}, None),
+                                    ("stopping.json", {"by": "rp stop"}, None), ("terminated.json", {"by": "rp stop"}, None)):
+            with self.subTest(name=name, left=left), mock.patch.object(baseline, "verify", return_value=dict(self.CLEAN)):
+                run_dir = self.dead_run()
+                if name:
+                    jsonio.write_atomic(run_dir / name, left)
+                self.assertEqual(launcher.collect(self.P, run_dir.name).get("failure"), failure)
+                self.assertEqual(jsonio.read(run_dir / "stop.json").get("failure"), failure)
+                if failure is None:
+                    self.assertIsNone(launcher.last_run_warning(self.P))
+                else:
+                    self.assert_warns(run_dir, "The check after Steam settles never ran")
+                self.clock.advance(2)
+
+    def test_a_game_that_was_ended_is_no_crash(self):
+        self.assertNotIn("failure", launcher.collect(self.P, self.dead_run().name, terminated=True))
+
+    def test_a_game_without_runpilot_leaves_no_exit_record_and_that_is_no_crash(self):
+        run_dir = self.dead_run()
+        jsonio.write_atomic(run_dir / "run.json", dict(jsonio.read(run_dir / "run.json"), expect="lab"))
+        self.assertNotIn("failure", launcher.collect(self.P, run_dir.name))
+
+    def test_what_a_later_run_wrote_over_is_not_collected_as_this_ones(self):
+        """rp stop <run> can come after the next launch, whose game writes the same files in the lab profile (#247)."""
+        prof = profile_dir(self.P, self.profile)
+        fixtures.put(prof / "BepInEx" / "LogOutput.log", b"the later game's")
+        fixtures.put(prof / "BepInEx" / "config" / "trace.txt", b"the later game's")
+        run_dir = self.dead_run()
+        jsonio.write_atomic(run_dir / "run.json", dict(jsonio.read(run_dir / "run.json"), collect=["BepInEx/config/trace.txt"]))
+        self.clock.advance(2)
+        self.new_run()                                      # it never had a game, so it wrote over nothing
+        self.clock.advance(2)
+        other = self.dead_run()                             # and this one had a profile of its own
+        jsonio.write_atomic(other / "run.json", dict(jsonio.read(other / "run.json"), profile="other"))
+        self.assertTrue(launcher.collect(self.P, run_dir.name)["logs"].get("logOutput"))
+        (run_dir / "LogOutput.log").unlink()
+        for copied in run_dir.glob("trace*"):
+            copied.unlink()
+        self.clock.advance(2)
+        later = self.dead_run()
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertFalse((run_dir / "LogOutput.log").exists())
+        self.assertNotIn("logOutput", result["logs"])
+        self.assertIn({"what": "LogOutput.log", "error": "run %s has written over it" % later.name}, result["notCollected"])
+        self.assertEqual((result["collectedFiles"], result["collectMissing"]), ([], ["BepInEx/config/trace.txt"]))
+        self.assertTrue(launcher.collect(self.P, later.name)["logs"]["logOutput"], "the later one's own is still taken")
 
     def test_a_run_whose_game_the_watcher_never_named_is_named_too(self):
         """Each of these files is there only once the watcher or the game was."""

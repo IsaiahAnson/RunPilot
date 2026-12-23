@@ -227,6 +227,11 @@ def find_kept(paths):
     return None, None
 
 
+def _run_record(run_dir):
+    run = _read(run_dir / "run.json")
+    return run if isinstance(run, dict) else {}
+
+
 def _run_dirs(paths):
     runs = paths.lab_root / "runs"
     if not fsutil.plain_dir(runs):
@@ -520,7 +525,7 @@ def _stale_game(paths, pid, lock, end_stale):
             return run_id
         hello = _read(run_dir / "hello.json")
         port = hello.get("port") if isinstance(hello, dict) and hello.get("pid") == pid else run.get("port")
-        if _api_answers(port, pid, run.get("token")) or not end_stale:
+        if is_held(run_dir) or _api_answers(port, pid, run.get("token")) or not end_stale:
             return run_id
         try:
             handle.terminate(expect)
@@ -655,6 +660,11 @@ class RunHandle:
 def is_held(run_dir):
     """True while the run waits for his decision: only its watcher keeps a lease on it then."""
     return os.path.lexists(run_dir / "held.json")
+
+
+def run_is_held(paths, run_id):
+    """is_held by run id. A name that is no run id has no run."""
+    return bool(lab.RUN_ID_RE.fullmatch(run_id)) and is_held(_run_dir(paths, run_id))
 
 
 def refuse_held(run_id, run_dir):
@@ -917,12 +927,14 @@ def await_ready(paths, run_id):
 
 
 def stop_starting(paths, run_id):
-    """Stops a run that is still booting (before hello) by signalling its watcher, and returns its stop record."""
+    """Stops a run that is still booting (before hello) by signalling its watcher, and returns its stop record. Not a
+    held one: its kept record says "starting" until a scenario takes it, also once its game is up."""
     run_dir = _run_dir(paths, run_id)
     stop_path = run_dir / "stop.json"
     existing = _read(stop_path)
     if isinstance(existing, dict):
         return existing
+    refuse_held(run_id, run_dir)
     _write(paths, run_dir / "failed.json", {"reason": "stopped before hello"})
     c = _clock()
     deadline = c.monotonic() + STOP_WAIT_S + CHILD_GRACE_S
@@ -1000,10 +1012,12 @@ def _take_over(paths, s, reason):
 
 def _fail_started(paths, s, error):
     """A launch failed after Steam started the game: ends it through its handle, lets the watcher collect,
-    and raises LaunchError with the save check in it."""
+    and raises LaunchError with the save check in it. One that was held meanwhile is left as it is."""
     reason = str(error)
     stop_path = s.run_dir / "stop.json"
     stop = error.stop if isinstance(error, _Ended) else _read(stop_path)
+    if not isinstance(stop, dict):
+        refuse_held(s.run_id, s.run_dir)
     if not isinstance(stop, dict) and s.watcher is not None and s.watcher.wait(0):
         _take_over(paths, s, reason)
     if not isinstance(stop, dict):
@@ -1402,6 +1416,10 @@ LAST_RUN = "before this launch, run "           # begins a last_run_warning: so 
 CAME_UP = ("watch.jsonl", "guard.json", "hello.json", "exit.json")
 
 
+def _came_up(run_dir, run):
+    return _whole(run.get("pid")) or any(os.path.lexists(run_dir / name) for name in CAME_UP)
+
+
 def last_run_warning(paths):
     """What a launch has to say about the run before it: that one of its save checks found a change, failed or never
     ran. None when they all ran and found nothing. The launch takes a new copy of the saves to compare with, so nobody
@@ -1412,11 +1430,10 @@ def last_run_warning(paths):
             text, ok = ended_report(paths, run_id) or (
                 "run %s's stop record can't be read, so what its save checks found isn't known" % run_id, False)
             return None if ok else "before this launch, " + text
-        run = _read(run_dir / "run.json")
-        named = isinstance(run, dict) and _whole(run.get("pid"))
-        if named or any(os.path.lexists(run_dir / name) for name in CAME_UP):
+        run = _run_record(run_dir)
+        if _came_up(run_dir, run):
             return "%s%s was never collected: its watcher ended first, so its save check never ran%s" % (
-                LAST_RUN, run_id, "; rp stop %s makes it now" % run_id if named else "")
+                LAST_RUN, run_id, "; rp stop %s makes it now" % run_id if _whole(run.get("pid")) else "")
     return None
 
 
@@ -1462,6 +1479,13 @@ def _gather(problems, what, fn, *args):
     except _GATHER_ERRORS as e:
         _missed(problems, what, e)
         return None
+
+
+def _written_over_by(paths, run_dir, profile):
+    """The run whose game has written the profile's log and files since this run, or None. rp stop can collect a run
+    that nobody did after the next launch."""
+    later = ((d, _run_record(d)) for d in _run_dirs(paths) if d.name > run_dir.name)
+    return next((d.name for d, run in later if run.get("profile") == profile and _came_up(d, run)), None)
 
 
 def _copy_log(paths, run_dir, profile):
@@ -1775,7 +1799,11 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     ended = _how_it_ended(paths, run_id, run, since, terminated)
     logs, problems = {}, []
     profile = run.get("profile")
-    if _gather(problems, "LogOutput.log", _copy_log, paths, run_dir, profile):
+    later = _written_over_by(paths, run_dir, profile)
+    if later is not None:
+        problems.append({"what": "LogOutput.log", "error": "run %s has written over it" % later})
+        profile = None                              # its files aren't this run's either
+    elif _gather(problems, "LogOutput.log", _copy_log, paths, run_dir, profile):
         logs["logOutput"] = True
     logs["playerLog"] = fsutil.plain_file(run_dir / "Player.log")
     collected_mod = _collect_files(paths, run_dir, profile, run, since)
@@ -1832,6 +1860,14 @@ def _how_it_ended(paths, run_id, run, since, terminated=False):
     return {"reason": early.get("reason"), "code": early.get("code"), "early": True} if early else "gone"
 
 
+def _bad_end(run_dir, ended):
+    """The failure that a game which ended this way leaves, as its watcher names it, or None."""
+    from . import watch
+    if ended == "terminated" or _run_record(run_dir).get("expect", "ours") != "ours":     # without RunPilot no exit says why
+        return None
+    return watch.bad_end(run_dir, ended.get("reason") if isinstance(ended, dict) else None)
+
+
 def _file_stop(paths, run_id, result):
     """Writes stop.json, and closes what the run left open: a hold, and the result sets of a kept game."""
     run_dir = _run_dir(paths, run_id)
@@ -1848,10 +1884,13 @@ def _file_stop(paths, run_id, result):
         result["keptWhenEnded"] = {k: kept[k] for k in ("state", "since", "reason", "runs") if k in kept}
         if kept.get("sets"):
             result["keptSets"] = list(kept["sets"])
-    # A scenario collects its crashed game as well as the watcher does, and only the watcher says that it crashed.
-    before = _read(run_dir / "stop.json")
-    if isinstance(before, dict) and before.get("failure"):
-        result.setdefault("failure", before["failure"])
+    # A scenario collects its crashed game as well as the watcher does, or instead of a dead one, and knows no reason.
+    # Without a failure nobody misses the check after Steam settles.
+    if not result.get("failure"):
+        before = _read(run_dir / "stop.json")
+        failure = (before.get("failure") if isinstance(before, dict) else None) or _bad_end(run_dir, result.get("exit"))
+        if failure:
+            result["failure"] = failure
     _write(paths, run_dir / "stop.json", result)
     try:
         for path in (held_path, kept_path):

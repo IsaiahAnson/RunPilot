@@ -48,6 +48,17 @@ def _unix(filetime_ticks):
     return filetime_ticks / 10_000_000 - FILETIME_EPOCH_S
 
 
+def bad_end(run_dir, why):
+    """The failure that a game leaves which said hello and then ended for this reason (why in exit.json, None without one),
+    or None when that is an ordinary end."""
+    if why is not None:
+        return None if why in CLEAN_EXITS else "the game ended itself: %s" % why
+    # no exit record: a crash or a kill, unless rp stop is ending it (it writes stopping.json before it asks the game to quit)
+    if any(os.path.lexists(run_dir / name) for name in STOP_MARKERS):
+        return None
+    return "the game ended without an exit record (a crash or a kill)"
+
+
 # ---- the command line ----------------------------------------------------------------------------------
 
 def split_cmdline(line):
@@ -689,13 +700,8 @@ class Run:
                     why = ended.get("reason") if isinstance(ended, dict) else None
                     if self.phase in ("guard", "hello"):
                         self.failure = "the game exited before hello: %s" % (why or "it left no exit.json")
-                    elif why is None:
-                        # no exit record: a crash or a kill, unless rp stop is ending it (it writes
-                        # stopping.json before it asks the game to quit).
-                        if not any(os.path.lexists(self.run_dir / name) for name in STOP_MARKERS):
-                            self.failure = "the game ended without an exit record (a crash or a kill)"
-                    elif why not in CLEAN_EXITS:
-                        self.failure = "the game ended itself: %s" % why
+                    else:
+                        self.failure = bad_end(self.run_dir, why)
                 if self.failure is not None:
                     self.log("failure", {"reason": self.failure})
             self.phase = "ending"
