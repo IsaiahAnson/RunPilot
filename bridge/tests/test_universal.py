@@ -2,6 +2,7 @@
 connector (extcap.py), and cross-game session_command / selftest generalization."""
 
 import ctypes
+import errno
 import json
 import os
 import subprocess
@@ -14,7 +15,8 @@ from ctypes import wintypes
 from pathlib import Path
 from unittest import mock
 
-from runpilot import boots, catalog, checks, config, extcap, games, issuewatch, launcher, onboard, profiles, selftest, watch
+from runpilot import (boots, catalog, checks, config, extcap, fsutil, games, issuewatch, launcher, onboard, profiles,
+                      selftest, watch)
 
 
 def _fake_env(root, **extra):
@@ -220,6 +222,37 @@ class DirectExeAndExternalWatchTests(unittest.TestCase):
             self.assertEqual(watch.classify("", "r1", P, pid=4321, launched_pid=4321), "ours")
             self.assertEqual(watch.classify("", "r1", P, pid=9999, launched_pid=4321), "foreign")
             self.assertEqual(watch.classify("", "r1", P), "foreign")
+
+    def _vanilla_world(self):
+        """(paths, its profiles folder) for a game without a mod manager."""
+        gdir, fake_repo, _ = self._make_external_game()
+        for target, name, value in ((games, "REPO_ROOT", fake_repo), (config, "REPO_ROOT", fake_repo), (fsutil, "RETRY_S", 0)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        games.clear_cache()
+        self.addCleanup(games.clear_cache)
+        P = config.load(_fake_env(self.root, RUNPILOT_GAME_DIR=str(gdir), RUNPILOT_LAB=str(self.root / "lab")),
+                        game="my-godot")
+        return P, P.lab_root / "profiles"
+
+    def test_a_vanilla_profile_that_cannot_be_written_says_why_and_leaves_nothing(self):
+        P, folder = self._vanilla_world()
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(profiles, "_write_marker", side_effect=full), \
+                self.assertRaisesRegex(profiles.ProfileError, "couldn't build the profile.*No space left"):
+            profiles.create(P, "vanilla", "minimal", "none", [])
+        self.assertEqual(os.listdir(folder), [])
+
+    def test_replacing_a_vanilla_profile_in_use_says_so_and_keeps_it(self):
+        P, folder = self._vanilla_world()
+        profiles.create(P, "vanilla", "minimal", "none", [])
+        marker = (folder / "vanilla" / profiles.MARKER).read_bytes()
+        with open(folder / "vanilla" / profiles.MARKER, "rb"), \
+                self.assertRaisesRegex(profiles.ProfileError, "profile vanilla is in use"):
+            profiles.create(P, "vanilla", "minimal", "none", [], replace=True)
+        self.assertEqual(os.listdir(folder), ["vanilla"])
+        self.assertEqual((folder / "vanilla" / profiles.MARKER).read_bytes(), marker)
 
     def test_steam_direct_claims_only_first_unclaimed_process_and_flags_race(self):
         steam = self.root / "SteamRace"
