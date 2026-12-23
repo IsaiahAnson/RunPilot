@@ -534,12 +534,12 @@ namespace RunPilot.Core.Tests
             Has("wired_chase_hop", walker, "if (!rejoined && (!wrongFloor || guardChase) && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))");
             Has("wired_falls_at_a_walk_off_route", walker, "bool blindFall = guarded && !grounded && !onPath;");
             Has("wired_no_sprint_in_a_blind_fall", walker, "!check && !blindFall &&");
-            Has("wired_no_nearer", pilot, "if (res == NavResult.Moving && sight.Search.NoNearer(Time.deltaTime, " +
+            Has("wired_no_nearer", pilot, "if (res == NavResult.Moving && sight.Search.NoNearer(nav.Joining ? 0 : Time.deltaTime, " +
                 "Vector3.Distance(body.footPosition, walkTo.Value), body.characterMotor && body.characterMotor.isGrounded, nav.OnPath)) gaveUpWhy = \"no nearer\";");
             // Before the walker notes this step's time and place, and before it reads the agent's answer. The time
             // without a path starts over with it.
             int old = walker.IndexOf("if (PathEnd.Old(freshPath, Time.frameCount - lastFrame, now - lastStep, (foot - lastFoot).magnitude)) " +
-                "{ Replan(body); if (guardChase) height = default; unreachableSince = -1f; }");
+                "{ Replan(body); if (guardChase) height = default; start.Reset(); unreachableSince = -1f; }");
             T.Check("wired_old_path_dropped", old > 0 && old < walker.IndexOf("lastStep = now; lastFrame = Time.frameCount; lastFoot = foot;") &&
                 old < walker.IndexOf("agent.goalPosition = goal; var o = agent.output;"));
             Has("wired_guarded_stays_careful", walker, "else if (!guardChase && !bold && falls.Allowed(goal.x, goal.y, goal.z) && now - unreachableSince > BoldAfterS)");
@@ -548,7 +548,7 @@ namespace RunPilot.Core.Tests
             Has("wired_walk_end", pilot, "if (sight.Search.Walked(goal, now, res == NavResult.Arrived, gaveUpWhy)) sight.NextSense = 0f;");
             // The rows that follow the walk. The agent still says reachable when its path has run out, so the row tells
             // that apart. A step that arrives has stopped the walker: its row would show reset or older values.
-            Has("wired_row_path_end", walker, "Fallback = !routed; OnPath = onPath;");
+            Has("wired_row_path_end", walker, "Fallback = !routed; OnPath = onPath; Joining = joining;");
             Has("wired_row_path_end_told", pilot, @"w.Name(""onPath""); w.Value(nav.OnPath);");
             T.Check("wired_row_path_end_cleared", Regex.Matches(walker, "Fallback = PlannedDrop = OnPath = false;").Count == 2);
             Has("wired_row_not_on_arrival", pilot, "if (toHiddenBoss && res != NavResult.Arrived && walkTrace.Due(now, ");
@@ -575,7 +575,7 @@ namespace RunPilot.Core.Tests
             Has("wired_reset_stuck", walker, "if (!rejoined && hasAgent && reachable) { Replan(body, PathReset.Stuck); if (guardChase) TellGoal(foot, goal); } " +
                 "else if (!rejoined && hasAgent && !wrongFloor) { agent.InvalidatePath(); CountReset(PathReset.Stuck); }");
             // A wall can stand between the pilot and the first point of its path: walk to a start it can reach.
-            Has("wired_start_when_stuck", walker, "bool rejoined = guardChase && grounded && Rejoin(body, foot, goal, next, joining, routed, jump, now);");
+            Has("wired_start_when_stuck", walker, "bool rejoined = guardChase && grounded && Rejoin(body, foot, goal, next, joining, ended, routed, jump, now);");
             Has("wired_start_behind_a_wall", walker, "if (guardChase && !joining && grounded && routed && jump <= 0 && !ended && " +
                 "start.Look(new V3(next.x, next.y, next.z), now) && !ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle)) " +
                 "joining = FindStart(body, foot, goal, next, now);");
@@ -583,6 +583,9 @@ namespace RunPilot.Core.Tests
             Has("wired_start_reached", walker, "Replan(body, PathReset.Other); TellGoal(foot, goal);");
             Has("wired_start_other_walk", walker, "if (guardChase != guarded) start.Reset();");
             Has("wired_start_ends_with_it", walker, "contour.Reset(); start.Reset(); verifiedUntil = 0f;");
+            Has("wired_start_not_at_the_paths_end", walker, "else if (ended || jump > 0 || (routed && ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle))) return false;");
+            Has("wired_start_keeps_the_walk", walker, "if (stuck.InARow >= GiveUpAfter && (dropToCome || rejoined)) stuck.Reset();");
+            Has("wired_start_tries", walker, "if (!hasAgent || start.Spent) return false;");
             Has("wired_goal_told", walker, "agent.currentPosition = foot; agent.goalPosition = goal; }");
         }
     }

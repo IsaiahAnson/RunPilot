@@ -87,6 +87,8 @@ namespace RunPilot
         /// <summary>The last step followed a path that hadn't run out. Past the end of one the agent still says
         /// reachable and gives the goal as the next point, so the walker heads straight for it.</summary>
         public bool OnPath { get; private set; }
+        /// Walking to a start round a wall, which can lead away from the goal for a while.
+        public bool Joining { get; private set; }
         public bool PlannedDrop { get; private set; }
         public bool ShootingOnRoute { get; private set; }
         public float WalkJumpAt { get; private set; } = -1;
@@ -247,18 +249,19 @@ namespace RunPilot
         static Vector3 Place(V3 p) => new Vector3((float)p.X, (float)p.Y, (float)p.Z);
 
         // Stuck in a guarded walk: give up the start it was walking to, and look for another when no clear way is ahead.
-        bool Rejoin(CharacterBody body, Vector3 foot, Vector3 goal, Vector3 next, bool joining, bool routed, float jump, float now)
+        bool Rejoin(CharacterBody body, Vector3 foot, Vector3 goal, Vector3 next, bool joining, bool ended, bool routed, float jump, float now)
         {
             if (!hasAgent) return false;
             if (joining) { TellStart("failed", foot, null, start.Target); start.Fail(); }
-            else if (jump > 0 || (routed && ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle))) return false;
+            else if (ended || jump > 0 || (routed && ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle))) return false;
             return FindStart(body, foot, goal, next, now);
         }
 
         bool FindStart(CharacterBody body, Vector3 foot, Vector3 goal, Vector3 blocked, float now)
         {
+            if (!hasAgent || start.Spent) return false;
             var graph = GroundGraph();
-            if (!hasAgent || !graph) return false;
+            if (!graph) return false;
             var nodes = new List<V3>();
             foreach (var index in graph.FindNodesInRange(foot, 0f, (float)PathStart.RangeM, (HullMask)(1 << (int)body.hullClassification)))
                 if (graph.GetNodePosition(index, out Vector3 at)) nodes.Add(new V3(at.x, at.y, at.z));
@@ -404,6 +407,7 @@ namespace RunPilot
             {
                 Replan(body);
                 if (guardChase) height = default;
+                start.Reset();
                 // The pause is no time without a path. Counted as such, it could step off a ledge at once.
                 unreachableSince = -1f;
             }
@@ -612,6 +616,7 @@ namespace RunPilot
             PlannedDrop = dropping;
             Fallback = !routed;
             OnPath = onPath;
+            Joining = joining;
             Waypoint = routed ? next : (Vector3?)null;
             DropLanding = crossing ? verifiedLanding : (Vector3?)null;
             lastDir = dir;
@@ -675,7 +680,7 @@ namespace RunPilot
             if (stuck.Update(foot.x, foot.y, foot.z, now))
             {
                 // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
-                bool rejoined = guardChase && grounded && Rejoin(body, foot, goal, next, joining, routed, jump, now);
+                bool rejoined = guardChase && grounded && Rejoin(body, foot, goal, next, joining, ended, routed, jump, now);
                 if (!rejoined && hasAgent && reachable) { Replan(body, PathReset.Stuck); if (guardChase) TellGoal(foot, goal); }
                 else if (!rejoined && hasAgent && !wrongFloor) { agent.InvalidatePath(); CountReset(PathReset.Stuck); }
                 if (!rejoined && (!wrongFloor || guardChase) && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
@@ -701,7 +706,7 @@ namespace RunPilot
                 bool dropToCome = hasAgent && !reachable && !dropping && falls.Allowed(goal.x, goal.y, goal.z)
                     && (DropDown.Awaited(fixedGoal, LastHeightGap, flat.magnitude)
                         || (shelf && OnPlains() && now - unreachableSince < DropDown.AfterS));
-                if (stuck.InARow >= GiveUpAfter && dropToCome) stuck.Reset();
+                if (stuck.InARow >= GiveUpAfter && (dropToCome || rejoined)) stuck.Reset();
                 else if (stuck.InARow >= GiveUpAfter)
                 {
                     // The next try starts with a new agent: the same one would do the same thing again.

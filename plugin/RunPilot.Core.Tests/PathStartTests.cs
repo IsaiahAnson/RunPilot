@@ -72,10 +72,21 @@ namespace RunPilot.Core.Tests
             new PathStart().Choose(Foot, many, at => { looks++; return false; }, Round, 0);
             T.Check("start_forty_looks_at_most", looks == PathStart.MostLooks);
             s = new PathStart();
-            for (int i = 0; i < PathStart.MostPicks; i++) Pick(s, L(A));
+            for (int i = 0; i < PathStart.MostTries; i++) Pick(s, L(A));
             looks = 0;
-            T.Check("start_a_walk_takes_so_many", s.Picks == PathStart.MostPicks && !Pick(s, L(A)) && looks == 0 &&
+            T.Check("start_a_walk_takes_so_many", s.Picks == PathStart.MostTries && !Pick(s, L(A)) && looks == 0 &&
                 s.Target == null);
+            T.Check("start_no_look_when_the_tries_are_gone", !s.Look(Behind, 1000));
+            s = new PathStart();
+            for (int i = 0; i < PathStart.MostTries; i++) s.Choose(Foot, L(A), at => false, Round, 0);
+            looks = 0;
+            T.Check("start_a_try_that_finds_nothing_counts", s.Picks == 0 && s.Spent && !Pick(s, L(A)) && looks == 0);
+            // The looks along the way count too. When they run out, the node itself will do.
+            var way = new List<V3>(many) { Goal };
+            looks = 0;
+            s = new PathStart();
+            T.Check("start_looks_along_the_way_count", s.Choose(Foot, L(other), at => { looks++; return Is(at, other); }, at => way, 0) &&
+                looks == PathStart.MostLooks && Is(s.Target, other));
 
             // The walk to it.
             s = new PathStart();

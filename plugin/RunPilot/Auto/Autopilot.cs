@@ -536,7 +536,7 @@ namespace RunPilot
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
                         // Off the path it heads straight for the boss, so the straight distance says whether it gets on.
-                        if (res == NavResult.Moving && sight.Search.NoNearer(Time.deltaTime,
+                        if (res == NavResult.Moving && sight.Search.NoNearer(nav.Joining ? 0 : Time.deltaTime,
                             Vector3.Distance(body.footPosition, walkTo.Value), body.characterMotor && body.characterMotor.isGrounded, nav.OnPath))
                             gaveUpWhy = "no nearer";
                         // A walk to the boss or back to the zone ends when the walker is done with it.

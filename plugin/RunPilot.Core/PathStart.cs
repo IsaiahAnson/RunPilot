@@ -23,8 +23,8 @@ namespace RunPilot.Core
         public const double SlowestMps = 3, SpareS = 2;
         /// How often the path's next point is looked at once a wall has been met, and how far it must have moved.
         public const double LookEveryS = 0.5, LookMovedM = 1;
-        /// What one choice may cost, and how many starts one walk may take.
-        public const int MostLooks = 40, MostPaths = 3, MostPicks = 12;
+        /// What one choice may cost, and how many choices one walk gets, found or not.
+        public const int MostLooks = 40, MostPaths = 3, MostTries = 12;
 
         const double SameM = 1;
 
@@ -35,6 +35,8 @@ namespace RunPilot.Core
         /// The point it is walking to; none when it follows the path itself.
         public V3? Target { get; private set; }
         public int Picks { get; private set; }
+        public int Tries { get; private set; }
+        public bool Spent => Tries >= MostTries;
         /// What the last choice had to go on, for the event.
         public int Nodes { get; private set; }
         public int Walkable { get; private set; }
@@ -48,18 +50,21 @@ namespace RunPilot.Core
             Target = null;
             Nodes = Walkable = 0;
             WalkM = PathM = 0;
-            if (Picks >= MostPicks) return false;
+            if (Spent) return false;
+            Tries++;
 
             var near = new List<V3>();
             foreach (var node in nodes) if (CanJoin(foot, node)) near.Add(node);
             near.Sort((a, b) => Flat(foot, a).CompareTo(Flat(foot, b)));
             Nodes = near.Count;
 
+            int looks = 0;
             double best = MostM;
             V3 from = foot;
             List<V3> way = null;
-            for (int i = 0; i < near.Count && i < MostLooks && Walkable < MostPaths; i++)
+            for (int i = 0; i < near.Count && looks < MostLooks && Walkable < MostPaths; i++)
             {
+                looks++;
                 if (!walkable(near[i])) continue;
                 Walkable++;
                 var points = path(near[i]);
@@ -74,8 +79,12 @@ namespace RunPilot.Core
 
             // The last point is the goal: that is the enemy, which moves.
             V3 to = from;
-            for (int i = way.Count - 2; i >= 0; i--)
-                if (CanJoin(foot, way[i]) && walkable(way[i])) { to = way[i]; break; }
+            for (int i = way.Count - 2; i >= 0 && looks < MostLooks; i--)
+            {
+                if (!CanJoin(foot, way[i])) continue;
+                looks++;
+                if (walkable(way[i])) { to = way[i]; break; }
+            }
 
             Target = to;
             WalkM = Flat(foot, to);
@@ -112,7 +121,7 @@ namespace RunPilot.Core
         /// Whether to check the ground to the path's next point now. Only a walk that has met a wall does.
         public bool Look(V3 next, double now)
         {
-            if (Picks == 0 || now < nextLook) return false;
+            if (Picks == 0 || Spent || now < nextLook) return false;
             if (looked != null && Apart(looked.Value, next) <= LookMovedM) return false;
             looked = next;
             nextLook = now + LookEveryS;
@@ -124,7 +133,7 @@ namespace RunPilot.Core
             Target = null;
             looked = null;
             failed.Clear();
-            Picks = Nodes = Walkable = 0;
+            Picks = Tries = Nodes = Walkable = 0;
             WalkM = PathM = until = nextLook = 0;
         }
 
