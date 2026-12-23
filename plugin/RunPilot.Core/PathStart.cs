@@ -18,7 +18,8 @@ namespace RunPilot.Core
         /// Nearer than this is where it already stands; this near counts as there.
         public const double UnderfootM = 2, ArrivedM = 1.5;
         /// Against a wall every line along it runs into it, so the looks are taken from this far back.
-        public const double BackM = 1.5;
+        /// Not a whole number of samples, or rounding could leave the last one out.
+        public const double BackM = 1.6;
         /// A longer way than this isn't worth it.
         public const double MostM = 250;
         /// The time it gets for the walk: the slowest pace it should make, and some to spare.

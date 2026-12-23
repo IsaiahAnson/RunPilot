@@ -269,7 +269,7 @@ namespace RunPilot
             float slope = agent.maxSlopeAngle, height = agent.maxJumpHeight;
             var feet = new V3(foot.x, foot.y, foot.z);
             Vector3 eye = Place(PathStart.Back(feet, new V3(blocked.x, blocked.y, blocked.z)));
-            if (!ShelfProbe.WayUp(foot, eye, slope)) eye = foot;
+            if (ShelfProbe.WayUp(foot, eye, slope, out float ground)) eye.y = ground; else eye = foot;
             bool found = start.Choose(feet, nodes, to => ShelfProbe.WayUp(eye, Place(to), slope), from =>
             {
                 var points = new List<V3>();
@@ -526,6 +526,8 @@ namespace RunPilot
             if (guardChase && !joining && grounded && routed && jump <= 0 && !ended &&
                 start.Look(new V3(next.x, next.y, next.z), now) && !ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle))
                 joining = FindStart(body, foot, goal, next, now);
+            // What the way to the start leads round: a start that fails is given up for another way round the same thing.
+            var ahead = next;
             if (joining)
             {
                 next = Place(start.Target.Value);
@@ -685,7 +687,7 @@ namespace RunPilot
             if (stuck.Update(foot.x, foot.y, foot.z, now))
             {
                 // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
-                bool rejoined = guardChase && grounded && Rejoin(body, foot, goal, next, joining, ended, routed, jump, now);
+                bool rejoined = guardChase && grounded && Rejoin(body, foot, goal, ahead, joining, ended, routed, jump, now);
                 if (!rejoined && hasAgent && reachable) { Replan(body, PathReset.Stuck); if (guardChase) TellGoal(foot, goal); }
                 else if (!rejoined && hasAgent && !wrongFloor) { agent.InvalidatePath(); CountReset(PathReset.Stuck); }
                 if (!rejoined && (!wrongFloor || guardChase) && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))

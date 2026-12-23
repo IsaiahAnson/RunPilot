@@ -68,7 +68,9 @@ namespace RunPilot.Core.Tests
             V3 back = PathStart.Back(tight, Goal);
             T.Check("start_seen_from_a_step_back", !Clear(tight, along) && Clear(back, along));
             T.Check("start_steps_straight_back", Math.Abs(back.X * (Goal.Z - tight.Z) - (back.Z - tight.Z) * Goal.X) < 1e-9 &&
-                Math.Abs(back.X * back.X + (back.Z - tight.Z) * (back.Z - tight.Z) - PathStart.BackM * PathStart.BackM) < 1e-9 && back.Y == 0);
+                Math.Abs(back.X * back.X + (back.Z - tight.Z) * (back.Z - tight.Z) - PathStart.BackM * PathStart.BackM) < 1e-9 && back.Y == 0 && back.Z > tight.Z);
+            T.Check("start_step_back_looked_at_to_its_end", (int)((PathStart.BackM - 1e-4) / ShelfRoute.SampleM) == 3 &&
+                (int)((PathStart.BackM + 1e-4) / ShelfRoute.SampleM) == 3);
             T.Check("start_no_step_back_from_overhead", Is(PathStart.Back(Foot, new V3(0, 9, 0)), Foot));
 
             // What it may cost.
