@@ -267,7 +267,10 @@ namespace RunPilot
             foreach (var index in graph.FindNodesInRange(foot, 0f, (float)PathStart.RangeM, (HullMask)(1 << (int)body.hullClassification)))
                 if (graph.GetNodePosition(index, out Vector3 at)) nodes.Add(new V3(at.x, at.y, at.z));
             float slope = agent.maxSlopeAngle, height = agent.maxJumpHeight;
-            bool found = start.Choose(new V3(foot.x, foot.y, foot.z), nodes, to => ShelfProbe.WayUp(foot, Place(to), slope), from =>
+            var feet = new V3(foot.x, foot.y, foot.z);
+            Vector3 eye = Place(PathStart.Back(feet, new V3(blocked.x, blocked.y, blocked.z)));
+            if (!ShelfProbe.WayUp(foot, eye, slope)) eye = foot;
+            bool found = start.Choose(feet, nodes, to => ShelfProbe.WayUp(eye, Place(to), slope), from =>
             {
                 var points = new List<V3>();
                 if (PathLength(body, Place(from), goal, height, points) == null) return null;

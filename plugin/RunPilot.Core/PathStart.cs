@@ -17,6 +17,8 @@ namespace RunPilot.Core
         public const double RangeM = 35, LevelM = 2;
         /// Nearer than this is where it already stands; this near counts as there.
         public const double UnderfootM = 2, ArrivedM = 1.5;
+        /// Against a wall every line along it runs into it, so the looks are taken from this far back.
+        public const double BackM = 1.5;
         /// A longer way than this isn't worth it.
         public const double MostM = 250;
         /// The time it gets for the walk: the slowest pace it should make, and some to spare.
@@ -48,6 +50,14 @@ namespace RunPilot.Core
         /// Stuck, but no start is looked for: a jump comes next, or the path is at its end and only the goal is left.
         /// Without a route the walker heads for the goal too, and that can be the wall it is stuck at.
         public static bool WayAhead(bool routed, bool ended, bool jump) => jump || (routed && ended);
+
+        /// A step back from what it is stuck at. The walk itself starts at the feet and slides along the wall.
+        public static V3 Back(V3 foot, V3 blocked)
+        {
+            double flat = Flat(foot, blocked);
+            if (flat < 0.1) return foot;
+            return new V3(foot.X - (blocked.X - foot.X) * BackM / flat, foot.Y, foot.Z - (blocked.Z - foot.Z) * BackM / flat);
+        }
 
         /// `walkable` says whether the ground carries it there in a straight line. `path` gives the points from a node
         /// to the goal, the goal last, or null when there is no way.

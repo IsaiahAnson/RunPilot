@@ -586,6 +586,8 @@ namespace RunPilot.Core.Tests
             Has("wired_start_not_at_the_paths_end", walker, "else if (PathStart.WayAhead(routed, ended, jump > 0) || (routed && ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle))) return false;");
             Has("wired_start_keeps_the_walk", walker, "if (stuck.InARow >= GiveUpAfter && (dropToCome || rejoined)) stuck.Reset();");
             T.Check("wired_start_joining_cleared", Regex.Matches(walker, "OnPath = false; Joining = false;").Count == 2);
+            Has("wired_start_step_back", walker, "if (!ShelfProbe.WayUp(foot, eye, slope)) eye = foot;");
+            Has("wired_start_seen_from_there", walker, "to => ShelfProbe.WayUp(eye, Place(to), slope)");
             Has("wired_start_tries", walker, "if (!hasAgent || start.Spent) return false;");
             Has("wired_goal_told", walker, "agent.currentPosition = foot; agent.goalPosition = goal; }");
         }

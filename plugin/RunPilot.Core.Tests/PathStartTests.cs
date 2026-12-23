@@ -62,6 +62,15 @@ namespace RunPilot.Core.Tests
             s = new PathStart();
             T.Check("start_no_way_too_long", !s.Choose(Foot, L(A), Open, at => L(at, new V3(200, 0, 0), Goal), 0));
 
+            // Against the wall at z -3 (its corner at x 9) no line along it is clear. From a step back one is.
+            V3 tight = new V3(0, 0, -2.9), along = new V3(20, 0, -3.2);
+            bool Clear(V3 from, V3 to) => from.X + (-3 - from.Z) / (to.Z - from.Z) * (to.X - from.X) > 9;
+            V3 back = PathStart.Back(tight, Goal);
+            T.Check("start_seen_from_a_step_back", !Clear(tight, along) && Clear(back, along));
+            T.Check("start_steps_straight_back", Math.Abs(back.X * (Goal.Z - tight.Z) - (back.Z - tight.Z) * Goal.X) < 1e-9 &&
+                Math.Abs(back.X * back.X + (back.Z - tight.Z) * (back.Z - tight.Z) - PathStart.BackM * PathStart.BackM) < 1e-9 && back.Y == 0);
+            T.Check("start_no_step_back_from_overhead", Is(PathStart.Back(Foot, new V3(0, 9, 0)), Foot));
+
             // What it may cost.
             var many = new List<V3>();
             for (int i = 0; i < 60; i++) many.Add(new V3(3 + i * 0.1, 0, 1));
