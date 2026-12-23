@@ -4,6 +4,7 @@ with the fake game's API on a real 127.0.0.1 port."""
 import _winapi
 import contextlib
 import ast
+import io
 import json
 import os
 import socket
@@ -14,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from runpilot import baseline, client, jsonio, lab, launcher, procs, profiles, redact, scenario, watch
+from runpilot import baseline, cli, client, config, games, jsonio, lab, launcher, procs, profiles, redact, scenario, watch
 from tests import fixtures, test_scenario
 from tests.fake_game import GameError
 from tests.fake_host import (BUILD_ID, FakeHandle, FakeProc, FakeProcs, HostTestCase, STEAM_PID, filetime, game_cmdline,
@@ -107,9 +108,9 @@ class LaunchTests(HostTestCase):
         with mock.patch.object(baseline, "capture", captured):
             self.launch(say=order.append)
         self.assertEqual(order[1], "pre", order)
-        self.assertIn("after run %s ended and Steam settled" % run_id, order[0])
+        self.assertTrue(order[0].startswith(launcher.LAST_RUN + run_id), order[0])
+        self.assertIn("After Steam settled: ", order[0])
         self.assertIn("Changed: remote/a", order[0])
-        self.assertIn(launcher.LATE_CHANGE, order[0])
 
     def test_a_late_save_change_waits_for_the_launch_that_gets_the_lab(self):
         """It may come to light while a scenario waits for the screen, after its first try was refused."""
@@ -121,6 +122,38 @@ class LaunchTests(HostTestCase):
         self.changed_late()
         self.launch(say=said.append)
         self.assertEqual(len(said), 1, said)
+
+    def test_a_last_save_check_that_never_ran_is_said_by_the_next_launch(self):
+        """The PC shut down, or the watcher ended, in the minutes between a crash and that check (#247)."""
+        handle = self.launch()
+        handle.close()
+        game = self.fake.table[handle.pid]
+        game.alive, game.code = False, -1073741819
+        self.clock.advance(5)
+        self.assertIn("a crash or a kill", jsonio.read(handle.run_dir / "stop.json")["failure"])
+        self.clock.remove(self.watchers[0].step)
+        self.watchers[0].lock.release()
+        said = []
+        launcher.start(self.P, self.profile, say=said.append)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("run %s ended: gone" % handle.run_id, said[0])
+        self.assertIn("never ran", said[0])
+
+    def test_a_launch_that_a_held_run_refuses_says_so_by_its_kind(self):
+        """Its command ends with exit code 3, so whoever reads that knows Mentalize has to decide."""
+        self.assertIsNone(launcher.held_run(self.P))
+        held = self.new_run()
+        jsonio.write_atomic(held / "held.json", {"leaseId": "l1", "owner": "rp", "steamChanged": ["x"], "since": "t"})
+        self.assertEqual(launcher.held_run(self.P), held.name)
+        self.profile_problems = ["a file changed"]                     # not the only thing in the way
+        with self.assertRaises(launcher.HeldRun) as cm:
+            launcher.start(self.P, self.profile)
+        self.assertIn(launcher.held_text(held.name), str(cm.exception))
+        self.assertIn("a file changed", str(cm.exception))
+        (held / "held.json").unlink()
+        with self.assertRaises(launcher.LaunchError) as cm:
+            launcher.start(self.P, self.profile)
+        self.assertNotIsInstance(cm.exception, launcher.HeldRun)
 
     def test_whoever_launches_hands_on_what_changed_late(self):
         """A route that doesn't is one on which a changed save passes unseen."""
@@ -598,6 +631,17 @@ class PreflightTests(HostTestCase):
         self.assertIn("run %s is live" % run_dir.name, launcher.preflight(self.P, "smoke", end_stale=False))
         self.assertEqual(self.fake.terminated, [])
 
+    def test_a_held_game_is_never_ended_as_a_stale_one(self):
+        """Only rp stop --yes ends it, also when its watcher is gone and its API gives no answer (#247)."""
+        run_dir, game = self.earlier_run()
+        self.api.stop()
+        jsonio.write_atomic(run_dir / "held.json", {"leaseId": "L1", "steamChanged": ["a"], "since": "t"})
+        problems = launcher.preflight(self.P, "smoke")
+        self.assertEqual(self.fake.terminated, [])
+        self.assertTrue(game.alive and (run_dir / "held.json").exists())
+        self.assertIn(launcher.held_text(run_dir.name), problems)
+        self.assertIn("run %s is live" % run_dir.name, problems)
+
     def test_stale_rule_refuses_a_mismatched_game(self):
         run_dir, game = self.earlier_run()
         self.api.stop()
@@ -856,7 +900,7 @@ class AttachStopTests(HostTestCase):
         self.assertFalse(self.api.quit_requested)
         self.assertEqual(self.fake.terminated, [])
         held = jsonio.read(handle.run_dir / "held.json")
-        self.assertEqual(held["leaseId"], handle.keeper.lease_id)
+        self.assertEqual((held["leaseId"], self.api._live_lease()["id"]), (handle.keeper.lease_id,) * 2, "it lives on")
         self.assertIn("since", held)
         self.assertIn("run %s is held" % handle.run_id, " ".join(launcher.preflight(self.P, "smoke")))
         self.assertFalse((handle.run_dir / "stopping.json").exists(), "a held run isn't being ended")
@@ -968,6 +1012,63 @@ class AttachStopTests(HostTestCase):
             result = launcher.stop(self.P, again, yes=True)
         self.assertEqual(self.fake.terminated, [], "ended by force: rp stop had no lease to quit with")
         self.assertEqual(result["exit"]["reason"], "quit-requested")
+
+    def stays_held(self, pauses):
+        handle = self.launch()
+        if pauses:
+            self.api.on_call.update({"input.release": lambda args: {}, "time.scale": lambda args: {}})
+        yes = launcher.attach(self.P, handle.run_id, lease=False)
+        with mock.patch.object(baseline, "steam_check", side_effect=PermissionError("it is being rewritten")):
+            self.assertTrue(launcher.stop(self.P, yes, yes=True)["held"])
+        since = jsonio.read(handle.run_dir / "held.json")["since"]
+        self.clock.advance(3)
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((result.get("held"), result.get("paused"), result.get("unwatched")), (True, pauses, False))
+        self.assertIn("it is being rewritten", result["steam_error"])
+        if pauses:
+            self.assertEqual(self.api._live_lease()["id"], handle.keeper.lease_id, "no moment without a lease")
+        self.assertFalse(self.api.quit_requested)
+        self.assertEqual(self.fake.terminated, [])
+        self.clock.advance(5)
+        held = jsonio.read(handle.run_dir / "held.json")
+        self.assertEqual((held["since"], held["leaseId"]), (since, self.api._live_lease()["id"]),
+                         "the watcher keeps the lease now")
+        result = launcher.stop(self.P, launcher.attach(self.P, handle.run_id, lease=False), yes=True)
+        self.assertEqual(result["exit"]["reason"], "quit-requested")
+
+    # rp stop --yes on a run nobody held looks at Steam's file first, and can hold it while a play has the game. The
+    # play's own stop finds nothing the next moment, and that isn't his answer (#247).
+    def test_a_run_held_from_another_window_stays_held(self):
+        self.stays_held(pauses=True)
+
+    def test_a_run_held_from_another_window_goes_to_its_watcher_unpaused_too(self):
+        self.stays_held(pauses=False)
+
+    def test_a_run_held_for_a_refused_lease_keeps_the_one_its_watcher_took(self):
+        handle = self.launch()
+        self.api.on_call.update({"input.release": lambda args: {}, "time.scale": lambda args: {}})
+        yes = launcher.attach(self.P, handle.run_id, lease=False)
+        with mock.patch.object(baseline, "steam_check", return_value=["remote/x"]):
+            self.assertTrue(launcher.stop(self.P, yes, yes=True)["held"])
+        self.api.lapse()                                            # the play was busy for too long
+        self.clock.advance(5)
+        its = self.api._live_lease()["id"]
+        self.assertNotEqual(its, handle.keeper.lease_id)
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((result["held"], result["steam_changed"], result["paused"]), (True, ["remote/x"], False))
+        self.assertEqual((jsonio.read(handle.run_dir / "held.json")["leaseId"], self.api._live_lease()["id"]), (its, its))
+
+    def test_a_hold_whose_record_cannot_be_read_is_one(self):
+        handle = self.launch()
+        fixtures.put(handle.run_dir / "held.json", b"{")
+        result = launcher.stop(self.P, handle)
+        self.assertTrue(result["held"])
+        self.assertIn("held.json", result["steam_error"])
+        self.assertFalse(self.api.quit_requested or self.fake.terminated)
+        self.api.lapse()
+        self.clock.advance(5)
+        self.assertEqual(jsonio.read(handle.run_dir / "held.json")["leaseId"], self.api._live_lease()["id"],
+                         "its watcher can't keep a hold it can't read")
 
     def test_a_hold_says_when_no_watcher_will_keep_it(self):         # M2 review: protocol-seams-2
         handle = self.launch()
@@ -1299,15 +1400,188 @@ class CollectTests(HostTestCase):
         self.assertIn("run %s ended" % second.name, text)
         self.assertIsNone(launcher.ended_report(self.P, "20200101-000000-none"))
 
-    def test_settle_warning_only_for_a_change_after_settling(self):
-        self.assertIsNone(launcher.settle_warning(self.P))
-        self.collected_run(failure="x", diffAfterSettle=dict(self.CLEAN))
-        self.assertIsNone(launcher.settle_warning(self.P))
+    def test_ended_report_sends_nobody_to_a_command_that_checks_no_saves(self):
+        run_dir = self.collected_run(failure="the guard didn't run")
+        self.assertNotIn("rp doctor", launcher.ended_report(self.P, run_dir.name)[0])
+
+    def test_ended_report_misses_no_later_check_of_a_game_without_steam(self):
+        """Only Steam can still write after a crash, so there is no second check to wait for."""
+        run_dir = self.collected_run(failure="the guard didn't run")
+        with mock.patch.object(games.GameSpec, "has_steam", False):
+            text, ok = launcher.ended_report(self.P, run_dir.name)
+            self.assertNotIn("Steam", text)
+            self.assertTrue(ok)
+            self.assertIsNone(launcher.last_run_warning(self.P))
+            jsonio.write_atomic(run_dir / "stop.json", {"exit": "gone", "failure": "x", "diff": dict(self.CLEAN, added=["a"])})
+            self.assertFalse(launcher.ended_report(self.P, run_dir.name)[1])
+
+    # A launch takes a new copy of the saves to compare with, so what the run before it left open has to be said then.
+    def assert_warns(self, run_dir, *parts):
+        text = launcher.last_run_warning(self.P)
+        self.assertIsNotNone(text, "the next launch hides it")
+        self.assertTrue(text.startswith(launcher.LAST_RUN + run_dir.name), text)     # by which the MCP server finds it
+        for part in parts:
+            self.assertIn(part, text)
+        return text
+
+    def test_a_run_whose_save_checks_all_ran_and_found_nothing_is_not_named(self):
+        self.assertIsNone(launcher.last_run_warning(self.P))
+        self.collected_run(diff=dict(self.CLEAN, changed=["remote/a"]))
         self.clock.advance(2)
-        run_dir = self.collected_run(failure="x", diffAfterSettle=dict(self.CLEAN, changed=["remote/a"]))
-        warning = launcher.settle_warning(self.P)
-        self.assertIn(run_dir.name, warning)
-        self.assertIn("Changed: remote/a", warning)
+        self.collected_run()
+        self.assertIsNone(launcher.last_run_warning(self.P), "the launch of the clean run has said the one before it")
+        self.clock.advance(2)
+        self.collected_run(failure="x", diffAfterSettle=dict(self.CLEAN))
+        self.assertIsNone(launcher.last_run_warning(self.P))
+
+    def test_each_save_check_that_found_something_or_failed_is_named(self):
+        changed, late = dict(self.CLEAN, changed=["remote/a"]), dict(self.CLEAN, changed=["remote/b"])
+        for stop, parts in (
+                ({"diff": changed}, ["ended: orphan", "Changed: remote/a"]),            # with nobody watching
+                ({"diff": {"error": "no manifest"}}, ["The save check failed: no manifest"]),
+                ({"failure": "x", "diffAfterSettle": late}, ["Changed: remote/b"]),
+                ({"failure": "x", "diffAfterSettle": {"error": "no access"}}, ["no access"]),
+                ({"failure": "x"}, ["never ran"]),
+                ({"failure": "x", "diff": changed}, ["Changed: remote/a", "never ran"]),
+                ({"failure": "x", "diff": changed, "diffAfterSettle": late}, ["Changed: remote/a", "Changed: remote/b"]),
+                ({"collectError": "RuntimeError"}, ["RuntimeError"])):
+            with self.subTest(stop=stop):
+                self.assert_warns(self.collected_run(**stop), *parts)
+                self.clock.advance(2)
+
+    def test_a_run_that_nobody_collected_is_named(self):
+        run_dir = self.dead_run()
+        self.assertTrue(launcher.orphaned_run(self.P, run_dir.name))
+        self.assert_warns(run_dir, "never ran", "rp stop %s" % run_dir.name)
+        out = io.StringIO()
+        with mock.patch.object(baseline, "verify", return_value=dict(self.CLEAN)), \
+                mock.patch.object(config, "load", lambda *a, **kw: self.P):
+            self.assertEqual(cli.main(["stop", run_dir.name], out=out), 0, out.getvalue())
+        text = self.assert_warns(run_dir, "The check after Steam settles never ran")
+        self.assertNotIn("rp stop", text, "that check is made now, and nobody can make the later one any more")
+
+    def test_a_crash_that_no_watcher_saw_is_named_as_one(self):
+        """Nobody makes its later save check, and only the failure says that there should have been one (#247)."""
+        for name, left, failure in ((None, None, "the game ended without an exit record (a crash or a kill)"),
+                                    ("exit.json", {"reason": "lobby", "code": 1}, "the game ended itself: lobby"),
+                                    ("exit.json", {"reason": "orphan", "code": 0}, None),
+                                    ("stopping.json", {"by": "rp stop"}, None), ("terminated.json", {"by": "rp stop"}, None)):
+            with self.subTest(name=name, left=left), mock.patch.object(baseline, "verify", return_value=dict(self.CLEAN)):
+                run_dir = self.dead_run()
+                if name:
+                    jsonio.write_atomic(run_dir / name, left)
+                self.assertEqual(launcher.collect(self.P, run_dir.name).get("failure"), failure)
+                self.assertEqual(jsonio.read(run_dir / "stop.json").get("failure"), failure)
+                if failure is None:
+                    self.assertIsNone(launcher.last_run_warning(self.P))
+                else:
+                    self.assert_warns(run_dir, "The check after Steam settles never ran")
+                self.clock.advance(2)
+
+    def made(self, name, created, **run):
+        """A run folder whose game is gone, made at that time by a clock that may be wrong."""
+        run_dir = self.P.lab_root / "runs" / name
+        fixtures.put(run_dir / "run.json", json.dumps(dict({
+            "runId": name, "profile": self.profile, "created": created, "pid": 4242, "pidCreated": 1, "expect": "ours",
+            "token": "t" * 43}, **run)).encode())
+        return run_dir
+
+    def test_which_run_is_later_does_not_go_by_the_local_time_in_its_name(self):
+        """The hour that comes twice when the clock goes back: the second 1:10 is after 1:50 (#247)."""
+        fixtures.put(profile_dir(self.P, self.profile) / "BepInEx" / "LogOutput.log", b"the second one's")
+        first = self.made("20261101-015000-smoke", "2026-11-01T01:50:00.000-04:00")
+        second = self.made("20261101-011000-smoke", "2026-11-01T01:10:00.000-05:00")
+        self.assertTrue(launcher.collect(self.P, second.name)["logs"].get("logOutput"))
+        self.assertIn({"what": "LogOutput.log", "error": "run %s has written over it" % second.name},
+                      launcher.collect(self.P, first.name)["notCollected"])
+
+    def test_a_run_that_still_has_the_lab_was_written_over_by_nobody(self):
+        """A folder that a wrong clock dated ahead would cost every later run its log."""
+        fixtures.put(profile_dir(self.P, self.profile) / "BepInEx" / "LogOutput.log", b"its own")
+        self.made("20271201-120000-smoke", "2027-12-01T12:00:00.000-05:00")
+        run_dir = self.dead_run()
+        lock = lab.Lock(self.P, run_dir.name)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertTrue(launcher.collect(self.P, run_dir.name)["logs"].get("logOutput"))
+
+    def test_runs_that_cannot_be_looked_through_cost_no_save_check(self):
+        run_dir = self.dead_run()
+        self.guard_exit_file(self.clock.time() + 5)                 # one more thing that asks which run is later
+        for what, why in (("_run_dirs", PermissionError(13, "Permission denied")),
+                          ("_watcher_alive", lab.LabError("the lab lock can't be read"))):
+            with self.subTest(what=what), mock.patch.object(launcher, what, side_effect=why), \
+                    mock.patch.object(baseline, "verify", return_value=dict(self.CLEAN)):
+                result = launcher.collect(self.P, run_dir.name)
+                self.assertEqual(result["diff"], self.CLEAN)
+                self.assertEqual([p["what"] for p in result["notCollected"]], ["LogOutput.log"])
+
+    def test_a_game_that_was_ended_is_no_crash(self):
+        self.assertNotIn("failure", launcher.collect(self.P, self.dead_run().name, terminated=True))
+
+    def test_a_game_without_runpilot_leaves_no_exit_record_and_that_is_no_crash(self):
+        run_dir = self.dead_run()
+        jsonio.write_atomic(run_dir / "run.json", dict(jsonio.read(run_dir / "run.json"), expect="lab"))
+        self.assertNotIn("failure", launcher.collect(self.P, run_dir.name))
+
+    def test_what_a_later_run_wrote_over_is_not_collected_as_this_ones(self):
+        """rp stop <run> can come after the next launch, whose game writes the same files in the lab profile (#247)."""
+        prof = profile_dir(self.P, self.profile)
+        fixtures.put(prof / "BepInEx" / "LogOutput.log", b"the later game's")
+        fixtures.put(prof / "BepInEx" / "config" / "trace.txt", b"the later game's")
+        run_dir = self.dead_run()
+        jsonio.write_atomic(run_dir / "run.json", dict(jsonio.read(run_dir / "run.json"), collect=["BepInEx/config/trace.txt"]))
+        self.clock.advance(2)
+        self.new_run()                                      # it never had a game, so it wrote over nothing
+        self.clock.advance(2)
+        other = self.dead_run()                             # and this one had a profile of its own
+        jsonio.write_atomic(other / "run.json", dict(jsonio.read(other / "run.json"), profile="other"))
+        self.assertTrue(launcher.collect(self.P, run_dir.name)["logs"].get("logOutput"))
+        (run_dir / "LogOutput.log").unlink()
+        for copied in run_dir.glob("trace*"):
+            copied.unlink()
+        self.clock.advance(2)
+        later = self.dead_run()
+        result = launcher.collect(self.P, run_dir.name)
+        self.assertFalse((run_dir / "LogOutput.log").exists())
+        self.assertNotIn("logOutput", result["logs"])
+        self.assertIn({"what": "LogOutput.log", "error": "run %s has written over it" % later.name}, result["notCollected"])
+        self.assertEqual((result["collectedFiles"], result["collectMissing"]), ([], ["BepInEx/config/trace.txt"]))
+        self.assertTrue(launcher.collect(self.P, later.name)["logs"]["logOutput"], "the later one's own is still taken")
+
+    def test_a_run_whose_game_the_watcher_never_named_is_named_too(self):
+        """Each of these files is there only once the watcher or the game was."""
+        for name in ("watch.jsonl", "guard.json", "hello.json", "exit.json"):
+            with self.subTest(name=name):
+                run_dir = self.new_run()
+                (run_dir / name).write_bytes(b"{}")
+                self.assertNotIn("rp stop", self.assert_warns(run_dir, "never ran"), "it needs the game's process id")
+                self.clock.advance(2)
+
+    def test_a_stop_record_that_cannot_be_read_is_no_clean_one(self):
+        run_dir = self.collected_run()
+        for broken in (b"{", b"[]"):
+            (run_dir / "stop.json").write_bytes(broken)
+            self.assert_warns(run_dir, "can't be read")
+
+    def test_a_launch_that_never_had_a_game_hides_nothing(self):
+        """Refused after its run folder was made: the run before it is still the last one that played."""
+        run_dir = self.collected_run(diff=dict(self.CLEAN, changed=["remote/a"]))
+        self.clock.advance(2)
+        lab.new_run(self.P, self.profile, "")
+        self.clock.advance(2)
+        self.new_run()
+        self.assert_warns(run_dir, "Changed: remote/a")
+
+    def test_a_second_collect_keeps_the_failure_the_first_one_named(self):
+        """A scenario collects its crashed game as well as the watcher does, and only the watcher says that it crashed.
+        Without that the check still to come isn't missed when it never comes."""
+        run_dir = self.dead_run()
+        launcher.collect(self.P, run_dir.name, failure="a crash")
+        self.assertEqual(launcher.collect(self.P, run_dir.name)["failure"], "a crash")
+        self.assertEqual(jsonio.read(run_dir / "stop.json")["failure"], "a crash")
+        self.assert_warns(run_dir, "never ran")
+        self.assertEqual(launcher.collect(self.P, run_dir.name, failure="another")["failure"], "another")
 
     # M2 review (protocol-seams-2): only a live watcher removed held.json, so a hold whose watcher died blocked
     # every later launch.

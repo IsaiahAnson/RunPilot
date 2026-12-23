@@ -5,6 +5,7 @@ fail-dead row needs evidence that the case ran before it reads PASS."""
 import dataclasses
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -14,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from runpilot import client, launcher, lint, selftest
+from runpilot import client, lab, launcher, lint, selftest
 from tests import fixtures
 
 # The items are stand-ins here, so the self-test needs only the verified game they run on.
@@ -170,6 +171,30 @@ class EnsureStoppedTests(unittest.TestCase):
 
 
 class RunTests(unittest.TestCase):
+    def test_a_launch_that_a_held_run_refuses_ends_it_as_held(self):
+        """That run can be another command's (#247)."""
+        def boot(paths, profile, rows):
+            raise error
+        for error, code in ((launcher.HeldRun(launcher.held_text("20261209-1200-other")), 3),
+                            (launcher.LaunchError("Steam isn't running"), 1),
+                            (selftest.IsolationFailed("a save changed"), 1)):
+            with self.subTest(error=error), mock.patch.object(selftest, "ITEMS", (boot,)):
+                self.assertEqual(selftest.run(VERIFIED, "smoke", [].append), code)
+
+    def test_a_hold_is_not_waited_for(self):
+        """Its watcher has the lab until he decides (#247)."""
+        tmp = tempfile.mkdtemp(prefix="rp-selftest-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        paths, run_id, lines = fixtures.make_world(Path(tmp)), "20261209-120000-other", []
+        fixtures.put(paths.lab_root / "runs" / run_id / "held.json", b'{"steamChanged": ["a"]}')
+        lock = lab.Lock(paths, run_id)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        with mock.patch.object(selftest, "UNLOCK_WAIT_S", 0), mock.patch.object(launcher, "launch") as launch:
+            self.assertEqual(selftest.run(paths, "smoke", lines.append, only="boot"), 3, lines)
+        launch.assert_not_called()
+        self.assertTrue(any(launcher.held_text(run_id) in line for line in lines), lines)
+
     def test_a_held_run_stops_the_selftest(self):
         ran, lines = [], []
 
@@ -182,8 +207,9 @@ class RunTests(unittest.TestCase):
 
         with mock.patch.object(selftest, "ITEMS", (held_item, later)):
             code = selftest.run(VERIFIED, "smoke", lines.append)
-        self.assertEqual(ran, ["held"])
-        self.assertEqual(code, 1)
+            self.assertEqual(ran, ["held"])
+            self.assertEqual(selftest.run(VERIFIED, "smoke", [].append, only="held_item"), 3)
+        self.assertEqual(code, 3)
         self.assertTrue(any(selftest.FAIL in l and "--yes" in l for l in lines), lines)
         self.assertIn("RESULT selftest pass=0 fail=1 unproven=0", lines[-1])
 

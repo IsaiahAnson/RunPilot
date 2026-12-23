@@ -237,7 +237,10 @@ def _lab_held(paths, name):
     except FileNotFoundError:
         raise profiles.ProfileError("there is no lab yet; run rp lab init") from None
     except lab.LabError as e:
-        raise profiles.ProfileError("the lab can't be made ready for profile %s now: %s" % (name, e)) from None
+        text, held = "the lab can't be made ready for profile %s now: %%s" % name, launcher.held_run(paths)
+        if held is not None:
+            raise launcher.HeldRun(text % launcher.held_text(held)) from None
+        raise profiles.ProfileError(text % e) from None
     try:
         yield
     finally:

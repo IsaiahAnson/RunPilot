@@ -64,6 +64,14 @@ class DoctorTests(HostTestCase):
         self.assertTrue(any(line.endswith("Steam isn't running") for line in lines), lines)
         self.assertNotIn("ready to launch", lines[-1])
 
+    def test_doctor_exits_3_when_a_held_run_is_in_the_way(self):
+        """No repair helps then: Mentalize has to decide (#247)."""
+        held = self.new_run()
+        jsonio.write_atomic(held / "held.json", {"leaseId": "l1", "owner": "rp", "steamChanged": ["x"], "since": "t"})
+        code, lines = self.run_cli("doctor", "smoke")
+        self.assertEqual(code, 3)
+        self.assertTrue(any(line.endswith(launcher.held_text(held.name)) for line in lines), lines)
+
     def test_doctor_warns_about_stale_registry_shadow(self):
         out = io.StringIO()
         views = {"inside": {"a": 1}, "outside": {"a": 2}}
@@ -200,7 +208,7 @@ class LiveCallTests(HostTestCase):
         jsonio.write_atomic(self.handle.run_dir / "held.json", {"runId": self.handle.run_id})
         self.assertEqual(self.rp("call", "state.get")[0], 0)
         code, lines = self.rp("call", "money.set", '{"amount": 5}')
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 3)
         self.assertIn("held for your decision", lines[-1])
         self.assertEqual(self.ran, ["state.get"])
 
@@ -469,10 +477,9 @@ class MembersTests(unittest.TestCase):
 class StopTests(unittest.TestCase):
     def setUp(self):
         self.P = test_redact.make(self)[-1]
-        for name, value in (("load", lambda env=None: None),):
-            patcher = mock.patch.object(config, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(config, "load", lambda env=None: self.P)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.handle = mock.Mock(run_id="20261209-101500-smoke")
 
     def stop_with(self, result=None, attach_error=None, orphaned=False, collected=None, report=None, argv=None):
@@ -642,6 +649,19 @@ class StopTests(unittest.TestCase):
         self.assertIn("the Steam check failed", text)
         self.assertIn("PermissionError: remotecache.vdf", text)
         self.assertIn("rp stop 20261209-101500-smoke --yes", text)
+
+    def test_a_command_that_a_held_run_refuses_exits_3(self):
+        """As the command that found the change does: whoever reads the code has to stop there too (#247)."""
+        text = launcher.held_text("20261209-101500-smoke")
+        for argv in (["launch", "smoke", "--reason", "test"], ["stop"], ["stop", "20261209-101500-smoke"]):
+            out = io.StringIO()
+            with self.subTest(argv=argv), mock.patch.object(launcher, "launch", side_effect=launcher.HeldRun(text)), \
+                    mock.patch.object(launcher, "attach", side_effect=launcher.HeldRun(text)), \
+                    mock.patch.object(launcher, "live_run", lambda paths: "20261209-101500-smoke"), \
+                    mock.patch.object(launcher, "orphaned_run", lambda paths, run_id: False), \
+                    mock.patch.object(launcher, "ended_report", lambda paths, run_id=None: None):
+                self.assertEqual(cli.main(argv, out=out), 3, out.getvalue())
+                self.assertIn("failed: " + text, out.getvalue())
 
     def test_an_unwatched_hold_warns_that_it_wont_last(self):          # M2 review: protocol-seams-2
         code, text, _ = self.stop_with({"held": True, "paused": True, "steam_changed": ["a"], "unwatched": True})
