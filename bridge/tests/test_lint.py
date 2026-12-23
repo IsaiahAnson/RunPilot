@@ -353,7 +353,7 @@ class LikeThePlugin(unittest.TestCase):
             text = _source(path)
             for m in re.finditer(r"\bEvents\.Emit\(|(?<![\w.])Emit\(", text):
                 body = re.sub(r"BeginObject\(\).*?EndObject\(\)", "", _inside(text, m.end()), flags=re.DOTALL)
-                kind = re.match(r'\s*"([a-z_.]+)"', body)
+                kind = re.match(r'\s*"([A-Za-z_.]+)"', body)
                 if kind:
                     found.setdefault(kind[1], set()).update(re.findall(r'\bName\("(\w+)"\)', body))
         self.assertGreater(len(found), 40)
@@ -361,6 +361,8 @@ class LikeThePlugin(unittest.TestCase):
             with self.subTest(kind):
                 self.assertIn(kind, catalog.EVENTS)
                 self.assertLessEqual(fields, set(catalog.EVENTS[kind]))
+        self.assertLessEqual({"autopilot.crossing", "autopilot.evadeChance", "autopilot.shotOutcome"}, set(found))
+        self.assertNotIn("autopilot.evade", {*found, *catalog.EVENTS}, "it means a jump was asked for, and none is")
 
     def test_the_lists(self):
         core = ROOT / "plugin/RunPilot.Core"

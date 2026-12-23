@@ -79,6 +79,9 @@ COMMANDS = {
 EVENTS = {kind: tuple(fields.split()) for kind, fields in {
     "autopilot.begin": "stage until loot speed charge",
     "autopilot.bossFire": "held",
+    "autopilot.crossing": "crossing projectile lead",
+    "autopilot.evadeChance": "crossing lead retreat",
+    "autopilot.shotOutcome": "crossing outcome health chance watched",
     "autopilot.melee": "tap metres retreat boss",
     "autopilot.cover": "seeking danger",
     "autopilot.novaFooting": "action pos origin distance requested intent correction",

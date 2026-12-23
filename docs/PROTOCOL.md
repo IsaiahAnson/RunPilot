@@ -377,6 +377,29 @@ Within one autopilot command, pair `autopilot.fall` and `autopilot.landed` by `f
 
 `autopilot.assault {phase, pos, aim, move}` records Mercenary Focused Assault. Compare the input bank's aim with the move sent at `tap` and the aim at `dash` after preparation. The move is the original command for both samples. A tap alone does not prove activation. The pilot suspends target tracking during preparation because a late turn can reverse the dash.
 
+`autopilot.crossing {crossing, projectile, lead}` records that an enemy projectile the survivor could see is predicted to come within 1.5 m on the level in `lead` seconds (0.14 to 0.5). `lead` is the time to the closest horizontal approach, not to the impact, which can come sooner. The pilot only measures here. It doesn't move, aim, jump or fire differently because of it. `crossing` numbers the prediction within one autopilot run. One pass is one crossing: the same object gets a new number only after the watch saw it fly away more than 2 m off and turn back, or when the game starts the same object again. A turn that nothing looked at (terrain in between, or a pause in the fight) gets none, so the pass after it has no crossing, chance or outcome. From a body's first fight on, the watch follows each enemy projectile from its start for up to 4 s and within 60 m. It goes by the projectile's own team, so the shooter can be dead. It looks only during a fight and while no terrain is in between, but neither a pause nor a moment out of sight ends the following. At most 32 are followed at once and at most 64 crossings are open, so a crowd can fire more than it records.
+
+The prediction is a straight line through two looks at most 0.35 s apart, with no term for gravity. A falling shot can be missed or wrongly predicted. A hit that was never predicted leaves no crossing. The usual reasons:
+
+- The shot was first seen less than about 0.3 s before. A prediction needs a second look, looks come 0.15 s or more apart, and 0.14 s must be left.
+- It closed in at under 6 m/s, or its line passed more than 1.5 m wide, above or below the body (a blast still reaches).
+- It started more than 60 m away, was older than 4 s, or came while 32 others were followed.
+- Terrain was in between, or there was no fight at that moment.
+
+So these events alone can't say what share of all hits could have been avoided. A round without any crossing doesn't prove that nothing was fired either. First check that the `watch_sets` self-test is ok and that the round's log has no warning from `autopilot.crossing`: one warning is written per process, however often a look fails.
+
+`autopilot.evadeChance {crossing, lead, retreat}` records that a jump would have been possible for that crossing: on the ground, no ledge near, no jump, dodge or cover search going on, no windup to run from, and at least 1.5 s after the last jump. No jump was asked for. It comes once per crossing at most, at the first plan that allows it. When several shots are due at that plan, each gets its own. Chances with the same `frame` are one jump (their `t` differs a little). `lead` is the time left at that moment, and `retreat` says whether the pilot was retreating.
+
+`autopilot.shotOutcome {crossing, outcome, health?, chance, watched}` comes once for every crossing. It matches the object and the player for 0.5 s past the predicted time. `Hit` is the first report that took health, with the amount in `health`. `Contact` means its reports took none, for example because shield or barrier took it all. `Passed` means no report came and it was last seen moving away more than 2 m off after the predicted time, or it had flown off and turned back for another pass. Everything else is `Unknown`:
+
+- It vanished: it hit something else, burst or ran out.
+- Nothing looked at the end of the window: terrain was in between, it was over 60 m off or older than 4 s, or the fight had paused.
+- It was last seen still coming or within 2 m, for example because the survivor ran along with it. A hit after the window counts for no crossing.
+- The game started the same object again, or 64 crossings were open and it was the oldest.
+- The body, stage or run ended first.
+
+A splash from another object can't be matched, so it leaves `Unknown` or `Passed`. `chance` says whether an `autopilot.evadeChance` came for this crossing. It doesn't say that a jump would have helped. `watched` is true when the last look at the shot was at most 0.35 s old at its first report (`Contact`), at the report that took health (`Hit`), or else at the predicted time. A hit is reported whether or not the watch looks, a miss is not, so compare outcomes only among crossings with `watched: true`. Even there `Passed` counts too few misses: a shot that misses and bursts in the ground behind the survivor is `Unknown`. `Hit` / (`Hit` + `Passed`) is therefore too high. Give a range over all watched crossings instead, from `Hit` / all to (`Hit` + `Unknown`) / all.
+
 `autopilot.hopBlocked {pos, intent}` records a stuck jump withheld on a fixed fallback walk. The walk needed no immediate correction but there was no movement direction or the longer jump probe found a drop. Planned navigation jumps use their own path.
 
 `autopilot.hopeless {goal, stage, why}` when a round that gets nowhere any more is ended. `autopilot.where {pos, goal, hp, zone?, charge?, reachable?, bold?, pathLeft?}` every 10 s: where it stands, and while it walks whether the path finder has a path, whether it is on a bold (higher jump) plan, and how many metres of path are left. While the teleporter charges, `charge` is how far it is (0 to 1) and `zone` is its distance to the middle of the zone over the zone's radius (over 1 is outside): outside it follows the route back. Inside it can evade nearby threats without asking for a route to the center.
