@@ -64,19 +64,19 @@ class IsolationFailed(Exception):
     """No other test may launch once a baseline comparison fails or is missing."""
 
 
-class Held(Exception):
+class Held(launcher.HeldRun):
     """A run is held for his decision (Steam's cloud copy changed). The selftest stops at once and leaves that
     game paused: only rp stop <run> --yes, on his word, ends it (design section 8, stop step 1)."""
 
     def __init__(self, run_id):
-        super().__init__("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
+        super().__init__(launcher.held_text(run_id))
         self.run_id = run_id
 
 
 def run(paths, profile, say, only=None, allow_experimental=False):
     """Runs every item, or with only just the one of that name (boot, fail_dead, exit_paths, his_pc) for a quick
-    live recheck. A partial run says so and never returns 0. An experimental game needs allow_experimental, as a
-    launch does."""
+    live recheck. A partial run says so and never returns 0. Returns 3 when a run is held, its own or one that keeps it
+    from launching. An experimental game needs allow_experimental, as a launch does."""
     if not paths.spec.is_verified and not allow_experimental:
         say("game %s is experimental (not yet verified by rp selftest); pass --allow-experimental to run its self-test"
             % paths.spec.id)
@@ -87,12 +87,13 @@ def run(paths, profile, say, only=None, allow_experimental=False):
         if not items:
             say("no selftest item is named %s; the items are %s" % (only, ", ".join(i.__name__ for i in ITEMS)))
             return 2
-    rows = Rows(say)
+    rows, held = Rows(say), False
     for item in items:
         try:
             item(paths, profile, rows)
-        except (Held, IsolationFailed) as e:
+        except (launcher.HeldRun, IsolationFailed) as e:
             rows.add(item.__name__, FAIL, str(e))
+            held = isinstance(e, launcher.HeldRun)
             break
         except Exception as e:                        # a broken item may never have reached its save check
             rows.add(item.__name__, FAIL, "%s: %s" % (type(e).__name__, e))
@@ -101,9 +102,9 @@ def run(paths, profile, say, only=None, allow_experimental=False):
     passed, failed, unproven = rows.count(PASS), rows.count(FAIL), rows.count(UNPROVEN)
     if only is not None:
         say("RESULT selftest PARTIAL (%s only) pass=%d fail=%d unproven=%d" % (only, passed, failed, unproven))
-        return 1
+        return 3 if held else 1
     say("RESULT selftest pass=%d fail=%d unproven=%d" % (passed, failed, unproven))
-    return 0 if failed == 0 and unproven == 0 else 1
+    return 3 if held else 0 if failed == 0 and unproven == 0 else 1
 
 
 # ---- helpers -----------------------------------------------------------------------------------------------

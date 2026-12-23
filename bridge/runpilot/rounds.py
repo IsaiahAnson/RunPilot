@@ -559,7 +559,9 @@ class _Player:
         """Stops a game whose play broke off. What its stop finds goes into the sets and is said, as at any other stop."""
         game.played = [run for run in game.played if run.v is not None]
         if not game.played:
-            launcher.stop(self.paths, game.handle, say=self.say)
+            run_id, result = game.handle.run_id, launcher.stop(self.paths, game.handle, say=self.say)
+            self.say(launcher.held_text(run_id) if result.get("held") else launcher.failure_text(
+                result.get("failure") or "run %s is collected" % run_id, result, run_id))
             return
         last = game.played[-1]
         if not last.done and not last.v["error"]:

@@ -8,7 +8,7 @@ import uuid
 
 import yaml
 
-from . import benchmark_compare, benchmark_report, config, jsonio, report, rounds, scenario
+from . import benchmark_compare, benchmark_report, config, jsonio, launcher, report, rounds, scenario
 from .fsutil import plain_dir, plain_file
 
 DEFAULT_BODIES = ("CommandoBody", "HuntressBody", "MercBody")
@@ -364,6 +364,10 @@ def run(ns, out, clean):
             position = "roster trial" if discover else "%d/%d" % (i + 1, len(cases))
             out.say("%s %s %s seed %s: %s" % (position, case.survivor, case.scene, case.seed, row["status"]))
         if held or over or any(rows[i]["status"] == "incomplete" for i in group):
+            other = None if held else launcher.held_run(paths)     # it kept a game from starting, so no trial shows it
+            if other is not None:
+                held = True
+                out.say(launcher.held_text(other))
             stopped = "held" if held else "incomplete"
             if over:
                 out.say(over)

@@ -1013,7 +1013,7 @@ class ReviewFixTests(HostTestCase):
         settle = jsonio.read(run_dir / "stop.json")["diffAfterSettle"]
         self.assertIn("the settle check didn't run", settle["error"])
         self.assertTrue((run_dir / "keep").exists())
-        self.assertIn("the settle check didn't run", launcher.settle_warning(self.P) or "",
+        self.assertIn("the settle check didn't run", launcher.last_run_warning(self.P) or "",
                       "the next launch hides what it would have found")
 
     # M2 review (pc-processes-quiet-hold-endless): Steam that never settles must not hold the lab, or keep the

@@ -395,6 +395,9 @@ def main(argv=None, out=None, stdin=None, messages=None, progress=None):
         if hasattr(out.stream, "reconfigure"):     # a pipe gets the PC's code page, and a mod can log any character
             out.stream.reconfigure(errors="as-in-json")
         return COMMANDS[ns.cmd](ns, out, stdin)
+    except launcher.HeldRun as e:                # one of ERRORS, and the one that waits for him
+        out.say("failed: %s" % e)
+        return 3
     except ERRORS as e:
         out.say("failed: %s" % e)
         return 1
@@ -548,7 +551,7 @@ def cmd_doctor(ns, out, stdin):
         out.say(problem)
     if problems:
         out.say("%d problem%s; not ready" % (len(problems), "" if len(problems) == 1 else "s"))
-        return 1
+        return 1 if launcher.held_run(paths) is None else 3
     out.say("ready to launch")
     return 0
 
@@ -966,10 +969,15 @@ def cmd_scenario(ns, out, stdin):
         rest = unplayed or any(rs["ended_early"] for rs in sets)
         out.say(over + ("; the rest wasn't played" if rest else "") + (", %d sets of it" % unplayed if unplayed else ""))
     codes = [_say_set(job, out) for job in jobs if job.rs is not None]
-    if 3 not in codes:                       # a held run is what matters then
-        _say_issue_watch(paths, sets, out)
     # a play that ended early did so for a reason he has to see, whatever its rows say
-    return 3 if 3 in codes else max(codes + [1 if over is not None or len(sets) < len(jobs) else 0])
+    code = max(codes + [1 if over is not None or len(sets) < len(jobs) else 0])
+    held = launcher.held_run(paths) if code == 1 else None
+    if held is not None:                     # no set shows it: it is the run that kept their games from starting
+        out.say(launcher.held_text(held))
+        return 3
+    if code != 3:                            # a held run is what matters then
+        _say_issue_watch(paths, sets, out)
+    return code
 
 
 def _word(job):
@@ -1014,7 +1022,7 @@ def _say_set(job, out):
             out.say("%s: %s" % (v["variant"], line))
     if rs["held"]:
         out.say("Steam's cloud copy changed during the run, so the set stops here")
-        out.say("run %s is held for your decision; rp stop %s --yes ends it" % (rs["held"]["run_id"], rs["held"]["run_id"]))
+        out.say(launcher.held_text(rs["held"]["run_id"]))
         return 3
     for name, verdict in rs["verdicts"].items():
         rows = rs["rows"][name]
@@ -1136,7 +1144,8 @@ def cmd_check(ns, out, stdin):
 
 
 def cmd_gate(ns, out, stdin):
-    """Exit code 1 means that an update breaks the pack, so whatever keeps the gate from its work has 2."""
+    """Exit code 1 means that an update breaks the pack, so whatever keeps the gate from its work has 2, or 3 when it is
+    a held run."""
     try:
         paths = _load_paths(ns)
         if paths.game != games.DEFAULT_GAME:
@@ -1168,6 +1177,8 @@ def cmd_gate(ns, out, stdin):
         else:
             _gate_shown(paths, result, ns.ring, out)
         return code
+    except launcher.HeldRun:
+        raise
     except ERRORS + (gate_run.Refused, OSError) as e:
         out.say("failed: %s" % e)
         return 2

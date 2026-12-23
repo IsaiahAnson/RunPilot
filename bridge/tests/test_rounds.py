@@ -990,6 +990,18 @@ class SafetyTests(RoundsTestCase):
                 self.assertTrue(any(want in s for s in self.said), self.said)
                 self.assertEqual(bool(self.written(job.rs)["held"]), "held" in answer)
 
+    def test_a_play_that_breaks_off_before_its_first_run_says_what_the_stop_found(self):
+        """No result set has a place for it."""
+        for answer, want in (({"steam_changed": ["x"], "paused": True, "held": True}, launcher.held_text(FIRST)),
+                             ({"runId": FIRST, "exit": None, "diff": dict(self.CLEAN, changed=["a.xml"])}, "a.xml")):
+            with self.subTest(want=want):
+                self.handles.clear(), self.games.clear(), self.said.clear()
+                self.stop_answers[FIRST] = answer
+                with mock.patch.object(rounds._Player, "_begin", side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    self.play(self.job())
+                self.assertTrue(any(want in line for line in self.said), self.said)
+
     def test_ctrl_c_after_a_crash_waits_for_nothing(self):
         def tap(runner, *args):
             self.handles[0].proc.dead = True

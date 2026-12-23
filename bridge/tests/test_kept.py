@@ -248,6 +248,30 @@ class KeptWarmReuseTests(test_rounds.RoundsTestCase):
         self.assertIn("held for your decision", self.over)
         self.assertIsNotNone(self.written(rs1)["held"])
 
+    # On exit code 3 alone the MCP server puts "STOP and tell Mentalize" first (#247).
+    def scenario_run(self):
+        out = io.StringIO()
+        with mock.patch.object(cli.config, "load", lambda env=None: self.P):
+            code = cli.main(["scenario", "run", str(self.write(SHORT)), "--variant", "mod-on"], out=out)
+        return code, out.getvalue()
+
+    def test_a_kept_game_whose_stop_is_held_gives_the_next_command_exit_code_3(self):
+        """No result set of that command shows it, because none of its games started."""
+        [rs1] = self.play(self.job(), keep=True)
+        run1 = rs1["variants"][0]["run_id"]
+        self.steam_changed = ["remote/UserProfiles/x.xml"]
+        self.stop_answers[run1] = {"held": True, "steam_changed": self.steam_changed, "paused": True}
+        code, text = self.scenario_run()
+        self.assertEqual((code, len(self.launches)), (3, 1), text)
+        self.assertIn("rp stop %s --yes ends it" % run1, text)
+
+    def test_a_kept_game_that_was_held_meanwhile_gives_exit_code_3_too(self):
+        [rs1] = self.play(self.job(), keep=True)
+        jsonio.write_atomic(self.handles[0].run_dir / "held.json", {"steamChanged": ["a"]})
+        code, text = self.scenario_run()
+        self.assertEqual((code, len(self.launches)), (3, 1), text)
+        self.assertIn("rp stop %s --yes ends it" % rs1["variants"][0]["run_id"], text)
+
     def test_dirty_save_when_stopping_warm_game_refuses_next_launch(self):
         [rs1] = self.play(self.job(variants=("mod-on",)), keep=True)
         run1 = rs1["variants"][0]["run_id"]
@@ -587,6 +611,27 @@ class KeptCliAndMcpTests(test_rounds.RoundsTestCase):
         self.assertEqual(code, 1, text)
         self.assertEqual(self.stops, [])
         self.assertIn("left open after a failed step", text)
+
+    def test_a_held_run_that_keeps_the_games_from_starting_gives_exit_code_3(self):
+        """It can be another command's, whose result sets this one never sees (#247)."""
+        run_id, path = "20261209-090000-other", str(self.write(SHORT))
+        held = self.P.lab_root / "runs" / run_id / "held.json"
+        held.parent.mkdir(parents=True)
+
+        def run():
+            return self.run_cli("scenario", "run", path, "--variant", "mod-on", "--fresh")
+        self.fail_launch = {"mod-on"}
+        self.assertEqual(run()[0], 1)
+        jsonio.write_atomic(held, {"steamChanged": ["a"]})
+        code, text = run()
+        self.assertEqual(code, 3, text)
+        self.assertIn("rp stop %s --yes ends it" % run_id, text)
+        with mock.patch.object(ready, "make", side_effect=profiles.ProfileError("the lab is locked by run %s" % run_id)):
+            code, text = run()
+        self.assertEqual(code, 3, text)
+        self.assertIn("rp stop %s --yes ends it" % run_id, text)
+        self.fail_launch = set()
+        self.assertEqual(run()[0], 0, "a command that played all it was asked to has nothing to stop for")
 
     def test_cli_launch_no_wait_starts_and_writes_kept_starting(self):
         started = launcher.Started(self.P, "20261213-101500-demo", self.P.lab_root / "runs" / "20261213-101500-demo", None)

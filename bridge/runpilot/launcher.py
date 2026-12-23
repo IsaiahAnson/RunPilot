@@ -78,6 +78,11 @@ class LaunchError(Exception):
         self.stop = stop
 
 
+class HeldRun(LaunchError):
+    """Refused because a run waits for Mentalize's decision. A command that ends on it has exit code 3, like the one
+    that held the run."""
+
+
 class _EndedStale(str):
     """The problem a stale game was: it is ended, and stop is its stop record."""
     stop = None
@@ -141,6 +146,15 @@ def _run_dir(paths, run_id):
 
 
 KEPT_STATES = ("title", "failed", "starting")
+
+
+def held_text(run_id):
+    return "run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id)
+
+
+def held_run(paths):
+    """The newest run of this game that is held, or None. Until he decides it refuses every launch, any command's."""
+    return next((run_dir.name for run_dir in reversed(_run_dirs(paths)) if is_held(run_dir)), None)
 
 
 def held_info(paths, run_id):
@@ -378,8 +392,8 @@ def _problems(paths, profile, end_stale, l1, allow_experimental=False):
                                                       for n in DOORSTOP_FILES):
         problems.append("the game folder's Doorstop files differ from the profile's")
     for run_dir in _run_dirs(paths):
-        if os.path.lexists(run_dir / "held.json"):
-            problems.append("run %s is held for your decision; rp stop %s --yes ends it" % (run_dir.name, run_dir.name))
+        if is_held(run_dir):
+            problems.append(held_text(run_dir.name))
         kept = _read(run_dir / "kept.json")
         if isinstance(kept, dict) and kept.get("state") == "failed" and not os.path.lexists(run_dir / "stop.json"):
             problems.append("run %s was left open after a failed step; rp stop %s ends it" % (run_dir.name, run_dir.name))
@@ -645,13 +659,13 @@ def is_held(run_dir):
 
 def refuse_held(run_id, run_dir):
     if is_held(run_dir):
-        raise LaunchError("run %s is held for your decision; rp stop %s --yes ends it" % (run_id, run_id))
+        raise HeldRun(held_text(run_id))
 
 
 def start(paths, profile, label="", reason="", scenario=None, selftest=False, orphan_minutes=10, before_start=None,
           expect="ours", runpilot=True, allow_experimental=False, say=None):
     """Steps 1-10 of a launch: returns Started once Steam has the command and the watcher holds the lock. say gets what
-    changed after the last crash (settle_warning), which can't be told any more once the new baseline is taken."""
+    the save checks of the run before it left open (last_run_warning)."""
     if expect not in ("ours", "lab"):
         raise ValueError("expect is ours or lab")
     scenario = scenario or {}
@@ -676,7 +690,9 @@ def _start(paths, profile, label, reason, scenario, asked, collect_patterns, sel
            expect, runpilot, allow_experimental=False, say=None):
     problems = preflight(paths, profile, l1=bool(scenario.get("l1")), allow_experimental=allow_experimental)
     if problems:
-        raise LaunchError("; ".join(problems), next((p.stop for p in problems if isinstance(p, _EndedStale)), None))
+        held = held_run(paths)
+        kind = HeldRun if held is not None and held_text(held) in problems else LaunchError
+        raise kind("; ".join(problems), next((p.stop for p in problems if isinstance(p, _EndedStale)), None))
     run_dir = lab.new_run(paths, profile, label)
     run_id = run_dir.name
     lock = lab.Lock(paths, run_id)
@@ -685,7 +701,7 @@ def _start(paths, profile, label, reason, scenario, asked, collect_patterns, sel
     except lab.LabError as e:
         raise LaunchError(str(e)) from None
     try:
-        warning = settle_warning(paths)            # not before the lab is ours: until then a settle check may still run
+        warning = last_run_warning(paths)          # not before the lab is ours: until then a settle check may still run
         if warning is not None and say is not None:
             say(warning)
         with ThreadPoolExecutor(1) as side:        # both only read, and neither needs the other
@@ -1366,11 +1382,12 @@ def ended_report(paths, run_id=None):
             text += "\nAfter Steam settled: still nothing changed."
         else:
             text, ok = "%s\nAfter Steam settled: %s" % (text, baseline.describe(settle, run_id)), False
-    elif stop.get("failure"):
+    elif stop.get("failure") and paths.spec.has_steam:         # without Steam nothing writes to the saves any more
         if _watcher_alive(paths, run_id):
             text += "\n" + SETTLE_PENDING
         else:
-            text += "\nThe check after Steam settles never ran: the watcher ended first. rp doctor checks the saves now."
+            text += ("\nThe check after Steam settles never ran: the watcher ended first, so whether Steam changed "
+                     "anything after the first check isn't known.")
         ok = False
     if "registryAfterSettle" in stop:
         detail = {"match": "matched the pre-launch snapshot", "changed": "differed from the pre-launch snapshot"}
@@ -1380,19 +1397,27 @@ def ended_report(paths, run_id=None):
     return text, ok
 
 
-LATE_CHANGE = "ended and Steam settled:"            # how the MCP server knows a settle_warning among a command's lines
+LAST_RUN = "before this launch, run "           # begins a last_run_warning: so the MCP server knows it among other lines
+# What a run folder has only once its watcher or its game was there. A launch that was refused leaves one without them.
+CAME_UP = ("watch.jsonl", "guard.json", "hello.json", "exit.json")
 
 
-def settle_warning(paths):
-    """Text when the newest collected run's check after Steam settled found a change or couldn't be made, else None.
-    The next launch takes a fresh baseline, so without this line that would pass unseen."""
-    run_id = _last_collected(paths)
-    if run_id is None:
-        return None
-    settle = (_read(_run_dir(paths, run_id) / "stop.json") or {}).get("diffAfterSettle")
-    if not isinstance(settle, dict) or unchanged(settle):
-        return None
-    return "after run %s %s %s" % (run_id, LATE_CHANGE, settle.get("error") or baseline.describe(settle, run_id))
+def last_run_warning(paths):
+    """What a launch has to say about the run before it: that one of its save checks found a change, failed or never
+    ran. None when they all ran and found nothing. The launch takes a new copy of the saves to compare with, so nobody
+    would look for it afterwards."""
+    for run_dir in reversed(_run_dirs(paths)):
+        run_id = run_dir.name
+        if os.path.lexists(run_dir / "stop.json"):
+            text, ok = ended_report(paths, run_id) or (
+                "run %s's stop record can't be read, so what its save checks found isn't known" % run_id, False)
+            return None if ok else "before this launch, " + text
+        run = _read(run_dir / "run.json")
+        named = isinstance(run, dict) and _whole(run.get("pid"))
+        if named or any(os.path.lexists(run_dir / name) for name in CAME_UP):
+            return "%s%s was never collected: its watcher ended first, so its save check never ran%s" % (
+                LAST_RUN, run_id, "; rp stop %s makes it now" % run_id if named else "")
+    return None
 
 
 def mark_keep(paths, run_dir):
@@ -1823,6 +1848,10 @@ def _file_stop(paths, run_id, result):
         result["keptWhenEnded"] = {k: kept[k] for k in ("state", "since", "reason", "runs") if k in kept}
         if kept.get("sets"):
             result["keptSets"] = list(kept["sets"])
+    # A scenario collects its crashed game as well as the watcher does, and only the watcher says that it crashed.
+    before = _read(run_dir / "stop.json")
+    if isinstance(before, dict) and before.get("failure"):
+        result.setdefault("failure", before["failure"])
     _write(paths, run_dir / "stop.json", result)
     try:
         for path in (held_path, kept_path):

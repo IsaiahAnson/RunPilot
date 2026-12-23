@@ -170,6 +170,16 @@ class EnsureStoppedTests(unittest.TestCase):
 
 
 class RunTests(unittest.TestCase):
+    def test_a_launch_that_a_held_run_refuses_ends_it_as_held(self):
+        """That run can be another command's (#247)."""
+        def boot(paths, profile, rows):
+            raise error
+        for error, code in ((launcher.HeldRun(launcher.held_text("20261209-1200-other")), 3),
+                            (launcher.LaunchError("Steam isn't running"), 1),
+                            (selftest.IsolationFailed("a save changed"), 1)):
+            with self.subTest(error=error), mock.patch.object(selftest, "ITEMS", (boot,)):
+                self.assertEqual(selftest.run(VERIFIED, "smoke", [].append), code)
+
     def test_a_held_run_stops_the_selftest(self):
         ran, lines = [], []
 
@@ -182,8 +192,9 @@ class RunTests(unittest.TestCase):
 
         with mock.patch.object(selftest, "ITEMS", (held_item, later)):
             code = selftest.run(VERIFIED, "smoke", lines.append)
-        self.assertEqual(ran, ["held"])
-        self.assertEqual(code, 1)
+            self.assertEqual(ran, ["held"])
+            self.assertEqual(selftest.run(VERIFIED, "smoke", [].append, only="held_item"), 3)
+        self.assertEqual(code, 3)
         self.assertTrue(any(selftest.FAIL in l and "--yes" in l for l in lines), lines)
         self.assertIn("RESULT selftest pass=0 fail=1 unproven=0", lines[-1])
 
