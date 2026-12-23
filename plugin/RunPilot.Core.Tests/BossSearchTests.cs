@@ -431,6 +431,8 @@ namespace RunPilot.Core.Tests
             }
             T.Check("no_nearer_detour_outlasts_a_new_route", Broken(.05, 2) < 0);
             T.Check("no_nearer_a_second_off_the_path_undoes_it", Broken(1, 2) > 0);
+            // Five seconds of it for each second off the path: 4 s, less 2.5 or 3.5, and 4 s more.
+            T.Check("no_nearer_wears_down_at_five_to_one", Broken(.5, 2) < 0 && Broken(.7, 2) > 0);
             // The time on the path before a fight says nothing about the way after it.
             s = Unseen(60);
             Look(s, 5);
