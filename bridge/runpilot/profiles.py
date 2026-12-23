@@ -1302,7 +1302,7 @@ def _create_unmodded(paths, name, replace=False, check_only=False):
         return marker
     except BaseException:
         with contextlib.suppress(OSError, ProfileError):
-            _remove_tree(paths, temp)
+            _remove_tree(paths, temp, name)
         raise
 
 
