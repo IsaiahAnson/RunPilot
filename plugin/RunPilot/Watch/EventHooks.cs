@@ -280,6 +280,7 @@ namespace RunPilot
                     chargingSquad.ContainsMember(r.victimBody.master)) bossDealt += amount;
             }
             if (r.victimBody != player) return;
+            WatchSets.Shots?.Damage(r);
             taken += amount;
             hitsTaken++;
             // Small hits can also launch the player. Keep this optional read
