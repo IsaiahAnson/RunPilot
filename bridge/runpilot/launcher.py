@@ -1799,7 +1799,7 @@ def collect(paths, run_id, terminated=False, failure=None, file_start=True):
     ended = _how_it_ended(paths, run_id, run, since, terminated)
     logs, problems = {}, []
     profile = run.get("profile")
-    later = _written_over_by(paths, run_dir, profile)
+    later = _gather(problems, "LogOutput.log", _written_over_by, paths, run_dir, profile)
     if later is not None:
         problems.append({"what": "LogOutput.log", "error": "run %s has written over it" % later})
         profile = None                              # its files aren't this run's either

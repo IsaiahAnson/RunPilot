@@ -1421,6 +1421,14 @@ class CollectTests(HostTestCase):
                     self.assert_warns(run_dir, "The check after Steam settles never ran")
                 self.clock.advance(2)
 
+    def test_runs_that_cannot_be_looked_through_cost_no_save_check(self):
+        run_dir = self.dead_run()
+        with mock.patch.object(launcher, "_run_dirs", side_effect=PermissionError(13, "Permission denied")), \
+                mock.patch.object(baseline, "verify", return_value=dict(self.CLEAN)):
+            result = launcher.collect(self.P, run_dir.name)
+        self.assertEqual(result["diff"], self.CLEAN)
+        self.assertIn({"what": "LogOutput.log", "error": "Permission denied"}, result["notCollected"])
+
     def test_a_game_that_was_ended_is_no_crash(self):
         self.assertNotIn("failure", launcher.collect(self.P, self.dead_run().name, terminated=True))
 
