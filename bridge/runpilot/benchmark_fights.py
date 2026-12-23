@@ -127,10 +127,12 @@ def confirmed(case, variant, events, starts):
     if not isinstance(answers, dict) or not fight.given(answers):
         return False
     begun = False
-    for e in events[starts[stage-1]:]:
+    for e in events[starts[stage-1]:[*starts, None][stage]]:
         begun = begun or e["kind"] == "autopilot.begin"
         if e["kind"] == "character.death" and e["data"].get("player") is True:
             return False
+        if e["kind"] == "inventory.changed" and any(change["delta"] < 0 for change in e["data"]["changes"]):
+            return False            # used up since the set-up's answers
         if charging(e):
             return begun and clock(e.get("gt")) and abs(e["gt"] - fight.at) <= CLOCK_S
     return False

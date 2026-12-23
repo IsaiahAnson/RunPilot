@@ -309,17 +309,20 @@ python -B -I bridge/rp.py benchmark --fights $study --dry-run
 python -B -I bridge/rp.py benchmark --fights $study --limit 4
 ```
 
-Give several IDs to gather more fights. Every scored round adds one for each teleporter it started, won or lost. It
-adds none from the point where its events no longer show what the player had, such as a pickup that an older plugin
-recorded without a name. A fight brings its own survivor, seed, map and stage. You can choose `--repeat` and `--speed`,
-which is the recorded one by default.
+Give several IDs to gather more fights. Every scored round adds one for each teleporter it started, won or lost,
+as long as its events show what the player had. After a pickup that an older plugin recorded without a name it adds none.
+A stage is skipped when the game may have renewed a used-up item on the way there and nothing recorded shows it.
+
+A fight brings its own survivor, seed, map and stage. You can choose `--repeat` and `--speed`, which is the recorded one
+by default.
 
 A trial starts the same seed, goes to that stage, gives the pilot the recorded level, items, equipment and clock,
 puts it at the teleporter and starts it. From there the pilot plays to the next stage under the usual rules. Its time
 counts from the start of the charge.
 
 A trial counts only when the game shows that it began as recorded: the same stages, level, items and equipment, and a
-charge within 15 seconds of the recorded clock. Otherwise it stays incomplete.
+charge within 15 seconds of the recorded clock, with the player alive and no item lost before it. Otherwise it stays
+incomplete, and the batch stops after the game it was played in.
 
 A fight isn't the whole round. The enemies that were on the map when the recorded charge began aren't copied, nor are
 the money, the progress to the next level or the health an Infusion had collected. The pilot starts at full health.

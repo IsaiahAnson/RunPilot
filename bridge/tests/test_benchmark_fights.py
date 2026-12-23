@@ -89,12 +89,18 @@ def fought(case, loss=False):
     return rs
 
 
+def nova(at):
+    """The boss charges a Nova and lets it go 3 s later, with everything the pages have a table for."""
+    return [event("autopilot.combat", at, danger="Nova", hp=1),
+            event("autopilot.novaImpact", at + 3, tracked=True, searches=2, routes=1,
+                  plans=[dict(metres=7, samples=44, arrivalS=.58, blockedS=.596)], probes=96, probeCells=57, passing=7,
+                  shelterCells=5, shortCells=3, tenCells=3, withinWalk=3, beforeImpact=1, unknownSpeed=0)]
+
+
 def warned(case):
-    """A won fight in which the boss charged a Nova 20 s in and let it go 3 s later."""
+    """A won fight with a Nova 20 s in."""
     rs = fought(case)
-    began = case.fight.at + .1
-    rs["variants"][0]["events"][-4:-4] = [event("autopilot.combat", began + 20, danger="Nova", hp=1),
-                                          event("autopilot.novaImpact", began + 23, plans=[], routes=0)]
+    rs["variants"][0]["events"][-4:-4] = nova(case.fight.at + 20.1)
     return rs
 
 
@@ -474,13 +480,25 @@ class GradeTests(unittest.TestCase):
             i = next(i for i, e in enumerate(v["events"]) if e["data"].get("state") == "charging")
             v["events"].insert(i, event("character.death", v["events"][i]["gt"] - 1, player=True))
 
+        def lost_first(v):
+            i = next(i for i, e in enumerate(v["events"]) if e["data"].get("state") == "charging")
+            v["events"].insert(i, event("inventory.changed", v["events"][i]["gt"] - 1, **looted(("Hoof", -1))))
+
+        def next_stage(v):
+            i = next(i for i, e in enumerate(v["events"]) if e["data"].get("state") == "charging")
+            at = v["events"][i]["gt"]
+            v["events"][i:i+1] = [event("autopilot.novaImpact", at + 1), event("stage.start", at + 2, scene="frozenwall"),
+                                  event("teleporter.state", at + 3, state="charging")]
+
         def early_charge(v):
             i = next(i for i, e in enumerate(v["events"]) if e["data"].get("state") == "charging")
             v["events"][1:i+1] = v["events"][3:i+1] + v["events"][1:3]
 
         spoiled = {
             "a charge on the stage before": early_charge,
+            "a charge on the stage after": next_stage,
             "a death before the charge": dead_first,
+            "an item lost before the charge": lost_first,
             "no answers": lambda v: v.pop("results"),
             "answers that are no answers": lambda v: v.update(results="ok"),
             "another level": lambda v: v["results"]["level"].update(level=2),
@@ -569,12 +587,12 @@ class PageTests(Lab):
         for trial, rs, yes, no in ((case, warned(case), "Fight s", "Stage s"),
                                    (ONE, example(ONE), "Stage s", "Fight s")):
             if trial is ONE:
-                rs["variants"][0]["events"][-4:-4] = [event("autopilot.combat", 67, danger="Nova", hp=1),
-                                                      event("autopilot.novaImpact", 69, plans=[], routes=0)]
+                rs["variants"][0]["events"][-4:-4] = nova(66.5)
             report.write(self.root, [trial], [report.measure(asdict(trial), rs)], None, str)
             page = (self.root / "index.html").read_text(encoding="utf-8")
-            self.assertEqual(2, page.count(">%s<" % yes))
+            self.assertEqual((3, 1), (page.count(">%s<" % yes), page.count(">Blast %s<" % yes.lower())))
             self.assertNotIn(">%s<" % no, page)
+            self.assertNotIn(">Blast %s<" % no.lower(), page)
 
     def test_a_whole_rounds_page_is_as_before(self):
         rows = [report.measure(asdict(ONE), example(ONE))]
