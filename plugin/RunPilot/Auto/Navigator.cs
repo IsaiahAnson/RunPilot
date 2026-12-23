@@ -253,7 +253,8 @@ namespace RunPilot
         {
             if (!hasAgent) return false;
             if (joining) { TellStart("failed", foot, null, start.Target); start.Fail(); }
-            else if (ended || jump > 0 || (routed && ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle))) return false;
+            else if (PathStart.WayAhead(routed, ended, jump > 0)
+                || (routed && ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle))) return false;
             return FindStart(body, foot, goal, next, now);
         }
 
@@ -451,6 +452,7 @@ namespace RunPilot
                 Correction = EdgeAction.Clear;
                 Waypoint = DropLanding = null;
                 Fallback = PlannedDrop = OnPath = false;
+                Joining = false;
                 aheadBody = body;
                 Requested = lastDir = back;
                 walking = true;
@@ -814,6 +816,7 @@ namespace RunPilot
             nextGuard = 0;
             Requested = lastDir = Vector3.zero;
             Fallback = PlannedDrop = OnPath = false;
+            Joining = false;
             Waypoint = DropLanding = null;
             Correction = EdgeAction.Clear;
             stuck.Reset();

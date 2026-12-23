@@ -70,7 +70,14 @@ namespace RunPilot.Core.Tests
             T.Check("start_three_paths_at_most", paths == PathStart.MostPaths);
             looks = 0;
             new PathStart().Choose(Foot, many, at => { looks++; return false; }, Round, 0);
-            T.Check("start_forty_looks_at_most", looks == PathStart.MostLooks);
+            T.Check("start_looks_for_a_node_at_most", looks == PathStart.MostLooks - PathStart.JoinLooks);
+            s = new PathStart();
+            T.Check("start_keeps_looks_for_the_way", s.Choose(Foot, many, at => Is(at, many[0]) || Is(at, B), Round, 0) &&
+                Is(s.Target, B));
+            T.Check("start_looked_for_without_a_route", !PathStart.WayAhead(false, true, false) && !PathStart.WayAhead(false, false, false) &&
+                !PathStart.WayAhead(true, false, false));
+            T.Check("start_not_looked_for_with_a_way_ahead", PathStart.WayAhead(true, true, false) && PathStart.WayAhead(true, false, true) &&
+                PathStart.WayAhead(false, false, true));
             s = new PathStart();
             for (int i = 0; i < PathStart.MostTries; i++) Pick(s, L(A));
             looks = 0;
@@ -116,7 +123,7 @@ namespace RunPilot.Core.Tests
 
             s.Fail();
             s.Reset();
-            T.Check("start_a_new_walk_forgets", s.Target == null && s.Picks == 0 && !s.Look(Behind, 30) &&
+            T.Check("start_a_new_walk_forgets", s.Target == null && s.Picks == 0 && s.Tries == 0 && !s.Look(Behind, 30) &&
                 Pick(s, L(A), 30) && Is(s.Target, B));
         }
     }

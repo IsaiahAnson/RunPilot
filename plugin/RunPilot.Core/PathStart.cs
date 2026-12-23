@@ -25,6 +25,8 @@ namespace RunPilot.Core
         public const double LookEveryS = 0.5, LookMovedM = 1;
         /// What one choice may cost, and how many choices one walk gets, found or not.
         public const int MostLooks = 40, MostPaths = 3, MostTries = 12;
+        /// Of the looks, the ones kept for the points along the way.
+        public const int JoinLooks = 10;
 
         const double SameM = 1;
 
@@ -42,6 +44,10 @@ namespace RunPilot.Core
         public int Walkable { get; private set; }
         public double WalkM { get; private set; }
         public double PathM { get; private set; }
+
+        /// Stuck, but no start is looked for: a jump comes next, or the path is at its end and only the goal is left.
+        /// Without a route the walker heads for the goal too, and that can be the wall it is stuck at.
+        public static bool WayAhead(bool routed, bool ended, bool jump) => jump || (routed && ended);
 
         /// `walkable` says whether the ground carries it there in a straight line. `path` gives the points from a node
         /// to the goal, the goal last, or null when there is no way.
@@ -62,7 +68,7 @@ namespace RunPilot.Core
             double best = MostM;
             V3 from = foot;
             List<V3> way = null;
-            for (int i = 0; i < near.Count && looks < MostLooks && Walkable < MostPaths; i++)
+            for (int i = 0; i < near.Count && looks < MostLooks - JoinLooks && Walkable < MostPaths; i++)
             {
                 looks++;
                 if (!walkable(near[i])) continue;
