@@ -96,6 +96,12 @@ namespace RunPilot.Core
         public const double BossRouteM = 250, BossWalkS = 40, MaxOpenS = 120;
         /// <summary>So many walks to the boss without seeing it. More of them would only go round in a circle.</summary>
         public const int MaxBossWalks = 3;
+        /// <summary>So many seconds off the path may bring a walk to the boss no metre nearer (NoNearer).</summary>
+        public const double NoNearerS = 10;
+        /// <summary>So long on the path is a way of its own, and may lead away from the boss first.</summary>
+        public const double DetourS = 5;
+        readonly Patience offPath = new Patience(NoNearerS);
+        double onPathS;
         double waitFrom = -1, last, left, openUntil;
         int bossWalks;
         SearchPoint walk;
@@ -165,6 +171,8 @@ namespace RunPilot.Core
             double walked = paused ? 0 : now - last;
             last = now;
             paused = pause;
+            // A fight can end far from where the walk was, and the old nearest point would not be beaten in time.
+            if (pause) offPath.Reset("boss");
             if (!(charge >= 1) || !bossAlive || visible)
             {
                 EndWalk(-1);
@@ -197,6 +205,8 @@ namespace RunPilot.Core
             if (metres <= BossRouteM)
             {
                 walk = SearchPoint.Boss;
+                offPath.Reset("boss");
+                onPathS = 0;
                 bossWalked = true;
                 member = candidate;
             }
@@ -215,6 +225,24 @@ namespace RunPilot.Core
             left = walk == SearchPoint.Boss ? BossWalkS : WalkS;
             openUntil = now + MaxOpenS;
             return walk;
+        }
+
+        /// <summary>Tell it every step of a walk. Off the path the walker heads straight for the boss, and pacing
+        /// along a wall or a rim is not being stuck. True: the walk to the boss got no metre nearer in NoNearerS
+        /// off the path and should end. Not in the air, where it still needs steering. After a detour on the path
+        /// it measures from where that ended.</summary>
+        public bool NoNearer(double seconds, double metres, bool grounded, bool onPath = false)
+        {
+            if (Walking != SearchPoint.Boss) return false;
+            if (onPath) { onPathS += seconds; return false; }
+            if (onPathS >= DetourS)
+            {
+                // Nearer than ever still starts the count over; only then forget how near that was.
+                offPath.Spend("boss", 0, metres);
+                offPath.Rebase("boss", metres);
+            }
+            onPathS = 0;
+            return offPath.Spend("boss", seconds, metres) && grounded;
         }
 
         /// <summary>What the walker says: it arrived, or why it gave up. Either ends a walk to the boss, giving up

@@ -10,6 +10,30 @@ namespace RunPilot.Core
             normalY >= Math.Cos(Math.Clamp(slopeDegrees, 0, 89) * Math.PI / 180)
             && Math.Abs(rise) <= .8;
 
+        /// <summary>WayUp takes a sample every so many metres.</summary>
+        public const double SampleM = .5;
+
+        /// <summary>The most height from one sample to the next on a slope the body can walk. Never so much that a
+        /// low platform overhead would look like the next step.</summary>
+        public static double SampleRise(double slopeDegrees) =>
+            Math.Min(1.5, SampleM * WaypointHeight.Grade(slopeDegrees));
+
+        // Does the ground climb in a straight line to a point so many metres off and so much higher? ground gives
+        // the height at each sample, from the height at the one before, or null where there is no going on. Under
+        // a floor overhead it stays below, and the samples end as soon as they can't get there any more.
+        public static bool WayUp(double metres, double rise, double slopeDegrees, Func<int, double, double?> ground)
+        {
+            double up = 0, most = SampleRise(slopeDegrees);
+            int samples = (int)(metres / SampleM);
+            for (int i = 1; i <= samples && rise - up <= (samples - i + 1) * most + WaypointHeight.PassM; i++)
+            {
+                double? height = ground(i, up);
+                if (!height.HasValue || Math.Abs(height.Value - up) > most + 1e-6) return false;
+                up = height.Value;
+            }
+            return Math.Abs(rise - up) <= WaypointHeight.PassM;
+        }
+
         // Keep traversing the same way around a wall as the contour bends.
         // Aiming directly uphill on the Wetland shelf runs into the wall.
         // Follow the contour and break equal grades in favor of a climb.

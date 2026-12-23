@@ -39,6 +39,7 @@ namespace RunPilot.Core.Tests
             Pause();
             InTheAir();
             Ends();
+            NoNearer();
             Wiring();
         }
 
@@ -278,7 +279,7 @@ namespace RunPilot.Core.Tests
         // Three walks to the boss that never saw it are enough. Then only the short walks, until it is seen.
         static void Fruitless()
         {
-            foreach (var why in new[] { "stuck", "no path", "arrived", null })
+            foreach (var why in new[] { "stuck", "no path", "no nearer", "arrived", null })
             {
                 string name = (why ?? "time up").Replace(' ', '_');
                 var s = Unseen(60);
@@ -370,9 +371,66 @@ namespace RunPilot.Core.Tests
             T.Check("air_sight_ends", Look(s, 45, visible: true, mayStart: false) == SearchPoint.None);
         }
 
+        // Off the path it walks straight at the boss. Pacing there is not being stuck, so the walk had its 40 s.
+        static void NoNearer()
+        {
+            // Half seconds off the path until it says so, at the distances the stuck walk had.
+            double Paced(BossSearch search, bool grounded = true)
+            {
+                for (int i = 1; i <= 80; i++)
+                    if (search.NoNearer(.5, 45 + 3 * Math.Cos(i), grounded)) return i * .5;
+                return -1;
+            }
+            var s = Unseen(60);
+            Look(s, 5);
+            double said = Paced(s);
+            T.Check("no_nearer_ends_pacing", said >= BossSearch.NoNearerS && said <= BossSearch.NoNearerS + 3);
+            T.Check("no_nearer_in_the_air_goes_on", Paced(s, grounded: false) < 0 && s.NoNearer(.02, 45, true));
+            s.Walked(Goal.HoldZone, 20, false, "no nearer");
+            Look(s, 25); Look(s, 33);
+            T.Check("no_nearer_new_walk_starts_over", Look(s, 38) == SearchPoint.Boss && !s.NoNearer(.5, 60, true) && !s.NoNearer(9, 60, true));
+
+            s = Unseen(60);
+            Look(s, 5);
+            bool ended = false;
+            for (int i = 0; i < 38; i++) ended |= s.NoNearer(1, 60 - i * .2, true);
+            T.Check("no_nearer_slow_gain_goes_on", !ended);
+            // A fight took it 20 m back: the old nearest point can't be beaten in the time that was left.
+            s = Unseen(60);
+            Look(s, 5);
+            s.NoNearer(8, 24, true);
+            Look(s, 13, pause: true); Look(s, 20);
+            T.Check("no_nearer_starts_over_after_a_fight", !s.NoNearer(6, 45, true) && s.NoNearer(6, 45, true));
+            // Neither can it after a detour on the path. A moment on the path is none, or pacing would go on.
+            double Left(double onPath)
+            {
+                s = Unseen(60);
+                Look(s, 5);
+                s.NoNearer(8, 24, true);
+                for (double t = 0; t < onPath; t += .5) s.NoNearer(.5, 45, true, onPath: true);
+                for (int i = 1; i <= 20; i++)
+                    if (s.NoNearer(.5, 45 - i * 2, true)) return i * .5;
+                return -1;
+            }
+            T.Check("no_nearer_measures_from_a_detour", Left(15) < 0);
+            T.Check("no_nearer_a_moment_on_the_path_is_none", Left(1) > 0 && Left(1) <= 3);
+            // A detour that ends nearer than ever is a gain like any other.
+            s = Unseen(60);
+            Look(s, 5);
+            s.NoNearer(8, 60, true);
+            s.NoNearer(10, 20, true, onPath: true);
+            T.Check("no_nearer_gain_on_the_path_counts", !s.NoNearer(6, 20, true) && s.NoNearer(6, 20, true));
+            // Nothing is said in a pause, nor on the short walks, which end by themselves.
+            Look(s, 43, pause: true);
+            T.Check("no_nearer_not_in_a_pause", !s.NoNearer(30, 60, true));
+            s = Unseen(null);
+            Look(s, 5);
+            T.Check("no_nearer_only_to_the_boss", s.Walking == SearchPoint.LastSight && !s.NoNearer(30, 60, true));
+        }
+
         static void Ends()
         {
-            foreach (var why in new[] { "arrived", "stuck", "no path" })
+            foreach (var why in new[] { "arrived", "stuck", "no path", "no nearer" })
             {
                 var s = Unseen(60);
                 Look(s, 5);
@@ -425,10 +483,26 @@ namespace RunPilot.Core.Tests
             Has("wired_fresh_path_passed_on", pilot, "freshPath: Objectives.FreshPath(goal, sight.Search.Walking, sight.View));");
             Has("wired_path_end", walker, "bool ended = pathEnd.Note(new V3(goal.x, goal.y, goal.z), new V3(next.x, next.y, next.z));");
             Has("wired_guard_checked", walker, "bool onPath = routed && !ended;");
+            // A chase refuses a route on the floor overhead too, unless the path has run out: then the point is the
+            // boss itself. A refused route is no route, so the ground is checked, and a hop out of a corner stays.
+            Has("wired_chase_floor", walker, "if (hasAgent && autopilot && (fixedGoal || guardChase))");
+            Has("wired_chase_floor_asked", walker, "wrongFloor = !(routed && ended) && height.RejectChase(routed, grounded, offset.x, offset.y, offset.z, " +
+                "jump > 0, agent.maxJumpHeight, agent.maxSlopeAngle, routed && grounded && height.Look(now) && ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle), now);");
+            int read = walker.IndexOf("jump = o.desiredJumpVelocity;"), end = walker.IndexOf("bool ended = pathEnd.Note(");
+            T.Check("wired_chase_floor_order", read > 0 && read < end && end < walker.IndexOf("height.RejectChase(") &&
+                walker.IndexOf("height.RejectChase(") < walker.IndexOf("reachable = routed = false;") &&
+                walker.IndexOf("reachable = routed = false;") < walker.IndexOf("LedgeGuard.CheckChaseEnd("));
+            // The boss moves and the floor overhead stays: only a new path is judged afresh. The refusal ends with
+            // the chase, or the walk to a fixed place after it would start with one.
+            Has("wired_chase_floor_kept", walker, "if (!guardChase) height = default;");
+            Has("wired_chase_floor_ends_with_it", walker, "if (guardChase != guarded) { guarded = guardChase; height = default; }");
+            Has("wired_chase_hop", walker, "if ((!wrongFloor || guardChase) && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))");
+            Has("wired_no_nearer", pilot, "if (res == NavResult.Moving && sight.Search.NoNearer(Time.deltaTime, " +
+                "Vector3.Distance(body.footPosition, walkTo.Value), body.characterMotor && body.characterMotor.isGrounded, nav.OnPath)) gaveUpWhy = \"no nearer\";");
             // Before the walker notes this step's time and place, and before it reads the agent's answer. The time
             // without a path starts over with it.
             int old = walker.IndexOf("if (PathEnd.Old(freshPath, Time.frameCount - lastFrame, now - lastStep, (foot - lastFoot).magnitude)) " +
-                "{ Replan(body); unreachableSince = -1f; }");
+                "{ Replan(body); if (guardChase) height = default; unreachableSince = -1f; }");
             T.Check("wired_old_path_dropped", old > 0 && old < walker.IndexOf("lastStep = now; lastFrame = Time.frameCount; lastFoot = foot;") &&
                 old < walker.IndexOf("agent.goalPosition = goal; var o = agent.output;"));
             Has("wired_guarded_stays_careful", walker, "else if (!guardChase && !bold && falls.Allowed(goal.x, goal.y, goal.z) && now - unreachableSince > BoldAfterS)");

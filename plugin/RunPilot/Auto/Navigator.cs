@@ -72,6 +72,7 @@ namespace RunPilot
 
         readonly GroundProbe guard = new GroundProbe();
         WaypointHeight height;
+        bool guarded;
         PathEnd pathEnd;
         readonly ShelfProbe contour = new ShelfProbe();
         float nextGuard;
@@ -326,10 +327,13 @@ namespace RunPilot
 
             Bind(body);
             float now = Time.time;
+            // A chase refuses by its own rule, so neither kind of walk starts with the other's refusal.
+            if (guardChase != guarded) { guarded = guardChase; height = default; }
             if ((goal - lastGoal).sqrMagnitude > 25f || (guardChase && bold))
             {
-                // Somewhere new: plan it the careful way first.
-                height = default;
+                // Somewhere new: plan it the careful way first. A boss that moves changes nothing about the floor
+                // overhead, so a chase keeps its refusal.
+                if (!guardChase) height = default;
                 contour.Reset();
                 nextGuard = 0;
                 lastGoal = goal;
@@ -345,6 +349,7 @@ namespace RunPilot
             if (PathEnd.Old(freshPath, Time.frameCount - lastFrame, now - lastStep, (foot - lastFoot).magnitude))
             {
                 Replan(body);
+                if (guardChase) height = default;
                 // The pause is no time without a path. Counted as such, it could step off a ledge at once.
                 unreachableSince = -1f;
             }
@@ -408,9 +413,14 @@ namespace RunPilot
                 reachable = o.targetReachable;
                 routed = reachable && o.nextPosition.HasValue;
                 jump = o.desiredJumpVelocity;
-                if (autopilot && fixedGoal)
+            }
+            // The agent's own answer, before a refusal puts the goal in its place.
+            bool ended = pathEnd.Note(new V3(goal.x, goal.y, goal.z), new V3(next.x, next.y, next.z));
+            if (hasAgent && autopilot && (fixedGoal || guardChase))
+            {
+                Vector3 offset = next - foot;
+                if (fixedGoal)
                 {
-                    Vector3 offset = next - foot;
                     // Walking sideways makes even the upper floor pass the
                     // slope calculation eventually. Look for the missing ramp.
                     bool ramp = !idleTeleporter || !routed || !grounded ||
@@ -418,23 +428,26 @@ namespace RunPilot
                         ShelfProbe.Ramp(foot, next, agent.maxJumpHeight, agent.maxSlopeAngle);
                     wrongFloor = height.Reject(routed, grounded, offset.x, offset.y, offset.z,
                         agent.maxJumpHeight, agent.maxSlopeAngle, ramp);
-                    if (wrongFloor)
-                    {
-                        // Do not flatten an upper-floor waypoint into a sprint across
-                        // the rim. Use the same guarded walk as a missing route.
-                        if (grounded && routed && height.Replan(now)) ReplanFloor(body, foot, goal, next);
-                        reachable = routed = false;
-                        next = goal;
-                        jump = 0;
-                        boostAt = -1f;
-                    }
+                }
+                // Past the end of the path the point is the enemy itself, which may well be overhead.
+                else wrongFloor = !(routed && ended) && height.RejectChase(routed, grounded, offset.x, offset.y, offset.z,
+                    jump > 0, agent.maxJumpHeight, agent.maxSlopeAngle,
+                    routed && grounded && height.Look(now) && ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle), now);
+                if (wrongFloor)
+                {
+                    // Do not flatten an upper-floor waypoint into a sprint across
+                    // the rim. Use the same guarded walk as a missing route.
+                    if (grounded && routed && height.Replan(now)) ReplanFloor(body, foot, goal, next);
+                    reachable = routed = false;
+                    next = goal;
+                    jump = 0;
+                    boostAt = -1f;
                 }
             }
             LastReachable = reachable;
             LastNext = next;
             WrongFloor = wrongFloor;
             JumpAsked = jump;
-            bool ended = pathEnd.Note(new V3(goal.x, goal.y, goal.z), new V3(next.x, next.y, next.z));
             // An enemy overhead with the path run out is as near as walking gets: it stands under it. Hopping
             // there would read as stuck, a give-up every six seconds. An enemy on a ledge still has path left. The
             // agent's goal is a tick old, so a moving enemy is a little off it: within 2 m is the goal.
@@ -580,7 +593,7 @@ namespace RunPilot
                 // With a path in hand and no ground made, the path follower may be on the wrong stretch of it.
                 if (hasAgent && reachable) Replan(body, PathReset.Stuck);
                 else if (hasAgent && !wrongFloor) { agent.InvalidatePath(); CountReset(PathReset.Stuck); }
-                if (!wrongFloor && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
+                if ((!wrongFloor || guardChase) && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))
                 {
                     if (guard.CanUnstick(body, check, Correction, dir))
                     {
