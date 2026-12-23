@@ -68,6 +68,32 @@ namespace RunPilot
                 hit.normal.y >= Mathf.Cos(slope * Mathf.Deg2Rad);
         }
 
+        public static bool WayUp(Vector3 foot, Vector3 next, float slope) => WayUp(foot, next, slope, out _);
+
+        /// `height` is the ground's at the last sample that had any.
+        public static bool WayUp(Vector3 foot, Vector3 next, float slope, out float height)
+        {
+            float ground = foot.y;
+            Vector3 dir = next - foot;
+            dir.y = 0;
+            float metres = dir.magnitude;
+            dir = dir.normalized * (float)ShelfRoute.SampleM;
+            float most = (float)ShelfRoute.SampleRise(slope) + .1f, steepest = Mathf.Cos(slope * Mathf.Deg2Rad);
+            bool way = ShelfRoute.WayUp(metres, next.y - foot.y, slope, (i, up) =>
+            {
+                Vector3 last = foot + dir * (i - 1) + Vector3.up * (float)up;
+                if (!Physics.Raycast(last + dir + Vector3.up * most, Vector3.down, out var hit, 2 * most,
+                        LayerIndex.world.mask, QueryTriggerInteraction.Ignore) ||
+                    hit.normal.y < steepest ||
+                    Physics.Linecast(last + Vector3.up, hit.point + Vector3.up, LayerIndex.world.mask,
+                        QueryTriggerInteraction.Ignore)) return null;
+                ground = hit.point.y;
+                return ground - foot.y;
+            });
+            height = ground;
+            return way;
+        }
+
         public void Reset()
         {
             heading = default;

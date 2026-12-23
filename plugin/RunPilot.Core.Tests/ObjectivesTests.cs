@@ -41,6 +41,11 @@ namespace RunPilot.Core.Tests
             edge.inZone = true;
             edge.enemiesInRange = 0;
             T.Check("back_inside_no_detour", AutopilotPolicy.Choose(edge) == Goal.HoldZone && !Objectives.WalkToZone(edge) && !Objectives.EvadeInZone(edge));
+            // Issue 120: at a full meter the game waits only for the boss, and the charge holds outside the zone.
+            var full = new WorldView { hpFrac = 1, tpState = TpState.Charging, zoneFrac = 1.4, meterFull = true };
+            T.Check("full_meter_no_walk_to_zone", !Objectives.WalkToZone(full) && !Objectives.ZoneCounts(full));
+            full.meterFull = false;
+            T.Check("filling_meter_walks_to_zone", Objectives.WalkToZone(full) && Objectives.ZoneCounts(full));
             T.Check("recover_can_pressure_visible_boss", Objectives.RecoveryTarget(true, true, 18, Danger.None, true));
             T.Check("recover_does_not_chase", !Objectives.RecoveryTarget(true, true, 18, Danger.None, false));
             T.Check("recover_ignores_hidden_boss", !Objectives.RecoveryTarget(true, false, 18, Danger.None, true));
@@ -63,6 +68,49 @@ namespace RunPilot.Core.Tests
             T.Check("search_no_vantage_wait", search.Note(50, 1, true, false, false) == SearchPoint.None);
             T.Check("search_unknown_boss_position", search.Note(55, 1, true, false, false) == SearchPoint.Center);
             T.Check("search_stops_on_charge_change", search.Note(56, .999, true, false, false) == SearchPoint.None);
+            // Issue 120: a boss behind terrain is found by walking its route, as a player follows its marker.
+            int asked = 0;
+            double? metres = 60;
+            System.Func<double?> route = () => { asked++; return metres; };
+            search = new BossSearch();
+            T.Check("boss_walk_waits", search.Note(0, 1, true, false, true, true, route) == SearchPoint.None &&
+                search.Note(4.9, 1, true, false, true, true, route) == SearchPoint.None && asked == 0);
+            T.Check("boss_walk_starts", search.Note(5, 1, true, false, true, true, route) == SearchPoint.Boss && asked == 1);
+            T.Check("boss_walk_kept", search.Note(44, 1, true, false, true, true, route) == SearchPoint.Boss && asked == 1);
+            T.Check("boss_walk_bound", search.Note(45, 1, true, false, true, true, route) == SearchPoint.None);
+            T.Check("boss_walk_alternates", search.Note(50, 1, true, false, true, true, route) == SearchPoint.LastSight && asked == 1);
+            T.Check("boss_walk_again", search.Note(63, 1, true, false, true, true, route) == SearchPoint.Boss && asked == 2);
+            T.Check("boss_walk_route_once", search.Note(70, 1, true, false, true, true, route) == SearchPoint.Boss && asked == 2);
+            search = new BossSearch(); asked = 0;
+            search.Note(0, .99, true, false, true, true, route);
+            T.Check("boss_walk_not_while_filling", search.Note(10, .99, true, false, true, true, route) == SearchPoint.None && asked == 0);
+            search.Note(20, 1, false, false, true, true, route);
+            T.Check("boss_walk_not_when_dead", search.Note(30, 1, false, false, true, true, route) == SearchPoint.None && asked == 0);
+            metres = 250;
+            search = new BossSearch(); search.Note(0, 1, true, false, true, true, route);
+            T.Check("boss_walk_250m", search.Note(5, 1, true, false, true, true, route) == SearchPoint.Boss);
+            metres = 251;
+            search = new BossSearch(); search.Note(0, 1, true, false, true, true, route);
+            T.Check("boss_walk_251m_too_far", search.Note(5, 1, true, false, true, true, route) == SearchPoint.LastSight);
+            metres = null;
+            search = new BossSearch(); search.Note(0, 1, true, false, true, true, route);
+            T.Check("boss_walk_no_path", search.Note(5, 1, true, false, true, true, route) == SearchPoint.LastSight);
+            search = new BossSearch(); search.Note(0, 1, true, false, false, true, route);
+            T.Check("boss_walk_no_path_no_vantage", search.Note(5, 1, true, false, false, true, route) == SearchPoint.Center);
+            metres = 60;
+            search = new BossSearch(); search.Note(0, 1, true, false, true, true, route);
+            search.Note(5, 1, true, false, true, true, route);
+            T.Check("boss_walk_ends_in_sight", search.Note(6, 1, true, true, true, true, route) == SearchPoint.None);
+            T.Check("boss_walk_sight_lost_waits", search.Note(7, 1, true, false, true, true, route) == SearchPoint.None &&
+                search.Note(11.9, 1, true, false, true, true, route) == SearchPoint.None);
+            T.Check("boss_walk_sight_lost_boss_first", search.Note(12, 1, true, false, true, true, route) == SearchPoint.Boss);
+            search.EndWalk(20);
+            T.Check("boss_walk_ended_waits", search.Note(24.9, 1, true, false, true, true, route) == SearchPoint.None);
+            T.Check("boss_walk_ended_not_boss_next", search.Note(25, 1, true, false, true, true, route) == SearchPoint.LastSight);
+            search = new BossSearch(); asked = 0;
+            search.Note(0, 1, true, false, true, false, route);
+            T.Check("boss_walk_may_not_start", search.Note(30, 1, true, false, true, false, route) == SearchPoint.None && asked == 0);
+            T.Check("boss_walk_starts_when_free", search.Note(31, 1, true, false, true, true, route) == SearchPoint.Boss && asked == 1);
             var reward = new Reward();
             reward.Paid(90, "ItemIndex.B");
             T.Check("wrong_pickup_does_not_close_paid_window", !reward.Accepts("ItemIndex.A"));

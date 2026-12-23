@@ -313,6 +313,7 @@ namespace RunPilot
         public static readonly GameMember SceneInfoGraph = M(R, "RoR2.SceneInfo", "GetNodeGraph", null, "walker: the ground graph, for path left");
         public static readonly GameMember GraphComputePath = M(R, Graph, "ComputePath", null, "walker: path left to the goal");
         public static readonly GameMember GraphNodePosition = M(R, Graph, "GetNodePosition", null, "walker: where a waypoint is");
+        public static readonly GameMember GraphNodesInRange = M(R, Graph, "FindNodesInRange", new[] { "UnityEngine.Vector3", "System.Single", "System.Single", "RoR2.HullMask" }, "walker: a route start it can reach");
         public static readonly GameMember PathReqStart = Fld(PathReq, "startPos", "walker: path left");
         public static readonly GameMember PathReqEnd = Fld(PathReq, "endPos", "walker: path left");
         public static readonly GameMember PathReqHull = Fld(PathReq, "hullClassification", "walker: path left");

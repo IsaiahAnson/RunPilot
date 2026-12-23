@@ -28,6 +28,8 @@ namespace RunPilot.Core.Tests
             T.Check("retreat_respects_active_nova", !r.Rejoin(zone, Danger.Nova));
             zone.inZone = true;
             T.Check("retreat_stops_return_inside", !r.Rejoin(zone, Danger.None));
+            var full = new WorldView { tpState = TpState.Charging, recovering = true, zoneFrac = 1.2, meterFull = true };
+            T.Check("retreat_no_rejoin_at_full_meter", !new Recovery().Rejoin(full, Danger.None));
             var v = new FightView { danger = Danger.Laser, retreat = true, dist = 30 };
             var s = new FightMove().Next(v);
             T.Check("laser_cross_beam", s.sprint && s.radial == 0 && s.strafe != 0);

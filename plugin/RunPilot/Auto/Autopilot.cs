@@ -95,7 +95,19 @@ namespace RunPilot
             public readonly Reward Reward = new Reward();
             public BossSearch Search = new BossSearch();
             public Vector3? Vantage;
+            /// <summary>The point the last autopilot.search row gave.</summary>
             public SearchPoint SearchPoint;
+            /// <summary>At a full meter with the boss unseen: the squad, where each member stands, and the feet of
+            /// the one to walk to, else null.</summary>
+            public readonly List<BossMember> Members = new List<BossMember>();
+            public readonly List<Vector3> MemberFeet = new List<Vector3>();
+            public Vector3? BossAt;
+            /// <summary>The route measured for the walk that starts now: metres (null: no path), how, and the
+            /// straight line. Asked: a route was measured this look.</summary>
+            public bool BossAsked;
+            public double? BossPath;
+            public int BossHow;
+            public double BossLine;
             public CharacterBody Body;
             public Recovery Recovery = new Recovery();
             public Danger Danger;
@@ -167,6 +179,7 @@ namespace RunPilot
             object aimed = null;
             int aimChanges = 0;
             float nextTap = 0f, nextProgress = 0f, arrivedAt = -1f, nextWhere = 0f;
+            var walkTrace = new WalkTrace();
             string usingId = null;
             // The stage the player is on: it moves on only when the next stage has started, not when this one completes.
             int stage = Stage();
@@ -288,7 +301,7 @@ namespace RunPilot
                     sight.View.stageSeconds = StageSeconds(now - stageBegan);
                     errand.Note(run.Goal);
                     sight.View.saving = errand.Saving;
-                    sight.View.returning = zoneReturn.Note(sight.View.tpState == TpState.Charging, sight.View.inZone, sight.View.zoneFrac);
+                    sight.View.returning = zoneReturn.Note(Objectives.ZoneCounts(sight.View), sight.View.inZone, sight.View.zoneFrac);
                     if (sight.Reward.Expired(now)) EndReward(sight, "deadline", now);
                     else if (!AutopilotPolicy.ChestsCount(sight.View.tpState)) EndReward(sight, "teleporter active", now);
                     sight.Reward.Update(ref sight.View, now);
@@ -337,7 +350,7 @@ namespace RunPilot
                     bool fire = false;
                     SceneTargets.Found use = null;
                     Vector3? walkTo = null, fightAt = null;
-                    bool chasing = false;
+                    bool chasing = false, toHiddenBoss = false;
                     HurtBox aimEnemy = null;
                     double within = 2;
                     switch (goal)
@@ -355,8 +368,8 @@ namespace RunPilot
                                 var utility = sight.AirTarget && body && body.skillLocator ? body.skillLocator.utility : null;
                                 bool canReach = utility && utility.IsReady() && sight.View.hpFrac >= .60 &&
                                     sight.Danger == Danger.None && EquippedStyle.MercDash(utility);
-                                if (goal == Goal.Fight && sight.View.tpState != TpState.Charging &&
-                                    sight.View.nearestEnemyDist > Math.Max(canReach ? FightMove.AirReachM : 14, sight.Style.Far))
+                                if (Objectives.ChaseEnemy(goal, sight.View,
+                                    Math.Max(canReach ? FightMove.AirReachM : 14, sight.Style.Far)))
                                 {
                                     walkTo = enemy.transform.position;
                                     chasing = true;
@@ -395,12 +408,15 @@ namespace RunPilot
                                 fightAt = sight.Enemy.transform.position;
                                 break;
                             }
+                            var point = sight.Search.Walking;
                             if (sight.Teleporter && Objectives.WalkToZone(sight.View)) { walkTo = sight.Teleporter.transform.position; within = 3; }
-                            else if (goal == Goal.HoldZone && sight.Teleporter && sight.SearchPoint != SearchPoint.None)
+                            else if (goal == Goal.HoldZone && sight.Teleporter && point != SearchPoint.None)
                             {
-                                walkTo = sight.SearchPoint == SearchPoint.LastSight ? sight.Vantage : sight.Teleporter.transform.position;
+                                walkTo = point == SearchPoint.LastSight ? sight.Vantage
+                                    : point == SearchPoint.Boss ? sight.BossAt : sight.Teleporter.transform.position;
                                 within = 3;
-                                chasing = true;
+                                chasing = sight.Search.Chase;
+                                toHiddenBoss = point == SearchPoint.Boss;
                             }
                             // On the way back into the zone it still shoots what it can see.
                             if (sight.Enemy != null)
@@ -495,6 +511,7 @@ namespace RunPilot
                     if (walkTo == null) nav.Stop();
                     // Before the walker runs: the two share the sprint button, and the one that lets go last wins.
                     if (fightAt == null || body == null) mover.Stop();
+                    if (!toHiddenBoss) walkTrace.Reset();
 
                     if (walkTo != null && body != null)
                     {
@@ -504,7 +521,12 @@ namespace RunPilot
                         bool approach = goal == Goal.GoToTeleporter && sight.View.tpState == TpState.Idle;
                         var res = nav.Step(body, walkTo.Value, within, !chasing, approach, autopilot: true,
                             allowSlide: sight.Danger == Danger.None && now - mover.JumpAt >= 2 && now - mover.DodgeAt >= 2,
-                            shootOnRoute: shoot, saving: goal == Goal.SaveUp);
+                            shootOnRoute: shoot, saving: goal == Goal.SaveUp, guardChase: Objectives.GuardChase(chasing, sight.View),
+                            freshPath: Objectives.FreshPath(goal, sight.Search.Walking, sight.View));
+                        // A step that arrives has stopped the walker: no row, or it would show reset or older values.
+                        if (toHiddenBoss && res != NavResult.Arrived &&
+                            walkTrace.Due(now, nav.LastReachable, nav.WrongFloor, nav.Bold, nav.PathResets, nav.WalkJumpAt))
+                            ReportWalk(nav, body, walkTo.Value, now);
                         if (nav.ShootingOnRoute && res == NavResult.Moving)
                         {
                             fire = true;
@@ -513,6 +535,12 @@ namespace RunPilot
                         else if (!fire && far) Aim(ref aimed, nav, nav.Ahead, "path");
                         bool gaveUp = res == NavResult.Stuck || res == NavResult.NoPath;
                         string gaveUpWhy = res == NavResult.Stuck ? "stuck" : res == NavResult.NoPath ? "no path" : null;
+                        // Off the path it heads straight for the boss, so the straight distance says whether it gets on.
+                        if (res == NavResult.Moving && sight.Search.NoNearer(nav.Joining ? 0 : Time.deltaTime,
+                            Vector3.Distance(body.footPosition, walkTo.Value), body.characterMotor && body.characterMotor.isGrounded, nav.OnPath))
+                            gaveUpWhy = "no nearer";
+                        // A walk to the boss or back to the zone ends when the walker is done with it.
+                        if (sight.Search.Walked(goal, now, res == NavResult.Arrived, gaveUpWhy)) sight.NextSense = 0f;
                         if (res == NavResult.Arrived && (use != null || goal == Goal.Pickup))
                         {
                             // Next to it, but the interact button still doesn't pick it, or standing on a pickup the
@@ -543,7 +571,7 @@ namespace RunPilot
                     // After the walker has had its say: in a fight the mover sets the move, every frame.
                     if (fightAt != null && body != null)
                     {
-                        var zone = sight.View.tpState == TpState.Charging && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
+                        var zone = Objectives.ZoneCounts(sight.View) && sight.Teleporter ? sight.Teleporter.holdoutZoneController : null;
                         // Changing aim must not turn a retreat toward the nearest pursuer.
                         if (goal == Goal.Retreat)
                             fightAt = sight.EscapeFrom ? sight.EscapeFrom.transform.position : sight.LastThreat;
@@ -865,7 +893,7 @@ namespace RunPilot
                     if (now >= nextProgress)
                     {
                         nextProgress = now + ProgressEveryS;
-                        yield return new JobProgress(Summary(run, sight, null));
+                        yield return new JobProgress(Summary(run, sight, null), goOn: true);
                     }
                     yield return null;
                 }
@@ -900,6 +928,40 @@ namespace RunPilot
             }
             LastSummary = Summary(run, sight, end == ApEnd.Stopped ? "stopped" : end == ApEnd.RunOver ? "run over" : "done");
             yield return LastSummary;
+        }
+
+        /// <summary>One look at the walk to a boss out of sight: what the walker was told and what it did with it.
+        /// A method of its own, so the row's closure is only made when there is a row.</summary>
+        static void ReportWalk(Navigator nav, CharacterBody body, Vector3 goal, float now)
+        {
+            Vector3 foot = body.footPosition;
+            bool grounded = body.characterMotor && body.characterMotor.isGrounded;
+            Events.Emit("autopilot.walk", w =>
+            {
+                w.Name("pos"); EventHooks.Vec(w, foot);
+                w.Name("grounded"); w.Value(grounded);
+                w.Name("next"); EventHooks.Vec(w, nav.LastNext);
+                w.Name("goal"); EventHooks.Vec(w, goal);
+                w.Name("dist"); w.Value(Math.Round(Vector3.Distance(foot, goal), 1));
+                w.Name("reachable"); w.Value(nav.LastReachable);
+                w.Name("routed"); w.Value(!nav.Fallback);
+                w.Name("onPath"); w.Value(nav.OnPath);
+                w.Name("wrongFloor"); w.Value(nav.WrongFloor);
+                w.Name("bold"); w.Value(nav.Bold);
+                w.Name("move"); EventHooks.Vec(w, nav.LastMove);
+                w.Name("correction"); w.Value(nav.Correction.ToString());
+                // As a height, to compare with a step in the ground.
+                w.Name("jumpM"); w.Value(Math.Round(nav.JumpAsked * nav.JumpAsked / (2 * Math.Abs(Physics.gravity.y)), 2));
+                if (nav.WalkJumpAt >= 0)
+                {
+                    w.Name("lastJump"); w.Value(nav.LinkJump ? "link" : "hop");
+                    w.Name("jumpAgoS"); w.Value(Math.Round(now - nav.WalkJumpAt, 2));
+                }
+                w.Name("dropping"); w.Value(nav.PlannedDrop);
+                w.Name("stuckWindows"); w.Value(nav.Stucks);
+                w.Name("pathResets"); w.Value(nav.PathResets);
+                w.Name("resetWhy"); w.Value(nav.LastReset.ToString());
+            });
         }
 
         /// <summary>The last finished run's summary, for autopilot.status and autopilot.stop.</summary>
@@ -1076,6 +1138,9 @@ namespace RunPilot
                 s.Search = new BossSearch();
                 s.Vantage = null;
                 s.SearchPoint = SearchPoint.None;
+                s.BossAt = null;
+                s.BossAsked = false;
+                s.BossPath = null;
             }
             v.hpFrac = body.healthComponent.combinedHealthFraction;
             v.money = body.master != null ? body.master.money : 0;
@@ -1171,17 +1236,65 @@ namespace RunPilot
                     v.zoneFrac = Vector3.Distance(body.corePosition, zone.transform.position) / zone.currentRadius;
             }
 
+            v.meterFull = v.tpState == TpState.Charging && tp && tp.chargeFraction >= 1;
             // Remember the player's grounded location, never the position of an invisible boss.
-            if (s.Boss && v.inZone && body.characterMotor && body.characterMotor.isGrounded)
-                s.Vantage = foot;
+            bool grounded = body.characterMotor && body.characterMotor.isGrounded;
+            if (Objectives.RecordVantage(v, s.Boss, grounded)) s.Vantage = foot;
             bool bossAlive = v.tpState == TpState.Charging && squad && squad.readOnlyMembersList.Count > 0;
+            // The game's marker shows a player the boss through walls, so where it stands is read every look.
+            s.BossAt = null;
+            if (v.meterFull && bossAlive && s.Boss == null)
+            {
+                s.Members.Clear();
+                s.MemberFeet.Clear();
+                foreach (var member in squad.readOnlyMembersList)
+                {
+                    var bossBody = member ? member.GetBody() : null;
+                    if (!bossBody) continue;
+                    s.Members.Add(new BossMember(bossBody.GetInstanceID(), bossBody.healthComponent && bossBody.healthComponent.alive,
+                        Vector3.Distance(foot, bossBody.footPosition)));
+                    s.MemberFeet.Add(bossBody.footPosition);
+                }
+                int chosen = s.Search.Pick(now, s.Members);
+                if (chosen >= 0) s.BossAt = s.MemberFeet[chosen];
+            }
+            s.BossAsked = false;
+            Func<double?> route = null;
+            if (s.BossAt.HasValue)
+            {
+                Vector3 bossAt = s.BossAt.Value;
+                route = () =>
+                {
+                    s.BossAsked = true;
+                    s.BossLine = Vector3.Distance(foot, bossAt);
+                    int kind = RouteProgress.Line;
+                    s.BossPath = nav.CanMeasure(body) ? nav.Measure(body, foot, bossAt, out kind) : null;
+                    s.BossHow = kind;
+                    return BossSearch.Walkable(s.BossPath, kind);
+                };
+            }
+            // A paused walk is still the same walk: no row for the pause or for going on.
             var searchPoint = s.Search.Note(now, tp ? tp.chargeFraction : 0, bossAlive,
-                s.Boss != null, s.Vantage.HasValue);
-            if (s.Enemy || v.recovering || !v.inZone || v.hpFrac < .60) searchPoint = SearchPoint.None;
-            if (s.SearchPoint != searchPoint)
+                s.Boss != null, s.Vantage.HasValue, grounded, route, Objectives.SearchPaused(v), v.inZone);
+            if (s.SearchPoint != searchPoint || s.BossAsked)
             {
                 s.SearchPoint = searchPoint;
-                Events.Emit("autopilot.search", w => { w.Name("point"); w.Value(searchPoint.ToString()); });
+                bool asked = s.BossAsked;
+                double? path = s.BossPath.HasValue ? Math.Round(s.BossPath.Value) : (double?)null;
+                string how = s.BossHow == RouteProgress.Bold ? "bold" : "careful";
+                double line = Math.Round(s.BossLine);
+                string ended = searchPoint == SearchPoint.None ? s.Search.Ended : null;
+                Events.Emit("autopilot.search", w =>
+                {
+                    w.Name("point"); w.Value(searchPoint.ToString());
+                    if (asked)
+                    {
+                        w.Name("bossPath"); if (path.HasValue) w.Value(path.Value); else w.Null();
+                        if (path.HasValue) { w.Name("bossHow"); w.Value(how); }
+                        w.Name("bossLine"); w.Value(line);
+                    }
+                    if (ended != null) { w.Name("why"); w.Value(ended); }
+                });
             }
             s.Rejoin = s.Recovery.Rejoin(v, s.Danger);
             if (v.tpState == TpState.Charging) NoteCombat(s, v, now);
