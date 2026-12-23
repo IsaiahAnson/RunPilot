@@ -328,8 +328,14 @@ A fight isn't the whole round. The enemies that were on the map when the recorde
 the money, the progress to the next level or the health an Infusion had collected. The pilot starts at full health.
 Nothing here tests looting or the way to the teleporter.
 
+So a fight is a little harder than the round it came from. In 40 fights played next to their recorded rounds, the boss
+was always the same, the charge began within half a second of the recorded clock, and 31 ended with the same result (13
+won, against 16 of the recorded ones). But the pilot's health fell lower in the first 30 seconds in 28 of them and
+stayed higher in 9.
+
 Use it to find out quickly whether a change is worth more time, then confirm the change in whole rounds. To compare two
-builds, replay the saved `plan.json` on the second one. A fight is never paired with a whole round.
+builds, replay the saved `plan.json` on the second one, so that both get the same start. A fight is never paired with a
+whole round, and its win rate says nothing about theirs.
 
 ### Design a study
 
