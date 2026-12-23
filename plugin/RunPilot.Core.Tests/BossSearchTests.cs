@@ -531,7 +531,7 @@ namespace RunPilot.Core.Tests
             // the chase, or the walk to a fixed place after it would start with one.
             Has("wired_chase_floor_kept", walker, "if (!guardChase) height = default;");
             Has("wired_chase_floor_ends_with_it", walker, "if (guardChase != guarded) { guarded = guardChase; height = default; }");
-            Has("wired_chase_hop", walker, "if ((!wrongFloor || guardChase) && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))");
+            Has("wired_chase_hop", walker, "if (!rejoined && (!wrongFloor || guardChase) && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))");
             Has("wired_falls_at_a_walk_off_route", walker, "bool blindFall = guarded && !grounded && !onPath;");
             Has("wired_no_sprint_in_a_blind_fall", walker, "!check && !blindFall &&");
             Has("wired_no_nearer", pilot, "if (res == NavResult.Moving && sight.Search.NoNearer(Time.deltaTime, " +
@@ -572,8 +572,18 @@ namespace RunPilot.Core.Tests
             // Every path thrown away has a reason: nothing else counts one.
             T.Check("wired_reset_has_reason", Regex.Matches(walker, @"PathResets\+\+").Count == 1 &&
                 walker.Contains("PathResets++; LastReset = why;"));
-            Has("wired_reset_stuck", walker, "if (hasAgent && reachable) Replan(body, PathReset.Stuck); " +
-                "else if (hasAgent && !wrongFloor) { agent.InvalidatePath(); CountReset(PathReset.Stuck); }");
+            Has("wired_reset_stuck", walker, "if (!rejoined && hasAgent && reachable) { Replan(body, PathReset.Stuck); if (guardChase) TellGoal(foot, goal); } " +
+                "else if (!rejoined && hasAgent && !wrongFloor) { agent.InvalidatePath(); CountReset(PathReset.Stuck); }");
+            // A wall can stand between the pilot and the first point of its path: walk to a start it can reach.
+            Has("wired_start_when_stuck", walker, "bool rejoined = guardChase && grounded && Rejoin(body, foot, goal, next, joining, routed, jump, now);");
+            Has("wired_start_behind_a_wall", walker, "if (guardChase && !joining && grounded && routed && jump <= 0 && !ended && " +
+                "start.Look(new V3(next.x, next.y, next.z), now) && !ShelfProbe.WayUp(foot, next, agent.maxSlopeAngle)) " +
+                "joining = FindStart(body, foot, goal, next, now);");
+            Has("wired_start_is_the_way", walker, "if (joining) { next = Place(start.Target.Value); reachable = true; routed = wrongFloor = false; jump = 0; boostAt = -1f; }");
+            Has("wired_start_reached", walker, "Replan(body, PathReset.Other); TellGoal(foot, goal);");
+            Has("wired_start_other_walk", walker, "if (guardChase != guarded) start.Reset();");
+            Has("wired_start_ends_with_it", walker, "contour.Reset(); start.Reset(); verifiedUntil = 0f;");
+            Has("wired_goal_told", walker, "agent.currentPosition = foot; agent.goalPosition = goal; }");
         }
     }
 }
