@@ -658,14 +658,45 @@ class KeptLauncherAndWatchTests(fake_host.HostTestCase):
         self.assertIn("failed: access is denied; " + launcher.held_text(handle.run_id), text)
         self.assert_still_held(handle)
 
-    def test_a_held_game_that_yes_cannot_end_is_still_held(self):
+    def yes_cannot_end_it(self, watched):
         handle = self.held_while_starting()
+        if not watched:
+            self.clock.remove(self.watchers[-1].step)
+            self.watchers[-1].lock.release()
         with mock.patch.object(self.fake, "listener_pid", lambda port: None), \
                 mock.patch.object(fake_host.FakeHandle, "terminate", side_effect=procs.ProcError("access is denied")):
             code, text = self.rp("stop", handle.run_id, "--yes")
         self.assertEqual(code, 3, text)
         self.assertIn(launcher.held_text(handle.run_id), text)
         self.assertTrue(self.fake.table[handle.pid].alive and launcher.is_held(handle.run_dir))
+        self.assertFalse((handle.run_dir / "stop.json").exists(), "its saves can't be checked while it runs")
+
+    def test_a_held_game_that_yes_cannot_end_is_still_held(self):
+        self.yes_cannot_end_it(watched=True)
+
+    def test_a_held_game_that_yes_cannot_end_is_still_held_without_its_watcher(self):
+        self.yes_cannot_end_it(watched=False)
+
+    def test_a_play_says_that_a_game_with_an_answered_hold_is_closing(self):
+        handle = self.launch()
+        self._patch(baseline, "steam_check", lambda paths, run_dir: ["remote/x"])
+        self.script.close_s = 3000
+        for code in (3, 1):                              # held from another window, and answered there
+            self.assertEqual(self.rp("stop", handle.run_id, "--yes")[0], code)
+            self.api.lapse()                             # the play was busy, so the watcher has the lease
+            self.clock.sleep(5)
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((result.get("held"), result.get("closing")), (None, True))
+
+    def test_a_hold_whose_record_cannot_be_read_ends_on_the_second_yes(self):
+        """The first one writes a good record, with what Steam's file is like now (#247)."""
+        handle = self.held_while_starting()
+        fixtures.put(handle.run_dir / "held.json", b"{")
+        self.assertEqual(self.rp("stop", handle.run_id, "--yes")[0], 3)
+        self.assertEqual(jsonio.read(handle.run_dir / "held.json")["steamChanged"], ["remote/x"])
+        code, text = self.rp("stop", handle.run_id, "--yes")
+        self.assertFalse(self.fake.table[handle.pid].alive, text)
+        self.assertFalse(launcher.is_held(handle.run_dir), text)
 
     def test_an_answered_hold_does_not_ask_again_while_the_game_closes(self):
         handle = self.held_while_starting()
@@ -690,7 +721,7 @@ class KeptLauncherAndWatchTests(fake_host.HostTestCase):
         code, text = self.rp("stop", handle.run_id)
         self.assertEqual(code, 1, text)
         self.assertIn("couldn't take run %s's lease" % handle.run_id, text)
-        with self.assertRaisesRegex(launcher.InUse, "couldn't take run"):
+        with self.assertRaisesRegex(launcher.InUse, "couldn't take run.*its game goes on.*rp stop %s" % handle.run_id):
             launcher.await_ready(self.P, handle.run_id)
         self.clock.sleep(5)
         self.assertTrue(self.fake.table[handle.pid].alive, "ended without a look at Steam's file")
@@ -699,8 +730,9 @@ class KeptLauncherAndWatchTests(fake_host.HostTestCase):
 
     def test_waiting_for_a_held_game_leaves_it_alone(self):
         handle = self.held_while_starting()
-        with self.assertRaises(launcher.HeldRun):
+        with self.assertRaises(launcher.HeldRun) as cm:
             launcher.await_ready(self.P, handle.run_id)
+        self.assertEqual(str(cm.exception), launcher.held_text(handle.run_id), "said once")
         self.assert_still_held(handle)
         slow = launcher.LaunchError("the wait for the title screen took longer than 600 s")
         with mock.patch.object(launcher, "_await_ready", side_effect=slow), self.assertRaises(launcher.HeldRun) as cm:

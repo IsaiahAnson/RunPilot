@@ -1039,8 +1039,10 @@ def _fail_started(paths, s, error):
     stop_path = s.run_dir / "stop.json"
     stop = error.stop if isinstance(error, _Ended) else _read(stop_path)
     if not isinstance(stop, dict):
-        if isinstance(error, (HeldRun, InUse)):
+        if isinstance(error, HeldRun):
             raise error
+        if isinstance(error, InUse):
+            raise InUse("%s; its game goes on, and rp stop %s ends it once nobody else drives it" % (reason, s.run_id))
         if is_held(s.run_dir):
             raise HeldRun("%s; %s" % (reason, held_text(s.run_id)))
     if not isinstance(stop, dict) and s.watcher is not None and s.watcher.wait(0):
@@ -1213,7 +1215,8 @@ def _hold(paths, handle, held):
         taken = _pause_call(handle, "input.release", {}, lease_id)
         paused = _pause_call(handle, "time.scale", {"value": 0}, lease_id)
     # Somebody else's hold may have a lease of its watcher's by now, so ours goes in only when the game still takes it.
-    ours = taken or paused or not is_held(run_dir)
+    # A record nobody can read is replaced: neither the watcher nor his yes can go by it.
+    ours = taken or paused or not isinstance(_read(run_dir / "held.json"), dict)
     if ours:
         _write(paths, run_dir / "held.json",
                dict(held, leaseId=lease_id, owner=keeper.owner if keeper is not None else None))
@@ -1281,9 +1284,11 @@ def stop(paths, handle, yes=False, say=None):
     watcher keeps the lab until Steam has settled, and that isn't waited for."""
     run_dir, run_id = handle.run_dir, handle.run_id
     held = _read(run_dir / "held.json")
-    if is_held(run_dir) and not yes and not handle.proc.wait(0):
-        return _hold(paths, handle, held if isinstance(held, dict) else {"steamCheckError": "held.json can't be read"})
-    answered = yes and isinstance(held, dict)
+    over = is_held(run_dir) and _ended_its_run(run_dir)       # answered, and closing: there is nothing left to hold
+    if is_held(run_dir) and not yes and not over and not handle.proc.wait(0):
+        return _hold(paths, handle, held if isinstance(held, dict) else {
+            "steamCheckError": "held.json can't be read", "since": _iso(_clock().time())})
+    answered = over or yes and isinstance(held, dict)
     check_steam = paths.spec.has_steam and paths.spec.safety.steam_cloud
     if check_steam and not answered and not handle.proc.wait(0):
         try:
@@ -1351,6 +1356,8 @@ def stop(paths, handle, yes=False, say=None):
     result = _read(stop_path)
     if not isinstance(result, dict):
         there = not handle.proc.wait(0)
+        if there and is_held(run_dir) and not _ended_its_run(run_dir):       # collecting it would drop the hold
+            return {"runId": run_id, "running": True}
         if there and _watcher_alive(paths, run_id):
             if not _ended_its_run(run_dir):
                 return {"runId": run_id, "running": True}
@@ -1510,8 +1517,9 @@ def _wait_regwatch(paths, run):
                 proc.wait(REGWATCH_WAIT_MS)
 
 
-# What gathering a run's files can meet: one that is locked, gone or too big for the disk, or a path that isn't safe.
-_GATHER_ERRORS = (OSError, ValueError, config.UnsafePathError)
+# What gathering a run's files can meet: one that is locked, gone or too big for the disk, a path that isn't safe, or a
+# lab lock that can't be read.
+_GATHER_ERRORS = (OSError, ValueError, config.UnsafePathError, lab.LabError)
 
 
 def _missed(problems, what, e):
@@ -1614,8 +1622,11 @@ def _later_runs(paths, run_id, profile, since):
 
 
 def _next_run_created(paths, run_id, profile, since):
-    """When the profile's next run after this one was created, or None."""
-    later = _later_runs(paths, run_id, profile, since)
+    """When the profile's next run after this one was created, or None, also when the runs can't be looked through."""
+    try:
+        later = _later_runs(paths, run_id, profile, since)
+    except OSError:
+        return None
     return later[0][0] if later else None
 
 

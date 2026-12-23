@@ -1065,6 +1065,10 @@ class AttachStopTests(HostTestCase):
         self.assertTrue(result["held"])
         self.assertIn("held.json", result["steam_error"])
         self.assertFalse(self.api.quit_requested or self.fake.terminated)
+        self.api.lapse()
+        self.clock.advance(5)
+        self.assertEqual(jsonio.read(handle.run_dir / "held.json")["leaseId"], self.api._live_lease()["id"],
+                         "its watcher can't keep a hold it can't read")
 
     def test_a_hold_says_when_no_watcher_will_keep_it(self):         # M2 review: protocol-seams-2
         handle = self.launch()
@@ -1503,11 +1507,14 @@ class CollectTests(HostTestCase):
 
     def test_runs_that_cannot_be_looked_through_cost_no_save_check(self):
         run_dir = self.dead_run()
-        with mock.patch.object(launcher, "_run_dirs", side_effect=PermissionError(13, "Permission denied")), \
-                mock.patch.object(baseline, "verify", return_value=dict(self.CLEAN)):
-            result = launcher.collect(self.P, run_dir.name)
-        self.assertEqual(result["diff"], self.CLEAN)
-        self.assertIn({"what": "LogOutput.log", "error": "Permission denied"}, result["notCollected"])
+        self.guard_exit_file(self.clock.time() + 5)                 # one more thing that asks which run is later
+        for what, why in (("_run_dirs", PermissionError(13, "Permission denied")),
+                          ("_watcher_alive", lab.LabError("the lab lock can't be read"))):
+            with self.subTest(what=what), mock.patch.object(launcher, what, side_effect=why), \
+                    mock.patch.object(baseline, "verify", return_value=dict(self.CLEAN)):
+                result = launcher.collect(self.P, run_dir.name)
+                self.assertEqual(result["diff"], self.CLEAN)
+                self.assertEqual([p["what"] for p in result["notCollected"]], ["LogOutput.log"])
 
     def test_a_game_that_was_ended_is_no_crash(self):
         self.assertNotIn("failure", launcher.collect(self.P, self.dead_run().name, terminated=True))
