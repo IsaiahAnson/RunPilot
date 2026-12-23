@@ -78,6 +78,10 @@ class LaunchError(Exception):
         self.stop = stop
 
 
+class InUse(LaunchError):
+    """Somebody else drives the run's game, so this command neither gets it nor ends it."""
+
+
 class HeldRun(LaunchError):
     """Refused because a run waits for Mentalize's decision. A command that ends on it has exit code 3, like the one
     that held the run."""
@@ -648,7 +652,8 @@ class RunHandle:
         try:
             keeper.start(wait_s=LEASE_WAIT_S)
         except client.RunPilotError as e:
-            raise LaunchError("couldn't take run %s's lease: %s" % (self.run_id, e)) from None
+            kind = InUse if e.kind == "conflict" else LaunchError
+            raise kind("couldn't take run %s's lease: %s" % (self.run_id, e)) from None
         self.keeper = keeper
         return keeper.lease_id
 
@@ -660,6 +665,24 @@ class RunHandle:
 def is_held(run_dir):
     """True while the run waits for his decision: only its watcher keeps a lease on it then."""
     return os.path.lexists(run_dir / "held.json")
+
+
+def closing_text(run_id):
+    return ("run %s's game has ended its run but its process is still closing; the save check comes once it is gone"
+            % run_id)
+
+
+def run_is_over(paths, run_id):
+    """_ended_its_run by run id."""
+    return bool(lab.RUN_ID_RE.fullmatch(run_id)) and _ended_its_run(_run_dir(paths, run_id))
+
+
+def is_starting(paths, run_id):
+    """True for a run that rp launch --no-wait began and that hasn't said hello, which stop_starting can stop. Its kept
+    record goes on saying "starting" once its game is up, and then only stop may end it: that looks at Steam's file."""
+    kept = kept_info(paths, run_id)
+    return (kept is not None and kept.get("state") == "starting" and _watcher_alive(paths, run_id)
+            and not os.path.lexists(_run_dir(paths, run_id) / "hello.json"))
 
 
 def run_is_held(paths, run_id):
@@ -927,8 +950,7 @@ def await_ready(paths, run_id):
 
 
 def stop_starting(paths, run_id):
-    """Stops a run that is still booting (before hello) by signalling its watcher, and returns its stop record. Not a
-    held one: its kept record says "starting" until a scenario takes it, also once its game is up."""
+    """Stops a run that is still booting (is_starting) by signalling its watcher, and returns its stop record."""
     run_dir = _run_dir(paths, run_id)
     stop_path = run_dir / "stop.json"
     existing = _read(stop_path)
@@ -1012,12 +1034,15 @@ def _take_over(paths, s, reason):
 
 def _fail_started(paths, s, error):
     """A launch failed after Steam started the game: ends it through its handle, lets the watcher collect,
-    and raises LaunchError with the save check in it. One that was held meanwhile is left as it is."""
+    and raises LaunchError with the save check in it. One that is held or in use by now is left as it is."""
     reason = str(error)
     stop_path = s.run_dir / "stop.json"
     stop = error.stop if isinstance(error, _Ended) else _read(stop_path)
     if not isinstance(stop, dict):
-        refuse_held(s.run_id, s.run_dir)
+        if isinstance(error, (HeldRun, InUse)):
+            raise error
+        if is_held(s.run_dir):
+            raise HeldRun("%s; %s" % (reason, held_text(s.run_id)))
     if not isinstance(stop, dict) and s.watcher is not None and s.watcher.wait(0):
         _take_over(paths, s, reason)
     if not isinstance(stop, dict):
@@ -1110,6 +1135,21 @@ def _call_log(paths, run_dir):
         return None
 
 
+def held_game(paths, run_id=None):
+    """The held game of run_id (the live run when None) without its API, for his yes when attach can't reach it: stop
+    ends it through its process then. None when nothing is held, or the game's run is over."""
+    run_id = live_run(paths) if run_id is None else run_id
+    if run_id is None or not run_is_held(paths, run_id) or run_is_over(paths, run_id):
+        return None
+    run_dir = _run_dir(paths, run_id)
+    run = _run_record(run_dir)
+    try:
+        proc, expect = _open_game(paths, run_id, run)
+    except LaunchError:
+        return None
+    return RunHandle(run_id, run_dir, run["pid"], proc, None, None, expect)
+
+
 def attach(paths, run_id=None, lease=True):
     """Re-opens run_id's game (the live run when None) by handle and, with lease, takes the lease."""
     if run_id is None:
@@ -1135,8 +1175,7 @@ def attach(paths, run_id=None, lease=True):
     if listener != run["pid"]:
         proc.close()
         if _ended_its_run(run_dir):
-            raise LaunchError("run %s's game has ended its run but its process is still closing; the save check comes "
-                              "once it is gone" % run_id)
+            raise LaunchError(closing_text(run_id))
         if listener is None:
             raise LaunchError("run %s's game doesn't listen on its API port %d" % (run_id, port))
         raise LaunchError("another program holds the API port %d" % port)
@@ -1162,6 +1201,34 @@ def _soft_call(handle, command, args, lease_id):
         if e.kind in ("not_found", "precondition_failed"):
             return False
         raise
+
+
+def _hold(paths, handle, held):
+    """Pauses the game of a run that waits for his decision, leaves it to its watcher with the lease this handle has,
+    and returns what stop says then. held is what held.json says, or will say."""
+    run_dir, run_id, keeper = handle.run_dir, handle.run_id, handle.keeper
+    lease_id = keeper.lease_id if keeper is not None else None        # None with yes: nothing can pause it
+    taken = paused = False
+    if lease_id is not None:
+        taken = _pause_call(handle, "input.release", {}, lease_id)
+        paused = _pause_call(handle, "time.scale", {"value": 0}, lease_id)
+    # Somebody else's hold may have a lease of its watcher's by now, so ours goes in only when the game still takes it.
+    ours = taken or paused or not is_held(run_dir)
+    if ours:
+        _write(paths, run_dir / "held.json",
+               dict(held, leaseId=lease_id, owner=keeper.owner if keeper is not None else None))
+    if keeper is not None:
+        keeper.stop(release=not ours)
+    # the watcher is what keeps a lease on a held run; without it the orphan exit ends the game by itself
+    result = {"steam_changed": held.get("steamChanged") or [], "paused": paused, "held": True,
+              "unwatched": not _watcher_alive(paths, run_id)}
+    if held.get("steamCheckError"):
+        result["steam_error"] = held["steamCheckError"]
+    kept = kept_info(paths, run_id)
+    if isinstance(kept, dict) and kept.get("sets"):
+        from . import rounds
+        rounds.finalize_kept(paths, run_id, kept, result)
+    return result
 
 
 def _pause_call(handle, command, args, lease_id):
@@ -1203,6 +1270,7 @@ def stop(paths, handle, yes=False, say=None):
     {steam_changed, paused, held}. Otherwise quits, waits for stop.json and returns it. yes answers a hold: it
     skips the Steam check only for a run that is already held (held.json exists). On a run nobody held, the
     check still runs first, because once the game exits Steam uploads a changed cloud file to every device.
+    Without yes a run that is held stays held, also when a new check would find nothing.
 
     A game whose exit record exists may take minutes to go on a full PC. Only the watcher, which waits for the
     process, can make the whole save check then, so this waits for it (say gets a line now and then), and at
@@ -1212,7 +1280,10 @@ def stop(paths, handle, yes=False, say=None):
     It returns once the watcher has let go of the lab, so the next launch can follow at once. After a failure the
     watcher keeps the lab until Steam has settled, and that isn't waited for."""
     run_dir, run_id = handle.run_dir, handle.run_id
-    answered = yes and isinstance(_read(run_dir / "held.json"), dict)
+    held = _read(run_dir / "held.json")
+    if is_held(run_dir) and not yes and not handle.proc.wait(0):
+        return _hold(paths, handle, held if isinstance(held, dict) else {"steamCheckError": "held.json can't be read"})
+    answered = yes and isinstance(held, dict)
     check_steam = paths.spec.has_steam and paths.spec.safety.steam_cloud
     if check_steam and not answered and not handle.proc.wait(0):
         try:
@@ -1220,32 +1291,14 @@ def stop(paths, handle, yes=False, say=None):
         except Exception as e:                            # an unknown result holds, as for the registry check
             changed, check_error = [], "%s: %s" % (type(e).__name__, e)
         if changed or check_error:
-            keeper = handle.keeper                        # None with yes: no lease of ours, so nothing can pause it
-            lease_id = keeper.lease_id if keeper is not None else None
-            paused = False
-            if lease_id is not None:
-                _pause_call(handle, "input.release", {}, lease_id)
-                paused = _pause_call(handle, "time.scale", {"value": 0}, lease_id)
-            held = {"leaseId": lease_id, "owner": keeper.owner if keeper is not None else None,
-                    "steamChanged": changed, "since": _iso(_clock().time())}
+            held = {"steamChanged": changed, "since": _iso(_clock().time())}
             if check_error:
                 held["steamCheckError"] = check_error
-            _write(paths, run_dir / "held.json", held)
-            if keeper is not None:
-                keeper.stop(release=False)
-            # the watcher is what keeps a lease on a held run; without it the orphan exit ends the game by itself
-            result = {"steam_changed": changed, "paused": paused, "held": True,
-                      "unwatched": not _watcher_alive(paths, run_id)}
-            if check_error:
-                result["steam_error"] = check_error
-            kept = kept_info(paths, run_id)
-            if isinstance(kept, dict) and kept.get("sets"):
-                from . import rounds
-                rounds.finalize_kept(paths, run_id, kept, result)
-            return result
+            return _hold(paths, handle, held)
     temp = None
-    is_ext = isinstance(handle.client, extcap.ExternalClient)
-    if is_ext:
+    if handle.client is None:                             # held_game's: nobody to ask, so it is ended by its handle
+        lease_id = None
+    elif isinstance(handle.client, extcap.ExternalClient):
         lease_id = "external"
     elif handle.keeper is not None:
         lease_id = handle.keeper.lease_id
@@ -1483,9 +1536,11 @@ def _gather(problems, what, fn, *args):
 
 def _written_over_by(paths, run_dir, profile):
     """The run whose game has written the profile's log and files since this run, or None. rp stop can collect a run
-    that nobody did after the next launch."""
-    later = ((d, _run_record(d)) for d in _run_dirs(paths) if d.name > run_dir.name)
-    return next((d.name for d, run in later if run.get("profile") == profile and _came_up(d, run)), None)
+    that nobody did after the next launch. While this one has the lab there was none, whatever a folder's time says."""
+    since = _parse_iso(_run_record(run_dir).get("created"))
+    if since is None or _watcher_alive(paths, run_dir.name):
+        return None
+    return next((d.name for _, d, run in _later_runs(paths, run_dir.name, profile, since) if _came_up(d, run)), None)
 
 
 def _copy_log(paths, run_dir, profile):
@@ -1546,16 +1601,22 @@ def _steam_removed(paths, since):
 GUARD_EXIT_NAME = "runpilot-guard-exit.json"
 
 
+def _later_runs(paths, run_id, profile, since):
+    """[(created, run folder, run.json)] of the profile's runs that were created after since, the first one first. The
+    local time in a run's name can't tell: it comes twice when the clock goes back."""
+    later = []
+    for run_dir in _run_dirs(paths):
+        run = _run_record(run_dir) if run_dir.name != run_id else {}
+        when = _parse_iso(run.get("created")) if run.get("profile") == profile else None
+        if when is not None and when > since:
+            later.append((when, run_dir, run))
+    return sorted(later, key=lambda r: r[0])
+
+
 def _next_run_created(paths, run_id, profile, since):
     """When the profile's next run after this one was created, or None."""
-    later = []
-    for run_json in _run_dir(paths, run_id).parent.glob("*/run.json"):
-        other = _read(run_json) if run_json.parent.name != run_id else None
-        if isinstance(other, dict) and other.get("profile") == profile:
-            when = _parse_iso(other.get("created"))
-            if when is not None and when > since:
-                later.append(when)
-    return min(later) if later else None
+    later = _later_runs(paths, run_id, profile, since)
+    return later[0][0] if later else None
 
 
 def _early_guard_exit(paths, run_id, profile, since):

@@ -528,8 +528,6 @@ class _Gate:
         if job.rs["held"]:
             held = job.rs["held"]["run_id"]
             over = "Steam's cloud copy changed during the run, so " + launcher.held_text(held)
-        elif held:
-            over = launcher.held_text(held)
         elif over is None and vr.get("launch_stop"):
             over = rounds.settle(self.paths, vr["launch_stop"]["runId"], self.say)
         marker = profiles.marker_of(self.paths, PROFILE)               # what was played: play can build the profile again

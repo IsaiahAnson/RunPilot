@@ -605,38 +605,46 @@ def cmd_boots(ns, out, stdin):
     return 0
 
 
+def _stop_unreached(paths, run_id, out, e):
+    """rp stop for a run whose game attach couldn't reach, because of e: it is still booting, or it has ended."""
+    if run_id is not None and launcher.is_starting(paths, run_id):
+        out.say("stopping starting run %s" % run_id)
+        result = launcher.stop_starting(paths, run_id)
+        out.say(launcher.exit_text(result))
+        out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
+        return 0 if launcher.clean(result) else 1
+    if run_id is None or not launcher.orphaned_run(paths, run_id):
+        # The run ended by itself and the watcher collected it (a crash, the orphan exit, a closed window):
+        # nobody was reading then, so its save check is printed now. With no run named and none live, it is
+        # the newest ended run's.
+        report = launcher.ended_report(paths, run_id)
+        if report is None:
+            if run_id is not None and launcher.run_is_held(paths, run_id):
+                if launcher.run_is_over(paths, run_id):                   # there is nothing left to decide
+                    raise launcher.LaunchError(launcher.closing_text(run_id))
+                if not isinstance(e, launcher.HeldRun):                   # his yes didn't get through to the game
+                    raise launcher.HeldRun("%s; %s" % (e, launcher.held_text(run_id)))
+            raise e
+        out.say(report[0])
+        return 0 if report[1] else 1
+    out.say("run %s's watcher and game are both gone; collecting it" % run_id)
+    result = launcher.collect(paths, run_id, failure="the watcher and the game were gone")
+    ended = result.get("exit")
+    if isinstance(ended, dict) and ended.get("reason"):       # an exit record this collect found
+        out.say("the game ended: %s" % ended["reason"])
+    out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
+    return 0 if launcher.clean(result) else 1
+
+
 def cmd_stop(ns, out, stdin):
     paths = _load_paths(ns)
     try:
         handle = launcher.attach(paths, ns.run, lease=not ns.yes)
     except launcher.LaunchError as e:
-        run_id = ns.run or launcher.live_run(paths)
-        held = isinstance(e, launcher.HeldRun) or run_id is not None and launcher.run_is_held(paths, run_id)
-        kept = launcher.kept_info(paths, run_id) if run_id is not None and not held else None
-        if kept is not None and kept.get("state") == "starting" and launcher._watcher_alive(paths, run_id):
-            out.say("stopping starting run %s" % run_id)
-            result = launcher.stop_starting(paths, run_id)
-            out.say(launcher.exit_text(result))
-            out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
-            return 0 if launcher.clean(result) else 1
-        if run_id is None or not launcher.orphaned_run(paths, run_id):
-            # The run ended by itself and the watcher collected it (a crash, the orphan exit, a closed window):
-            # nobody was reading then, so its save check is printed now. With no run named and none live, it is
-            # the newest ended run's.
-            report = launcher.ended_report(paths, run_id)
-            if report is None:
-                if held and not isinstance(e, launcher.HeldRun):          # his yes didn't get through to the game
-                    raise launcher.HeldRun("%s; %s" % (e, launcher.held_text(run_id))) from None
-                raise
-            out.say(report[0])
-            return 0 if report[1] else 1
-        out.say("run %s's watcher and game are both gone; collecting it" % run_id)
-        result = launcher.collect(paths, run_id, failure="the watcher and the game were gone")
-        ended = result.get("exit")
-        if isinstance(ended, dict) and ended.get("reason"):       # an exit record this collect found
-            out.say("the game ended: %s" % ended["reason"])
-        out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % run_id, result, run_id))
-        return 0 if launcher.clean(result) else 1
+        handle = launcher.held_game(paths, ns.run) if ns.yes else None
+        if handle is None:
+            return _stop_unreached(paths, ns.run or launcher.live_run(paths), out, e)
+        out.say("%s, so it is ended through its process" % e)
     out.say("stopping run %s" % handle.run_id)
     result = launcher.stop(paths, handle, yes=ns.yes, say=out.say)
     if result.get("held"):
@@ -652,6 +660,9 @@ def cmd_stop(ns, out, stdin):
                     "and Steam uploads then. Decide now")
         return 3
     out.say(launcher.exit_text(result))
+    if result.get("running") and launcher.run_is_held(paths, handle.run_id):
+        out.say(launcher.held_text(handle.run_id))
+        return 3
     out.say(launcher.failure_text(result.get("failure") or "run %s is collected" % handle.run_id, result,
                                   handle.run_id))
     return 0 if launcher.clean(result) else 1

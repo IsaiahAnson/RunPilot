@@ -373,7 +373,7 @@ class _Player:
             started, before = time.monotonic(), lab.lock_info(self.paths)
             try:
                 handle = launcher.await_ready(self.paths, kept_id)
-            except launcher.HeldRun as e:
+            except (launcher.HeldRun, launcher.InUse) as e:
                 self._end(str(e))
                 return None
             except LAUNCH_ERRORS as e:
@@ -493,7 +493,7 @@ class _Player:
         before = lab.lock_info(self.paths)
         try:
             handle = launcher.await_ready(self.paths, run_id)
-        except launcher.HeldRun as e:
+        except (launcher.HeldRun, launcher.InUse) as e:
             self._end(str(e))
             return None, first
         except LAUNCH_ERRORS as e:
@@ -962,7 +962,9 @@ class _Player:
         self.say(text)
         tried = self.failed[run.kind] = self.failed.get(run.kind, 0) + 1
         info, stop = lab.lock_info(self.paths), getattr(e, "stop", None)
-        if isinstance(stop, dict) and not (launcher.unchanged(stop.get("diff"))
+        if isinstance(e, (launcher.HeldRun, launcher.InUse)):
+            self._end(str(e))                               # its watcher has the lab for as long as that goes on
+        elif isinstance(stop, dict) and not (launcher.unchanged(stop.get("diff"))
                                            and launcher.unchanged(stop.get("diffAfterSettle", stop.get("diff")))):
             self._end("the save check of run %s isn't clean" % stop.get("runId"))
         elif isinstance(info, dict) and info.get("alive") and "locked by run" not in str(e) \

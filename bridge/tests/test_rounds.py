@@ -1086,6 +1086,25 @@ class SafetyTests(RoundsTestCase):
         self.assertEqual(["the launch failed" in e for e in errors[:2]], [True, True])
         self.assertEqual(["not tried" in e and "Steam isn't running" in e for e in errors[2:]], [True, True])
 
+    def test_an_own_launch_that_was_held_or_taken_ends_the_play_at_once(self):
+        """Its watcher keeps the lab until he decides, so there is no last save check to wait for (#247)."""
+        self.P.lab_root.mkdir(parents=True, exist_ok=True)
+        for kind in (launcher.HeldRun, launcher.InUse):
+            with self.subTest(kind=kind.__name__):
+                lock, launches, t0 = lab.Lock(self.P, FIRST), [], self.clock.monotonic()
+
+                def launch(*a, **kw):
+                    launches.append(kw)
+                    if len(launches) == 1:
+                        lock.acquire()
+                    raise kind(launcher.held_text(FIRST))
+                with mock.patch.object(scenario.launcher, "launch", launch):
+                    [rs] = self.play(self.job(variants=None))
+                lock.release()
+                self.assertEqual((len(launches), self.over), (1, launcher.held_text(FIRST)))
+                self.assertLess(self.clock.monotonic() - t0, 30)
+                self.assertIn("the launch failed: " + launcher.held_text(FIRST), rs["variants"][0]["error"])
+
     def test_failed_launches_count_only_in_a_row(self):
         bad = {1, 3}
 

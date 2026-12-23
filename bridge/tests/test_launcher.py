@@ -900,7 +900,7 @@ class AttachStopTests(HostTestCase):
         self.assertFalse(self.api.quit_requested)
         self.assertEqual(self.fake.terminated, [])
         held = jsonio.read(handle.run_dir / "held.json")
-        self.assertEqual(held["leaseId"], handle.keeper.lease_id)
+        self.assertEqual((held["leaseId"], self.api._live_lease()["id"]), (handle.keeper.lease_id,) * 2, "it lives on")
         self.assertIn("since", held)
         self.assertIn("run %s is held" % handle.run_id, " ".join(launcher.preflight(self.P, "smoke")))
         self.assertFalse((handle.run_dir / "stopping.json").exists(), "a held run isn't being ended")
@@ -1012,6 +1012,59 @@ class AttachStopTests(HostTestCase):
             result = launcher.stop(self.P, again, yes=True)
         self.assertEqual(self.fake.terminated, [], "ended by force: rp stop had no lease to quit with")
         self.assertEqual(result["exit"]["reason"], "quit-requested")
+
+    def stays_held(self, pauses):
+        handle = self.launch()
+        if pauses:
+            self.api.on_call.update({"input.release": lambda args: {}, "time.scale": lambda args: {}})
+        yes = launcher.attach(self.P, handle.run_id, lease=False)
+        with mock.patch.object(baseline, "steam_check", side_effect=PermissionError("it is being rewritten")):
+            self.assertTrue(launcher.stop(self.P, yes, yes=True)["held"])
+        since = jsonio.read(handle.run_dir / "held.json")["since"]
+        self.clock.advance(3)
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((result.get("held"), result.get("paused"), result.get("unwatched")), (True, pauses, False))
+        self.assertIn("it is being rewritten", result["steam_error"])
+        if pauses:
+            self.assertEqual(self.api._live_lease()["id"], handle.keeper.lease_id, "no moment without a lease")
+        self.assertFalse(self.api.quit_requested)
+        self.assertEqual(self.fake.terminated, [])
+        self.clock.advance(5)
+        held = jsonio.read(handle.run_dir / "held.json")
+        self.assertEqual((held["since"], held["leaseId"]), (since, self.api._live_lease()["id"]),
+                         "the watcher keeps the lease now")
+        result = launcher.stop(self.P, launcher.attach(self.P, handle.run_id, lease=False), yes=True)
+        self.assertEqual(result["exit"]["reason"], "quit-requested")
+
+    # rp stop --yes on a run nobody held looks at Steam's file first, and can hold it while a play has the game. The
+    # play's own stop finds nothing the next moment, and that isn't his answer (#247).
+    def test_a_run_held_from_another_window_stays_held(self):
+        self.stays_held(pauses=True)
+
+    def test_a_run_held_from_another_window_goes_to_its_watcher_unpaused_too(self):
+        self.stays_held(pauses=False)
+
+    def test_a_run_held_for_a_refused_lease_keeps_the_one_its_watcher_took(self):
+        handle = self.launch()
+        self.api.on_call.update({"input.release": lambda args: {}, "time.scale": lambda args: {}})
+        yes = launcher.attach(self.P, handle.run_id, lease=False)
+        with mock.patch.object(baseline, "steam_check", return_value=["remote/x"]):
+            self.assertTrue(launcher.stop(self.P, yes, yes=True)["held"])
+        self.api.lapse()                                            # the play was busy for too long
+        self.clock.advance(5)
+        its = self.api._live_lease()["id"]
+        self.assertNotEqual(its, handle.keeper.lease_id)
+        result = launcher.stop(self.P, handle)
+        self.assertEqual((result["held"], result["steam_changed"], result["paused"]), (True, ["remote/x"], False))
+        self.assertEqual((jsonio.read(handle.run_dir / "held.json")["leaseId"], self.api._live_lease()["id"]), (its, its))
+
+    def test_a_hold_whose_record_cannot_be_read_is_one(self):
+        handle = self.launch()
+        fixtures.put(handle.run_dir / "held.json", b"{")
+        result = launcher.stop(self.P, handle)
+        self.assertTrue(result["held"])
+        self.assertIn("held.json", result["steam_error"])
+        self.assertFalse(self.api.quit_requested or self.fake.terminated)
 
     def test_a_hold_says_when_no_watcher_will_keep_it(self):         # M2 review: protocol-seams-2
         handle = self.launch()
@@ -1420,6 +1473,33 @@ class CollectTests(HostTestCase):
                 else:
                     self.assert_warns(run_dir, "The check after Steam settles never ran")
                 self.clock.advance(2)
+
+    def made(self, name, created, **run):
+        """A run folder whose game is gone, made at that time by a clock that may be wrong."""
+        run_dir = self.P.lab_root / "runs" / name
+        fixtures.put(run_dir / "run.json", json.dumps(dict({
+            "runId": name, "profile": self.profile, "created": created, "pid": 4242, "pidCreated": 1, "expect": "ours",
+            "token": "t" * 43}, **run)).encode())
+        return run_dir
+
+    def test_which_run_is_later_does_not_go_by_the_local_time_in_its_name(self):
+        """The hour that comes twice when the clock goes back: the second 1:10 is after 1:50 (#247)."""
+        fixtures.put(profile_dir(self.P, self.profile) / "BepInEx" / "LogOutput.log", b"the second one's")
+        first = self.made("20261101-015000-smoke", "2026-11-01T01:50:00.000-04:00")
+        second = self.made("20261101-011000-smoke", "2026-11-01T01:10:00.000-05:00")
+        self.assertTrue(launcher.collect(self.P, second.name)["logs"].get("logOutput"))
+        self.assertIn({"what": "LogOutput.log", "error": "run %s has written over it" % second.name},
+                      launcher.collect(self.P, first.name)["notCollected"])
+
+    def test_a_run_that_still_has_the_lab_was_written_over_by_nobody(self):
+        """A folder that a wrong clock dated ahead would cost every later run its log."""
+        fixtures.put(profile_dir(self.P, self.profile) / "BepInEx" / "LogOutput.log", b"its own")
+        self.made("20271201-120000-smoke", "2027-12-01T12:00:00.000-05:00")
+        run_dir = self.dead_run()
+        lock = lab.Lock(self.P, run_dir.name)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertTrue(launcher.collect(self.P, run_dir.name)["logs"].get("logOutput"))
 
     def test_runs_that_cannot_be_looked_through_cost_no_save_check(self):
         run_dir = self.dead_run()

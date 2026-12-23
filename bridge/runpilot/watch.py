@@ -893,10 +893,15 @@ class Run:
             raise launcher.LaunchError("the game didn't say hello within %d s" % limit)
 
     def _running(self):
-        w = self.watcher
-        w.tick()
-        if self._exited():
-            return
+        try:
+            self.watcher.tick()
+        except Exception:                           # his own game next to a held one is a fault on every tick
+            self._keep_hold()
+            raise
+        if not self._exited():
+            self._keep_hold()
+
+    def _keep_hold(self):
         held = self._read("held.json")
         now = self.clock.monotonic()
         if isinstance(held, dict) and now >= self._next_renew:
