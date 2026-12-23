@@ -11,14 +11,15 @@ the newest twenty).
 - record() and backfill() feed the ledger from finished runs. summary() adds the original #49 scenario
   results to the historical report. The ledger cannot distinguish builds or safety verdicts.
 
-A round can take shortcuts: run faster than 1x, take less loot, end a charge with the boss, begin on stage 2. Its
-row says so, and it doesn't count for an issue the shortcut could hide. A row from before they were written down has
-none of them, and counts as it always did.
+A round can take shortcuts: run faster than 1x, take less loot, end a charge with the boss, begin on stage 2 or at
+the boss fight. Its row says so, and it doesn't count for an issue the shortcut could hide. A row from before they were
+written down has none of them, and counts as it always did.
 
 Nothing here posts, labels or closes anything: it says when a streak is long enough, and Mentalize decides.
 """
 
 import hashlib
+import itertools
 import json
 import re
 import statistics
@@ -55,10 +56,17 @@ def _span(a, b):
     return None if a is None or b is None else round(b - a, 1)
 
 
+def _from_fight(stage):
+    """Whether the autopilot found the teleporter in use when it took over a stage, from that stage's events."""
+    before = list(itertools.takewhile(lambda e: not e["kind"].startswith("autopilot."), stage))
+    return len(before) < len(stage) and any(
+        e["kind"] == "interact" and "Teleporter" in str(_data(e).get("object")) for e in before)
+
+
 def _options(events):
-    """How the autopilot was asked to play, from: the stage it began on, and speed: the fastest the game ran in the
-    run, whoever set it and whoever played. Several starts in one run give the shortcuts of all of them. None is what
-    the round doesn't say."""
+    """How the autopilot was asked to play, from: the stage it began on, fight: whether it took one over at its boss
+    fight, and speed: the fastest the game ran in the run, whoever set it and whoever played. Several starts in one run
+    give the shortcuts of all of them. None is what the round doesn't say."""
     begun, speeds, filled, stage, first = [], [], False, 0, None
     for e in events:
         kind, d = e["kind"], _data(e)
@@ -74,10 +82,12 @@ def _options(events):
         elif kind == "teleporter.filled":          # director.set can come after the autopilot's start
             filled = True
     charges = [d["charge"] for d in begun if isinstance(d.get("charge"), str)] + ["after_boss"] * filled
+    starts = [i for i, e in enumerate(events) if e["kind"] == "stage.start"]
     return {"loot": min((d["loot"] for d in begun if d.get("loot") in LOOT), key=LOOT.index, default=None),
             "speed": max((v for v in speeds if _num(v)), default=None),         # 0 is a pause, not a speed
             "charge": min(charges, default=None),           # after_boss sorts before full
-            "from": first or None}
+            "from": first or None,
+            "fight": any(_from_fight(events[a:b]) for a, b in zip(starts, starts[1:] + [len(events)]))}
 
 
 def _pace(events):
@@ -107,7 +117,8 @@ def _stage_pace(events, end):
             spent[goal] = spent.get(goal, 0) + g - since
             goal, since = _name(d.get("goal")), g
     spent[goal] = spent.get(goal, 0) + end - since
-    steps = [_gt(events[0]), at.get("charging"), at.get("boss"), at.get("charged")]
+    begin = None if _from_fight(events) else _gt(events[0])        # nobody played the way to a fight it began at
+    steps = [begin, at.get("charging"), at.get("boss"), at.get("charged")]
     took = [_span(a, b) for a, b in zip(steps, steps[1:])]
     took += [round(sum(spent.get(g, 0) for g in goals), 1) for goals in (("SaveUp",), ("Loot", "Pickup"))]
     return dict(zip(PACE, took))
@@ -191,6 +202,11 @@ def _all_loot(row):
     return row.get("loot") in (None, "full")
 
 
+def _looted(row):
+    """Whether it went for all the loot of its stages. A start at the boss fight leaves out what comes before."""
+    return _all_loot(row) and not row.get("fight")
+
+
 def _fast(row):
     return (row.get("speed") or 1) > 1
 
@@ -203,6 +219,8 @@ def _shortcuts(row):
         said.append("charge %s" % row["charge"])
     if row.get("from") not in (None, 1):
         said.append("from stage %s" % row["from"])
+    if row.get("fight"):
+        said.append("from the boss fight")
     return said
 
 
@@ -216,10 +234,10 @@ WATCHES = (
     # Closed 2026-12-12 and kept as a guard: a long stage 2 is fine when it finds more to buy, a chest given
     # up on twice is not.
     Watch(46, "a chest given up on twice",
-          lambda r: bool(r.get("autopilot")) and r.get("stage2S") is not None and _all_loot(r),
+          lambda r: bool(r.get("autopilot")) and r.get("stage2S") is not None and _looted(r),
           lambda r: _n(r, "chestGiveUps") >= 2, 10),
     Watch(48, "an item given up on with a path to it, or more than two goal changes for one item",
-          lambda r: _two_stage(r) and _all_loot(r),
+          lambda r: _two_stage(r) and _looted(r),
           lambda r: _n(r, "pickupGiveUps") > 0 or _n(r, "pickupSwitches") > 2, 10),
     Watch(25, "the listener was rebuilt (the only time a request can get an empty answer)",
           lambda r: True,

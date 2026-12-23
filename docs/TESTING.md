@@ -298,6 +298,32 @@ cases exercise different routes. Huntress and Commando provide ranged comparison
 enemy, drop or boss is never guaranteed. Compare only with the same plan at the same speed.
 Replay any promising change at 1x before the release study. The short run cannot satisfy a release gate.
 
+### Start at the boss fight
+
+Most of a stage's time goes by before its teleporter starts, and most losses come after. To test a change to how the
+pilot fights, start every trial at a boss fight that an earlier study reached.
+
+```powershell
+$study = Read-Host "ID of a benchmark with whole rounds"
+python -B -I bridge/rp.py benchmark --fights $study --dry-run
+python -B -I bridge/rp.py benchmark --fights $study --limit 4
+```
+
+Give several IDs to gather more fights. Every scored round adds one for each teleporter it started, won or lost. A
+round adds none when it never got that far, or when an older plugin left out what the player picked up.
+A trial starts the same seed, goes to that stage, gives the pilot the recorded level, items, equipment and clock,
+puts it at the teleporter and starts it. From there the pilot plays to the next stage under the usual rules. Its time
+counts from the start of the charge. Only `--speed` and `--repeat` go with `--fights`. The speed defaults to the
+recorded one.
+
+A trial counts only when the game shows that it began as recorded: the same stages, level, items and equipment, and a
+charge within 15 seconds of the recorded clock. Otherwise it stays incomplete.
+
+A fight isn't the whole round. The enemies that were on the map when the recorded charge began aren't copied, and the
+pilot starts it at full health. Nothing here tests looting or the way to the teleporter. Use it to find out quickly
+whether a change is worth more time, then confirm the change in whole rounds. To compare two builds, replay the saved
+`plan.json` on the second one. A fight is never paired with a whole round.
+
 ### Design a study
 
 - `--seeds N` draws distinct random seeds. Repeat `--seed N` to specify them yourself. Defaults are one random

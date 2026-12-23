@@ -298,6 +298,7 @@ Risk of Rain 2 keeps its lab in `%USERPROFILE%\RoR2TestLab`. Every other game us
 | --- | --- |
 | [Stage one](scenarios/autopilot-stage1.yaml) | Can the autopilot resume after a respawn and reach the next stage? |
 | [Benchmark](docs/TESTING.md#benchmark-the-autopilot) | How do Commando, Huntress, and Mercenary compare on one seed? Add another survivor by name. |
+| [Boss fights](docs/TESTING.md#start-at-the-boss-fight) | Does a change to how the pilot fights win more of the boss fights that earlier rounds reached? |
 | [Combat](scenarios/sight-proof.yaml) | Does the damage from ten shots match the golem's lost health? |
 | [Mod updates](docs/TESTING.md#test-updates-before-you-install-them) | Do the updates waiting for your mod pack break it, and which one does? |
 | [Ancient Scepter](scenarios/ancientscepter-flower.yaml) | How does the flower behave with the patch off and on? Requires the mod and a local patch build. |
