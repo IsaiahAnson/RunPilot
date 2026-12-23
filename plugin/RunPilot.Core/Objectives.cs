@@ -172,7 +172,7 @@ namespace RunPilot.Core
             last = now;
             paused = pause;
             // A fight can end far from where the walk was, and the old nearest point would not be beaten in time.
-            if (pause) offPath.Reset("boss");
+            if (pause) { offPath.Reset("boss"); onPathS = 0; }
             if (!(charge >= 1) || !bossAlive || visible)
             {
                 EndWalk(-1);

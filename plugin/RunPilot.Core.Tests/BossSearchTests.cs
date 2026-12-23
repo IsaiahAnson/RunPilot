@@ -430,6 +430,17 @@ namespace RunPilot.Core.Tests
                 return -1;
             }
             T.Check("no_nearer_detour_outlasts_a_new_route", Broken(.05, 2) < 0);
+            T.Check("no_nearer_a_second_off_the_path_undoes_it", Broken(1, 2) > 0);
+            // The time on the path before a fight says nothing about the way after it.
+            s = Unseen(60);
+            Look(s, 5);
+            for (double t = 0; t < 4.5; t += .5) s.NoNearer(.5, 45, true, onPath: true);
+            Look(s, 9.5, pause: true); Look(s, 10);
+            s.NoNearer(.05, 24, true);
+            for (double t = 0; t < 1; t += .5) s.NoNearer(.5, 45, true, onPath: true);
+            bool walkOver = false;
+            for (int i = 1; i <= 20; i++) walkOver |= s.NoNearer(.5, 45 - i * .9, true);
+            T.Check("no_nearer_pause_forgets_the_path", walkOver);
             // On and off the path in turns is pacing, not a detour.
             s = Unseen(60);
             Look(s, 5);
@@ -519,7 +530,7 @@ namespace RunPilot.Core.Tests
             Has("wired_chase_floor_kept", walker, "if (!guardChase) height = default;");
             Has("wired_chase_floor_ends_with_it", walker, "if (guardChase != guarded) { guarded = guardChase; height = default; }");
             Has("wired_chase_hop", walker, "if ((!wrongFloor || guardChase) && grounded && !VirtualInput.Buttons.Pending(Btn.Jump))");
-            Has("wired_falls_at_a_walk_off_route", walker, "bool blindFall = guarded && !grounded && !routed;");
+            Has("wired_falls_at_a_walk_off_route", walker, "bool blindFall = guarded && !grounded && !onPath;");
             Has("wired_no_sprint_in_a_blind_fall", walker, "!check && !blindFall &&");
             Has("wired_no_nearer", pilot, "if (res == NavResult.Moving && sight.Search.NoNearer(Time.deltaTime, " +
                 "Vector3.Distance(body.footPosition, walkTo.Value), body.characterMotor && body.characterMotor.isGrounded, nav.OnPath)) gaveUpWhy = \"no nearer\";");

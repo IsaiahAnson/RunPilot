@@ -541,8 +541,8 @@ namespace RunPilot
             // Preserve the sprint and forward aim for links, drops and uncertain footing.
             ShootingOnRoute = shootOnRoute && grounded && routed && !bold && !wrongFloor && !dropping &&
                 jump <= 0 && !flight.Active && Correction == EdgeAction.Clear;
-            // Off the route a guarded walk's ledge checks wait for the ground, so it falls at a walk.
-            bool blindFall = guarded && !grounded && !routed;
+            // Off the path, or past its end, a guarded walk's ledge checks wait for the ground, so it falls at a walk.
+            bool blindFall = guarded && !grounded && !onPath;
             bool far = !ShootingOnRoute && flat.magnitude > SprintBeyondM && !check && !blindFall &&
                 Correction == EdgeAction.Clear;
             if (far != sprinting)
