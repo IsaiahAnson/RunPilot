@@ -23,6 +23,20 @@ class DiagnosisTests(unittest.TestCase):
                       pos=[i, 0, 0], visible=not i % 2, aimChanges=i+1, pathResets=1, walkStops=i//2)
                 for i in range(n)]
 
+    def test_diagnosis_keeps_the_cutoff_inclusive_and_stage_local(self):
+        trace = [event("stage.start", 0, scene="golemplains"),
+                 event("autopilot.goal", 2, goal="Fight"),
+                 event("autopilot.goal", 3, goal="Retreat"),
+                 event("autopilot.cover", 3, seeking=True),
+                 event("character.death", 3, player=True),
+                 event("autopilot.cover", 4, seeking=True),
+                 event("autopilot.goal", 4, goal="Wait")]
+        stage = report.stage(trace, False)
+        self.assertEqual((stage["last_goal"], stage["cover_attempts"]), ("Retreat", 1))
+        fresh = report.stage([trace[0]], False)
+        self.assertIsNone(fresh["last_goal"])
+        self.assertEqual(fresh["cover_attempts"], 0)
+
     def test_switch_burst_measures_movement_and_actual_resets(self):
         s = self.row(*self.burst())["stages"][0]
         self.assertIn(123, s["issues"])
