@@ -276,14 +276,14 @@ def rewards(events):
     return paid, matched
 
 
-def explain(events, stage_number, charge, charged, end, death, flags):
+def explain(index, stage_number, charge, charged, end, death, flags):
     """Limit advice to the observed stage, and stop at death even if the run keeps logging."""
-    before = [e for e in events if end is None or e["gt"] <= end]
-    goals = [e for e in before if e["kind"] == "autopilot.goal"]
+    before = [e for e in index.ordered if end is None or e["gt"] <= end]
+    goals = index.through("autopilot.goal", end)
     last = goals[-1]["data"].get("goal") if goals else None
     retreat = round(end - goals[-1]["gt"], 1) if last == "Retreat" and end is not None else None
-    recent = death is not None and any(e["kind"] == "autopilot.fall" and 0 <= death-e["gt"] <= 6 for e in before)
-    cover = sum(e["kind"] == "autopilot.cover" and e["data"].get("seeking") is True for e in before)
+    recent = death is not None and any(0 <= death-e["gt"] <= 6 for e in index.through("autopilot.fall", end))
+    cover = sum(e["data"].get("seeking") is True for e in index.through("autopilot.cover", end))
     fire, damage, hp = engagement(before, charge, charged if charged is not None else end)
     paid, matched = rewards(before)
     suggestions = {}
@@ -323,7 +323,7 @@ def explain(events, stage_number, charge, charged, end, death, flags):
                                   g["data"].get("noGear") and number(g["data"].get("level")) and
                                   g["data"]["level"] < 3 for g in goals):
         suggestions[107] = "Check the preparation deadline and the last available chest route."
-    if "unconfirmed chest reward" in flags or paid > sum(e["kind"] == "autopilot.reward" for e in before):
+    if "unconfirmed chest reward" in flags or paid > len(index.through("autopilot.reward", end)):
         suggestions[109] = "Check delayed drops, path availability and interrupted pickups."
     slow = "charge took at least 120s" in flags
     flat = "charge stopped advancing" in flags
