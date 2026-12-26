@@ -5,7 +5,7 @@ from statistics import median
 
 from . import jsonio
 from .benchmark_diagnosis import WARNINGS
-from .benchmark_report import cell, cleaned, findings, header, mixed, table, warning_table, write_csv
+from .benchmark_report import arena, cell, cleaned, findings, header, mixed, table, warning_table, write_csv
 from .scenario import ScenarioError
 
 
@@ -92,16 +92,22 @@ def metrics(pairs, side):
 
 def dashboard(data):
     pairs, counts = data["pairs"], data["counts"]
+    fights = "fight" in pairs[0]["case"]        # a plan holds only one kind, so its pairs do too
+    scores = [metrics(pairs, side) for side in ("before", "after")]
     parts = [header("Comparison of %d matched trials" % len(pairs)),
-             "<p><b>%d improved · %d regressed · %d unchanged</b> by number of stages cleared.</p>" %
-             tuple(counts.get(label, 0) for label in ("improved", "regressed", "unchanged")),
+             "<p><b>%d improved · %d regressed · %d unchanged</b> by %s.</p>" %
+             (*(counts.get(label, 0) for label in ("improved", "regressed", "unchanged")),
+              "whether the boss fight was won" if fights else "number of stages cleared"),
              "<p>%d earlier and %d later cases excluded because they were unmatched or unscored.</p>" %
              tuple(data["excluded"]),
              "<section><h2>Matched results</h2>",
-             table(["Run", "Full passes", "First clears", "All stages cleared", "Losses"],
-                   [metrics(pairs, side) for side in ("before", "after")]),
-             "<p>Pairs share a survivor, seed, starting scene, stage goal, game speed and repeat number. "
-             "Results describe these runs only. Replay the plan to check whether a change holds up.</p>"]
+             # a fight is one stage, so its clear is a full pass
+             table(["Run", "Fights won", "Losses"], [[side, won, lost] for side, won, _, _, lost in scores]) if fights else
+             table(["Run", "Full passes", "First clears", "All stages cleared", "Losses"], scores),
+             "<p>Pairs share %s, game speed and repeat number. "
+             "Results describe these runs only. Replay the plan to check whether a change holds up.%s</p>" %
+             (("a recorded boss fight", " Then confirm it in whole rounds.") if fights else
+              ("a survivor, seed, starting scene, stage goal", ""))]
     for side, ident in zip(("before", "after"), data["benchmarks"]):
         r = pairs[0][side]
         parts.append("<small>%s · %s · game %s · plugin %s · core %s</small><br>" %
@@ -118,16 +124,19 @@ def dashboard(data):
         parts.append("<p>An observation confirms a recorded event only. Inspect the outcome separately.</p>")
         if observed["before_cases"] or observed["after_cases"]:
             parts.append('<a href="observed.json">Replay cases with a match on either side</a>')
-    parts.append("</section><section><h2>First-stage timing</h2>")
+    parts.append("</section><section><h2>%s timing</h2>" % ("Fight" if fights else "First-stage"))
     timings = [p["first_clear_deltas"] for p in pairs if p["first_clear_deltas"]]
     if timings:
-        parts.append("<p>Median change in game seconds for %d pairs that both cleared stage one. "
-                     "A negative number means less time. Boss and charge times overlap.</p>" % len(timings))
-        parts.append(table(["Stage", "To charge", "Charge", "Boss"],
-                           [[round(median(t[k] for t in timings), 1) for k in ("duration", "to_charge", "charge", "boss")]]))
+        parts.append("<p>Median change in game seconds for %d pairs that both %s. "
+                     "A negative number means less time. Boss and charge times overlap.</p>" %
+                     (len(timings), "won the fight" if fights else "cleared stage one"))
+        shown = {"duration": "Stage", "to_charge": "To charge", "charge": "Charge", "boss": "Boss"}
+        if fights:          # they start at the charge
+            shown = {"duration": "Fight", "charge": "Charge", "boss": "Boss"}
+        parts.append(table(shown.values(), [[round(median(t[k] for t in timings), 1) for k in shown]]))
     else:
-        parts.append("<p>No pair cleared stage one in both runs.</p>")
-    parts.append("</section><section><h2>First-stage boss warnings</h2>"
+        parts.append("<p>No pair %s in both runs.</p>" % ("won the fight" if fights else "cleared stage one"))
+    parts.append("</section><section><h2>" + ("Boss warnings" if fights else "First-stage boss warnings") + "</h2>"
                  "<p>First sampled warning of each kind per trial. Five-second survival counts only pairs "
                  "with the warning and a known outcome on both sides. Missing samples cannot establish "
                  "whether a response worked. Every scored trial keeps its original result.</p>")
@@ -144,16 +153,17 @@ def dashboard(data):
     parts.append("</section><section><h2>Cases</h2>")
     for p in pairs:
         c = p["case"]
-        parts.append("<details open><summary><b>%s · %s</b> · %s · seed %d · %dx · goal %d · repeat %d</summary>" %
-                     (cell(p["change"].capitalize()), cell(c["survivor"]), cell(c["scene"]), c["seed"],
-                      c["speed"], c["stages"], p["occurrence"]))
+        parts.append("<details open><summary><b>%s · %s</b> · %s · seed %d · %dx · %s · repeat %d</summary>" %
+                     (cell(p["change"].capitalize()), cell(c["survivor"]), cell(arena(c)), c["seed"],
+                      c["speed"], ("stage %d fight" if fights else "goal %d") % c["stages"], p["occurrence"]))
         rows = []
         for side in ("before", "after"):
             r = p[side]
             first = r["stages"][0]
             rows.append([side.capitalize(), r["status"], clears(r), first["duration"], first["charge"],
                          first["boss"], r["stages"][-1]["killer"], r["result"]])
-        parts.append(table(["Run", "Result", "Clears", "Stage 1 (s)", "Charge (s)", "Boss (s)", "Killer", "Result ID"], rows))
+        parts.append(table(["Run", "Result", "Clears", "Fight (s)" if fights else "Stage 1 (s)", "Charge (s)",
+                            "Boss (s)", "Killer", "Result ID"], rows))
         parts.append(warning_table([("Before", p["before"]), ("After", p["after"])]))
         if observed:
             parts.append("<p>Matching events before %d · after %d</p>" %
@@ -168,22 +178,25 @@ def dashboard(data):
     return "\n".join(parts) + "</body></html>"
 
 
-def records(pairs):
+def records(pairs, times):
     for p in pairs:
         c, a, b = p["case"], p["before"], p["after"]
-        yield [c["survivor"], c["seed"], c["scene"], c["stages"], c["speed"], p["occurrence"],
+        yield [c["survivor"], c["seed"], arena(c), c["stages"], c["speed"], p["occurrence"],
                p["change"], a["status"], b["status"], clears(a), clears(b),
-               *(p["first_clear_deltas"].get(k) for k in ("duration", "to_charge", "charge", "boss")),
+               *(p["first_clear_deltas"].get(k) for k in times),
                ", ".join(p["flags_added"]), ", ".join(p["flags_removed"]), a["result"], b["result"]]
 
 
 def write(dest, result, clean):
     data = cleaned(result, clean)
     jsonio.write_atomic(dest / "comparison.json", data)
+    fights = "fight" in data["pairs"][0]["case"]
     write_csv(dest / "comparison.csv",
-              ["survivor", "seed", "scene", "stages", "speed", "repeat", "change", "before", "after",
-               "clears_before", "clears_after", "first_stage_delta_s", "to_charge_delta_s", "charge_delta_s",
-               "boss_delta_s", "flags_added", "flags_removed", "result_before", "result_after"], records(data["pairs"]))
+              ["survivor", "seed", "scene", "fight_stage" if fights else "stages", "speed", "repeat", "change", "before",
+               "after", "clears_before", "clears_after", *(["fight_delta_s"] if fights else
+                                                           ["first_stage_delta_s", "to_charge_delta_s"]),
+               "charge_delta_s", "boss_delta_s", "flags_added", "flags_removed", "result_before", "result_after"],
+              records(data["pairs"], ("duration", *(() if fights else ("to_charge",)), "charge", "boss")))
     regressions = [p["case"] for p in data["pairs"] if p["change"] == "regressed"]
     if regressions:
         jsonio.write_atomic(dest / "regressions.json", regressions)

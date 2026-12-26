@@ -1,11 +1,12 @@
 """Measure benchmark results from the game evidence, keeping identifiers and logs out of drafts."""
 from collections import Counter
 import csv
+from dataclasses import asdict
 from html import escape
 import math
 from statistics import median
 
-from . import benchmark_diagnosis, jsonio
+from . import benchmark_diagnosis, benchmark_fights, jsonio
 
 SAFETY = {"saves_unchanged", "single_player", "pc_untouched"}
 
@@ -87,12 +88,14 @@ def preferred(sample):
     return "%s %g–%g m" % (sample["band"], sample["near"], sample["far"])
 
 
-def stage(events, next_scene, stage_number=1):
+def stage(events, next_scene, stage_number=1, from_charge=False):
     """A charge and boss fight overlap. Never infer success from a rounded meter reading."""
     index = _StageEvents(events)
     start = events[0]["gt"]
     scene = events[0]["data"].get("scene")
     charge = index.when("teleporter.state", state="charging")
+    if from_charge:         # a trial that starts at the boss fight had its clock set, not played, up to here
+        start = charge
     charged = index.when("teleporter.state", state="charged")
     bosses = index.of("boss.defeated")
     boss = next((e["gt"] for e in bosses if charge is not None and e["gt"] >= charge), None)
@@ -144,16 +147,17 @@ def stage(events, next_scene, stage_number=1):
         if visible >= 20 and target < visible / 2:
             flags.add("boss seldom targeted")
     deaths = index.of("character.death", player=True)
-    details.update(benchmark_diagnosis.explain(index, stage_number, charge, charged, end, death, flags))
+    details.update(benchmark_diagnosis.explain(index, stage_number, start, charge, charged, end, death, flags))
     return dict(scene=scene, cleared=cleared, died=death is not None, duration=seconds(end, start), styles=styles(index),
-                fight_before_charge=round(fight, 1) if charge is not None else None,
+                fight_before_charge=round(fight, 1) if charge is not None and not from_charge else None,
                 killer=deaths[0]["data"].get("killer") if deaths else None,
-                to_charge=seconds(charge, start), charge=seconds(charged, charge), boss=seconds(boss, charge),
+                to_charge=None if from_charge else seconds(charge, start),
+                charge=seconds(charged, charge), boss=seconds(boss, charge),
                 boss_visible=round(visible, 1) if samples else None, boss_target=round(target, 1) if samples else None,
                 pickups=len(index.of("item.pickup", player=True)), falls=len(falls), flags=sorted(flags), **details)
 
 
-def confirmed_stall(variant, events, starts, requested):
+def confirmed_stall(variant, events, starts, requested, from_charge=False):
     """The in-game progress guard ended play. Generic timeouts remain incomplete."""
     stalled = events_of(events, "autopilot.hopeless")
     if len(stalled) != 1 or not 1 <= len(starts) <= requested or variant.get("exit") != {"reason": "quit-requested", "code": 0}:
@@ -163,7 +167,9 @@ def confirmed_stall(variant, events, starts, requested):
     current = events[starts[-1]:]
     if stalled[0] not in current or events_of(current, "stage.complete"):
         return False
-    stamp, start = stalled[0].get("gt"), current[0].get("gt")
+    # A fight's clock is set far ahead, so its five minutes count from where the pilot took over.
+    start = _StageEvents(current).when("autopilot.begin") if from_charge else current[0].get("gt")
+    stamp = stalled[0].get("gt")
     if not all(benchmark_diagnosis.number(x) for x in (stamp, start)) or stamp-start < 300:
         return False
     why = ("nothing moved forward for 300 game seconds: no chest, item, level, boss or charge, "
@@ -247,22 +253,27 @@ def measure(case, rs):
     starts = [i for i, e in enumerate(events) if e["kind"] == "stage.start"]
     if not starts or events[starts[0]]["data"].get("scene") != case["scene"]:
         return row
-    stall = confirmed_stall(v, events, starts, case["stages"])
+    fight = "fight" in case
+    if fight and not benchmark_fights.confirmed(case, v, events, starts):
+        return row
+    stall = confirmed_stall(v, events, starts, case["stages"], from_charge=fight)
     if (v.get("error") or events_of(events, "autopilot.hopeless")) and not stall:
         return row
-    for i, a in enumerate(starts[:case["stages"]]):
+    first = case["stages"] - 1 if fight else 0          # the stages before a fight are only the way to it
+    for i, a in list(enumerate(starts[:case["stages"]]))[first:]:
         entered = i+1 < len(starts)
         chunk = events[a:starts[i+1] if entered else len(events)]
         timed = [e for e in chunk if isinstance(e.get("gt"), (float, int)) and math.isfinite(e["gt"])]
         if not timed or timed[0] is not chunk[0]:
             return row
-        row["stages"].append(stage(timed, entered, stage_number=i+1))
+        row["stages"].append(stage(timed, entered, stage_number=i+1, from_charge=fight))
     # Old benchmark plans did not ask for skill evidence. For new ones a missing
     # or malformed observation is an instrumentation failure even if the player died.
     if any(c.get("name") == "event: autopilot.style" for c in checks) and not row["stages"][0]["styles"]:
         return row
     verdict = (rs.get("verdicts") or {}).get("default")
-    if (len(starts) == case["stages"] + 1 and len(row["stages"]) == case["stages"] and all(s["cleared"] for s in row["stages"])
+    if (len(starts) == case["stages"] + 1 and len(row["stages"]) == case["stages"] - first
+            and all(s["cleared"] for s in row["stages"])
             and not events_of(events, "run.gameover") and verdict == "PASS"):
         row["status"] = "pass"
     elif (verdict == "FAIL" and (stall or (events_of(events, "run.gameover") and row["stages"][-1]["died"]))
@@ -287,7 +298,7 @@ def scorecard(rows):
     """Only the complete, same-build ten-seed comparison gets milestone totals."""
     from .benchmark import DEFAULT_BODIES
     if len(rows) != 30 or any(r["status"] not in ("pass", "loss") or r["speed"] != 1
-                              or r["stages_requested"] != 2 for r in rows):
+                              or r["stages_requested"] != 2 or "fight" in r for r in rows):
         return None
     if mixed(rows) or len({r["result"] for r in rows}) != len(rows):
         return None
@@ -308,8 +319,18 @@ def scorecard(rows):
                 charge_streak=streak, paid=paid, matched=matched)
 
 
+def arena(case):
+    """The map of the first stage a trial's pilot plays, from its plan or its row."""
+    return case["fight"]["scenes"][-1] if "fight" in case and case["fight"]["scenes"] else case["scene"]
+
+
+def numbered(row):
+    """(stage number, its grades). A fight has one stage, the last of those that its plan names."""
+    return enumerate(row["stages"], row["stages_requested"] if "fight" in row else 1)
+
+
 def cleaned(value, clean):
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [cleaned(v, clean) for v in value]
     if isinstance(value, dict):
         return {k: cleaned(v, clean) for k, v in value.items()}
@@ -361,8 +382,9 @@ def header(title):
 
 
 def replay_case(row):
-    return dict(survivor=row["survivor"], seed=row["seed"], scene=row["scene"],
+    case = dict(survivor=row["survivor"], seed=row["seed"], scene=row["scene"],
                 stages=row["stages_requested"], speed=row["speed"])
+    return dict(case, fight=row["fight"]) if "fight" in row else case
 
 
 def subsets(data):
@@ -385,7 +407,7 @@ def export_stages(dest, data):
                 n, *(s[k] for k in fields), " → ".join(preferred(p) for p in s["styles"]),
                 " → ".join(p["source"] for p in s["styles"]), ", ".join(s["flags"]), r["result"]]
                for i, r in enumerate(data, 1) if r["status"] != "incomplete"
-               for n, s in enumerate(r["stages"], 1)))
+               for n, s in numbered(r)))
 
 
 # The report also works as plain HTML. No settings, paths or game values go into the script.
@@ -418,6 +440,11 @@ filterTrials();
 </script>"""
 
 
+def clock(rows):
+    """What the times of these runs count from: the start of the stage, or of a fight's charge."""
+    return "Fight s" if any("fight" in row for _, row in rows) else "Stage s"
+
+
 def shelter_table(rows):
     counts = []
     for name, row in rows:
@@ -431,7 +458,7 @@ def shelter_table(rows):
     if not counts:
         return ""
     return ("<h3>Nova shelter options</h3>" +
-            table(["Run", "Scene", "Stage s", "Probes", "Cells checked", "Passed", "Shelter cells",
+            table(["Run", "Scene", clock(rows), "Probes", "Cells checked", "Passed", "Shelter cells",
                    "4 or 7 m", "10 m", "Within 1.2 s", "Also before blast", "Speed unknown", "Blast hit"], counts) +
             "<small>One-metre cells per detonation. The short and long rings can share cells. "
             "Timing estimates use horizontal distance and current speed. They cannot establish arrival or protection. "
@@ -447,7 +474,7 @@ def impact_table(rows):
     if not impacts:
         return ""
     return ("<h3>Nova impacts</h3>" +
-            table(["Run", "Scene", "Stage s", "Warning lead (s)", "Searches", "Routes", "Distance (m)",
+            table(["Run", "Scene", clock(rows), "Warning lead (s)", "Searches", "Routes", "Distance (m)",
                    "Radius (m)", "Plan blocked", "Core blocked", "Surface blocked", "Blast hit",
                    "Blast damage", "Retreat after (s)", "Requested primary", "Outgoing reports", "Damage to Vagrant"], impacts) +
             "<small>Lines use the last selected origin, the live origin to the player centre and the live origin "
@@ -465,7 +492,7 @@ def cover_plan_table(rows):
     if not plans:
         return ""
     return ("<h3>Selected Nova cover routes</h3>" +
-            table(["Run", "Scene", "Blast stage s", "Route", "Ring (m)", "Samples",
+            table(["Run", "Scene", "Blast " + clock(rows).lower(), "Route", "Ring (m)", "Samples",
                    "Arrival (s)", "First obstruction (s)", "Core blocked at blast",
                    "Surface blocked at blast", "Blast hit"], plans) +
             "<small>Arrival and obstruction are seconds since the route was selected. "
@@ -480,13 +507,26 @@ def warning_table(rows):
                for name, row in rows for s in row["stages"] for w in s.get("warnings", [])]
     if not samples:
         return impacts
-    return (table(["Run", "Scene", "Warning", "Stage s", "HP fraction", "Boss HP fraction", "Sought cover",
+    return (table(["Run", "Scene", "Warning", clock(rows), "HP fraction", "Boss HP fraction", "Sought cover",
                    "Samples", "Boss damage", "Taken", "Survived 5 s"], samples)
             + "<small>Damage summaries end more than 1 and up to 4 game seconds after the sample. "
               "A dash means unknown. Seeking cover does not confirm shelter.</small>" + impacts)
 
 
+FIGHT_NOTE = ("<p>Each trial starts at the teleporter, with the level, items and clock a recorded round had there. "
+              "A fight's time counts from the start of its charge. Enemies that were on the map before it aren't copied, "
+              "and nothing here tests the way to the teleporter. Confirm a change in whole rounds.</p>")
+
+
+def fight_start(fight):
+    """One line on what a trial's player began the fight with."""
+    kit = ["%s %d" % tuple(pair) for pair in fight["items"]] + [fight["equipment"]] * bool(fight["equipment"])
+    return "<p>Starts at level %d after %.0f s with %s. Recorded in %s.</p>" % (
+        fight["level"], fight["at"], cell(", ".join(kit) or "no items"), cell(fight["source"]))
+
+
 def dashboard(rows, total, stopped, plans, cases):
+    fights = any(c["fight"] for c in cases)
     counts = Counter(r["status"] for r in rows)
     scored = [r for r in rows if r["status"] != "incomplete"]
     clears = sum(r["stages"][0]["cleared"] for r in scored)
@@ -494,7 +534,8 @@ def dashboard(rows, total, stopped, plans, cases):
     parts = [header(title),
              '<p>%d of %d planned trials scored</p>' % (len(scored), total),
              '<meter value="%d" min="0" max="%d" aria-label="Trials scored"></meter>' % (len(scored), total),
-             "<p><b>%d of %d scored trials cleared stage one.</b> Easy · full loot · full charge</p>" % (clears, len(scored)),
+             ("<p><b>%d of %d scored fights were won.</b> Easy · full charge</p>" + FIGHT_NOTE if fights else
+              "<p><b>%d of %d scored trials cleared stage one.</b> Easy · full loot · full charge</p>") % (clears, len(scored)),
              "<p>%d gameplay losses · %d incomplete · %d outstanding · %s</p>" %
              (counts["loss"], counts["incomplete"], total-len(rows), cell(stopped or ("finished" if len(rows)==total else "running")))]
     if mixed(rows):
@@ -515,7 +556,12 @@ def dashboard(rows, total, stopped, plans, cases):
         bands = dict.fromkeys(preferred(p) for r in group for stage in r["stages"] for p in stage["styles"])
         stats.append([name, ", ".join(bands) or None, "%d / %d" % (len(group), wanted[name]), len(times) if group else None,
                       sum(r["status"]=="pass" for r in group) if group else None, round(median(times), 1) if times else None])
-    parts.append(table(["Survivor", "Preferred range", "Scored / planned", "Stage 1 clears", "Full passes", "Median first clear (s)"], stats))
+    if fights:      # one stage each, so a clear is a full pass
+        parts.append(table(["Survivor", "Preferred range", "Scored / planned", "Fights won", "Median fight (s)"],
+                           [row[:4] + row[5:] for row in stats]))
+    else:
+        parts.append(table(["Survivor", "Preferred range", "Scored / planned", "Stage 1 clears", "Full passes",
+                            "Median first clear (s)"], stats))
     parts.append("<small>Ranges show the distance the pilot tries to keep. Open a trial to see what informed its choice. "
                  "Older results may lack range data.</small>")
     score = scorecard(rows) if total == 30 and not stopped else None
@@ -529,15 +575,16 @@ def dashboard(rows, total, stopped, plans, cases):
              if score["paid"] else None, "Verify 95% of reachable rewards"]]))
         parts.append("<p>Review unmatched rewards for reachability. Check ledge deaths separately in the "
                      "nine regression trials. These totals alone cannot certify a release.</p>")
-    parts.append("<h2>By starting map</h2>")
+    parts.append("<h2>By map</h2>" if fights else "<h2>By starting map</h2>")
     by_map = []
     maps = Counter(c["scene"] for c in cases)
     for name in sorted(maps):
-        group = [r for r in scored if r["scene"] == name]
+        group = [r for r in scored if arena(r) == name]
         by_map.append([name, "%d / %d" % (len(group), maps[name]),
                        sum(r["stages"][0]["cleared"] for r in group) if group else None,
                        sum(r["status"] == "pass" for r in group) if group else None])
-    parts.append(table(["Scene", "Scored / planned", "Stage 1 clears", "Full passes"], by_map))
+    parts.append(table(["Scene", "Scored / planned", "Fights won"], [row[:3] for row in by_map]) if fights else
+                 table(["Scene", "Scored / planned", "Stage 1 clears", "Full passes"], by_map))
     parts.append("</section><section><h2>Patterns to investigate</h2>")
     flags = findings(rows)
     parts.append(table(["Observation", "Trials"], sorted(flags.items(), key=lambda pair: (-pair[1], pair[0])))
@@ -549,9 +596,12 @@ def dashboard(rows, total, stopped, plans, cases):
     parts.append(FILTERS)
     for i, r in enumerate(rows, 1):
         tags = r["status"] + (" flagged" if findings([r]) else "")
-        parts.append('<details data-tags="%s"><summary class="%s">%d · <b>%s</b> · %s · seed %d · %dx · %d stage(s) · %s</summary>' %
+        goal = ("stage %d fight" if "fight" in r else "%d stage(s)") % r["stages_requested"]
+        parts.append('<details data-tags="%s"><summary class="%s">%d · <b>%s</b> · %s · seed %d · %dx · %s · %s</summary>' %
                      (cell(tags), cell(r["status"]), i, cell(r["status"]).upper(), cell(r["survivor"]), r["seed"], r["speed"],
-                      r["stages_requested"], cell(r["scene"])))
+                      goal, cell(arena(r))))
+        if "fight" in r:
+            parts.append(fight_start(r["fight"]))
         decisions = [[s["scene"], preferred(p), p["source"], p["secondary"], p["special"], p["utility"]]
                      for s in r["stages"] for p in s["styles"]]
         if decisions:
@@ -604,7 +654,7 @@ def write(dest, cases, rows, stopped, clean):
         if plan:
             jsonio.write_atomic(dest / (name + ".json"), plan)
     export_stages(dest, data)
-    planned = [{"survivor": clean(c.survivor), "scene": clean(c.scene)} for c in cases]
+    planned = [{"survivor": clean(c.survivor), "scene": clean(arena(asdict(c))), "fight": hasattr(c, "fight")} for c in cases]
     (dest / "index.html").write_text(dashboard(data, len(cases), stopped, plans, planned), encoding="utf-8")
     for flag, count in findings(data).items():
         if count < 2:
@@ -615,7 +665,7 @@ def write(dest, cases, rows, stopped, clean):
         for i, r in enumerate(data, 1):
             if r["status"] == "incomplete":
                 continue
-            for n, s in enumerate(r["stages"], 1):
+            for n, s in numbered(r):
                 if flag in s["flags"]:
                     lines.append("- Trial %d, %s, seed %s, start %s, %dx, stage %d (%s), result %s" %
                                  (i, r["survivor"], r["seed"], r["scene"], r["speed"], n, s["scene"], r["result"]))
@@ -625,7 +675,11 @@ def write(dest, cases, rows, stopped, clean):
                     if s["follow_up"]:
                         refs = " ".join("#%d" % n for n in s["issues"])
                         lines.append("  - Investigate %s. %s" % (refs or "the trace", s["follow_up"]))
-                    lines.append("  - `rp benchmark --seed %d --survivors %s --maps %s --stages %d --speed %d`" %
-                                 (r["seed"], r["survivor"], r["scene"], r["stages_requested"], r["speed"]))
+                    if "fight" in r:        # its seed alone would play a whole round
+                        lines.append("  - Starts at the boss fight recorded in %s. Repeat it with `rp benchmark --replay` "
+                                     "and this folder's flagged.json." % r["fight"]["source"])
+                    else:
+                        lines.append("  - `rp benchmark --seed %d --survivors %s --maps %s --stages %d --speed %d`" %
+                                     (r["seed"], r["survivor"], r["scene"], r["stages_requested"], r["speed"]))
         path = dest / ("draft-" + flag.replace(" ", "-") + ".md")
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -298,6 +298,45 @@ cases exercise different routes. Huntress and Commando provide ranged comparison
 enemy, drop or boss is never guaranteed. Compare only with the same plan at the same speed.
 Replay any promising change at 1x before the release study. The short run cannot satisfy a release gate.
 
+### Start at the boss fight
+
+Most of a stage's time goes by before its teleporter starts, and most losses come after. To test a change to how the
+pilot fights, start every trial at a boss fight that an earlier study reached.
+
+```powershell
+$study = Read-Host "ID of a benchmark with whole rounds"
+python -B -I bridge/rp.py benchmark --fights $study --dry-run
+python -B -I bridge/rp.py benchmark --fights $study --limit 4
+```
+
+Give several IDs to gather more fights. Every scored round adds one for each teleporter it started, won or lost,
+as long as its events show what the player had. After a pickup that an older plugin recorded without a name it adds none.
+A stage is skipped when the game may have renewed a used-up item on the way there and nothing recorded shows it.
+
+A fight brings its own survivor, seed, map and stage. You can choose `--repeat` and `--speed`, which is the recorded one
+by default.
+
+A trial starts the same seed, goes to that stage, gives the pilot the recorded level, items, equipment and clock,
+puts it at the teleporter and starts it. From there the pilot plays to the next stage under the usual rules. Its time
+counts from the start of the charge.
+
+A trial counts only when the game shows that it began as recorded: the same stages, level, items and equipment, and a
+charge within 15 seconds of the recorded clock, with the player alive and no item lost before it. Otherwise it stays
+incomplete, and the batch stops after the game it was played in.
+
+A fight isn't the whole round. The enemies that were on the map when the recorded charge began aren't copied, nor are
+the money, the progress to the next level or the health an Infusion had collected. The pilot starts at full health.
+Nothing here tests looting or the way to the teleporter.
+
+So a fight is a little harder than the round it came from. In 40 fights played next to their recorded rounds, the boss
+was always the same, the charge began within half a second of the recorded clock, and 31 ended with the same result (13
+won, against 16 of the recorded ones). But the pilot's health fell lower in the first 30 seconds in 28 of them and
+stayed higher in 9.
+
+Use it to find out quickly whether a change is worth more time, then confirm the change in whole rounds. To compare two
+builds, replay the saved `plan.json` on the second one, so that both get the same start. A fight is never paired with a
+whole round, and its win rate says nothing about theirs.
+
 ### Design a study
 
 - `--seeds N` draws distinct random seeds. Repeat `--seed N` to specify them yourself. Defaults are one random

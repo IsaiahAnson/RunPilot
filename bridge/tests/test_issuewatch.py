@@ -222,6 +222,29 @@ class FactsTests(unittest.TestCase):
         f = issuewatch.facts("r1", events)
         self.assertEqual((f["from"], sorted(f["pace"])), (2, ["2"]))
 
+    def test_a_round_that_began_at_the_boss_fight_says_so(self):
+        """The teleporter was used before the pilot began, so nobody looted or walked to it on this stage."""
+        press = ev("interact", 194.0, object="Teleporter1", id=-7, player=True)
+        fight = [ev("autopilot.goal", 194.3, goal="HoldZone"), ev("teleporter.state", 197.0, state="charging"),
+                 ev("boss.defeated", 240.0), ev("teleporter.state", 290.0, state="charged"), ev("stage.start", 300.0)]
+        f = issuewatch.facts("r1", [ev("stage.start", 0.0), press, begin(gt=194.2)] + fight)
+        self.assertTrue(f["fight"])
+        self.assertEqual(f["pace"], paced((None, 43.0, 50.0, 0, 0)))
+        whole = issuewatch.facts("r1", [ev("stage.start", 0.0), begin(gt=2.0), press] + fight)
+        self.assertFalse(whole["fight"])
+        self.assertEqual(whole["pace"], paced((197.0, 43.0, 50.0, 0, 0)))
+
+    def test_a_teleporter_used_on_an_earlier_stage_is_no_boss_fight_start(self):
+        press = ev("interact", 90.0, object="Teleporter1", player=True)
+        events = two_stages(extra=[press, begin(gt=201.0, stage=2)])
+        self.assertFalse(issuewatch.facts("r1", events)["fight"])
+        nobody = [e for e in events if e["kind"] != "autopilot.goal"]          # the pilot never played stage 1
+        self.assertFalse(issuewatch.facts("r1", nobody)["fight"])
+
+    def test_another_thing_used_before_the_pilot_began_is_no_boss_fight_start(self):
+        chest = ev("interact", 1.0, object="Chest1(Clone)", player=True)
+        self.assertFalse(issuewatch.facts("r1", [ev("stage.start", 0.0), chest, begin(), ev("stage.start", 90.0)])["fight"])
+
     def test_listener_rebuilds_come_from_the_log(self):
         logs = [{"level": "warning", "text": "RunPilot: the listener failed two self-probes; rebuilding it"},
                 {"level": "info", "text": "something else"}]
@@ -319,6 +342,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("in 0 of 1 rounds", self.line(rows, 48))
         self.assertIn("in 0 of 2 rounds", self.line(rows, 49))
 
+    def test_a_round_that_began_at_the_boss_fight_says_nothing_of_the_loot_issues(self):
+        rows = [row("r1"), row("r2", fight=True)]
+        for issue, counted in ((46, 1), (48, 1), (49, 2)):
+            self.assertIn("in 0 of %d rounds" % counted, self.line(rows, issue))
+
     def test_the_pace_line_is_the_last_ten_plain_rounds_and_the_last_round(self):
         old = [row("r%02d" % i, pace=paced((999, 99, 99, 99, 99), (999, 99, 99, 99, 99))) for i in range(5)]
         ten = [row("s%02d" % i, pace=paced((175.4 + i, 18, 72, 60, 34), (266, 35, 60, 0, 118))) for i in range(10)]
@@ -332,7 +360,7 @@ class ReportTests(unittest.TestCase):
 
     def test_a_round_with_any_shortcut_is_no_plain_round(self):
         plain = row("r1", pace=paced((100, 10, 70, 0, 50), (200, 20, 60, 0, 90)))
-        for how in ({"loot": "near"}, {"speed": 2}, {"charge": "after_boss"}, {"from": 2}):
+        for how in ({"loot": "near"}, {"speed": 2}, {"charge": "after_boss"}, {"from": 2}, {"fight": True}):
             with self.subTest(how=how):
                 quick = row("r2", pace=paced((900, 90, 90, 90, 90), (900, 90, 90, 90, 90)), **how)
                 self.assertIn(": median of the last 1 plain round stage 1 100/10/70/0/50, stage 2 200/20/60/0/90; last round r2 (",

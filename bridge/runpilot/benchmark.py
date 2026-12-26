@@ -8,7 +8,9 @@ import uuid
 
 import yaml
 
-from . import benchmark_compare, benchmark_report, config, jsonio, launcher, report, rounds, scenario
+from . import (benchmark_compare, benchmark_fights, benchmark_report, config, jsonio, launcher, report, rounds,
+               scenario)
+from .benchmark_fights import Fight, need
 from .fsutil import plain_dir, plain_file
 
 DEFAULT_BODIES = ("CommandoBody", "HuntressBody", "MercBody")
@@ -40,6 +42,8 @@ def arguments(parser):
     source.add_argument("--quick", action="store_true", help="four fixed one-stage development cases at 3x")
     source.add_argument("--resume", metavar="ID", help="recheck completed results and continue in a new lab folder")
     source.add_argument("--replay", type=Path, help="replay a saved plan.json, including its original speed")
+    source.add_argument("--fights", nargs="+", metavar="ID",
+                        help="start each trial at a boss fight that the recorded rounds of these benchmarks reached")
     source.add_argument("--list", action="store_true", help="list local benchmark IDs and progress without launching")
     source.add_argument("--report", metavar="ID", help="rebuild a dashboard from archived results without launching")
     source.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), help="compare two lab IDs offline")
@@ -50,11 +54,6 @@ def arguments(parser):
                    help="try the next trial in the same game after a verified normal loss and return to title")
     s.add_argument("--limit", type=int, metavar="N", help="play at most N new trials and pause for --resume")
     s.add_argument("--dry-run", action="store_true", help="show the planned trials without launching")
-
-
-def need(ok, why):
-    if not ok:
-        raise scenario.ScenarioError(why)
 
 
 @dataclass(frozen=True)
@@ -73,6 +72,22 @@ class Case:
         need(type(self.stages) is int and 1 <= self.stages <= 5, "stages must be 1 to 5")
         need(type(self.speed) is int and 1 <= self.speed <= 3, "speed must be 1 to 3")
 
+    @property
+    def played(self):
+        """How many stages the pilot plays itself."""
+        return self.stages
+
+    @property
+    def label(self):
+        return "%s on %s seed %d, clear %d at %dx" % (self.survivor, self.scene, self.seed, self.stages, self.speed)
+
+    def pilot(self):
+        return {"autopilot": {"until": {"stage": self.stages + 1}, "timeout_s": 850 * self.played,
+                              "speed": self.speed, "loot": "full"}}
+
+    def phases(self):
+        return {"play": [{"wait": {"seconds": 2}}, {"mark": "start"}, self.pilot()]}
+
     def spec(self, name):
         # Use the normal scenario reader, profile preparation, launch guards and checks.
         goal = self.stages + 1
@@ -81,15 +96,41 @@ class Case:
                   {"event": {"kind": "autopilot.style", "min": 1}},
                   {"event": {"kind": "stage.start", "min": goal}},
                   {"event": {"kind": "stage.complete", "min": self.stages}},
-                  {"event": {"kind": "boss.defeated", "min": self.stages}},
+                  {"event": {"kind": "boss.defeated", "min": self.played}},
                   {"event": {"kind": "run.gameover", "max": 0}}]
-        play = [{"wait": {"seconds": 2}}, {"mark": "start"},
-                {"autopilot": {"until": {"stage": goal}, "timeout_s": 850 * self.stages,
-                               "speed": self.speed, "loot": "full"}}]
         return {"name": name, "profile": {"name": "smoke", "kind": "minimal", "source": "Default", "packages": []},
                 "run": {"survivor": self.survivor, "stage": self.scene, "seed": self.seed, "pod": False,
                         "difficulty": "Easy", "level": "L0"},
-                "phases": {"play": play}, "checks": {"all": checks}}
+                "phases": self.phases(), "checks": {"all": checks}}
+
+
+@dataclass(frozen=True)
+class FightCase(Case):
+    """A trial that starts at a recorded boss fight. stages is the number of the stage it belongs to."""
+    fight: Fight
+
+    def __post_init__(self):
+        super().__post_init__()
+        if isinstance(self.fight, dict):
+            object.__setattr__(self, "fight", Fight(**self.fight))
+        need(isinstance(self.fight, Fight) and len(self.fight.scenes) == self.stages - 1,
+             "a fight needs its start and the stages on the way to it")
+
+    @property
+    def played(self):
+        return 1
+
+    @property
+    def label(self):
+        count = sum(n for _, n in self.fight.items)
+        return "%s on %s seed %d, stage %d boss fight at level %d with %d item%s, %dx" % (
+            self.survivor, benchmark_report.arena(asdict(self)), self.seed, self.stages, self.fight.level,
+            count, "" if count == 1 else "s", self.speed)
+
+    def phases(self):
+        # The autopilot reads a teleporter that was just used as charging, so it goes straight to the fight.
+        press = {"act": [{"interact": {"target": "teleporter"}, "timeout_s": 10}]}
+        return {"setup": self.fight.setup(), "play": [{"mark": "start"}, press, self.pilot()]}
 
 
 def generating(ns):
@@ -97,15 +138,27 @@ def generating(ns):
                                                     ns.survivors, ns.speed, ns.repeat))
 
 
-def plan(ns, saved=None):
-    if ns.replay or saved:
+def saved_plan(path):
+    try:
+        data = jsonio.read(path)
+        need(isinstance(data, list) and 1 <= len(data) <= MAX_TRIALS, "expected a nonempty benchmark plan")
+        cases = [(FightCase if "fight" in row else Case)(**row) for row in data]
+    except (TypeError, ValueError, OSError) as e:
+        raise scenario.ScenarioError("cannot read the benchmark plan") from e
+    need(len({type(c) for c in cases}) == 1, "a plan holds whole rounds or boss fights, not both")
+    return cases
+
+
+def repeats(ns):
+    repeat = ns.repeat if ns.repeat is not None else 1
+    need(1 <= repeat <= MAX_TRIALS, "choose 1 to %d repeats" % MAX_TRIALS)
+    return repeat
+
+
+def plan(ns):
+    if ns.replay:
         need(not generating(ns), "a replay already includes all the settings")
-        try:
-            data = jsonio.read(saved or ns.replay)
-            need(isinstance(data, list) and 1 <= len(data) <= MAX_TRIALS, "expected a nonempty benchmark plan")
-            return [Case(**row) for row in data], False
-        except (TypeError, ValueError, OSError) as e:
-            raise scenario.ScenarioError("cannot read the benchmark plan") from e
+        return saved_plan(ns.replay), False
     if ns.quick:
         need(not generating(ns), "--quick has fixed survivors, maps, seeds, speed and stage count")
         return [Case("MercBody", 370983, "snowyforest", 1, 3),
@@ -132,8 +185,7 @@ def plan(ns, saved=None):
     need(discover or "all" not in bodies, "use all on its own")
     if discover:
         bodies = ["CommandoBody"]
-    repeat = ns.repeat if ns.repeat is not None else 1
-    need(1 <= repeat <= MAX_TRIALS, "choose 1 to %d repeats" % MAX_TRIALS)
+    repeat = repeats(ns)
     need(len(seeds) * len(bodies) * (len(maps) if ns.cross else 1) * repeat <= MAX_TRIALS,
          "at most %d trials per benchmark" % MAX_TRIALS)
     return [Case(body, seed, scene, ns.stages or 1, ns.speed or 1)
@@ -227,13 +279,14 @@ def observations(events, query, stages):
     return count
 
 
-def archive(paths, ns, ident, query=None):
+def archive(paths, ident, query=None, fights=False):
     # Regrade original finalized evidence. Never deserialize jobs or commands from a previous report.
     need(BENCH_ID.fullmatch(ident), "expected a benchmark folder ID")
     source = paths.lab_root / "benchmarks" / ident
     need(plain_dir(source.parent) and plain_dir(source) and plain_file(source / "plan.json")
          and plain_file(source / "results.json"), "no such benchmark")
-    cases, _ = plan(ns, source / "plan.json")
+    cases = saved_plan(source / "plan.json")
+    need(not fights or type(cases[0]) is Case, "%s starts at the boss fight already, use --replay with its plan" % ident)
     try:
         record = jsonio.read(source / "results.json")
         need(isinstance(record, dict) and isinstance(record.get("trials"), list)
@@ -254,17 +307,40 @@ def archive(paths, ns, ident, query=None):
             row = benchmark_report.measure(asdict(case), result)
             need((missing or row["status"] != "incomplete") and row["result"] == key, "archived result no longer matches plan")
             if query and row["status"] != "incomplete":
-                row["observed"] = observations(result["variants"][0]["events"], query, case.stages)
+                row["observed"] = observations(result["variants"][0]["events"], query, case.played)
+            if fights and row["status"] != "incomplete":
+                row["fights"] = benchmark_fights.read(result["variants"][0]["events"], key)
             rows.append(row)
         return cases, rows
     except (ValueError, OSError, TypeError, AttributeError, KeyError) as e:
         raise scenario.ScenarioError("cannot verify saved benchmark evidence") from e
 
 
+def gather(paths, ns, out):
+    """The boss fights that the recorded rounds of these benchmarks reached, each as a trial of its own."""
+    need(not (ns.cross or any(x is not None for x in (ns.seed, ns.seeds, ns.maps, ns.stages, ns.survivors))),
+         "a recorded fight brings its own survivor, seed, map and stage, so leave those settings out")
+    repeat = repeats(ns)
+    reached, trials = {}, {}        # a continued study holds the results of the one before it again
+    for ident in ns.fights:
+        for case, row in zip(*archive(paths, ident, fights=True)):
+            if row["status"] == "incomplete":
+                continue
+            reached[row["result"]] = bool(row["fights"])
+            for stage, fight in row["fights"]:
+                trials[FightCase(case.survivor, case.seed, case.scene, stage, ns.speed or case.speed, fight)] = None
+    without = sum(not some for some in reached.values())
+    out.say("recorded rounds %d, boss fights %d%s" % (
+        len(reached), len(trials), ", rounds without a usable one %d" % without if without else ""))
+    need(trials, "none of these rounds gives a boss fight to start at")
+    need(len(trials) * repeat <= MAX_TRIALS, "at most %d trials per benchmark" % MAX_TRIALS)
+    return list(trials) * repeat
+
+
 def compare(paths, ns, out, clean, query):
     before, after = ns.compare
     need(before != after, "use two different benchmark IDs")
-    result = benchmark_compare.compare(ns.compare, archive(paths, ns, before, query), archive(paths, ns, after, query))
+    result = benchmark_compare.compare(ns.compare, archive(paths, before, query), archive(paths, after, query))
     missing = False
     if query:
         pairs = result["pairs"]
@@ -280,15 +356,16 @@ def compare(paths, ns, out, clean, query):
     out.say("%d matched, %d improved, %d regressed, %d unchanged" %
             (len(result["pairs"]), counts.get("improved", 0), counts.get("regressed", 0), counts.get("unchanged", 0)))
     out.say("excluded %d before and %d after" % tuple(result["excluded"]))
+    where = "Boss fight" if "fight" in result["pairs"][0]["case"] else "Stage 1"
     for kind, w in result["warning_pairs"].items():
-        out.say("Stage 1 %s samples on both sides %d, before only %d, after only %d, neither %d" %
-                (kind, w["both"], w["before_only"], w["after_only"], w["neither"]))
+        out.say("%s %s samples on both sides %d, before only %d, after only %d, neither %d" %
+                (where, kind, w["both"], w["before_only"], w["after_only"], w["neither"]))
     out.say("comparison: lab/benchmarks/%s/index.html" % dest.name)
     return int(missing or bool(counts.get("regressed")))
 
 
 def refresh(paths, ns, out, clean):
-    cases, rows = archive(paths, ns, ns.report)
+    cases, rows = archive(paths, ns.report)
     dest = folder(paths)
     scored = sum(r["status"] != "incomplete" for r in rows)
     jsonio.write_atomic(dest / "plan.json", [asdict(c) for c in cases])
@@ -310,9 +387,12 @@ def run(ns, out, clean):
         return compare(paths, ns, out, clean, query)
     need(ns.limit is None or 1 <= ns.limit <= MAX_TRIALS, "choose a limit from 1 to %d" % MAX_TRIALS)
     if ns.resume is not None:
-        cases, rows = archive(config.load(), ns, ns.resume)
+        need(not generating(ns), "a saved study already includes all the settings")
+        cases, rows = archive(config.load(), ns.resume)
         discover = False
         out.say("verified %d of %d saved trials" % (sum(r["status"] != "incomplete" for r in rows), len(cases)))
+    elif ns.fights:
+        cases, rows, discover = gather(config.load(), ns, out), [], False
     else:
         cases, discover = plan(ns)
         rows = []
@@ -325,8 +405,7 @@ def run(ns, out, clean):
         if ns.limit:
             out.say("limited to %d new trials" % ns.limit)
         for i in todo[:ns.limit]:
-            sc = cases[i]
-            out.say("%s on %s seed %d, clear %d at %dx" % (sc.survivor, sc.scene, sc.seed, sc.stages, sc.speed))
+            out.say(cases[i].label)
         return 0
     paths = config.load()
     dest = folder(paths)
@@ -362,7 +441,8 @@ def run(ns, out, clean):
             row = benchmark_report.measure(asdict(case), rs)
             rows[i:i+1] = [row]
             position = "roster trial" if discover else "%d/%d" % (i + 1, len(cases))
-            out.say("%s %s %s seed %s: %s" % (position, case.survivor, case.scene, case.seed, row["status"]))
+            what = case.label if "fight" in row else "%s %s seed %s" % (case.survivor, case.scene, case.seed)
+            out.say("%s %s: %s" % (position, what, row["status"]))
         if held or over or any(rows[i]["status"] == "incomplete" for i in group):
             other = None if held else launcher.held_run(paths)     # it kept a game from starting, so no trial shows it
             if other is not None:
