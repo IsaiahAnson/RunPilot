@@ -167,8 +167,8 @@ def boss_search(events, charge, charged):
         if kind == "autopilot.where" and full is None and number(d.get("charge")) and d["charge"] == 1:
             full = t
         # Search requests require a full meter in the game. The ten-second
-        # position samples can miss the entire search.
-        if kind == "autopilot.search" and d.get("point") in ("Center", "LastSight"):
+        # position samples can miss the entire search. Boss: the walk along the route to it (issue 120).
+        if kind == "autopilot.search" and d.get("point") in ("Center", "LastSight", "Boss"):
             attempts += 1
             pending = True
             if first is None:
@@ -276,22 +276,34 @@ def rewards(events):
     return paid, matched
 
 
-def explain(events, stage_number, start, charge, charged, end, death, flags):
+def explain(index, stage_number, start, charge, charged, end, death, flags):
     """Limit advice to the observed stage, and stop at death even if the run keeps logging."""
-    before = [e for e in events if end is None or e["gt"] <= end]
-    goals = [e for e in before if e["kind"] == "autopilot.goal"]
+    before = [e for e in index.ordered if end is None or e["gt"] <= end]
+    goals = index.through("autopilot.goal", end)
     last = goals[-1]["data"].get("goal") if goals else None
     retreat = round(end - goals[-1]["gt"], 1) if last == "Retreat" and end is not None else None
-    recent = death is not None and any(e["kind"] == "autopilot.fall" and 0 <= death-e["gt"] <= 6 for e in before)
-    cover = sum(e["kind"] == "autopilot.cover" and e["data"].get("seeking") is True for e in before)
+    recent = death is not None and any(0 <= death-e["gt"] <= 6 for e in index.through("autopilot.fall", end))
+    cover = sum(e["data"].get("seeking") is True for e in index.through("autopilot.cover", end))
     fire, damage, hp = engagement(before, charge, charged if charged is not None else end)
     paid, matched = rewards(before)
     suggestions = {}
 
     if "no progress timeout" in flags:
-        if (last == "HoldZone" and charge is not None and charged is None and
-                any(e["kind"] == "autopilot.where" and e["gt"] >= charge and e["data"].get("charge") == 1
-                    for e in before) and not any(e["kind"] == "boss.defeated" and e["gt"] >= charge for e in before)):
+        full = next((e["gt"] for e in before if e["kind"] == "autopilot.where" and charge is not None and
+                     e["gt"] >= charge and e["data"].get("charge") == 1), None)
+        # At a full meter it fights outside the zone too, so the last goal can be Fight (#120). A boss it saw and
+        # couldn't beat is another matter: the rows since the meter was full have to end with 10 s out of sight.
+        since = row = None
+        for e in before:
+            if e["kind"] == "autopilot.combat" and full is not None and e["gt"] >= full:
+                row = e["gt"]
+                if e["data"].get("bossVisible") is not False:
+                    since = None
+                elif since is None:
+                    since = row
+        unseen = last == "HoldZone" or (last == "Fight" and since is not None and row-since >= 10)
+        if (unseen and full is not None and charged is None and
+                not any(e["kind"] == "boss.defeated" and e["gt"] >= charge for e in before)):
             suggestions[120] = "The meter read full without a boss defeat. Check the last sighting and position."
     if recent or "fall after edge warning" in flags or "large hit after fall" in flags:
         suggestions[106] = "Review the fall against the commanded direction, velocity and preceding hits."
@@ -311,7 +323,7 @@ def explain(events, stage_number, start, charge, charged, end, death, flags):
                                   g["data"].get("noGear") and number(g["data"].get("level")) and
                                   g["data"]["level"] < 3 for g in goals):
         suggestions[107] = "Check the preparation deadline and the last available chest route."
-    if "unconfirmed chest reward" in flags or paid > sum(e["kind"] == "autopilot.reward" for e in before):
+    if "unconfirmed chest reward" in flags or paid > len(index.through("autopilot.reward", end)):
         suggestions[109] = "Check delayed drops, path availability and interrupted pickups."
     slow = "charge took at least 120s" in flags
     flat = "charge stopped advancing" in flags

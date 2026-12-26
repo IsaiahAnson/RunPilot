@@ -16,7 +16,7 @@ namespace RunPilot.Core
         // Bound the retreat and shoot on the way back. An active windup still wins.
         public bool Rejoin(in WorldView v, Danger danger)
         {
-            if (v.tpState != TpState.Charging || v.inZone || !v.recovering) rejoining = false;
+            if (!Objectives.ZoneCounts(v) || v.inZone || !v.recovering) rejoining = false;
             else if (v.zoneFrac > 1.15) rejoining = true;
             return rejoining && danger == Danger.None;
         }

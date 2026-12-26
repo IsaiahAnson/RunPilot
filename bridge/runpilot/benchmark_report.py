@@ -16,9 +16,27 @@ def events_of(events, kind, **match):
             all(e["data"].get(k) == v for k, v in match.items())]
 
 
-def when(events, kind, **match):
-    found = events_of(events, kind, **match)
-    return found[0].get("gt") if found else None
+class _StageEvents:
+    """Index one stage in trace order. Mixed-kind analyses still use the ordered trace."""
+
+    def __init__(self, events):
+        self.ordered = events
+        self.by_kind = {}
+        for event in events:
+            self.by_kind.setdefault(event["kind"], []).append(event)
+
+    def of(self, kind, **match):
+        rows = self.by_kind.get(kind, ())
+        if not match:
+            return rows
+        return [e for e in rows if all(e["data"].get(k) == v for k, v in match.items())]
+
+    def when(self, kind, **match):
+        found = self.of(kind, **match)
+        return found[0].get("gt") if found else None
+
+    def through(self, kind, end):
+        return [e for e in self.of(kind) if end is None or e["gt"] <= end]
 
 
 def seconds(end, start):
@@ -26,9 +44,9 @@ def seconds(end, start):
         return round(end - start, 1)
 
 
-def diagnostics(events, flags):
+def diagnostics(index, flags):
     # Breadcrumbs are about ten game seconds apart. Report observed spans, never extrapolate time in the zone.
-    samples = [e for e in events_of(events, "autopilot.where") if 0 < e["data"].get("charge", 0) < 1]
+    samples = [e for e in index.of("autopilot.where") if 0 < e["data"].get("charge", 0) < 1]
     zones = [e["data"]["zone"] for e in samples if "zone" in e["data"]]
     longest = None
     anchor = None
@@ -39,7 +57,7 @@ def diagnostics(events, flags):
             longest = max(longest or 0, e["gt"] - anchor["gt"])
     if longest is not None and longest >= 15:
         flags.add("charge stopped advancing")
-    windows = events_of(events, "autopilot.reward")
+    windows = index.of("autopilot.reward")
     pickups = [e["data"].get("seconds") for e in windows if e["data"].get("why") == "pickup"]
     if len(pickups) < len(windows):
         flags.add("unconfirmed chest reward")
@@ -50,10 +68,10 @@ def diagnostics(events, flags):
                 reward_median_s=round(median(delays), 2) if delays else None)
 
 
-def styles(events):
+def styles(index):
     """Keep observed transitions only. Older archives have no evidence of equipped reach."""
     history = []
-    for event in events_of(events, "autopilot.style"):
+    for event in index.of("autopilot.style"):
         info = event["data"]
         fields = ("style", "band", "source", "secondary", "special", "utility")
         if not all(isinstance(info.get(k), str) for k in fields):
@@ -72,41 +90,42 @@ def preferred(sample):
 
 def stage(events, next_scene, stage_number=1, from_charge=False):
     """A charge and boss fight overlap. Never infer success from a rounded meter reading."""
+    index = _StageEvents(events)
     start = events[0]["gt"]
     scene = events[0]["data"].get("scene")
-    charge = when(events, "teleporter.state", state="charging")
+    charge = index.when("teleporter.state", state="charging")
     if from_charge:         # a trial that starts at the boss fight had its clock set, not played, up to here
         start = charge
-    charged = when(events, "teleporter.state", state="charged")
-    bosses = events_of(events, "boss.defeated")
+    charged = index.when("teleporter.state", state="charged")
+    bosses = index.of("boss.defeated")
     boss = next((e["gt"] for e in bosses if charge is not None and e["gt"] >= charge), None)
-    complete = when(events, "stage.complete", scene=scene)
-    death = when(events, "character.death", player=True)
-    timeout = when(events, "autopilot.hopeless")
+    complete = index.when("stage.complete", scene=scene)
+    death = index.when("character.death", player=True)
+    timeout = index.when("autopilot.hopeless")
     end = death if death is not None else complete if complete is not None else timeout
     cleared = bool(next_scene and scene and death is None and None not in (charge, charged, boss, complete)
                    and start <= charge <= boss <= complete and charge <= charged <= complete)
     flags = set()
     if timeout is not None:
         flags.add("no progress timeout")
-    goals = events_of(events, "autopilot.goal")
+    goals = index.of("autopilot.goal")
     if death is not None:
         flags.add("death during charge" if charge is not None and death >= charge else "death before charge")
         active = [g["data"]["goal"] for g in goals if g["gt"] <= death]
         if active and active[-1] == "Retreat":
             flags.add("death during retreat")
-    if events_of(events, "autopilot.stuck"):
+    if index.of("autopilot.stuck"):
         flags.add("movement stalled")
-    falls = events_of(events, "autopilot.fall")
+    falls = index.of("autopilot.fall")
     if any(f["data"].get("sawEdge") for f in falls):
         flags.add("fall after edge warning")
-    impacts = events_of(events, "damage.player", attacker=None)
+    impacts = index.of("damage.player", attacker=None)
     if any(0 < hit["gt"] - fall["gt"] < 6 and hit["data"].get("fraction", 0) >= .2
            for fall in falls for hit in impacts):
         flags.add("large hit after fall")
     if (seconds(charged, charge) or 0) >= 120:
         flags.add("charge took at least 120s")
-    details = diagnostics(events, flags)
+    details = diagnostics(index, flags)
     fight = 0
     if charge is not None:
         for i, e in enumerate(goals):
@@ -115,7 +134,7 @@ def stage(events, next_scene, stage_number=1, from_charge=False):
             if e["data"].get("goal") == "Fight":
                 until = goals[i+1]["gt"] if i+1 < len(goals) else charge
                 fight += max(0, min(until, charge) - e["gt"])
-    samples = events_of(events, "autopilot.combat")
+    samples = index.of("autopilot.combat")
     target = visible = 0
     if samples and end is not None:
         for i, e in enumerate(samples):
@@ -127,15 +146,15 @@ def stage(events, next_scene, stage_number=1, from_charge=False):
                     target += dt
         if visible >= 20 and target < visible / 2:
             flags.add("boss seldom targeted")
-    deaths = events_of(events, "character.death", player=True)
-    details.update(benchmark_diagnosis.explain(events, stage_number, start, charge, charged, end, death, flags))
-    return dict(scene=scene, cleared=cleared, died=death is not None, duration=seconds(end, start), styles=styles(events),
+    deaths = index.of("character.death", player=True)
+    details.update(benchmark_diagnosis.explain(index, stage_number, start, charge, charged, end, death, flags))
+    return dict(scene=scene, cleared=cleared, died=death is not None, duration=seconds(end, start), styles=styles(index),
                 fight_before_charge=round(fight, 1) if charge is not None and not from_charge else None,
                 killer=deaths[0]["data"].get("killer") if deaths else None,
                 to_charge=None if from_charge else seconds(charge, start),
                 charge=seconds(charged, charge), boss=seconds(boss, charge),
                 boss_visible=round(visible, 1) if samples else None, boss_target=round(target, 1) if samples else None,
-                pickups=len(events_of(events, "item.pickup", player=True)), falls=len(falls), flags=sorted(flags), **details)
+                pickups=len(index.of("item.pickup", player=True)), falls=len(falls), flags=sorted(flags), **details)
 
 
 def confirmed_stall(variant, events, starts, requested, from_charge=False):
@@ -149,7 +168,7 @@ def confirmed_stall(variant, events, starts, requested, from_charge=False):
     if stalled[0] not in current or events_of(current, "stage.complete"):
         return False
     # A fight's clock is set far ahead, so its five minutes count from where the pilot took over.
-    start = when(current, "autopilot.begin") if from_charge else current[0].get("gt")
+    start = _StageEvents(current).when("autopilot.begin") if from_charge else current[0].get("gt")
     stamp = stalled[0].get("gt")
     if not all(benchmark_diagnosis.number(x) for x in (stamp, start)) or stamp-start < 300:
         return False

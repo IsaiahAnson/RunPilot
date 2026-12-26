@@ -177,8 +177,13 @@ def _base_name(dep):
     return m.group(1) if m else dep
 
 
+_EXCLUDED_CASEFOLDED = frozenset({e.casefold() for e in EXCLUDED})
+
+
 def _is_excluded(name, excluded=None):
     pool = EXCLUDED if excluded is None else excluded
+    if pool == EXCLUDED:
+        return name.casefold() in _EXCLUDED_CASEFOLDED
     return name.casefold() in {e.casefold() for e in pool}
 
 
@@ -1302,7 +1307,7 @@ def _create_unmodded(paths, name, replace=False, check_only=False):
         return marker
     except BaseException:
         with contextlib.suppress(OSError, ProfileError):
-            _remove_tree(paths, temp)
+            _remove_tree(paths, temp, name)
         raise
 
 

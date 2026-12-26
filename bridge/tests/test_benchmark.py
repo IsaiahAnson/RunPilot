@@ -52,6 +52,27 @@ class BenchmarkTests(unittest.TestCase):
             code = cli.main(["benchmark", *args], out=out, messages=out)
         return code, out.getvalue()
 
+    def test_stage_does_not_rescan_the_whole_trace_for_each_kind(self):
+        class CountedTrace(list):
+            passes = 0
+
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+
+        trace = CountedTrace([
+            event("stage.start", 0, scene="golemplains"),
+            event("teleporter.state", 1, state="idle"),
+            event("teleporter.state", 2, state="charging"),
+            event("teleporter.state", 3, state="charging"),
+            event("character.death", 4, player=False),
+            event("character.death", 5, player=True, killer="first"),
+            event("character.death", 5, player=True, killer="second"),
+        ])
+        stage = report.stage(trace, False)
+        self.assertEqual((stage["to_charge"], stage["duration"], stage["killer"]), (2, 5, "first"))
+        self.assertLessEqual(trace.passes, 2)  # Group by kind, then select the observed time window.
+
     def test_quick_is_a_fixed_accelerated_screen(self):
         with mock.patch.object(bench.rounds, "play") as play:
             code, output = self.command("--quick", "--dry-run")

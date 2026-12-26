@@ -313,6 +313,7 @@ namespace RunPilot
         public static readonly GameMember SceneInfoGraph = M(R, "RoR2.SceneInfo", "GetNodeGraph", null, "walker: the ground graph, for path left");
         public static readonly GameMember GraphComputePath = M(R, Graph, "ComputePath", null, "walker: path left to the goal");
         public static readonly GameMember GraphNodePosition = M(R, Graph, "GetNodePosition", null, "walker: where a waypoint is");
+        public static readonly GameMember GraphNodesInRange = M(R, Graph, "FindNodesInRange", new[] { "UnityEngine.Vector3", "System.Single", "System.Single", "RoR2.HullMask" }, "walker: a route start it can reach");
         public static readonly GameMember PathReqStart = Fld(PathReq, "startPos", "walker: path left");
         public static readonly GameMember PathReqEnd = Fld(PathReq, "endPos", "walker: path left");
         public static readonly GameMember PathReqHull = Fld(PathReq, "hullClassification", "walker: path left");
@@ -361,6 +362,9 @@ namespace RunPilot
         public static readonly GameMember BullLoS = Fld(Bull, "filterByLoS", "autopilot: only enemies it can see");
         public static readonly GameMember BullTeams = Fld(Bull, "teamMaskFilter", "autopilot: enemy teams only");
         public static readonly GameMember EnemyTeams = M(R, "RoR2.TeamMask", "GetEnemyTeams", null, "autopilot: enemy teams only");
+        public static readonly GameMember HasTeam = M(R, "RoR2.TeamMask", "HasTeam", new[] { "RoR2.TeamIndex" }, "autopilot: no friendly projectiles in its watch");
+        public static readonly GameMember ProjectileTeam = Prop(R, "RoR2.Projectile.ProjectileController", "teamFilter", "autopilot: whose projectile it is, also after its shooter died");
+        public static readonly GameMember FilterTeam = Prop(R, "RoR2.TeamFilter", "teamIndex", "autopilot: the projectile's team");
         public static readonly GameMember HealthFraction = Prop(R, "RoR2.HealthComponent", "combinedHealthFraction", "autopilot: retreat when low");
         public static readonly GameMember SkillSecondary = Fld(Skills, "secondary", "autopilot: fires when ready");
         public static readonly GameMember SkillUtility = Fld(Skills, "utility", "autopilot: used to get away");
@@ -548,7 +552,7 @@ namespace RunPilot
             NavSystem, NavRequestAgent, NavReturnAgent, AgentEnabled, AgentCurrent, AgentGoal, AgentSpeed, AgentJumpHeight, BodyJumpHeight, BodyJumpPower, BodyJumpCount, MotorJumpCount, BodySprintMult, BodyMoveSpeed, BodyLevel, SceneInfoInstance, SceneInfoGraph, GraphComputePath, GraphNodePosition, PathReqStart, PathReqEnd, PathReqHull, PathReqJump, PathReqSlope, PathReqSpeed, PathReqPath, PathTaskReachable, PathCtor, PathReqCtor, PathCount, PathItem, PathDispose, WaypointNode, BodyHull, AgentSlope, StageInstance, StageEntryTime, TimeStampSince, AgentOutput, AgentConfigure, AgentInvalidate,
             AgentNext, AgentJump, AgentReachable, BodyFlying, BodyFootPosition, BodyMotor, MotorGrounded, BankMove, DriverFindBest, DriverInteractor, InteractorRange,
             PurchaseCost, PurchaseCostType, PurchaseAvailable, PurchaseInteractability, PurchaseAffordable, PickupType, TeleporterInstance, InstanceList,
-            BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
+            BullRefresh, BullFilterOut, BullResults, BullLoS, BullTeams, EnemyTeams, HasTeam, ProjectileTeam, FilterTeam, HealthFraction, SkillSecondary, SkillUtility, SkillSpecial, SkillIsReady,
             TpIdle, TpIdleToCharging, TpCharging, TpCharged, TpFinal, TpZone, ZoneHasBody, RunStageClears,
             LocalNavCtor, LocalNavSetBody, LocalNavUpdate, LocalNavTarget, LocalNavCliff, LocalNavObstructed, LocalNavMove, LocalNavJump, ZoneRadius,
         }, LobbyBlock);

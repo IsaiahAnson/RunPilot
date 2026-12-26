@@ -34,6 +34,8 @@ namespace RunPilot.Core
         public double zoneFrac;
         /// <summary>It is on its way back to the middle of the zone (ZoneReturn).</summary>
         public bool returning;
+        /// <summary>The meter is full and the teleporter waits only for its boss.</summary>
+        public bool meterFull;
         public double money;
         /// <summary>The character's level, 1 at the start of a run.</summary>
         public double level;
@@ -233,8 +235,10 @@ namespace RunPilot.Core
             if (v.recovering || (enemies && v.hpFrac < RetreatHp)) return Goal.Retreat;
             // While the teleporter charges, only standing in its zone moves the run on.
             // A fight near the edge is left for the walk to the middle, and that walk is kept until well inside.
+            // At a full meter only the boss is left, and the zone no longer holds a fight back (issue 120).
             if (v.tpState == TpState.Charging)
-                return !v.inZone || v.zoneFrac > ZoneLeaveFrac || v.returning || !enemies ? Goal.HoldZone : Goal.Fight;
+                return (Objectives.ZoneCounts(v) && (!v.inZone || v.zoneFrac > ZoneLeaveFrac || v.returning)) || !enemies
+                    ? Goal.HoldZone : Goal.Fight;
             if (v.preferDrop && v.pickupDist > 0 && v.loot != LootMode.None) return Goal.Pickup;
             if (v.waitForDrop && v.loot != LootMode.None) return Goal.WaitForDrop;
             bool teleporterWaits = v.tpState == TpState.Idle && v.tpDist > 0;

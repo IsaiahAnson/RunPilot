@@ -21,7 +21,10 @@ def indexed(cases, rows):
 
 
 def clears(row):
-    return sum(s["cleared"] for s in row["stages"])
+    running_total = 0
+    for s in row["stages"]:
+        running_total += s["cleared"]
+    return running_total
 
 
 def pair(case, occurrence, before, after):
