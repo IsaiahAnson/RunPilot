@@ -177,8 +177,13 @@ def _base_name(dep):
     return m.group(1) if m else dep
 
 
+_EXCLUDED_CASEFOLDED = frozenset({e.casefold() for e in EXCLUDED})
+
+
 def _is_excluded(name, excluded=None):
     pool = EXCLUDED if excluded is None else excluded
+    if pool == EXCLUDED:
+        return name.casefold() in _EXCLUDED_CASEFOLDED
     return name.casefold() in {e.casefold() for e in pool}
 
 
